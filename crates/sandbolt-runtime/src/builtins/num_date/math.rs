@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::hash::{BuildHasher, RandomState};
 
 use crate::ops::call::call;
@@ -164,7 +163,7 @@ pub(super) fn dispatch<'s>(
             }
             n
         }
-        Random => random(),
+        Random => ctx.runtime.vm.random.next(),
         SumPrecise => {
             let items = argument(ctx, args, 0)?;
             sum_precise(ctx, items, 0)?
@@ -292,21 +291,24 @@ fn f16round(x: f64) -> f64 {
     (x / step).round_ties_even() * step
 }
 
-thread_local! {
-    static RANDOM_STATE: Cell<[u64; 4]> = Cell::new({
+/// The state behind `Math.random`, one stream per engine, so engines on one
+/// thread don't draw from each other's and an engine keeps its stream when
+/// it moves to another thread. xoshiro256** seeded through SplitMix64.
+pub(crate) struct RandomStream([u64; 4]);
+
+impl RandomStream {
+    pub(crate) fn new() -> Self {
         let mut seed = RandomState::new().hash_one(0_u64);
-        std::array::from_fn(|_| {
+        Self(std::array::from_fn(|_| {
             seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
             let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
             let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             z ^ (z >> 31)
-        })
-    });
-}
+        }))
+    }
 
-fn random() -> f64 {
-    RANDOM_STATE.with(|cell| {
-        let [mut a, mut b, mut c, mut d] = cell.get();
+    fn next(&mut self) -> f64 {
+        let [mut a, mut b, mut c, mut d] = self.0;
         let result = b.wrapping_mul(5).rotate_left(7).wrapping_mul(9);
         let t = b << 17;
         c ^= a;
@@ -314,9 +316,9 @@ fn random() -> f64 {
         b ^= c;
         a ^= d;
         c ^= t;
-        cell.set([a, b, c, d.rotate_left(45)]);
+        self.0 = [a, b, c, d.rotate_left(45)];
         (result >> 11) as f64 * (1.0 / (1_u64 << 53) as f64)
-    })
+    }
 }
 
 pub(super) fn sum_precise<'s>(
@@ -524,5 +526,31 @@ impl Sum {
         }
         // Adding the implicit leading bit also handles carry into the exponent.
         f64::from_bits(sign | ((((exponent - 1) as u64) << 52) + mant))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RandomStream;
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    #[test]
+    fn engines_on_one_thread_draw_from_streams_of_their_own() {
+        let mut engines: Vec<_> = (0..2)
+            .map(|_| {
+                let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+                engine.runtime_mut().vm.random = RandomStream([1, 2, 3, 4]);
+                engine
+            })
+            .collect();
+        let draw = |engine: &mut JsEngine| {
+            engine
+                .eval_to_string("Math.random()", EvalOptions::default())
+                .unwrap()
+        };
+        let first = draw(&mut engines[0]);
+        assert_eq!(draw(&mut engines[1]), first);
+        assert_ne!(draw(&mut engines[0]), first);
     }
 }

@@ -727,6 +727,7 @@ pub struct VmState {
     pub(crate) module_loader: Option<Box<dyn crate::api::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
+    pub(crate) random: crate::builtins::num_date::math::RandomStream,
 }
 
 impl VmState {
@@ -749,6 +750,7 @@ impl VmState {
             module_loader: None,
             resolution_failed: false,
             global_lexical_epoch: 0,
+            random: crate::builtins::num_date::math::RandomStream::new(),
         }
     }
 

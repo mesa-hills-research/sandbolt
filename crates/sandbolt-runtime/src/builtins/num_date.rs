@@ -1,6 +1,6 @@
 mod bigint;
 pub(super) mod date;
-pub(super) mod math;
+pub(crate) mod math;
 #[cfg(test)]
 mod tests;
 
