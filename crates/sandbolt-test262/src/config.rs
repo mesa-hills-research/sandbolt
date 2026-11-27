@@ -484,6 +484,29 @@ mod tests {
     }
 
     #[test]
+    fn the_pinned_config_names_its_checkout_revision_and_list() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = dir.join("test262.conf");
+        let config = Config::load(&path, None).unwrap();
+        assert_eq!(config.test262, Some(dir.join("test262")));
+        assert_eq!(config.directories, [dir.join("test262/test")]);
+        assert_eq!(config.harness, Some(dir.join("test262/harness")));
+        assert_eq!(config.mode, Mode::Both);
+        assert!(!config.skip_async && !config.skip_module);
+        assert!(config.skip_features.is_empty() && !config.features.is_empty());
+        // fetch-test262.sh reads the one line that starts with revision=.
+        let text = read(&path).unwrap();
+        let pins: Vec<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("revision="))
+            .collect();
+        assert_eq!(pins, [config.revision.as_deref().unwrap()]);
+        let list = config.expect_file.unwrap();
+        assert_eq!(list, dir.join("expected-failures.txt"));
+        crate::expected::Expectations::parse(&read(&list).unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_directory_without_its_own_repository_has_no_revision() {
         let tree = Scratch::new();
         assert_eq!(checkout_revision(&tree.0), None);
