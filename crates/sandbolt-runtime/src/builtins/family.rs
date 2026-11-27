@@ -208,6 +208,7 @@ families! {
         => [DISPOSABLE_STACK_CTOR, DISPOSABLE_STACK_PROTO];
     AsyncDisposableStack: super::array_iter::resource::create_async_disposable_stack
         => [ASYNC_DISPOSABLE_STACK_CTOR, ASYNC_DISPOSABLE_STACK_PROTO];
+    Promise: super::promise_json_extras::promise::create => [PROMISE_CTOR, PROMISE_PROTO];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
@@ -232,12 +233,18 @@ impl crate::realm::Realm {
     }
 }
 
-impl ExecCtx<'_, '_> {
+impl<'s> ExecCtx<'_, 's> {
     /// The current realm's intrinsic, creating its family first if needed.
     #[inline]
     pub(crate) fn intrinsic(&mut self, which: Intrinsic) -> JsResult<ObjId> {
         let realm = self.realm_id();
         self.intrinsic_in(realm, which)
+    }
+
+    /// [`Self::intrinsic`], rooted.
+    pub(crate) fn rooted_intrinsic(&mut self, which: Intrinsic) -> JsResult<Handle<'s>> {
+        let object = self.intrinsic(which)?;
+        self.root(Value::object(object))
     }
 
     /// `realm`'s intrinsic, creating its family there first if needed.

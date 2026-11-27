@@ -256,7 +256,7 @@ pub fn dispatch<'s>(
                 Err(Abrupt::Thrown) => {
                     let reason = ctx.take_exception().unwrap().0;
                     let reason = ctx.root(reason)?;
-                    let ctor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+                    let ctor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
                     let cap =
                         crate::builtins::promise_json_extras::new_promise_capability(ctx, ctor)?;
                     let args = ctx.args(&[reason])?;

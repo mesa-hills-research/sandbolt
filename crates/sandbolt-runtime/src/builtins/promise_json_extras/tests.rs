@@ -260,13 +260,15 @@ fn subclass<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsR
 }
 
 fn species_getter<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
-    assert_ne!(ctx.get(this), Value::object(ctx.realm().promise_ctor));
-    Ok(Value::object(ctx.realm().promise_ctor))
+    let promise = ctx.intrinsic(family::PROMISE_CTOR)?;
+    assert_ne!(ctx.get(this), Value::object(promise));
+    Ok(Value::object(promise))
 }
 
 fn make_subclass<'s>(ctx: &mut ExecCtx<'_, 's>) -> Handle<'s> {
     let promise_ctor = builtin(ctx, "Promise");
-    let promise_proto = ctx.root(Value::object(ctx.realm().promise_proto)).unwrap();
+    let promise_proto = ctx.intrinsic(family::PROMISE_PROTO).unwrap();
+    let promise_proto = ctx.root(Value::object(promise_proto)).unwrap();
     let ctor = ctx.new_native(SUBCLASS, true).unwrap();
     let proto = ctx.new_object_with_proto(Some(promise_proto)).unwrap();
     set_prototype_of(ctx, ctor, Some(promise_ctor)).unwrap();
@@ -310,7 +312,7 @@ fn promise_requires_new_and_retains_subclass_prototype_and_species() {
         let result = invoke(ctx, instance, "then", &[callback]).unwrap();
         assert_eq!(
             get_prototype_of(ctx, result).unwrap(),
-            Some(ctx.realm().promise_proto)
+            ctx.realm().created(family::PROMISE_PROTO)
         );
         ctx.persist(result).unwrap()
     });

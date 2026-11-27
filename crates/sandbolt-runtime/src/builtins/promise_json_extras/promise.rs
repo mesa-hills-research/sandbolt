@@ -35,9 +35,20 @@ const SETTLED_REJECTED: NativeFnId = NativeFnId(BASE + 25);
 const ANY_ELEMENT: NativeFnId = NativeFnId(BASE + 26);
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let ctor =
-        super::super::configure_ctor(ctx, ctx.realm().promise_ctor, CONSTRUCTOR, "Promise", 1)?;
-    let proto = ctx.root(Value::object(ctx.realm().promise_proto))?;
+    family::define_lazy_global(ctx, "Promise", family::PROMISE_CTOR, mutable())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, family::PROMISE_PROTO, Some(parent))?;
+    let ctor = family::new_constructor(
+        ctx,
+        family::PROMISE_CTOR,
+        CONSTRUCTOR,
+        "Promise",
+        1,
+        Some(proto),
+    )?;
     for (name, id, length) in [
         ("then", THEN, 2),
         ("catch", CATCH, 1),
@@ -66,9 +77,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         None,
         true,
     )?;
-    tag(ctx, proto, "Promise")?;
-    let global = global(ctx)?;
-    data(ctx, global, "Promise", ctor, mutable())
+    tag(ctx, proto, "Promise")
 }
 
 pub(super) fn dispatch<'s>(
@@ -116,9 +125,9 @@ pub(crate) fn new_promise_capability<'s>(
     // rejected promise and then misreported as a missing-resolver TypeError).
     if let Some(ctor_id) = ctx.get(constructor).as_object()
         && let Some(ctor_realm) = function_realm(ctx.heap(), ctor_id)
-        && ctx.heap().realm(ctor_realm).promise_ctor == ctor_id
+        && ctx.heap().realm(ctor_realm).created(family::PROMISE_CTOR) == Some(ctor_id)
     {
-        let proto = ctx.heap().realm(ctor_realm).promise_proto;
+        let proto = ctx.intrinsic_in(ctor_realm, family::PROMISE_PROTO)?;
         let promise = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
             Ok(ObjectData::Promise(TrackedBox::new(
                 ledger,
@@ -226,9 +235,9 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value>
     if !callable(ctx, ctx.get(executor)) {
         return Err(ctx.throw_type_error("Promise executor is not callable"));
     }
-    let promise = ctx.ordinary_create_from_constructor(
+    let promise = ctx.ordinary_create_from_intrinsic(
         new_target,
-        |realm| realm.promise_proto,
+        family::PROMISE_PROTO,
         ObjectFlags::EXTENSIBLE,
         |heap| {
             Ok(ObjectData::Promise(TrackedBox::new(
@@ -542,7 +551,7 @@ fn reaction_job<'s>(
 }
 
 fn species_constructor<'s>(ctx: &mut ExecCtx<'_, 's>, promise: Handle<'s>) -> JsResult<Handle<'s>> {
-    let default = Value::object(ctx.realm().promise_ctor);
+    let default = Value::object(ctx.intrinsic(family::PROMISE_CTOR)?);
     let constructor = get_named(ctx, promise, "constructor")?;
     if ctx.get(constructor) == Value::UNDEFINED {
         return ctx.root(default);

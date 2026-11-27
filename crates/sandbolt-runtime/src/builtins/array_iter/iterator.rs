@@ -248,7 +248,7 @@ pub(super) fn dispatch<'s>(
 }
 
 fn async_dispose<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
-    let ctor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let ctor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, ctor)?;
     let status = (|| {
         let object = to_object(ctx, this)?;

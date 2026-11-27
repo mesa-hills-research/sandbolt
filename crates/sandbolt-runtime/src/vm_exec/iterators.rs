@@ -284,7 +284,7 @@ pub(crate) fn async_from_sync_call<'s>(
     args: Args<'s>,
     kind: u16,
 ) -> JsResult<Value> {
-    let constructor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, constructor)?;
     let result = (|| {
         let id = ctx.object_id(wrapper)?;

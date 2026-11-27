@@ -898,7 +898,7 @@ fn ensure_capability(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<(Value, (
         return Ok(cap);
     }
     let cap = ctx.with_scope(|ctx| {
-        let promise = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+        let promise = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
         let cap = new_promise_capability(ctx, promise)?;
         Ok((
             ctx.get(cap.promise),
@@ -1082,7 +1082,7 @@ pub(super) fn dynamic_import<'s>(
     specifier: Handle<'s>,
     options: Handle<'s>,
 ) -> JsResult<Value> {
-    let constructor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, constructor)?;
     let result = (|| {
         let specifier = convert::to_string(ctx, specifier)?;
