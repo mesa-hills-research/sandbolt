@@ -11,6 +11,8 @@ mod objects;
 pub(crate) mod stack;
 
 #[cfg(test)]
+mod tail_call_tests;
+#[cfg(test)]
 mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -4713,9 +4715,14 @@ fn slow_op(
                     start
                 }
             };
-            call::enter(ctx, start, count, target)?;
             if matches!(op, TailCall | TailCallMethod) {
-                ctx.runtime.vm.frames[index].return_call = true;
+                if !replace_frame(ctx, index, start, count) {
+                    // The frame stays and returns what the call returns.
+                    call::enter(ctx, start, count, None)?;
+                    ctx.runtime.vm.frames[index].return_call = true;
+                }
+            } else {
+                call::enter(ctx, start, count, target)?;
             }
         }
         Apply => {
@@ -5115,6 +5122,60 @@ fn spread_call<'s>(
     }
     let count = expand_array_like(ctx, base, ctx.get(callee), this_value, array, mode != 1)?;
     call::enter(ctx, base, count, new_target)
+}
+
+/// Replaces frame `index`, the innermost, with the call in tail position
+/// whose callee, `this` and `count` arguments start at `start`
+/// (ECMA-262 PrepareForTailCall). The frame's captured variables are closed,
+/// the call moves down to the frame's base, the frame is popped, and
+/// [`call::drive`] enters the callee where the frame was. The frame stays,
+/// and this returns false, when it still has work once the call returns or
+/// when the call fails at once:
+///
+/// - a constructor's frame supplies `this` when the call returns no object,
+///   a construct trap's frame checks that it returns one, and a coroutine's
+///   frame settles its promise or generator;
+/// - an exception handler of the frame would catch the call's exception;
+/// - a callee that isn't callable, or is a class constructor, throws from
+///   the frame, so the error's stack still names it.
+fn replace_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, start: usize, count: usize) -> bool {
+    let vm = &ctx.runtime.vm;
+    let frame = vm.frames[index];
+    debug_assert_eq!(index + 1, vm.frames.len());
+    if frame.new_target.is_some() || frame.require_object || frame.coroutine.is_some() {
+        return false;
+    }
+    let enters = vm.stack[start].as_object().is_some_and(|id| {
+        call::is_callable(ctx.heap(), id)
+            && !matches!(
+                &ctx.heap().object(id).data,
+                ObjectData::BytecodeFunction(f) if f.is_class_constructor
+            )
+    });
+    let guarded = vm.stack[frame.floor as usize..start]
+        .iter()
+        .any(|value| matches!(value.decode(), ValueKind::CatchOffset(_)))
+        || frame.code.is_some_and(|code| {
+            compiled(ctx, code)
+                .handlers
+                .iter()
+                .any(|h| h.start_pc <= frame.last_pc && frame.last_pc < h.end_pc)
+        });
+    if !enters || guarded {
+        return false;
+    }
+    bindings::close_frame(ctx, frame);
+    let base = frame.base as usize;
+    let vm = &mut ctx.runtime.vm;
+    vm.stack.copy_within(start..start + count + 2, base);
+    vm.stack.truncate(base + count + 2);
+    vm.frames.pop();
+    vm.tail_call = Some(crate::vm::TailCall {
+        base,
+        count,
+        realm: frame.realm,
+    });
+    true
 }
 
 fn expand_array_like<'s>(

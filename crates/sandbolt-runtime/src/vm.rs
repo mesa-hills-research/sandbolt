@@ -256,6 +256,17 @@ impl Trace for CallFrame {
     }
 }
 
+/// A call in tail position whose caller's frame is gone. The callee, `this`
+/// and the arguments wait on the stack at `base`, where the caller's frame
+/// started, and the callee is entered in `realm`, the caller's, which errors
+/// thrown on entry belong to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TailCall {
+    pub base: usize,
+    pub count: usize,
+    pub realm: RealmId,
+}
+
 #[derive(Debug)]
 pub struct CoroutineState {
     pub realm: RealmId,
@@ -499,6 +510,9 @@ pub(crate) fn tick_interrupt(
 pub struct VmState {
     pub(crate) stack: TrackedVec<Value>,
     pub(crate) frames: TrackedVec<CallFrame>,
+    /// A call in tail position that has replaced the frame that made it, for
+    /// [`crate::ops::call::drive`] to enter.
+    pub(crate) tail_call: Option<TailCall>,
     pub(crate) reentry_depth: usize,
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
@@ -521,6 +535,7 @@ impl VmState {
         Self {
             stack: TrackedVec::new(),
             frames: TrackedVec::new(),
+            tail_call: None,
             reentry_depth: 0,
             exception: None,
             oom_thrown: false,

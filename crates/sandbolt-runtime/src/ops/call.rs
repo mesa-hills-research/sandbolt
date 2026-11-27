@@ -6,7 +6,7 @@ use crate::object::{ObjectData, ObjectFlags};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::value::*;
-use crate::vm::{CallFrame, CompiledFunc, MiniOp, VmState, exec};
+use crate::vm::{CallFrame, CompiledFunc, MiniOp, TailCall, VmState, exec};
 
 const FINALLY: u32 = 1 << 31;
 
@@ -276,9 +276,18 @@ pub(crate) fn enter(
     new_target: Option<ObjId>,
 ) -> JsResult<()> {
     let realm = ctx.realm;
-    let result = enter_call(ctx, base, count, new_target);
+    let result = enter_call(ctx, base, count, new_target, false);
     ctx.realm = realm;
     result
+}
+
+/// Enters the call in tail position that replaced the frame below it. Errors
+/// thrown on entry belong to the replaced function's realm, and the forwarding
+/// built-ins (`call`, `apply` and `Reflect.apply`) leave no frame, as they
+/// call their target in tail position too.
+fn enter_tail(ctx: &mut ExecCtx<'_, '_>, call: TailCall) -> JsResult<()> {
+    ctx.realm = call.realm;
+    enter_call(ctx, call.base, call.count, None, true)
 }
 
 fn enter_call(
@@ -286,6 +295,7 @@ fn enter_call(
     base: usize,
     mut count: usize,
     mut new_target: Option<ObjId>,
+    tail: bool,
 ) -> JsResult<()> {
     ctx.tick_interrupt(1)?;
     let mut require_object = false;
@@ -349,11 +359,13 @@ fn enter_call(
                     break;
                 };
                 let realm = native.realm;
-                if !ctx.runtime.vm.check_budget(0, 1, 0) {
-                    return Err(ctx.stack_overflow());
+                if !tail {
+                    if !ctx.runtime.vm.check_budget(0, 1, 0) {
+                        return Err(ctx.stack_overflow());
+                    }
+                    // Keep the builtin on the VM stack without recursing into Rust.
+                    push_forwarding_frame(ctx, callee, realm, base)?;
                 }
-                // Keep the builtin on the VM stack without recursing into Rust.
-                push_forwarding_frame(ctx, callee, realm, base)?;
                 ctx.realm = realm;
                 (count, new_target) = exec::transform_native_call(ctx, forward, base, count)?;
                 callee = ctx.runtime.vm.stack[base]
@@ -560,6 +572,15 @@ pub(crate) fn drive(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
                 .map(|value| exec::coroutines::finish(ctx, frame, value))
                 .transpose()
         });
+        // A call in tail position has replaced the frame that made it.
+        let step = match step {
+            Ok(None) => match ctx.runtime.vm.tail_call.take() {
+                Some(call) => enter_tail(ctx, call).map(|()| None),
+                None => Ok(None),
+            },
+            step => step,
+        };
+        debug_assert!(ctx.runtime.vm.tail_call.is_none());
         match step {
             Ok(Some(value)) => {
                 ctx.runtime.vm.frames.pop();

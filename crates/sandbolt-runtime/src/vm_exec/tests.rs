@@ -608,7 +608,7 @@ fn applies_and_constructs_proxies() {
     );
 }
 
-fn run_with_other_realm(script: &str) -> String {
+pub(super) fn run_with_other_realm(script: &str) -> String {
     use crate::Value;
     use crate::builtins::define_data;
     use crate::shape::PropFlags;

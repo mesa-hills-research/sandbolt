@@ -65,6 +65,8 @@ pub(crate) struct Draft {
     pub(crate) private_members: HashMap<(u16, UnitAtom), crate::class::PrivateMember>,
     pub(crate) annex_b: bool,
     pub(crate) annex_mirrors: HashMap<(u16, UnitAtom), u16>,
+    /// A class constructor, which is only ever constructed.
+    pub(crate) class_constructor: bool,
 }
 
 impl Draft {
@@ -660,6 +662,7 @@ impl<'a> Emitter<'a> {
             ..FunctionFlags::default()
         };
         let f = self.fm();
+        f.class_constructor = ctor.is_some();
         f.bytecode.kind = Some(kind);
         f.bytecode.arg_count = argc;
         f.bytecode.defined_arg_count = length as u16;
@@ -771,6 +774,9 @@ impl<'a> Emitter<'a> {
                 }
                 self.scoped_body(body, true)?;
                 self.plain(Opcode::Undefined);
+            }
+            FunctionBody::Expression(expr) if self.in_tail_position() => {
+                self.tail_expression(*expr)?
             }
             FunctionBody::Expression(expr) => self.expression(*expr)?,
         }
