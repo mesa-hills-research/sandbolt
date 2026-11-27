@@ -167,6 +167,12 @@ macro_rules! families {
 
 families! {
     Reflect: super::core::reflect::create => [REFLECT];
+    Map: super::coll_weak::ordered::create_map => [MAP_CTOR, MAP_PROTO, MAP_ITERATOR_PROTO];
+    Set: super::coll_weak::ordered::create_set => [SET_CTOR, SET_PROTO, SET_ITERATOR_PROTO];
+    WeakMap: super::coll_weak::weak::create_weak_map => [WEAK_MAP_CTOR, WEAK_MAP_PROTO];
+    WeakSet: super::coll_weak::weak::create_weak_set => [WEAK_SET_CTOR, WEAK_SET_PROTO];
+    WeakRef: super::coll_weak::weak::create_weak_ref => [WEAK_REF_CTOR, WEAK_REF_PROTO];
+    Registry: super::coll_weak::weak::create_registry => [REGISTRY_CTOR, REGISTRY_PROTO];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
@@ -302,7 +308,6 @@ pub(crate) fn set_intrinsic(ctx: &mut ExecCtx<'_, '_>, which: Intrinsic, object:
 }
 
 /// Makes the prototype object `which`, inheriting from `parent`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn new_prototype<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     which: Intrinsic,
@@ -328,7 +333,6 @@ pub(crate) fn new_namespace<'s>(
 
 /// Makes the constructor `which` calling `function`, with `prototype`,
 /// `length` and `name` in that order, and points `prototype.constructor` back.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn new_constructor<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     which: Intrinsic,

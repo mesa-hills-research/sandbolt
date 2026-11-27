@@ -8,15 +8,8 @@ use crate::object::{
     ObjectFlags, OrderedCollection, SetData, canonical_key,
 };
 
-pub(super) fn install_map(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let (ctor, proto) = class(
-        ctx,
-        ctx.realm().map_ctor,
-        ctx.realm().map_proto,
-        MAP_CTOR,
-        "Map",
-        0,
-    )?;
+pub(crate) fn create_map(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (ctor, proto) = class(ctx, family::MAP_CTOR, family::MAP_PROTO, MAP_CTOR, "Map", 0)?;
     install_species(ctx, ctor)?;
     install_methods(ctx, ctor, &[("groupBy", MAP_GROUP_BY, 2)])?;
     install_methods(
@@ -48,15 +41,8 @@ pub(super) fn install_map(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     install_iterator(ctx, false)
 }
 
-pub(super) fn install_set(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let (ctor, proto) = class(
-        ctx,
-        ctx.realm().set_ctor,
-        ctx.realm().set_proto,
-        SET_CTOR,
-        "Set",
-        0,
-    )?;
+pub(crate) fn create_set(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (ctor, proto) = class(ctx, family::SET_CTOR, family::SET_PROTO, SET_CTOR, "Set", 0)?;
     install_species(ctx, ctor)?;
     install_methods(
         ctx,
@@ -104,11 +90,12 @@ fn install_species<'s>(ctx: &mut ExecCtx<'_, 's>, ctor: Handle<'s>) -> JsResult<
 
 fn install_iterator(ctx: &mut ExecCtx<'_, '_>, is_set: bool) -> JsResult<()> {
     let (proto, id, name) = if is_set {
-        (ctx.realm().set_iterator_proto, SET_NEXT, "Set Iterator")
+        (family::SET_ITERATOR_PROTO, SET_NEXT, "Set Iterator")
     } else {
-        (ctx.realm().map_iterator_proto, MAP_NEXT, "Map Iterator")
+        (family::MAP_ITERATOR_PROTO, MAP_NEXT, "Map Iterator")
     };
-    let proto = ctx.root(Value::object(proto))?;
+    let parent = ctx.realm().iterator_proto;
+    let proto = family::new_prototype(ctx, proto, Some(parent))?;
     install_method(ctx, proto, Atom::get("next"), id, "next", 0)?;
     tag(ctx, proto, name)
 }
@@ -121,14 +108,12 @@ pub(super) fn construct<'s>(
     let new_target = ctx
         .new_target()
         .ok_or_else(|| ctx.throw_type_error("constructor requires new"))?;
-    let object = ctx.ordinary_create_from_constructor(
+    let object = ctx.ordinary_create_from_intrinsic(
         new_target,
-        |realm| {
-            if is_set {
-                realm.set_proto
-            } else {
-                realm.map_proto
-            }
+        if is_set {
+            family::SET_PROTO
+        } else {
+            family::MAP_PROTO
         },
         ObjectFlags::EXTENSIBLE,
         |heap| payload(&heap.ledger, is_set),
@@ -139,11 +124,11 @@ pub(super) fn construct<'s>(
 }
 
 pub(super) fn new_collection<'s>(ctx: &mut ExecCtx<'_, 's>, is_set: bool) -> JsResult<Handle<'s>> {
-    let proto = if is_set {
-        ctx.realm().set_proto
+    let proto = ctx.intrinsic(if is_set {
+        family::SET_PROTO
     } else {
-        ctx.realm().map_proto
-    };
+        family::MAP_PROTO
+    })?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         payload(ledger, is_set)
     })
@@ -337,11 +322,11 @@ fn iterator(
     is_set: bool,
     kind: CollectionIteration,
 ) -> JsResult<Value> {
-    let proto = if is_set {
-        ctx.realm().set_iterator_proto
+    let proto = ctx.intrinsic(if is_set {
+        family::SET_ITERATOR_PROTO
     } else {
-        ctx.realm().map_iterator_proto
-    };
+        family::MAP_ITERATOR_PROTO
+    })?;
     let object = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(ObjectData::CollectionIterator(TrackedBox::new(
             ledger,

@@ -1,6 +1,6 @@
+use crate::builtins::family::{self, Intrinsic};
 use crate::ledger::{AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
-use crate::realm::Realm;
 use crate::root::{ExecCtx, Handle};
 use crate::value::*;
 
@@ -12,17 +12,12 @@ pub(crate) fn weak_map_with_target<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     new_target: Option<ObjId>,
 ) -> JsResult<Handle<'s>> {
-    new_weak_object(
-        ctx,
-        new_target,
-        |realm| realm.weakmap_proto,
-        |ledger| {
-            Ok(ObjectData::WeakMap(TrackedBox::new(
-                ledger,
-                WeakMapData::default(),
-            )?))
-        },
-    )
+    new_weak_object(ctx, new_target, family::WEAK_MAP_PROTO, |ledger| {
+        Ok(ObjectData::WeakMap(TrackedBox::new(
+            ledger,
+            WeakMapData::default(),
+        )?))
+    })
 }
 
 pub fn weak_map_set<'s>(
@@ -119,17 +114,12 @@ pub(crate) fn weak_set_with_target<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     new_target: Option<ObjId>,
 ) -> JsResult<Handle<'s>> {
-    new_weak_object(
-        ctx,
-        new_target,
-        |realm| realm.weakset_proto,
-        |ledger| {
-            Ok(ObjectData::WeakSet(TrackedBox::new(
-                ledger,
-                WeakSetData::default(),
-            )?))
-        },
-    )
+    new_weak_object(ctx, new_target, family::WEAK_SET_PROTO, |ledger| {
+        Ok(ObjectData::WeakSet(TrackedBox::new(
+            ledger,
+            WeakSetData::default(),
+        )?))
+    })
 }
 
 pub fn weak_set_add<'s>(
@@ -205,17 +195,12 @@ pub(crate) fn weak_ref_with_target<'s>(
     target: Handle<'s>,
 ) -> JsResult<Handle<'s>> {
     let key = require_weak_key(ctx, target)?;
-    let reference = new_weak_object(
-        ctx,
-        new_target,
-        |realm| realm.weakref_proto,
-        |ledger| {
-            Ok(ObjectData::WeakRef(TrackedBox::new(
-                ledger,
-                WeakRefData { target: Some(key) },
-            )?))
-        },
-    )?;
+    let reference = new_weak_object(ctx, new_target, family::WEAK_REF_PROTO, |ledger| {
+        Ok(ObjectData::WeakRef(TrackedBox::new(
+            ledger,
+            WeakRefData { target: Some(key) },
+        )?))
+    })?;
     keep_during_job(ctx, key)?;
     Ok(reference)
 }
@@ -272,37 +257,34 @@ pub(crate) fn finalization_registry_with_target<'s>(
         return Err(ctx.throw_type_error("cleanup callback is not callable"));
     }
     let realm = ctx.realm_id();
-    new_weak_object(
-        ctx,
-        new_target,
-        |realm| realm.finalization_registry_proto,
-        |ledger| {
-            Ok(ObjectData::FinalizationRegistry(TrackedBox::new(
-                ledger,
-                FinalizationRegistryData {
-                    cleanup,
-                    realm,
-                    entries: TrackedVec::new(),
-                },
-            )?))
-        },
-    )
+    new_weak_object(ctx, new_target, family::REGISTRY_PROTO, |ledger| {
+        Ok(ObjectData::FinalizationRegistry(TrackedBox::new(
+            ledger,
+            FinalizationRegistryData {
+                cleanup,
+                realm,
+                entries: TrackedVec::new(),
+            },
+        )?))
+    })
 }
 
 fn new_weak_object<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     new_target: Option<ObjId>,
-    proto: fn(&Realm) -> ObjId,
+    proto: Intrinsic,
     payload: impl Fn(&HeapLedger) -> AllocResult<ObjectData>,
 ) -> JsResult<Handle<'s>> {
     match new_target {
-        Some(new_target) => ctx.ordinary_create_from_constructor(
-            new_target,
-            proto,
-            ObjectFlags::EXTENSIBLE,
-            |heap| payload(&heap.ledger),
-        ),
-        None => ctx.make_object(Some(proto(ctx.realm())), ObjectFlags::EXTENSIBLE, payload),
+        Some(new_target) => {
+            ctx.ordinary_create_from_intrinsic(new_target, proto, ObjectFlags::EXTENSIBLE, |heap| {
+                payload(&heap.ledger)
+            })
+        }
+        None => {
+            let proto = ctx.intrinsic(proto)?;
+            ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, payload)
+        }
     }
 }
 

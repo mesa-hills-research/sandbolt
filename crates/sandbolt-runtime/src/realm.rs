@@ -113,8 +113,6 @@ macro_rules! intrinsics {
             pub array_iterator_proto: ObjId,
             pub string_iterator_proto: ObjId,
             pub regexp_string_iterator_proto: ObjId,
-            pub map_iterator_proto: ObjId,
-            pub set_iterator_proto: ObjId,
             pub iterator_helper_proto: ObjId,
             pub iterator_wrap_proto: ObjId,
             pub async_from_sync_iterator_proto: ObjId,
@@ -153,8 +151,6 @@ macro_rules! intrinsics {
                 self.array_iterator_proto.trace(tracer);
                 self.string_iterator_proto.trace(tracer);
                 self.regexp_string_iterator_proto.trace(tracer);
-                self.map_iterator_proto.trace(tracer);
-                self.set_iterator_proto.trace(tracer);
                 self.iterator_helper_proto.trace(tracer);
                 self.iterator_wrap_proto.trace(tracer);
                 self.async_from_sync_iterator_proto.trace(tracer);
@@ -240,8 +236,6 @@ macro_rules! intrinsics {
             let array_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let regexp_string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let map_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let set_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let iterator_helper_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let iterator_wrap_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let async_from_sync_iterator_proto = heap.insert_object(Some($async_iterator), proto, ObjectData::Ordinary)?;
@@ -263,8 +257,6 @@ macro_rules! intrinsics {
                 array_iterator_proto,
                 string_iterator_proto,
                 regexp_string_iterator_proto,
-                map_iterator_proto,
-                set_iterator_proto,
                 iterator_helper_proto,
                 iterator_wrap_proto,
                 async_from_sync_iterator_proto,
@@ -338,9 +330,7 @@ intrinsics!(object_proto, internal_error_proto, range_error_proto, array_proto, 
     (symbol_proto, symbol_ctor, object_proto), (string_proto, string_ctor, object_proto),
     (number_proto, number_ctor, object_proto), (boolean_proto, boolean_ctor, object_proto),
     (bigint_proto, bigint_ctor, object_proto), (date_proto, date_ctor, object_proto),
-    (regexp_proto, regexp_ctor, object_proto), (map_proto, map_ctor, object_proto), (set_proto, set_ctor, object_proto),
-    (weakmap_proto, weakmap_ctor, object_proto), (weakset_proto, weakset_ctor, object_proto),
-    (weakref_proto, weakref_ctor, object_proto), (finalization_registry_proto, finalization_registry_ctor, object_proto),
+    (regexp_proto, regexp_ctor, object_proto),
     (array_buffer_proto, array_buffer_ctor, object_proto), (shared_array_buffer_proto, shared_array_buffer_ctor, object_proto),
     (typed_array_proto, typed_array_ctor, object_proto), (data_view_proto, data_view_ctor, object_proto),
     (iterator_proto, iterator_ctor, object_proto), (async_iterator_proto, async_iterator_ctor, object_proto),

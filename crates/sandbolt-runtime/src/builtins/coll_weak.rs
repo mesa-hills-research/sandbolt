@@ -1,5 +1,6 @@
 use crate::atom::PropKey;
-use crate::builtins::{COLL_WEAK_BASE, configure_ctor, define_data, install_method};
+use crate::builtins::family::{self, Intrinsic};
+use crate::builtins::{COLL_WEAK_BASE, define_data, install_method};
 use crate::ops::{call, property};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
@@ -8,10 +9,10 @@ use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, Value};
 
 mod iterable;
-mod ordered;
+pub(super) mod ordered;
 mod set_methods;
 mod symbols;
-mod weak;
+pub(super) mod weak;
 
 pub(crate) use ordered::fast_map_set;
 
@@ -44,9 +45,16 @@ ids! {
 }
 
 pub fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    ctx.with_scope(ordered::install_map)?;
-    ctx.with_scope(ordered::install_set)?;
-    weak::install(ctx)?;
+    for (name, ctor) in [
+        ("Map", family::MAP_CTOR),
+        ("Set", family::SET_CTOR),
+        ("WeakMap", family::WEAK_MAP_CTOR),
+        ("WeakSet", family::WEAK_SET_CTOR),
+        ("WeakRef", family::WEAK_REF_CTOR),
+        ("FinalizationRegistry", family::REGISTRY_CTOR),
+    ] {
+        family::define_lazy_global(ctx, name, ctor, methods())?;
+    }
     ctx.with_scope(symbols::install)
 }
 
@@ -92,19 +100,18 @@ pub fn dispatch<'s>(
     }
 }
 
+/// Makes a collection family's constructor and prototype, tagged with `name`.
 fn class<'s>(
     ctx: &mut ExecCtx<'_, 's>,
-    ctor: ObjId,
-    proto: ObjId,
+    ctor: Intrinsic,
+    proto: Intrinsic,
     id: NativeFnId,
     name: &str,
     length: u32,
 ) -> JsResult<(Handle<'s>, Handle<'s>)> {
-    let ctor = configure_ctor(ctx, ctor, id, name, length)?;
-    let proto = ctx.root(Value::object(proto))?;
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    let key = ctx.intern_str(name)?;
-    define_data(ctx, global, key, ctor, methods())?;
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, proto, Some(parent))?;
+    let ctor = family::new_constructor(ctx, ctor, id, name, length, Some(proto))?;
     tag(ctx, proto, name)?;
     Ok((ctor, proto))
 }

@@ -213,7 +213,6 @@ impl<'s> ExecCtx<'_, 's> {
 
     /// [`Self::ordinary_create_from_constructor`] with an intrinsic of a family
     /// created on first use as the default prototype.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn ordinary_create_from_intrinsic(
         &mut self,
         new_target: ObjId,

@@ -1007,7 +1007,12 @@ fn lazy_auto_native_accessors_materialize_independently_in_owner_realm() {
         .runtime_mut()
         .with_scope(default_realm, |ctx| ctx.create_realm_with_builtins())
         .unwrap();
-    let other_map_proto = engine.runtime().heap().realm(other_realm).map_proto;
+    let other_map_proto = engine
+        .runtime_mut()
+        .with_scope(other_realm, |ctx| {
+            ctx.intrinsic(crate::builtins::family::MAP_PROTO)
+        })
+        .unwrap();
     let other_fn_proto = engine.runtime().heap().realm(other_realm).function_proto;
     let same_proto = engine.runtime_mut().with_scope(default_realm, |ctx| {
         let proto = ctx.root(Value::object(other_map_proto)).unwrap();
