@@ -274,7 +274,8 @@ fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) ->
             "built-in reached before it was created",
         ));
     }
-    ctx.tick_interrupt(crate::vm::HEAVY_TICKS)?;
+    // One poll per creation, whatever ran since the last.
+    ctx.check_interrupt()?;
     ctx.allocate(|runtime| {
         let ledger = &runtime.heap.ledger;
         let lazy = &mut runtime.heap.realms.get_mut(realm).unwrap().lazy;

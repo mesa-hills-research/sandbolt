@@ -502,6 +502,25 @@ fn an_interrupt_stops_creation_before_it_starts() {
 }
 
 #[test]
+fn creation_asks_the_interrupt_handler_however_much_ran_before() {
+    let mut engine = engine();
+    let stop = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = stop.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || flag.get())));
+    // The script's first poll leaves a full count of steps before the next.
+    eval(&mut engine, "let i = 0; while (i < 10) i++;");
+    stop.set(true);
+    let realm = engine.default_realm();
+    let read = engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object))?;
+        let key = ctx.intern_str(GLOBAL)?;
+        property::get_property(ctx, global, key)
+    });
+    assert_eq!(read, Err(Abrupt::Interrupted));
+    assert!(!created(&engine));
+}
+
+#[test]
 fn a_compiled_image_reaches_the_family() {
     let mut engine = engine();
     let source = sandbolt_syntax::SourceText::from_utf8(
