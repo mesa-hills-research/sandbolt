@@ -1,4 +1,5 @@
 use crate::alloc::Budget;
+use crate::program::{self, Program};
 use crate::{RegExpError, RegExpFlags};
 
 pub(crate) const HEADER: usize = 8;
@@ -17,64 +18,28 @@ pub(crate) enum FastMatch {
         len: u8,
         sticky: bool,
     },
-    PrefixChar {
-        unit: u16,
-    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What exec needs of validated bytecode, worked out once.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledPlan {
-    pub(crate) fingerprint: u128,
     pub(crate) flags: RegExpFlags,
     pub(crate) captures: usize,
-    pub(crate) registers: usize,
-    pub(crate) body_len: usize,
     pub(crate) fast: FastMatch,
-}
-
-pub(crate) fn fingerprint(bytes: &[u8]) -> u128 {
-    let mut h1: u64 = 0x9e37_79b9_7f4a_7c15 ^ (bytes.len() as u64);
-    let mut h2: u64 = 0xbf58_476d_1ce4_e5b9 ^ (bytes.len() as u64).rotate_left(32);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
-        h1 = (h1 ^ word).wrapping_mul(0x94d0_49bb_1331_11eb);
-        h1 ^= h1 >> 31;
-        h2 = (h2 ^ word.rotate_left(17)).wrapping_mul(0xff51_afd7_ed55_8ccd);
-        h2 ^= h2 >> 33;
-    }
-    let mut tail = 0u64;
-    for (i, &b) in chunks.remainder().iter().enumerate() {
-        tail |= u64::from(b) << (i * 8);
-    }
-    h1 = (h1 ^ tail).wrapping_mul(0x94d0_49bb_1331_11eb);
-    h1 ^= h1 >> 31;
-    h2 = (h2 ^ tail.rotate_left(19)).wrapping_mul(0xff51_afd7_ed55_8ccd);
-    h2 ^= h2 >> 33;
-    (u128::from(h1) << 64) | u128::from(h2)
+    pub(crate) program: Program,
 }
 
 impl CompiledPlan {
-    pub(crate) fn from_validated(bytes: &[u8], h: &Header<'_>) -> Self {
-        Self {
-            fingerprint: fingerprint(bytes),
+    pub(crate) fn from_validated(
+        h: &Header<'_>,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self, RegExpError> {
+        Ok(Self {
             flags: h.flags,
             captures: h.captures,
-            registers: h.registers,
-            body_len: h.body.len(),
             fast: analyze_fast_match(h),
-        }
-    }
-
-    pub(crate) fn header<'a>(&self, bytes: &'a [u8]) -> Header<'a> {
-        let end = HEADER + self.body_len;
-        Header {
-            flags: self.flags,
-            captures: self.captures,
-            registers: self.registers,
-            body: &bytes[HEADER..end],
-            names: &bytes[end..],
-        }
+            program: program::lower(h, budget)?,
+        })
     }
 }
 
@@ -179,12 +144,6 @@ fn analyze_fast_match(h: &Header<'_>) -> FastMatch {
             }
         }
     }
-    if !sticky && after_save + 3 <= body.len() && Op::decode(body[after_save]) == Some(Char) {
-        let unit = read16(body, after_save + 1);
-        if !unicode || !is_surrogate_u16(unit) {
-            return FastMatch::PrefixChar { unit };
-        }
-    }
     FastMatch::None
 }
 
@@ -237,7 +196,7 @@ impl Op {
         (end <= bytes.len()).then_some(end)
     }
 
-    fn jump_operand(self, pc: usize) -> Option<usize> {
+    pub(crate) fn jump_operand(self, pc: usize) -> Option<usize> {
         match self {
             Self::Goto | Self::SplitGoto | Self::SplitNext | Self::Look | Self::NegLook => {
                 Some(pc + 1)

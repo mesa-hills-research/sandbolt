@@ -107,7 +107,7 @@ pub(crate) fn compile(
     c.code[..2].copy_from_slice(&c.flags.0.to_ne_bytes());
     let h = Header::parse(&c.code).expect("emitted header");
     let group_names = collect_names(&h, &mut c.budget)?;
-    let plan = CompiledPlan::from_validated(&c.code, &h);
+    let plan = CompiledPlan::from_validated(&h, &mut c.budget)?;
     Ok(CompiledRegExp {
         bytecode: c.code,
         flags: c.flags,

@@ -133,16 +133,7 @@ fn regexp_opcode<'s>(
             ctx.throw_error(ErrorKind::Syntax, "invalid RegExp bytecode")
         }
     })?;
-    let bytes = compiled.bytecode.capacity()
-        + compiled.group_names.capacity() * size_of::<Option<String>>()
-        + compiled
-            .group_names
-            .iter()
-            .flatten()
-            .map(String::capacity)
-            .sum::<usize>()
-        + size_of::<RegExpProgram>()
-        + 2 * size_of::<usize>();
+    let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|_| ledger.charge_bytes(bytes))?;
     let program = Rc::new(RegExpProgram {
         compiled,

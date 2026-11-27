@@ -68,9 +68,9 @@ impl Reference {
                 "pattern {label:?}, flags {flags}"
             ),
             Ok(re) => {
-                check_bytecode(&re.bytecode)
+                check_bytecode(re.bytecode())
                     .unwrap_or_else(|e| panic!("pattern {label:?}, flags {flags}: {e:?}"));
-                let mut rust = hex(&re.bytecode);
+                let mut rust = hex(re.bytecode());
                 rust.push('\n');
                 let result = exec(&re, input, start, &mut host).unwrap_or_else(|e| {
                     panic!(
@@ -219,6 +219,9 @@ fn ascii_libregexp() {
         b"\xed\xa0\xbd\xed\xb8\x80",
         b"\xed\xa0\x80",
         b"(?<=.).",
+        br"\uDE00",
+        br"[\uDE00a]+",
+        br"\uDE00*?a",
     ] {
         for flags in [
             0,
@@ -229,6 +232,35 @@ fn ascii_libregexp() {
             let units = [0xd83d, 0xde00, 0xd800, b'a'.into()];
             for i in 0..=units.len() {
                 c.compare(pattern, flags, RegExpInput::Utf16(&units), i);
+            }
+        }
+    }
+    // Every start position, for patterns whose first characters the start
+    // loop can filter on and for loops over one character.
+    for pattern in [
+        "^ba",
+        "^a|b$",
+        r"^\s*|\s*$",
+        r"\s+",
+        r"\s?;\s?",
+        "a*$",
+        "x*?y",
+        "[^a]+a",
+        "a+?b",
+        r"\bab",
+        r"(?:^|;)\s*c=([^;]*)",
+        "$",
+        "B",
+        "[b-c]+",
+        r"\Bb",
+        "(?=b)",
+        "ab+c?",
+    ] {
+        for flags in [0, F::MULTILINE, F::IGNORECASE, F::GLOBAL | F::UNICODE] {
+            for input in [b"ba ab;c=1; b".as_slice(), b"aab\nba  ", b""] {
+                for start in 0..=input.len() {
+                    c.compare(pattern.as_bytes(), flags, RegExpInput::Latin1(input), start);
+                }
             }
         }
     }

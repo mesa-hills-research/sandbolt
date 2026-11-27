@@ -1765,7 +1765,7 @@ fn regexp_literals_share_code_but_not_last_index() {
         functions: vec![FunctionBytecode {
             code,
             stack_size: 2,
-            constants: vec![text(vec![b'a']), text(compiled.bytecode)],
+            constants: vec![text(vec![b'a']), text(compiled.bytecode().to_vec())],
             ..Default::default()
         }],
         ..Default::default()
