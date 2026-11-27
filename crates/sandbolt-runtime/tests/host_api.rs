@@ -4,13 +4,19 @@
 #![deny(unsafe_code)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+use sandbolt_runtime::gc::{Trace, Tracer};
+use sandbolt_runtime::host::{HostData, Stored};
+use sandbolt_runtime::ledger::HeapCharge;
 use sandbolt_runtime::ledger::HeapLedger;
 use sandbolt_runtime::ops::property::get_property;
-use sandbolt_runtime::{Abrupt, Args, EngineError, EngineLimits, ExecCtx, JsResult, Value};
+use sandbolt_runtime::{
+    Abrupt, Args, EngineError, EngineLimits, ExecCtx, JsResult, Persistent, Value,
+};
 
 fn eval(engine: &mut JsEngine, source: &str) -> String {
     engine
@@ -519,4 +525,528 @@ fn a_throw_in_a_scope_becomes_an_engine_error() {
     let stop = engine.interrupt_handle();
     stop.interrupt();
     assert_eq!(engine.scope(|_| Ok(())), Err(EngineError::Interrupted));
+}
+
+/// Counts the finalizers run, through the `Finalized` it hands out.
+#[derive(Clone, Default)]
+struct Drops(Arc<AtomicUsize>);
+
+impl Drops {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn track(&self) -> Finalized {
+        Finalized(self.0.clone())
+    }
+}
+
+/// Counts its drop, as part of host data.
+struct Finalized(Arc<AtomicUsize>);
+
+impl Drop for Finalized {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct Counter {
+    ticks: i32,
+    on_tick: Option<Stored>,
+    _drops: Finalized,
+}
+
+impl HostData for Counter {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.on_tick.trace(tracer);
+    }
+}
+
+fn define_counter(engine: &mut JsEngine, drops: &Drops) {
+    let drops = drops.clone();
+    define(engine, move |ctx| {
+        let proto = ctx.new_object()?;
+        let tick = ctx.new_function("tick", 0, |ctx, call| {
+            let counter = ctx.host_data_mut::<Counter>(call.this)?;
+            counter.ticks += 1;
+            let (ticks, on_tick) = (counter.ticks, counter.on_tick);
+            if let Some(on_tick) = on_tick {
+                let on_tick = ctx.load(on_tick)?;
+                let ticks = ctx.root(Value::int32(ticks))?;
+                let args = ctx.args(&[ticks])?;
+                sandbolt_runtime::ops::call::call(ctx, on_tick, call.this, args)?;
+            }
+            ctx.root(Value::int32(ticks))
+        })?;
+        ctx.define(proto, "tick", tick)?;
+        let counter = ctx.new_constructor("Counter", 1, proto, move |ctx, call| {
+            let on_tick = match call.args.get(0) {
+                Some(value) if ctx.get(value).as_object().is_some() => Some(ctx.store(value)),
+                _ => None,
+            };
+            let counter = Counter {
+                ticks: 0,
+                on_tick,
+                _drops: drops.track(),
+            };
+            ctx.new_instance(&call, counter)
+        })?;
+        ctx.define_global("Counter", counter)
+    });
+}
+
+#[test]
+fn a_host_object_carries_data_that_host_functions_change() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    define_counter(&mut engine, &drops);
+    assert_eq!(
+        eval(
+            &mut engine,
+            "const seen = [];
+             const c = new Counter(n => seen.push(n));
+             c.tick(); c.tick();
+             class Loud extends Counter { tick() { return super.tick() * 10; } }
+             const loud = new Loud();
+             [c.tick(), seen.join(':'), loud.tick(), loud instanceof Counter,
+              Object.getPrototypeOf(Counter()) === Counter.prototype,
+              Object.getPrototypeOf(Reflect.construct(Counter, [], function () {}.bind())) === Counter.prototype]"
+        ),
+        "3,1:2:3,10,true,true,true"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "try { Counter.prototype.tick.call({}) } catch (e) { e instanceof TypeError }"
+        ),
+        "true"
+    );
+    drop(engine);
+    assert_eq!(
+        drops.count(),
+        4,
+        "each counter is finalized when the engine drops"
+    );
+}
+
+#[test]
+fn a_value_held_in_host_data_lives_as_long_as_the_object() {
+    struct Holder {
+        traced: Stored,
+        untraced: Stored,
+    }
+    impl HostData for Holder {
+        fn trace(&self, tracer: &Tracer<'_>) {
+            self.traced.trace(tracer);
+        }
+    }
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    define(&mut engine, |ctx| {
+        let traced = ctx.new_object()?;
+        let untraced = ctx.new_object()?;
+        let holder = Holder {
+            traced: ctx.store(traced),
+            untraced: ctx.store(untraced),
+        };
+        let holder = ctx.new_host_object(None, holder)?;
+        ctx.define_global("holder", holder)
+    });
+    engine.collect_garbage();
+    let loaded = engine.scope(|ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object))?;
+        let key = ctx.intern_str("holder")?;
+        let holder = get_property(ctx, global, key)?;
+        let holder = ctx.root(holder)?;
+        let (traced, untraced) = {
+            let holder = ctx.host_data::<Holder>(holder)?;
+            (holder.traced, holder.untraced)
+        };
+        let traced = ctx.load(traced).is_ok();
+        ctx.take_exception();
+        let untraced = ctx.load(untraced).is_ok();
+        ctx.take_exception();
+        Ok((traced, untraced))
+    });
+    assert_eq!(loaded, Ok((true, false)));
+}
+
+#[test]
+fn a_dead_or_foreign_stored_value_throws_rather_than_panics() {
+    let mut first = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut second = JsEngine::new(EngineLimits::default()).unwrap();
+    let stored = first
+        .scope(|ctx| {
+            let object = ctx.new_object()?;
+            Ok(ctx.store(object))
+        })
+        .unwrap();
+    let message = |result: Result<(), EngineError>| match result {
+        Err(EngineError::Thrown { message, .. }) => message,
+        other => panic!("{other:?}"),
+    };
+    let foreign = second.scope(|ctx| ctx.load(stored).map(drop));
+    assert!(message(foreign).contains("another engine"));
+    first.collect_garbage();
+    let dead = first.scope(|ctx| ctx.load(stored).map(drop));
+    assert!(message(dead).contains("collected"));
+}
+
+#[test]
+fn finalizers_run_once_when_the_object_dies_or_the_engine_drops() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    define_counter(&mut engine, &drops);
+    eval(
+        &mut engine,
+        "var kept = []; for (let i = 0; i < 10; i++) { const c = new Counter(); if (i % 3 == 0) kept.push(c); }",
+    );
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 6);
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 6);
+    let engine = std::thread::spawn(move || {
+        let mut engine = engine;
+        eval(&mut engine, "kept.pop()");
+        engine.collect_garbage();
+        engine
+    })
+    .join()
+    .unwrap();
+    assert_eq!(drops.count(), 7);
+    drop(engine);
+    assert_eq!(drops.count(), 10);
+}
+
+/// Host data whose finalizer or trace panics on request.
+struct Touchy {
+    panic_in_drop: bool,
+    panic_in_trace: Arc<AtomicBool>,
+    child: Option<Stored>,
+    _drops: Finalized,
+}
+
+impl HostData for Touchy {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        if self.panic_in_trace.load(Ordering::Relaxed) {
+            panic!("trace panic");
+        }
+        self.child.trace(tracer);
+    }
+}
+
+impl Drop for Touchy {
+    fn drop(&mut self) {
+        if self.panic_in_drop {
+            panic!("finalizer panic");
+        }
+    }
+}
+
+/// Defines `touchy(panicInDrop, child)`, which makes a `Touchy` holding
+/// `child`, and `gc()`, which collects.
+fn define_touchy(engine: &mut JsEngine, drops: &Drops, panic_in_trace: &Arc<AtomicBool>) {
+    let (drops, panic_in_trace) = (drops.clone(), panic_in_trace.clone());
+    define(engine, move |ctx| {
+        let touchy = ctx.new_function("touchy", 2, move |ctx, call| {
+            let panic_in_drop = call
+                .args
+                .get(0)
+                .is_some_and(|value| ctx.get(value) == Value::bool(true));
+            let child = call.args.get(1).map(|child| ctx.store(child));
+            let data = Touchy {
+                panic_in_drop,
+                panic_in_trace: panic_in_trace.clone(),
+                child,
+                _drops: drops.track(),
+            };
+            ctx.new_host_object(None, data)
+        })?;
+        ctx.define_global("touchy", touchy)?;
+        let gc = ctx.new_function("gc", 0, |ctx, _| {
+            ctx.collect();
+            ctx.root(Value::UNDEFINED)
+        })?;
+        ctx.define_global("gc", gc)
+    });
+}
+
+/// Makes `count` touchy objects that only the host keeps alive, until it
+/// releases them.
+fn touchy_held_by_host(
+    engine: &mut JsEngine,
+    count: usize,
+    panic_in_drop: bool,
+) -> Vec<Persistent> {
+    engine
+        .scope(|ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object))?;
+            let key = ctx.intern_str("touchy")?;
+            let touchy = get_property(ctx, global, key)?;
+            let touchy = ctx.root(touchy)?;
+            let panic_in_drop = ctx.root(Value::bool(panic_in_drop))?;
+            let mut held = Vec::new();
+            for _ in 0..count {
+                let args = ctx.args(&[panic_in_drop])?;
+                let object = sandbolt_runtime::ops::call::call(ctx, touchy, global, args)?;
+                let object = ctx.root(object)?;
+                held.push(ctx.persist(object)?);
+            }
+            Ok(held)
+        })
+        .unwrap()
+}
+
+fn release(engine: &mut JsEngine, held: Vec<Persistent>) {
+    for root in held {
+        engine.runtime_mut().release_persistent(root).unwrap();
+    }
+}
+
+#[test]
+fn a_panicking_finalizer_reaches_the_host_and_the_others_still_run() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let never = Arc::new(AtomicBool::new(false));
+    define_touchy(&mut engine, &drops, &never);
+    let mut dead = touchy_held_by_host(&mut engine, 1, true);
+    dead.extend(touchy_held_by_host(&mut engine, 5, false));
+    eval(
+        &mut engine,
+        "var after = 'nothing'; var live = []; for (let i = 0; i < 50; i++) live.push(touchy(false, { i })); 0",
+    );
+    release(&mut engine, dead);
+    let payload = catch_unwind(AssertUnwindSafe(|| engine.collect_garbage())).unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
+    assert_eq!(drops.count(), 6);
+    // Objects reached only through live host data survive this collection
+    // and the next, so the sweep left no stale marks behind.
+    engine.collect_garbage();
+    let live = engine.scope(|ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object))?;
+        let key = ctx.intern_str("live")?;
+        let live = get_property(ctx, global, key)?;
+        let live = ctx.root(live)?;
+        let mut loaded = 0;
+        for index in 0..50 {
+            let key = ctx.intern_str(&index.to_string())?;
+            let holder = get_property(ctx, live, key)?;
+            let holder = ctx.root(holder)?;
+            let child = ctx.host_data::<Touchy>(holder)?.child.unwrap();
+            ctx.load(child)?;
+            loaded += 1;
+        }
+        Ok(loaded)
+    });
+    assert_eq!(live, Ok(50));
+
+    // A finalizer that panics in a collection a script runs stops the script.
+    let dead = touchy_held_by_host(&mut engine, 1, true);
+    release(&mut engine, dead);
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        engine.eval(
+            "try { gc(); after = 'gc'; } finally { after = 'finally'; }",
+            EvalOptions::default(),
+        )
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
+    assert_eq!(eval(&mut engine, "after"), "nothing");
+}
+
+#[test]
+fn a_panicking_trace_frees_nothing_and_reaches_the_host() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let panic_in_trace = Arc::new(AtomicBool::new(false));
+    define_touchy(&mut engine, &drops, &panic_in_trace);
+    eval(&mut engine, "var kept = touchy(false, { value: 1 }); 0");
+    let dead = touchy_held_by_host(&mut engine, 5, false);
+    release(&mut engine, dead);
+    panic_in_trace.store(true, Ordering::Relaxed);
+    let payload = catch_unwind(AssertUnwindSafe(|| engine.collect_garbage())).unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"trace panic"));
+    assert_eq!(drops.count(), 0, "the collection freed nothing");
+    panic_in_trace.store(false, Ordering::Relaxed);
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 5);
+    let kept = engine.scope(|ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object))?;
+        let key = ctx.intern_str("kept")?;
+        let kept = get_property(ctx, global, key)?;
+        let kept = ctx.root(kept)?;
+        let child = ctx.host_data::<Touchy>(kept)?.child.unwrap();
+        ctx.load(child).map(drop)
+    });
+    assert_eq!(kept, Ok(()));
+}
+
+#[test]
+fn host_data_survives_a_retried_allocation_and_drops_once_when_never_placed() {
+    struct Big {
+        bytes: [u8; 64 * 1024],
+        _drops: Finalized,
+    }
+    impl HostData for Big {}
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let drops = Drops::default();
+    eval(
+        &mut engine,
+        "var junk = []; try { for (;;) junk.push(new Array(64).fill(0)); } catch {} junk = null; 0",
+    );
+    let before = engine.runtime().heap().collection_count();
+    let placed = engine.scope(|ctx| {
+        let big = Big {
+            bytes: [7; 64 * 1024],
+            _drops: drops.track(),
+        };
+        let object = ctx.new_host_object(None, big)?;
+        ctx.define_global("big", object)?;
+        Ok(ctx.host_data::<Big>(object)?.bytes[100])
+    });
+    assert_eq!(placed, Ok(7));
+    assert!(engine.runtime().heap().collection_count() > before);
+    assert_eq!(
+        drops.count(),
+        0,
+        "the retry placed the data the first try handed back"
+    );
+
+    engine.runtime().heap().ledger.fail_after(Some(0));
+    let refused = engine.scope(|ctx| {
+        let big = Big {
+            bytes: [0; 64 * 1024],
+            _drops: drops.track(),
+        };
+        ctx.new_host_object(None, big).map(drop)
+    });
+    assert_eq!(refused, Err(EngineError::OutOfMemory));
+    assert_eq!(drops.count(), 1);
+}
+
+#[test]
+fn a_heap_charge_counts_toward_the_cap_until_it_drops() {
+    struct Buffer {
+        data: Vec<u8>,
+        charge: HeapCharge,
+    }
+    impl HostData for Buffer {}
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 8 * 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let settled = |engine: &mut JsEngine| {
+        engine.collect_garbage();
+        engine.heap_bytes()
+    };
+    let base = settled(&mut engine);
+    define(&mut engine, |ctx| {
+        let charge = ctx.charge_bytes(1024 * 1024)?;
+        let buffer = Buffer {
+            data: vec![0; 1024 * 1024],
+            charge,
+        };
+        let buffer = ctx.new_host_object(None, buffer)?;
+        ctx.define_global("buffer", buffer)
+    });
+    let charged = settled(&mut engine) - base;
+    assert!(
+        (1024 * 1024..1024 * 1024 + 64 * 1024).contains(&charged),
+        "{charged}"
+    );
+    define(&mut engine, |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object))?;
+        let key = ctx.intern_str("buffer")?;
+        let buffer = get_property(ctx, global, key)?;
+        let buffer = ctx.root(buffer)?;
+        let extra = ctx.charge_bytes(1024 * 1024)?;
+        let buffer = ctx.host_data_mut::<Buffer>(buffer)?;
+        buffer.data.resize(2 * 1024 * 1024, 0);
+        buffer.charge.merge(extra);
+        assert_eq!(buffer.charge.bytes(), 2 * 1024 * 1024);
+        assert!(buffer.charge.resize(64 * 1024 * 1024).is_err());
+        buffer.charge.resize(1024 * 1024).unwrap();
+        buffer.data.truncate(1024 * 1024);
+        Ok(())
+    });
+    assert_eq!(settled(&mut engine) - base, charged);
+    let refused = engine.scope(|ctx| ctx.charge_bytes(64 * 1024 * 1024).map(drop));
+    assert_eq!(refused, Err(EngineError::OutOfMemory));
+    eval(&mut engine, "delete globalThis.buffer");
+    assert!(settled(&mut engine) < base + 64 * 1024);
+}
+
+#[test]
+fn a_host_function_reaches_its_own_data() {
+    struct Greeting(String);
+    impl HostData for Greeting {}
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    define(&mut engine, |ctx| {
+        let greet =
+            ctx.new_function_with_data("greet", 0, Greeting("hello".into()), |ctx, call| {
+                let text = ctx.host_data::<Greeting>(call.callee)?.0.clone();
+                ctx.new_string(&text)
+            })?;
+        ctx.define_global("greet", greet)
+    });
+    assert_eq!(
+        eval(&mut engine, "greet() + ', ' + greet.name"),
+        "hello, greet"
+    );
+}
+
+#[test]
+fn a_host_function_returning_normally_drops_a_throw_it_caught() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    define(&mut engine, |ctx| {
+        let ignore = ctx.new_function("ignore", 1, |ctx, call| {
+            let callee = call.args.get(0).unwrap();
+            let _ = sandbolt_runtime::ops::call::call(ctx, callee, call.this, Args::empty());
+            let _ = ctx.new_string(&"a".repeat(3 * 1024 * 1024));
+            ctx.root(Value::UNDEFINED)
+        })?;
+        ctx.define_global("ignore", ignore)?;
+        let bare = ctx.new_function("bare", 0, |_, _| Err(Abrupt::Thrown))?;
+        ctx.define_global("bare", bare)
+    });
+    assert_eq!(
+        eval(
+            &mut engine,
+            "ignore(() => { throw Error('stale'); }); try { bare() } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "TypeError: a host function threw without an exception"
+    );
+    assert!(!engine.runtime().is_oom());
+    assert_eq!(engine.runtime().pending_exception(), None);
+}
+
+#[test]
+fn a_host_function_keeps_a_length_past_i32() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    define(&mut engine, |ctx| {
+        let wide = ctx.new_function("wide", 3_000_000_000, |ctx, _| ctx.root(Value::UNDEFINED))?;
+        ctx.define_global("wide", wide)
+    });
+    assert_eq!(eval(&mut engine, "wide.length"), "3000000000");
+}
+
+#[test]
+fn a_scope_asks_the_interrupt_handler_once_as_it_starts() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = polls.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        false
+    })));
+    engine.scope(|_| Ok(())).unwrap();
+    assert_eq!(polls.load(Ordering::Relaxed), 1);
 }

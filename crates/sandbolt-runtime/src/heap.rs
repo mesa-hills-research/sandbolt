@@ -1,5 +1,6 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -141,6 +142,29 @@ pub struct Heap {
     pub(crate) building_shapes: bool,
 }
 
+impl Drop for Heap {
+    /// Runs the finalizers of the host objects still alive, each under its
+    /// own catch, then resumes the first panic unless the thread is already
+    /// unwinding, when a second panic would abort.
+    fn drop(&mut self) {
+        let mut first = None;
+        self.objects.remove_where(
+            |object| object.data.runs_host_code(),
+            |object| {
+                let finalize = AssertUnwindSafe(move || drop(object));
+                if let Err(payload) = catch_unwind(finalize) {
+                    first.get_or_insert(payload);
+                }
+            },
+        );
+        if let Some(payload) = first
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
 impl Heap {
     pub fn new(limit: usize) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limit, (limit / 32).min(4096))?;
@@ -180,6 +204,29 @@ impl Heap {
             )?;
         }
         Ok(heap)
+    }
+
+    /// Whether every cell `value` names is alive.
+    pub(crate) fn holds(&self, value: Value) -> bool {
+        match value.decode() {
+            ValueKind::Object(id) => self.objects.get_weak(id).is_some(),
+            ValueKind::String(id) => self.strings.get_weak(id).is_some(),
+            ValueKind::Symbol(id) => self.symbols.get_weak(id).is_some(),
+            ValueKind::BigInt(id) => self.bigints.get_weak(id).is_some(),
+            ValueKind::Bytecode(id) => self.bytecode.get_weak(id).is_some(),
+            ValueKind::Module(id) => self.modules.get_weak(id).is_some(),
+            ValueKind::VarRef(id) => self.var_refs.get_weak(id).is_some(),
+            ValueKind::Accessor(id) => self.accessors.get_weak(id).is_some(),
+            ValueKind::Float64(_)
+            | ValueKind::Int32(_)
+            | ValueKind::Bool(_)
+            | ValueKind::Null
+            | ValueKind::Undefined
+            | ValueKind::Uninitialized
+            | ValueKind::Empty
+            | ValueKind::ShortBigInt(_)
+            | ValueKind::CatchOffset(_) => true,
+        }
     }
 
     pub fn collection_count(&self) -> usize {

@@ -4,19 +4,190 @@
 //! function. It gets `this`, the arguments and `new.target`, and it can call
 //! back into JS. The closure runs on the slow call path, and a panic in it
 //! stops the script and resumes in the host once the engine has unwound.
+//!
+//! A host object carries Rust data, a [`HostData`]. The collector traces the
+//! JS values the data holds, and the data's `Drop` is the object's finalizer.
+//! It runs once, in the collection that finds the object dead or when the
+//! engine drops, with no access to the engine.
 
+use std::any::Any;
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::atom::Atom;
+use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{HeapCharge, TrackedBox};
+use crate::heap::HeapId;
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
 use crate::object::{JsObject, ObjectData, ObjectFlags, PropSlots};
-use crate::ops::property::{PropertyDescriptor, define_own_property};
+use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value};
 use crate::vm::CallFrame;
+
+/// Rust data on a host object or function. Its `Drop` is the finalizer.
+///
+/// The finalizer runs during the collection that finds the object dead, or
+/// when the engine drops. It may touch only the data and what the data owns,
+/// since the values in it may have died in the same collection. A panic in
+/// it, or in `trace`, stops the running script and resumes in the host.
+pub trait HostData: Send + 'static {
+    /// Marks every JS value the data holds, with `value.trace(tracer)`. A
+    /// value the data holds but doesn't mark may be collected, and loading
+    /// it then throws. It runs during marking only, so it must not wait on a
+    /// lock that is held across a call into the engine. The collector doesn't
+    /// move cells.
+    fn trace(&self, tracer: &Tracer<'_>) {
+        let _ = tracer;
+    }
+}
+
+/// A JS value kept in host data, made by [`ExecCtx::store`] and read back
+/// by [`ExecCtx::load`], which throws if the value has died or belongs to
+/// another engine.
+///
+/// It is `Send`, as host data must be, but not `Sync`, so a host function's
+/// closure, which must be `Sync`, can't capture one.
+#[derive(Clone, Copy)]
+pub struct Stored {
+    value: Value,
+    heap: HeapId,
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+impl Trace for Stored {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        if tracer.heap_id() == self.heap {
+            self.value.trace(tracer);
+        }
+    }
+}
+
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Stored").field(&self.value).finish()
+    }
+}
+
+/// The cell behind a host object: the data and its heap charge.
+pub(crate) trait HostCell: Send {
+    fn data(&self) -> &dyn Any;
+    fn data_mut(&mut self) -> &mut dyn Any;
+    fn trace(&self, tracer: &Tracer<'_>);
+}
+
+struct HostCellInner<T> {
+    value: T,
+    // Fields drop in declaration order, so the charge outlives the data.
+    _charge: CellCharge<T>,
+}
+
+struct CellCharge<T>(HeapLedger, PhantomData<fn() -> T>);
+
+impl<T> Drop for CellCharge<T> {
+    fn drop(&mut self) {
+        self.0.release_bytes(size_of::<[HostCellInner<T>; 1]>());
+    }
+}
+
+impl<T: HostData> HostCell for [HostCellInner<T>; 1] {
+    fn data(&self) -> &dyn Any {
+        &self[0].value
+    }
+
+    fn data_mut(&mut self) -> &mut dyn Any {
+        &mut self[0].value
+    }
+
+    fn trace(&self, tracer: &Tracer<'_>) {
+        let trace = AssertUnwindSafe(|| self[0].value.trace(tracer));
+        if let Err(payload) = catch_unwind(trace) {
+            tracer.keep_panic(payload);
+        }
+    }
+}
+
+/// Host data in its heap cell.
+pub struct HostBox(Box<dyn HostCell>);
+
+impl HostBox {
+    /// Charges and allocates a cell for `value`. On failure the value comes
+    /// back, so an allocation retried after a collection can place it.
+    fn new<T: HostData>(ledger: &HeapLedger, value: T) -> Result<Self, (AllocError, T)> {
+        let bytes = size_of::<[HostCellInner<T>; 1]>();
+        if let Err(error) = ledger.charge_bytes(bytes) {
+            return Err((error, value));
+        }
+        let mut slot = Vec::new();
+        if slot.try_reserve_exact(1).is_err() {
+            ledger.release_bytes(bytes);
+            return Err((AllocError::Allocator, value));
+        }
+        slot.push(HostCellInner {
+            value,
+            _charge: CellCharge(ledger.clone(), PhantomData),
+        });
+        let cell: Box<[HostCellInner<T>; 1]> = slot
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("one boxed element"));
+        Ok(Self(cell))
+    }
+
+    /// Places `pending` in a new cell, handing it back if the charge or the
+    /// allocation fails.
+    fn place<T: HostData>(ledger: &HeapLedger, pending: &mut Option<T>) -> AllocResult<Self> {
+        let value = pending.take().expect("host data placed once");
+        Self::new(ledger, value).map_err(|(error, value)| {
+            *pending = Some(value);
+            error
+        })
+    }
+
+    fn get<T: HostData>(&self) -> Option<&T> {
+        self.0.data().downcast_ref()
+    }
+
+    fn get_mut<T: HostData>(&mut self) -> Option<&mut T> {
+        self.0.data_mut().downcast_mut()
+    }
+}
+
+impl Trace for HostBox {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.0.trace(tracer);
+    }
+}
+
+impl std::fmt::Debug for HostBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostBox(..)")
+    }
+}
+
+/// The data of a host function made without any.
+struct NoData;
+
+impl HostData for NoData {}
+
+/// The host data of a host object or function.
+fn host_box(data: &ObjectData) -> Option<&HostBox> {
+    match data {
+        ObjectData::Embedder(data) => Some(data),
+        ObjectData::HostFunction(function) => function.data.as_ref(),
+        _ => None,
+    }
+}
+
+fn host_box_mut(data: &mut ObjectData) -> Option<&mut HostBox> {
+    match data {
+        ObjectData::Embedder(data) => Some(data),
+        ObjectData::HostFunction(function) => function.data.as_mut(),
+        _ => None,
+    }
+}
 
 /// What a host function receives besides the context.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +215,7 @@ pub struct HostFunctionData {
     /// The prototype a constructor was made with, which its instances fall
     /// back to when `new.target` has none.
     pub(crate) prototype: Option<ObjId>,
+    data: Option<HostBox>,
     /// The closure's own memory, which the cell doesn't hold.
     _closure: HeapCharge,
 }
@@ -52,6 +224,7 @@ impl Trace for HostFunctionData {
     fn trace(&self, tracer: &Tracer<'_>) {
         self.realm.trace(tracer);
         self.prototype.trace(tracer);
+        self.data.trace(tracer);
     }
 }
 
@@ -87,6 +260,8 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
         };
         match catch_unwind(AssertUnwindSafe(|| callback(ctx, call))) {
             Ok(Ok(value)) => {
+                // A throw the closure caught and dropped ends with it.
+                ctx.take_exception();
                 let value = ctx.get(value);
                 if constructing && value.as_object().is_none() {
                     return Err(ctx.throw_type_error("a host constructor must return an object"));
@@ -130,7 +305,23 @@ impl<'s> ExecCtx<'_, 's> {
         + 'static,
     ) -> JsResult<Handle<'s>> {
         let bytes = size_of_val(&f);
-        self.host_function(name, length, None, Arc::new(f), bytes)
+        self.host_function::<NoData>(name, length, None, None, Arc::new(f), bytes)
+    }
+
+    /// A function as [`ExecCtx::new_function`] makes, with `data` on it.
+    /// The closure reaches the data through `ctx.host_data(call.callee)`.
+    pub fn new_function_with_data<T: HostData>(
+        &mut self,
+        name: &str,
+        length: u32,
+        data: T,
+        f: impl for<'rt, 'a> Fn(&mut ExecCtx<'rt, 'a>, HostCall<'a>) -> JsResult<Handle<'a>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> JsResult<Handle<'s>> {
+        let bytes = size_of_val(&f);
+        self.host_function(name, length, None, Some(data), Arc::new(f), bytes)
     }
 
     /// A function that runs `f` when called, with or without `new`, and
@@ -150,20 +341,23 @@ impl<'s> ExecCtx<'_, 's> {
         + 'static,
     ) -> JsResult<Handle<'s>> {
         let bytes = size_of_val(&f);
-        let constructor = self.host_function(name, length, Some(prototype), Arc::new(f), bytes)?;
+        let constructor =
+            self.host_function::<NoData>(name, length, Some(prototype), None, Arc::new(f), bytes)?;
         let key = Atom::get("constructor");
         self.define_with(prototype, key, constructor)?;
         Ok(constructor)
     }
 
-    fn host_function(
+    fn host_function<T: HostData>(
         &mut self,
         name: &str,
         length: u32,
         prototype: Option<Handle<'s>>,
+        data: Option<T>,
         callback: Arc<HostFn>,
         closure_bytes: usize,
     ) -> JsResult<Handle<'s>> {
+        let mut pending = data;
         let realm = self.realm;
         let prototype = prototype.map(|proto| self.object_id(proto)).transpose()?;
         // The closure sits in an `Arc` with two counts beside it.
@@ -171,7 +365,8 @@ impl<'s> ExecCtx<'_, 's> {
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let name = Value::string(alloc_fn_name(heap, name, prototype.is_some())?);
-            let length = Value::int32(i32::try_from(length).unwrap_or(i32::MAX));
+            let length = i32::try_from(length)
+                .map_or_else(|_| Value::number(f64::from(length)), Value::int32);
             let realm_data = heap.realm(realm);
             let (shape, props, flags) = match prototype {
                 None => (
@@ -190,13 +385,21 @@ impl<'s> ExecCtx<'_, 's> {
                 }
             };
             heap.objects.try_reserve_slot(&heap.ledger)?;
-            let data = HostFunctionData {
-                callback: Arc::clone(&callback),
-                realm,
-                prototype,
-                _closure: HeapCharge::new(&heap.ledger, closure_bytes)?,
-            };
-            let data = ObjectData::HostFunction(TrackedBox::new(&heap.ledger, data)?);
+            let mut function = TrackedBox::new(
+                &heap.ledger,
+                HostFunctionData {
+                    callback: Arc::clone(&callback),
+                    realm,
+                    prototype,
+                    data: None,
+                    _closure: HeapCharge::new(&heap.ledger, closure_bytes)?,
+                },
+            )?;
+            // The data goes in last, so nothing after it can fail and drop it.
+            if pending.is_some() {
+                function.data = Some(HostBox::place(&heap.ledger, &mut pending)?);
+            }
+            let data = ObjectData::HostFunction(function);
             Ok(heap.objects.insert_reserved(JsObject {
                 shape,
                 props,
@@ -205,6 +408,124 @@ impl<'s> ExecCtx<'_, 's> {
             }))
         })?;
         self.root(Value::object(id))
+    }
+
+    /// An object with `proto` as its prototype, or none, that carries `data`.
+    pub fn new_host_object<T: HostData>(
+        &mut self,
+        proto: Option<Handle<'s>>,
+        data: T,
+    ) -> JsResult<Handle<'s>> {
+        let proto = proto.map(|proto| self.object_id(proto)).transpose()?;
+        self.host_object(proto, data)
+    }
+
+    /// The instance a host constructor makes, carrying `data`. Its prototype
+    /// is `new.target.prototype`, or when that isn't an object, the prototype
+    /// the constructor was made with, and then `Object.prototype`, as a
+    /// built-in class falls back to its own. Called without `new`, it takes
+    /// the constructor's prototype.
+    pub fn new_instance<T: HostData>(
+        &mut self,
+        call: &HostCall<'s>,
+        data: T,
+    ) -> JsResult<Handle<'s>> {
+        let from_target = match call.new_target {
+            Some(new_target) => {
+                get_property(self, new_target, PropKey::atom(Atom::PROTOTYPE))?.as_object()
+            }
+            None => None,
+        };
+        let proto = from_target.unwrap_or_else(|| {
+            let callee = self.get(call.callee).as_object();
+            let own = callee.and_then(|id| match &self.heap().object(id).data {
+                ObjectData::HostFunction(function) => function.prototype,
+                _ => None,
+            });
+            own.unwrap_or(self.realm().object_proto)
+        });
+        let proto = self.root(Value::object(proto))?;
+        let proto = self.object_id(proto)?;
+        self.host_object(Some(proto), data)
+    }
+
+    /// `proto` must be rooted.
+    fn host_object<T: HostData>(&mut self, proto: Option<ObjId>, data: T) -> JsResult<Handle<'s>> {
+        let mut pending = Some(data);
+        let id = self.allocate(|runtime| {
+            let heap = &mut runtime.heap;
+            let shape = heap.empty_shape(proto)?;
+            heap.objects.try_reserve_slot(&heap.ledger)?;
+            // The data goes in last, so nothing after it can fail and drop it.
+            let data = HostBox::place(&heap.ledger, &mut pending)?;
+            Ok(heap.objects.insert_reserved(JsObject {
+                shape,
+                props: PropSlots::new(),
+                flags: ObjectFlags::EXTENSIBLE,
+                data: ObjectData::Embedder(data),
+            }))
+        })?;
+        self.root(Value::object(id))
+    }
+
+    /// The data of a host object or function, or a TypeError when `object`
+    /// holds no `T`.
+    pub fn host_data<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&T> {
+        let id = self.host_data_id::<T>(object)?;
+        let data = host_box(&self.heap().object(id).data).and_then(HostBox::get);
+        Ok(data.expect("checked host data"))
+    }
+
+    /// The data of a host object or function, to change, or a TypeError when
+    /// `object` holds no `T`. The borrow ends before the next call into JS.
+    pub fn host_data_mut<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&mut T> {
+        let id = self.host_data_id::<T>(object)?;
+        let object = self
+            .runtime
+            .heap
+            .objects
+            .get_mut(id)
+            .expect("checked host data");
+        let data = host_box_mut(&mut object.data).and_then(HostBox::get_mut);
+        Ok(data.expect("checked host data"))
+    }
+
+    fn host_data_id<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<ObjId> {
+        let holds = |id: ObjId| {
+            host_box(&self.heap().object(id).data).is_some_and(|data| data.get::<T>().is_some())
+        };
+        match self.get(object).as_object() {
+            Some(id) if holds(id) => Ok(id),
+            _ => Err(self.throw_type_error("the object holds no host data of this type")),
+        }
+    }
+
+    /// `value`, to keep in host data.
+    pub fn store(&self, value: Handle<'s>) -> Stored {
+        Stored {
+            value: self.get(value),
+            heap: self.heap().id,
+            _not_sync: PhantomData,
+        }
+    }
+
+    /// The value `stored` holds, or a TypeError when it has been collected
+    /// or belongs to another engine.
+    pub fn load(&mut self, stored: Stored) -> JsResult<Handle<'s>> {
+        if stored.heap != self.heap().id {
+            return Err(self.throw_type_error("the value belongs to another engine"));
+        }
+        if !self.heap().holds(stored.value) {
+            return Err(self.throw_type_error("the value has been collected"));
+        }
+        self.root(stored.value)
+    }
+
+    /// Charges `bytes` of memory the host owns against the heap's cap,
+    /// collecting first if the cap is reached. The charge lasts until the
+    /// [`HeapCharge`] drops.
+    pub fn charge_bytes(&mut self, bytes: usize) -> JsResult<HeapCharge> {
+        self.allocate(|runtime| HeapCharge::new(&runtime.heap.ledger, bytes))
     }
 
     /// Defines `object[name]` as a writable, configurable, non-enumerable

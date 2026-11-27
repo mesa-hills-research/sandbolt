@@ -456,10 +456,7 @@ impl JsEngine {
         self.entry(|engine| {
             engine.begin_eval().map_err(|e| e.error)?;
             let realm = engine.default_realm();
-            let result = engine.runtime.with_scope(realm, |ctx| {
-                ctx.check_interrupt()?;
-                run(ctx)
-            });
+            let result = engine.runtime.with_scope(realm, run);
             engine.runtime.clear_kept_objects();
             result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
         })
