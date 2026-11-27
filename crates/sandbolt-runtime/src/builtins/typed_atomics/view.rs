@@ -2,11 +2,17 @@ use super::*;
 use crate::ledger::TrackedBox;
 use crate::object::DataViewData;
 
-pub(super) fn install<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<()> {
-    let ctor = configure_ctor(ctx, ctx.realm().data_view_ctor, id(DV), "DataView", 1)?;
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    put(ctx, global, "DataView", ctx.get(ctor), method_flags())?;
-    let proto = ctx.root(Value::object(ctx.realm().data_view_proto))?;
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, family::DATA_VIEW_PROTO, Some(parent))?;
+    family::new_constructor(
+        ctx,
+        family::DATA_VIEW_CTOR,
+        id(DV),
+        "DataView",
+        1,
+        Some(proto),
+    )?;
     tag(ctx, proto, "DataView")?;
     getters(
         ctx,
@@ -70,7 +76,7 @@ pub(super) fn construct<'s>(
         }
         Some(len)
     };
-    let proto = proto_from_target(ctx, target, |realm| realm.data_view_proto)?;
+    let proto = proto_from_target(ctx, target, family::DATA_VIEW_PROTO)?;
     let proto = ctx.object_id(proto)?;
     let state = buffer::info(ctx.heap(), buffer).unwrap();
     if state.detached {

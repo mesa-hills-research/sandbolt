@@ -417,7 +417,7 @@ fn resolve_request(
 }
 
 fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
-    let prototype = ctx.realm().array_buffer_proto;
+    let prototype = ctx.intrinsic(crate::builtins::family::ARRAY_BUFFER_PROTO)?;
     let buffer = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(ObjectData::ArrayBuffer(TrackedBox::new(
             ledger,
@@ -430,8 +430,7 @@ fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
     })?;
     let buffer = ctx.object_id(buffer)?;
     let kind = TypedArrayKind::Uint8;
-    let proto = ctx.realm().typed_array_concrete[kind as usize]
-        .map_or(ctx.realm().typed_array_proto, |(_, proto)| proto);
+    let proto = ctx.intrinsic(crate::builtins::family::UINT8_ARRAY_PROTO)?;
     let array = ctx.make_object(
         Some(proto),
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,

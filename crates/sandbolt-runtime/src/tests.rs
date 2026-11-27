@@ -969,10 +969,12 @@ fn lazy_auto_native_accessors_materialize_independently_in_owner_realm() {
             })
             .sum()
     };
+    // Families created on first use, such as the typed arrays, bring theirs
+    // when they are created.
     let initial_lazy = count_lazy_accessors(engine.runtime());
     assert!(
-        initial_lazy >= 40,
-        "expected >=40 lazy builtin accessors, got {initial_lazy}"
+        initial_lazy >= 20,
+        "expected >=20 lazy builtin accessors, got {initial_lazy}"
     );
 
     // Invoking a getter materializes only that getter, keeping its setter and other accessors lazy.

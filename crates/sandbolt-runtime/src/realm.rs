@@ -121,7 +121,9 @@ macro_rules! intrinsics {
             pub iterator_wrap_proto: ObjId,
             pub async_from_sync_iterator_proto: ObjId,
             pub for_in_iterator_proto: ObjId,
-            pub typed_array_concrete: [Option<(ObjId, ObjId)>; 12],
+            /// The original `Array.prototype.toString`, which is also
+            /// `%TypedArray%.prototype.toString`, once the built-ins define it.
+            pub(crate) array_to_string: Value,
             pub std_array_prototype_intact: bool,
             pub(crate) callsite_proto: ObjId,
             pub(crate) error_stack_limit: Value,
@@ -159,10 +161,7 @@ macro_rules! intrinsics {
                 self.iterator_wrap_proto.trace(tracer);
                 self.async_from_sync_iterator_proto.trace(tracer);
                 self.for_in_iterator_proto.trace(tracer);
-                for pair in self.typed_array_concrete.into_iter().flatten() {
-                    pair.0.trace(tracer);
-                    pair.1.trace(tracer);
-                }
+                self.array_to_string.trace(tracer);
                 self.callsite_proto.trace(tracer);
                 self.error_stack_limit.trace(tracer);
                 self.error_prepare_stack.trace(tracer);
@@ -265,7 +264,7 @@ macro_rules! intrinsics {
                 iterator_wrap_proto,
                 async_from_sync_iterator_proto,
                 for_in_iterator_proto,
-                typed_array_concrete: [None; 12],
+                array_to_string: Value::UNDEFINED,
                 std_array_prototype_intact: true,
                 callsite_proto,
                 error_stack_limit: Value::int32(10),
@@ -335,8 +334,6 @@ intrinsics!(object_proto, internal_error_proto, range_error_proto, array_proto, 
     (number_proto, number_ctor, object_proto), (boolean_proto, boolean_ctor, object_proto),
     (bigint_proto, bigint_ctor, object_proto), (date_proto, date_ctor, object_proto),
     (regexp_proto, regexp_ctor, object_proto),
-    (array_buffer_proto, array_buffer_ctor, object_proto), (shared_array_buffer_proto, shared_array_buffer_ctor, object_proto),
-    (typed_array_proto, typed_array_ctor, object_proto), (data_view_proto, data_view_ctor, object_proto),
     (iterator_proto, iterator_ctor, object_proto), (async_iterator_proto, async_iterator_ctor, object_proto),
     (generator_proto, generator_ctor, iterator_proto), (async_generator_proto, async_generator_ctor, async_iterator_proto),
     (disposable_stack_proto, disposable_stack_ctor, object_proto), (async_disposable_stack_proto, async_disposable_stack_ctor, object_proto),

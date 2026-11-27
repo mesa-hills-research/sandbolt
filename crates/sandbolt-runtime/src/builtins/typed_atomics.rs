@@ -10,17 +10,15 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, Value};
 
-use super::{
-    TYPED_ATOMICS_BASE, configure_ctor, define_data, install_accessor, install_method,
-    make_native_fn,
-};
+use super::family::{self, Intrinsic};
+use super::{TYPED_ATOMICS_BASE, define_data, install_accessor, install_method, make_native_fn};
 
-mod atomics;
-mod buffer;
+pub(super) mod atomics;
+pub(super) mod buffer;
 mod elements;
 mod encoding;
-mod typed;
-mod view;
+pub(super) mod typed;
+pub(super) mod view;
 
 #[cfg(test)]
 mod tests;
@@ -211,7 +209,7 @@ fn require_callable<'s>(ctx: &mut ExecCtx<'_, 's>, f: Handle<'s>) -> JsResult<()
 fn proto_from_target<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     target: Handle<'s>,
-    default: impl Fn(&crate::realm::Realm) -> ObjId,
+    default: Intrinsic,
 ) -> JsResult<Handle<'s>> {
     let proto = property::get_property(ctx, target, PropKey::atom(Atom::PROTOTYPE))?;
     if proto.as_object().is_some() {
@@ -231,14 +229,29 @@ fn proto_from_target<'s>(
             _ => break ctx.realm_id(),
         }
     };
-    ctx.root(Value::object(default(ctx.heap().realm(realm))))
+    let proto = ctx.intrinsic_in(realm, default)?;
+    ctx.root(Value::object(proto))
 }
 
 pub fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    buffer::install(ctx)?;
-    typed::install(ctx)?;
-    view::install(ctx)?;
-    atomics::install(ctx)
+    let globals = [
+        ("ArrayBuffer", family::ARRAY_BUFFER_CTOR),
+        ("SharedArrayBuffer", family::SHARED_ARRAY_BUFFER_CTOR),
+    ]
+    .into_iter()
+    .chain(
+        TypedArrayKind::ALL
+            .into_iter()
+            .map(|kind| (kind.name(), typed::intrinsics(kind).0)),
+    )
+    .chain([
+        ("DataView", family::DATA_VIEW_CTOR),
+        ("Atomics", family::ATOMICS),
+    ]);
+    for (name, which) in globals {
+        family::define_lazy_global(ctx, name, which, method_flags())?;
+    }
+    Ok(())
 }
 
 pub fn dispatch<'s>(

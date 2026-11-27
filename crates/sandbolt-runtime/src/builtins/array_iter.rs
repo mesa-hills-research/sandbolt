@@ -14,6 +14,7 @@ mod array;
 mod iterator;
 mod resource;
 
+pub(crate) use array::array_to_string;
 pub(crate) use iterator::new_array_iterator;
 
 use crate::builtins::promise_json_extras::{perform_promise_then, promise_resolve, reject_promise};

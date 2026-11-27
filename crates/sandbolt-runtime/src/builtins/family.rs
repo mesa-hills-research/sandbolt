@@ -173,6 +173,30 @@ families! {
     WeakSet: super::coll_weak::weak::create_weak_set => [WEAK_SET_CTOR, WEAK_SET_PROTO];
     WeakRef: super::coll_weak::weak::create_weak_ref => [WEAK_REF_CTOR, WEAK_REF_PROTO];
     Registry: super::coll_weak::weak::create_registry => [REGISTRY_CTOR, REGISTRY_PROTO];
+    ArrayBuffer: super::typed_atomics::buffer::create_array_buffer
+        => [ARRAY_BUFFER_CTOR, ARRAY_BUFFER_PROTO];
+    SharedArrayBuffer: super::typed_atomics::buffer::create_shared_array_buffer
+        => [SHARED_ARRAY_BUFFER_CTOR, SHARED_ARRAY_BUFFER_PROTO];
+    // %TypedArray%, which has no global and is reached through the arrays'
+    // own families.
+    TypedArray: super::typed_atomics::typed::create_abstract => [TYPED_ARRAY_CTOR, TYPED_ARRAY_PROTO];
+    Int8Array: super::typed_atomics::typed::create_int8 => [INT8_ARRAY_CTOR, INT8_ARRAY_PROTO];
+    Uint8Array: super::typed_atomics::typed::create_uint8 => [UINT8_ARRAY_CTOR, UINT8_ARRAY_PROTO];
+    Uint8ClampedArray: super::typed_atomics::typed::create_uint8_clamped
+        => [UINT8_CLAMPED_ARRAY_CTOR, UINT8_CLAMPED_ARRAY_PROTO];
+    Int16Array: super::typed_atomics::typed::create_int16 => [INT16_ARRAY_CTOR, INT16_ARRAY_PROTO];
+    Uint16Array: super::typed_atomics::typed::create_uint16 => [UINT16_ARRAY_CTOR, UINT16_ARRAY_PROTO];
+    Int32Array: super::typed_atomics::typed::create_int32 => [INT32_ARRAY_CTOR, INT32_ARRAY_PROTO];
+    Uint32Array: super::typed_atomics::typed::create_uint32 => [UINT32_ARRAY_CTOR, UINT32_ARRAY_PROTO];
+    BigInt64Array: super::typed_atomics::typed::create_big_int64
+        => [BIG_INT64_ARRAY_CTOR, BIG_INT64_ARRAY_PROTO];
+    BigUint64Array: super::typed_atomics::typed::create_big_uint64
+        => [BIG_UINT64_ARRAY_CTOR, BIG_UINT64_ARRAY_PROTO];
+    Float16Array: super::typed_atomics::typed::create_float16 => [FLOAT16_ARRAY_CTOR, FLOAT16_ARRAY_PROTO];
+    Float32Array: super::typed_atomics::typed::create_float32 => [FLOAT32_ARRAY_CTOR, FLOAT32_ARRAY_PROTO];
+    Float64Array: super::typed_atomics::typed::create_float64 => [FLOAT64_ARRAY_CTOR, FLOAT64_ARRAY_PROTO];
+    DataView: super::typed_atomics::view::create => [DATA_VIEW_CTOR, DATA_VIEW_PROTO];
+    Atomics: super::typed_atomics::atomics::create => [ATOMICS];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
