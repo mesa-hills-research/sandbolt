@@ -18,6 +18,9 @@ use crate::value::ArenaId;
 
 pub trait ArenaItem {
     type Id: ArenaId;
+    /// Whether the arena is a table of roots, which every collection scans whole, so that its
+    /// cells need no write barrier. Heap cells, found by tracing from roots, leave it false.
+    const ROOTS: bool = false;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -123,11 +126,15 @@ impl<T: ArenaItem> Arena<T> {
     /// collector can't run while that `&mut` lives, since it needs the whole heap, so nothing
     /// comes between the barrier and the stores it covers. A later borrow calls it again.
     ///
-    /// Every collection marks the whole heap today, so the barrier does nothing outside tests and
-    /// compiles to nothing on the property and element paths of the fast loop. Traced data must
-    /// never sit behind interior mutability (`Cell`, `RefCell`), which would let a store skip it.
+    /// An arena of roots skips it, since every collection scans roots whole. Every collection
+    /// marks the whole heap today, so the barrier does nothing outside tests and compiles to
+    /// nothing on the property and element paths of the fast loop. Traced data must never sit
+    /// behind interior mutability (`Cell`, `RefCell`), which would let a store skip it.
     #[inline(always)]
     fn write_barrier(&mut self, id: T::Id) {
+        if T::ROOTS {
+            return;
+        }
         #[cfg(test)]
         barrier_log::record(std::any::type_name::<T>(), id.index(), id.generation());
         #[cfg(not(test))]
@@ -449,6 +456,23 @@ mod tests {
         let (_, visited) = barrier_log::recording(|| arena.for_each_live_mut(|_, _| {}));
         assert!(visited.saw::<Item>(second));
         assert_eq!(visited.count::<Item>(), 1);
+    }
+
+    #[test]
+    fn a_table_of_roots_skips_the_barrier() {
+        struct Root;
+        impl ArenaItem for Root {
+            type Id = ObjId;
+            const ROOTS: bool = true;
+        }
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let (_, writes) = barrier_log::recording(|| {
+            let id = arena.insert(&ledger, Root).unwrap();
+            arena.write(id).unwrap();
+            arena.for_each_live_mut(|_, _| {});
+        });
+        assert_eq!(writes.count::<Root>(), 0);
     }
 
     #[cfg(not(feature = "gc_stress"))]
