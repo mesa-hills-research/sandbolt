@@ -963,7 +963,7 @@ impl Runtime {
     }
 
     pub fn release_persistent(&mut self, root: crate::root::Persistent) -> Option<Value> {
-        if !root.belongs_to(&self.heap.ledger) {
+        if !root.belongs_to(&self.heap) {
             return None;
         }
         self.heap

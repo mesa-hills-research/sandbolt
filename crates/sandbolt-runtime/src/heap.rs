@@ -1,5 +1,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
@@ -105,8 +107,20 @@ struct EmptyShapeCache {
     seed: RandomState,
 }
 
+/// Tells heaps apart, even heaps that share a ledger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HeapId(u64);
+
+impl HeapId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Relaxed))
+    }
+}
+
 pub struct Heap {
     pub ledger: HeapLedger,
+    pub(crate) id: HeapId,
     pub objects: Arena<JsObject>,
     pub strings: Arena<JsString>,
     pub shapes: Arena<Shape>,
@@ -136,6 +150,7 @@ impl Heap {
     pub fn with_ledger(ledger: HeapLedger) -> AllocResult<Self> {
         let mut heap = Self {
             ledger,
+            id: HeapId::next(),
             objects: Arena::new(),
             strings: Arena::new(),
             shapes: Arena::new(),

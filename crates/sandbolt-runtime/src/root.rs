@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::atom::PropKey;
-use crate::heap::{Heap, PersistentRoot};
+use crate::heap::{Heap, HeapId, PersistentRoot};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
@@ -123,14 +123,14 @@ impl<'s> Args<'s> {
 /// A host root. Release it through the runtime when the host no longer needs the value.
 pub struct Persistent {
     id: PersistentId,
-    ledger: HeapLedger,
+    heap: HeapId,
 }
 impl Persistent {
     pub(crate) fn id(&self) -> PersistentId {
         self.id
     }
-    pub(crate) fn belongs_to(&self, ledger: &HeapLedger) -> bool {
-        self.ledger.same_account(ledger)
+    pub(crate) fn belongs_to(&self, heap: &Heap) -> bool {
+        self.heap == heap.id
     }
 }
 
@@ -441,12 +441,12 @@ impl<'s> ExecCtx<'_, 's> {
         })?;
         Ok(Persistent {
             id,
-            ledger: self.heap().ledger.clone(),
+            heap: self.heap().id,
         })
     }
 
     pub fn get_persistent(&mut self, root: &Persistent) -> JsResult<Option<Handle<'s>>> {
-        if !root.belongs_to(&self.heap().ledger) {
+        if !root.belongs_to(self.heap()) {
             return Ok(None);
         }
         self.heap()
