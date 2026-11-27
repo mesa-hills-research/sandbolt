@@ -366,6 +366,10 @@ fn stores_into_objects_reach_the_barrier() {
         ("", "f = function () {}", "f", MADE_AND_WRITTEN),
         ("function f() {}", "f.prop = {}", "f", WRITTEN),
         ("", "o = { m() { return super.x } }", "o", MADE_AND_WRITTEN),
+        // Built-ins made on first use replace what held their place: a method in its
+        // prototype's slot, and a family's object in the global's slot.
+        ("proto = Array.prototype", "proto.flatMap", "proto", WRITTEN),
+        ("", "Math", "globalThis", WRITTEN),
     ];
     for (setup, store, target, expected) in cases {
         let mut probe = Probe::new(setup);
@@ -605,6 +609,8 @@ fn realms_reach_the_barrier() {
         "({__proto__: null})",
         "Array.prototype[0] = 1",
         "encodeURI('\\uD800')",
+        // A family made on first use is recorded in its realm.
+        "Math.abs(1)",
     ];
     for store in cases {
         let mut probe = Probe::new("");
