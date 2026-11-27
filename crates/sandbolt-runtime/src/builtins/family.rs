@@ -9,7 +9,7 @@
 //!
 //! To add a family:
 //!
-//! 1. List it in [`families!`] below with a `create` function and one name for
+//! 1. List it in `families!` below with a `create` function and one name for
 //!    each object it creates. Each name becomes an [`Intrinsic`] constant.
 //! 2. In `create`, make each of those objects once with [`new_prototype`],
 //!    [`new_constructor`] or [`new_namespace`], and give them methods with

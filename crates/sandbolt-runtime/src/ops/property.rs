@@ -676,7 +676,7 @@ fn is_proxy(ctx: &ExecCtx<'_, '_>, id: ObjId) -> bool {
     matches!(ctx.heap().object(id).data, ObjectData::Proxy(_))
 }
 
-/// The attributes of an own property, as [[GetOwnProperty]] reports them,
+/// The attributes of an own property, as `[[GetOwnProperty]]` reports them,
 /// without its value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct OwnAttributes {
@@ -711,7 +711,7 @@ impl From<PropertyDescriptor> for OwnAttributes {
 
 /// `object`'s own property `key` when the object's own storage answers for
 /// it, with no trap or getter to run: `Some(None)` when it is absent, and
-/// `None` when [[GetOwnProperty]] has to run.
+/// `None` when `[[GetOwnProperty]]` has to run.
 fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnAttributes>> {
     let object = heap.object(id);
     if (matches!(object.data, ObjectData::Proxy(_)) && !is_private(heap, key))
@@ -728,11 +728,11 @@ fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnA
 }
 
 /// Whether `object` has the own property `key` and its attributes, as
-/// [[GetOwnProperty]] reports them, for callers that don't need its value.
+/// `[[GetOwnProperty]]` reports them, for callers that don't need its value.
 /// The value stays as it is stored, so a method or built-in made on first use
 /// is not made by a check of its attributes. A proxy's
 /// `getOwnPropertyDescriptor` trap and the other exotic objects run as
-/// [[GetOwnProperty]] does.
+/// `[[GetOwnProperty]]` does.
 pub(crate) fn get_own_property_attributes<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     object: Handle<'s>,

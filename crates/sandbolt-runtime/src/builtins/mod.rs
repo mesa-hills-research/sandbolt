@@ -12,7 +12,7 @@
 //! - `0x1A00..=0x1BFF`: `typed_atomics` (ArrayBuffer, SharedArrayBuffer, TypedArray + Float16Array, DataView, Atomics)
 //! - `0x1C00..=0x1DFF`: `promise_json_extras` (Promise, JSON, DOMException, performance, atob, btoa, queueMicrotask)
 //! - `0x1E00..=0x1FFF`: `vm_internal` (eval, Function ctor, Generator/Async/AsyncGenerator/AsyncFromSyncIterator)
-//! - `0x2000..=0x2FFF`: the static tables of families created on first use ([`family`])
+//! - `0x2000..=0x2FFF`: the static tables of families created on first use (`family`)
 
 pub mod array_iter;
 pub mod coll_weak;
