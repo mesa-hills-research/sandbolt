@@ -113,6 +113,9 @@ impl Passing {
 pub(crate) struct Check {
     /// The failures that no entry expects, in run order.
     pub unexpected: Vec<(Key, Failure)>,
+    /// The executions that timed out or that the runner couldn't finish, in run order. An entry
+    /// never expects one, since it says nothing about how the engine handles the test.
+    pub unfinished: Vec<(Key, Failure)>,
     /// The expected failures that passed, in run order.
     pub passing: Vec<Passing>,
     /// The entries whose path names no file of the suite, in file order.
@@ -125,7 +128,10 @@ pub(crate) struct Check {
 
 impl Check {
     pub(crate) fn clean(&self) -> bool {
-        self.unexpected.is_empty() && self.passing.is_empty() && self.missing.is_empty()
+        self.unexpected.is_empty()
+            && self.unfinished.is_empty()
+            && self.passing.is_empty()
+            && self.missing.is_empty()
     }
 }
 
@@ -253,20 +259,39 @@ impl Expectations {
         })
     }
 
-    /// Compares a run with the entries. `suite` names every file in the test directories, run or
-    /// not, so that entries for files that are gone stand out.
-    pub(crate) fn check(&self, executions: &[Execution], suite: &[String]) -> Check {
+    /// Compares a run with the entries, scoring each execution as `failure(phase_strict)` does.
+    /// `suite` names every file in the test directories, run or not, so that entries for files
+    /// that are gone stand out.
+    pub(crate) fn check(
+        &self,
+        executions: &[Execution],
+        suite: &[String],
+        phase_strict: bool,
+    ) -> Check {
         let mut check = Check::default();
         let mut expected_files = vec![0; self.reasons.len()];
         let mut runs: Vec<(&str, Run, Modes)> = Vec::new();
         let mut counted: Option<&str> = None;
         for execution in executions {
             let key = &execution.key;
-            let failure = execution.failure(false);
-            let failed = failure.is_some();
+            if runs.last().is_none_or(|(path, ..)| *path != key.path) {
+                runs.push((&key.path, Run::default(), Modes::default()));
+            }
+            let (_, run, passing) = runs.last_mut().unwrap();
+            run.ran.insert(key.strict);
+            let failure = execution.failure(phase_strict);
+            if !execution.finished() {
+                check
+                    .unfinished
+                    .extend(failure.map(|failure| (key.clone(), failure)));
+                continue;
+            }
             let entry = self
                 .entry(&key.path)
                 .filter(|entry| entry.modes.contains(key.strict));
+            if entry.is_some() && failure.is_none() {
+                passing.insert(key.strict);
+            }
             match (entry, failure) {
                 (None, Some(failure)) => check.unexpected.push((key.clone(), failure)),
                 (Some(entry), Some(_)) if counted != Some(key.path.as_str()) => {
@@ -275,14 +300,6 @@ impl Expectations {
                     check.expected_files += 1;
                 }
                 _ => {}
-            }
-            if runs.last().is_none_or(|(path, ..)| *path != key.path) {
-                runs.push((&key.path, Run::default(), Modes::default()));
-            }
-            let (_, run, passing) = runs.last_mut().unwrap();
-            run.ran.insert(key.strict);
-            if entry.is_some() && !failed {
-                passing.insert(key.strict);
             }
         }
         check.passing = runs
@@ -310,9 +327,30 @@ impl Expectations {
         check
     }
 
-    /// Rewrites the file to match a run that ran every mode. Entries for files that didn't run
-    /// stay as they are.
-    pub(crate) fn update(&self, executions: &[Execution], suite: &[String]) -> Update {
+    /// Rewrites the file to match a run that ran every mode, scoring each execution as
+    /// `failure(phase_strict)` does. Entries for files that didn't run stay as they are. A run
+    /// with an execution that didn't finish changes nothing, since that execution's failure says
+    /// nothing about the engine.
+    pub(crate) fn update(
+        &self,
+        executions: &[Execution],
+        suite: &[String],
+        phase_strict: bool,
+    ) -> Result<Update, String> {
+        let mut unfinished = executions.iter().filter(|run| !run.finished());
+        if let Some(first) = unfinished.next() {
+            let row = first
+                .failure(phase_strict)
+                .map(|failure| failure.row(&first.key))
+                .unwrap_or_default();
+            return Err(match unfinished.count() {
+                0 => format!("left unchanged, because an execution didn't finish: {row}"),
+                more => format!(
+                    "left unchanged, because {} executions didn't finish, the first being {row}",
+                    more + 1
+                ),
+            });
+        }
         let mut order = Vec::new();
         let mut runs: HashMap<&str, Run> = HashMap::new();
         for execution in executions {
@@ -322,7 +360,7 @@ impl Expectations {
                 Run::default()
             });
             run.ran.insert(key.strict);
-            if execution.failure(false).is_some() {
+            if execution.failure(phase_strict).is_some() {
                 run.failing.insert(key.strict);
             }
         }
@@ -443,7 +481,7 @@ impl Expectations {
             text.pop();
         }
         update.text = text;
-        update
+        Ok(update)
     }
 }
 
@@ -479,22 +517,27 @@ mod tests {
     use crate::report::{Exception, Outcome};
 
     fn run(path: &str, strict: bool, passes: bool) -> Execution {
+        let outcome = if passes {
+            Outcome::Complete
+        } else {
+            Outcome::Exception(Exception {
+                phase: Phase::Runtime,
+                name: Some("Test262Error".into()),
+                message: format!("Test262Error: {path}"),
+                line: 3,
+            })
+        };
+        ended(path, strict, outcome)
+    }
+
+    fn ended(path: &str, strict: bool, outcome: Outcome) -> Execution {
         Execution {
             key: Key {
                 path: path.into(),
                 strict,
             },
             negative: None,
-            outcome: if passes {
-                Outcome::Complete
-            } else {
-                Outcome::Exception(Exception {
-                    phase: Phase::Runtime,
-                    name: Some("Test262Error".into()),
-                    message: format!("Test262Error: {path}"),
-                    line: 3,
-                })
-            },
+            outcome,
             heap_bytes: None,
             output: Vec::new(),
             test_line: 1,
@@ -572,7 +615,7 @@ mod tests {
     #[test]
     fn check_finds_unexpected_failures_passes_and_missing_entries() {
         let list = Expectations::parse(LIST).unwrap();
-        let check = list.check(&runs(), &suite());
+        let check = list.check(&runs(), &suite(), false);
         let unexpected: Vec<_> = check
             .unexpected
             .iter()
@@ -606,15 +649,101 @@ mod tests {
             run("test/a/x.js", true, true),
         ];
         assert_eq!(
-            list.check(&all_pass, &suite()).passing[0].row(),
+            list.check(&all_pass, &suite(), false).passing[0].row(),
             "test/a/x.js: passes, and is listed as an expected failure"
+        );
+    }
+
+    #[test]
+    fn the_heap_cap_can_be_expected_and_a_timeout_or_a_panic_cannot() {
+        let list = Expectations::parse("# Too big.\ntest/a/\n").unwrap();
+        let suite = ["test/a/x.js", "test/a/y.js"].map(String::from);
+        let heap = [
+            ended("test/a/x.js", false, Outcome::OutOfMemory),
+            ended("test/a/x.js", true, Outcome::OutOfMemory),
+        ];
+        let check = list.check(&heap, &suite, false);
+        assert!(check.clean(), "{check:?}");
+        assert_eq!(check.expected_files, 1);
+        assert!(list.update(&heap, &suite, false).is_ok());
+        for cut_short in ["timed out after 10000 ms", "runner panicked: boom"] {
+            let runs = [
+                ended("test/a/x.js", false, Outcome::OutOfMemory),
+                ended("test/a/y.js", true, Outcome::HostFailure(cut_short.into())),
+            ];
+            let check = list.check(&runs, &suite, false);
+            let unfinished: Vec<_> = check
+                .unfinished
+                .iter()
+                .map(|(key, failure)| failure.row(key))
+                .collect();
+            assert_eq!(
+                unfinished,
+                [format!("test/a/y.js:1: strict mode: {cut_short}")]
+            );
+            assert!(check.unexpected.is_empty() && check.passing.is_empty());
+            assert_eq!(check.expected_files, 1);
+            assert!(!check.clean());
+            let error = list.update(&runs, &suite, false).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "left unchanged, because an execution didn't finish: test/a/y.js:1: strict mode: {cut_short}"
+                )
+            );
+        }
+        let both = [
+            ended("test/a/x.js", false, Outcome::HostFailure("one".into())),
+            ended("test/a/x.js", true, Outcome::HostFailure("two".into())),
+        ];
+        assert_eq!(
+            list.update(&both, &suite, false).unwrap_err(),
+            "left unchanged, because 2 executions didn't finish, the first being test/a/x.js:1: one"
+        );
+    }
+
+    #[test]
+    fn check_and_update_use_the_score_they_are_given() {
+        let late = Execution {
+            negative: Some(crate::frontmatter::Negative {
+                phase: Phase::Parse,
+                error_type: "SyntaxError".into(),
+            }),
+            ..ended(
+                "test/late.js",
+                false,
+                Outcome::Exception(Exception {
+                    phase: Phase::Runtime,
+                    name: Some("SyntaxError".into()),
+                    message: "SyntaxError: thrown at run time".into(),
+                    line: 5,
+                }),
+            )
+        };
+        let suite = ["test/late.js".to_owned()];
+        let empty = Expectations::parse("").unwrap();
+        let runs = [late];
+        assert!(empty.check(&runs, &suite, false).clean());
+        let check = empty.check(&runs, &suite, true);
+        assert_eq!(
+            check.unexpected[0].1.message,
+            "expected SyntaxError during parse, got SyntaxError during runtime (SyntaxError: thrown at run time)"
+        );
+        assert_eq!(empty.update(&runs, &suite, false).unwrap().added, 0);
+        let update = empty.update(&runs, &suite, true).unwrap();
+        assert_eq!(update.text, format!("{ADDED_REASON}\ntest/late.js\n"));
+        let listed = Expectations::parse(&update.text).unwrap();
+        assert!(listed.check(&runs, &suite, true).clean());
+        assert_eq!(
+            listed.check(&runs, &suite, false).passing[0].row(),
+            "test/late.js: passes, and is listed as an expected failure"
         );
     }
 
     #[test]
     fn update_keeps_reasons_and_lists_what_fails() {
         let list = Expectations::parse(LIST).unwrap();
-        let update = list.update(&runs(), &suite());
+        let update = list.update(&runs(), &suite(), false).unwrap();
         assert_eq!(
             update.text,
             format!(
@@ -623,9 +752,12 @@ mod tests {
         );
         assert_eq!((update.removed, update.changed, update.added), (1, 2, 2));
         let updated = Expectations::parse(&update.text).unwrap();
-        let check = updated.check(&runs(), &suite());
+        let check = updated.check(&runs(), &suite(), false);
         assert!(check.clean(), "{check:?}");
-        assert_eq!(updated.update(&runs(), &suite()).text, update.text);
+        assert_eq!(
+            updated.update(&runs(), &suite(), false).unwrap().text,
+            update.text
+        );
     }
 
     #[test]
@@ -635,7 +767,7 @@ mod tests {
             run("test/a/x.js", false, false),
             run("test/a/x.js", true, false),
         ];
-        let update = list.update(&partial, &suite());
+        let update = list.update(&partial, &suite(), false).unwrap();
         assert_eq!(
             update.text,
             "# The format.\n\n# Feature A is missing.\n# It comes later.\ntest/a/\ntest/b/one.js\n\n# A strict-mode bug.\ntest/c/strict.js strict\n"
@@ -645,7 +777,7 @@ mod tests {
             run("test/a/y.js", false, true),
             run("test/a/y.js", true, true),
         ];
-        let update = list.update(&fixed, &suite());
+        let update = list.update(&fixed, &suite(), false).unwrap();
         assert!(
             update
                 .text

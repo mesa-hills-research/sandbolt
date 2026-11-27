@@ -473,7 +473,7 @@ fn eval(
 fn eval(engine: &mut JsEngine, source: &str, options: EvalOptions, _: u32) -> Result<(), Outcome> {
     engine
         .eval(source, options)
-        .map_err(|error| Outcome::HostFailure(engine_message(&error)))
+        .map_err(|error| stopped(&error))
 }
 
 #[cfg(feature = "integrated-runtime")]
@@ -485,9 +485,7 @@ fn jobs(engine: &mut JsEngine, name: &str, line: u32) -> Result<(), Outcome> {
 
 #[cfg(not(feature = "integrated-runtime"))]
 fn jobs(engine: &mut JsEngine, _: &str, _: u32) -> Result<(), Outcome> {
-    engine
-        .run_jobs()
-        .map_err(|error| Outcome::HostFailure(engine_message(&error)))
+    engine.run_jobs().map_err(|error| stopped(&error))
 }
 
 #[cfg(feature = "integrated-runtime")]
@@ -512,7 +510,16 @@ fn observation(failure: sandbolt_runtime::api::EvalFailure, name: &str, line: u3
                 .find(|frame| frame.file == name)
                 .map_or(line, |frame| frame.line),
         }),
-        error => Outcome::HostFailure(engine_message(&error)),
+        error => stopped(&error),
+    }
+}
+
+/// The outcome of an engine error other than a thrown value. Running out of heap is the engine
+/// keeping to its configured cap, and anything else leaves the test without an answer.
+fn stopped(error: &EngineError) -> Outcome {
+    match error {
+        EngineError::OutOfMemory => Outcome::OutOfMemory,
+        error => Outcome::HostFailure(engine_message(error)),
     }
 }
 
@@ -800,7 +807,7 @@ mod tests {
 
     #[cfg(feature = "integrated-runtime")]
     #[test]
-    fn async_jobs_finish_and_a_loop_times_out() {
+    fn async_jobs_finish_a_loop_times_out_and_the_heap_cap_stops_a_test() {
         let tree = Scratch::new();
         let path = tree.write(
             "tests.conf",
@@ -815,19 +822,35 @@ mod tests {
             "cases/loop.js",
             "/*---\nflags: [qjs:no-detect-module]\n---*/\nwhile (true) {}",
         );
+        tree.write(
+            "cases/heap.js",
+            "/*---\nflags: [qjs:no-detect-module]\n---*/\nvar big = 'x'.repeat(100 * 1024 * 1024);",
+        );
         let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["--timeout-ms".into(), "150".into()])
             .unwrap()
             .unwrap();
         let results = run(&config, &options).unwrap();
-        assert_eq!(results.executions.len(), 2);
+        assert_eq!(results.executions.len(), 3);
         for run in results.executions {
             if run.key.path.ends_with("async.js") {
                 assert!(run.failure(true).is_none(), "{:?}", run.outcome);
+            } else if run.key.path.ends_with("heap.js") {
+                assert!(
+                    matches!(run.outcome, Outcome::OutOfMemory),
+                    "{:?}",
+                    run.outcome
+                );
+                assert!(run.finished());
+                assert_eq!(
+                    run.failure(false).unwrap().message,
+                    "engine ran out of memory"
+                );
             } else {
                 assert!(
-                    matches!(run.outcome, Outcome::HostFailure(message) if message == "timed out after 150 ms")
+                    matches!(&run.outcome, Outcome::HostFailure(message) if message == "timed out after 150 ms")
                 );
+                assert!(!run.finished());
             }
         }
     }

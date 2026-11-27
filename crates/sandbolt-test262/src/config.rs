@@ -325,13 +325,15 @@ pub(crate) const HELP: &str = "Usage: sandbolt-test262 [options]\n\
   -f FILTER            Run paths containing FILTER\n\
   -j THREADS           Set the worker count (default: available cores)\n\
   --timeout-ms MS       Limit each execution (default: 10000)\n\
-  --phase-strict       Show phase-strict failure details and summaries\n\
+  --phase-strict       Score negative tests by error type and phase in failure\n\
+                       details, summaries and the expected-failures check\n\
   --diff-errors        Compare failures with the configured error file\n\
   --summary-by-dir     Group failures by directory\n\
   --update-errors      Write the current failures to the configured error file\n\
   --fail-on-regression Exit nonzero on new or changed failures\n\
   --check-expected     Compare failures with the configured expected failures, and exit\n\
-                       nonzero on an unexpected failure or an expected failure that passes\n\
+                       nonzero on an unexpected failure, a timeout or crash, or an\n\
+                       expected failure that passes\n\
   --update-expected    Rewrite the expected failures to match this run, keeping their reasons\n\
   --limit N            Run at most N matching test files\n\
   -h, --help           Show this help";

@@ -97,12 +97,15 @@ fn command(args: impl IntoIterator<Item = String>) -> Result<bool, String> {
             diff.fixed.len()
         );
     }
-    let check = expectations
-        .as_ref()
-        .map(|expectations| expectations.check(&results.executions, &results.suite));
+    let check = expectations.as_ref().map(|expectations| {
+        expectations.check(&results.executions, &results.suite, options.phase_strict)
+    });
     if let Some(check) = &check {
         for (key, failure) in &check.unexpected {
             println!("{} (unexpected)", failure.row(key));
+        }
+        for (key, failure) in &check.unfinished {
+            println!("{} (didn't finish)", failure.row(key));
         }
         for passing in &check.passing {
             println!("{}", passing.row());
@@ -114,9 +117,10 @@ fn command(args: impl IntoIterator<Item = String>) -> Result<bool, String> {
             println!("{files:>6}  {reason}");
         }
         eprintln!(
-            "Expected failures: {} files failed as expected; {} unexpected failures, {} expected failures that pass, {} entries not in the suite",
+            "Expected failures: {} files failed as expected; {} unexpected failures, {} executions that didn't finish, {} expected failures that pass, {} entries not in the suite",
             check.expected_files,
             check.unexpected.len(),
+            check.unfinished.len(),
             check.passing.len(),
             check.missing.len()
         );
@@ -177,8 +181,13 @@ fn command(args: impl IntoIterator<Item = String>) -> Result<bool, String> {
     if options.update_expected
         && let (Some(expectations), Some(path)) = (&expectations, &config.expect_file)
     {
-        let update = expectations.update(&results.executions, &results.suite);
-        report::replace(path, &update.text)
+        let update = expectations
+            .update(&results.executions, &results.suite, options.phase_strict)
+            .and_then(|update| {
+                report::replace(path, &update.text)
+                    .map(|()| update)
+                    .map_err(|error| error.to_string())
+            })
             .map_err(|error| format!("{}: {error}", path.display()))?;
         eprintln!(
             "Updated {}: {} entries removed, {} changed, {} added",
@@ -368,6 +377,41 @@ mod tests {
             check(&config, &["--test262", &moved.to_string_lossy()]),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn a_test_that_times_out_fails_the_check_even_when_listed() {
+        let listed = format!(
+            "{ONE_REASON}test/fail.js\ntest/module.js\ntest/strict.js strict\ntest/loop.js\n"
+        );
+        let (tree, config) = checkout(&listed);
+        tree.write("test262/test/loop.js", "while (true) {}");
+        let fast = ["--timeout-ms", "200"];
+        assert_eq!(check(&config, &fast), Ok(false));
+        let error = check(&config, &["--timeout-ms", "200", "--update-expected"]).unwrap_err();
+        assert!(
+            error.ends_with(
+                "left unchanged, because 2 executions didn't finish, the first being test/loop.js:1: timed out after 200 ms"
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(tree.0.join("repo/expected.txt")).unwrap(),
+            listed
+        );
+    }
+
+    #[test]
+    fn phase_strict_checks_where_a_negative_test_throws() {
+        let (tree, config) = checkout(&format!(
+            "{ONE_REASON}test/fail.js\ntest/module.js\ntest/strict.js strict\n"
+        ));
+        tree.write(
+            "test262/test/late.js",
+            "/*---\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\nthrow new SyntaxError('late');",
+        );
+        assert_eq!(check(&config, &[]), Ok(true));
+        assert_eq!(check(&config, &["--phase-strict"]), Ok(false));
     }
 }
 
