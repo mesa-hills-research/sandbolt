@@ -126,7 +126,7 @@ impl<T: ArenaItem> Arena<T> {
             });
             T::Id::from_parts(index, generation)
         };
-        self.write_barrier(id, Store::Initial);
+        Self::write_barrier(id.index(), id.generation(), Store::Initial);
         id
     }
 
@@ -139,24 +139,23 @@ impl<T: ArenaItem> Arena<T> {
     /// whole heap, so nothing comes between the barrier and the stores it covers. A later borrow
     /// calls it again.
     ///
+    /// It borrows nothing, so opening a cell takes one lookup, as reading it does. A collector
+    /// that keeps state here, such as a remembered set, gives it a field of the arena of its own,
+    /// which borrows apart from the slots.
+    ///
     /// An arena of roots skips it, since every collection scans roots whole. Every collection
     /// marks the whole heap today, so the barrier does nothing outside tests and compiles to
-    /// nothing on the property and element paths of the fast loop. Traced data must never sit
-    /// behind interior mutability (`Cell`, `RefCell`), which would let a store skip it.
+    /// nothing. Traced data must never sit behind interior mutability (`Cell`, `RefCell`), which
+    /// would let a store skip it.
     #[inline(always)]
-    fn write_barrier(&mut self, id: T::Id, store: Store) {
+    fn write_barrier(slot: u32, generation: u16, store: Store) {
         if T::ROOTS {
             return;
         }
         #[cfg(test)]
-        barrier_log::record(
-            std::any::type_name::<T>(),
-            id.index(),
-            id.generation(),
-            store,
-        );
+        barrier_log::record(std::any::type_name::<T>(), slot, generation, store);
         #[cfg(not(test))]
-        let _ = (id, store);
+        let _ = (slot, generation, store);
     }
 
     fn slot(&self, id: T::Id) -> Option<&Slot<T>> {
@@ -178,14 +177,14 @@ impl<T: ArenaItem> Arena<T> {
 
     /// Opens a live cell for writing, after the write barrier has seen it.
     pub fn write(&mut self, id: T::Id) -> Option<&mut T> {
-        let live = self.slot(id).is_some();
+        let value = self
+            .slots
+            .get_mut(id.index() as usize)
+            .filter(|slot| slot.generation == id.generation())
+            .and_then(|slot| slot.value.as_mut());
         #[cfg(feature = "gc_stress")]
-        assert!(live, "USE-AFTER-GC: unrooted or stale handle");
-        if !live {
-            return None;
-        }
-        self.write_barrier(id, Store::Update);
-        self.slots[id.index() as usize].value.as_mut()
+        assert!(value.is_some(), "USE-AFTER-GC: unrooted or stale handle");
+        value.inspect(|_| Self::write_barrier(id.index(), id.generation(), Store::Update))
     }
 
     pub fn remove(&mut self, id: T::Id) -> Option<T> {
@@ -258,13 +257,13 @@ impl<T: ArenaItem> Arena<T> {
         barrier: bool,
         visit: &mut impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
-        let generation = self.slots[index].generation;
-        if barrier && self.slots[index].value.is_some() {
-            self.write_barrier(T::Id::from_parts(index as u32, generation), Store::Update);
-        }
         let (before, rest) = self.slots.split_at_mut(index);
         let (slot, after) = rest.split_first_mut().unwrap();
+        let generation = slot.generation;
         if let Some(value) = slot.value.as_mut() {
+            if barrier {
+                Self::write_barrier(index as u32, generation, Store::Update);
+            }
             visit(value, &|id| {
                 let i = id.index() as usize;
                 if i == index {
