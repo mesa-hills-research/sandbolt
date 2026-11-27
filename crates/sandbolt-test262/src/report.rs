@@ -171,7 +171,7 @@ impl Baseline {
         let mut text = String::new();
         let mut entries: Vec<_> = self.0.iter().collect();
         entries.sort_by(|a, b| {
-            crate::runner::natural_cmp(&a.0.path, &b.0.path).then(a.0.strict.cmp(&b.0.strict))
+            crate::runner::name_cmp(&a.0.path, &b.0.path).then(a.0.strict.cmp(&b.0.strict))
         });
         for (key, failure) in entries {
             writeln!(&mut text, "{}", failure.row(key)).unwrap();

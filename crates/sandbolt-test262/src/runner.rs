@@ -117,8 +117,8 @@ fn discover(
         .into_iter()
         .map(|path| (config.name(&path), path))
         .collect();
-    files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
-    files.dedup_by(|a, b| natural_cmp(&a.0, &b.0) == Ordering::Equal);
+    files.sort_by(|a, b| name_cmp(&a.0, &b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
     let suite = files.iter().map(|(name, _)| name.clone()).collect();
     let mut excluded = 0;
     files.retain(|(name, path)| {
@@ -159,7 +159,14 @@ fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
+/// The order tests run and report in: numbers in names compare by value, as in QuickJS's runner,
+/// and names that differ only in leading zeros, such as `u0023.js` and `u23.js`, compare
+/// lexically, so that only the same name compares equal.
+pub(crate) fn name_cmp(a: &str, b: &str) -> Ordering {
+    natural_cmp(a, b).then_with(|| a.cmp(b))
+}
+
+fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     while let (Some(&ac), Some(&bc)) = (a.first(), b.first()) {
         if ac.is_ascii_digit() && bc.is_ascii_digit() {
@@ -612,6 +619,59 @@ mod tests {
             ["cases/dir/keep/one.js"]
         );
         assert_eq!(natural_cmp("p/a001e", "p/a1e"), Ordering::Equal);
+        assert_eq!(name_cmp("p/a001e", "p/a1e"), Ordering::Less);
+    }
+
+    const ZERO_NAMES: [&str; 8] = [
+        "cases/2.js",
+        "cases/0008n.js",
+        "cases/08n.js",
+        "cases/10.js",
+        "cases/u0021.js",
+        "cases/u21.js",
+        "cases/u0023.js",
+        "cases/u23.js",
+    ];
+
+    /// A suite whose names differ only in leading zeros, with one file also listed under [tests].
+    fn zero_names() -> (Scratch, Config) {
+        let tree = Scratch::new();
+        for name in ZERO_NAMES.iter().rev() {
+            tree.write(name, "");
+        }
+        let path = tree.write(
+            "tests.conf",
+            "[config]\nlocal=yes\ntestdir=cases\n[tests]\ncases/u23.js\ncases/08n.js\n",
+        );
+        let config = Config::load(&path, None).unwrap();
+        (tree, config)
+    }
+
+    #[test]
+    fn names_that_differ_only_in_leading_zeros_are_different_files() {
+        let (_tree, config) = zero_names();
+        let selection = discover(&config, None, None).unwrap();
+        let names: Vec<_> = selection
+            .files
+            .iter()
+            .map(|path| config.name(path))
+            .collect();
+        assert_eq!(names, ZERO_NAMES);
+        assert_eq!(selection.suite, ZERO_NAMES);
+    }
+
+    #[cfg(feature = "integrated-runtime")]
+    #[test]
+    fn every_file_runs_once() {
+        let (_tree, config) = zero_names();
+        let options = Options::parse(["-j".into(), "3".into()]).unwrap().unwrap();
+        let results = run(&config, &options).unwrap();
+        let ran: Vec<_> = results
+            .executions
+            .iter()
+            .map(|run| run.key.path.as_str())
+            .collect();
+        assert_eq!(ran, ZERO_NAMES);
     }
 
     #[test]
@@ -777,7 +837,7 @@ mod tests {
     fn pinned_execution_selection() {
         let root = PathBuf::from(std::env::var_os("QUICKJS_REF").unwrap());
         for (config_name, mode, expected) in [
-            ("test262.conf", Mode::Both, (48770, 4802, 5736, 82220)),
+            ("test262.conf", Mode::Both, (48773, 4802, 5736, 82224)),
             ("tests.conf", Mode::DefaultSloppy, (116, 9, 0, 116)),
         ] {
             let config = Config::load(&root.join(config_name), None).unwrap();
