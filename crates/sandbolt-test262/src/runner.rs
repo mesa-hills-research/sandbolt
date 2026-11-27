@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::thread;
@@ -355,7 +354,7 @@ fn execute(test: &Test<'_>, strict: bool, cache: &mut Cache) -> Execution {
         }
     };
     let session = Session::new(budget.clone(), test.config.verbose > 1, test.config.local);
-    let countdown = Rc::new(harness::Countdown::default());
+    let countdown = std::sync::Arc::new(harness::Countdown::default());
     harness::interrupt(&mut engine, budget.clone(), countdown.clone());
     engine.set_can_block(!test.metadata.flag("CanBlockIsFalse"));
     engine.set_module_loader(Box::new(Fixtures::new(
@@ -386,7 +385,7 @@ fn execute(test: &Test<'_>, strict: bool, cache: &mut Cache) -> Execution {
             test.options.timeout.as_millis()
         ));
     }
-    if countdown.fired.get() && !budget.expired() {
+    if countdown.fired.load(AtomicOrdering::Relaxed) && !budget.expired() {
         result.outcome = Outcome::Exception(Exception {
             phase: Phase::Runtime,
             name: Some("InternalError".into()),
@@ -426,9 +425,10 @@ fn evaluate(
         }
     }
     session.reset_async();
-    countdown
-        .enabled
-        .set(test.metadata.flag("qjs:set-interrupt-handler"));
+    countdown.enabled.store(
+        test.metadata.flag("qjs:set-interrupt-handler"),
+        AtomicOrdering::Relaxed,
+    );
     let options = EvalOptions {
         filename: test.name.into(),
         strict,

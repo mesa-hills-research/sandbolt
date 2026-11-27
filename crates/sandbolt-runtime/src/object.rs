@@ -226,7 +226,13 @@ impl PropSlots {
         }
         debug_assert_eq!(next.capacity(), target);
         next.extend_from_slice(self);
-        *self = Self(SlotStorage::Heap(next, ledger.clone()));
+        if let SlotStorage::Heap(data, _) = &mut self.0 {
+            let old = data.capacity() * SLOT_BYTES;
+            *data = next;
+            ledger.release_bytes(old);
+        } else {
+            self.0 = SlotStorage::Heap(next, ledger.clone());
+        }
         Ok(())
     }
 }

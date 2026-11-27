@@ -59,7 +59,7 @@ pub enum ResolvedModule {
     },
 }
 
-pub trait ModuleLoader {
+pub trait ModuleLoader: Send {
     fn resolve(
         &mut self,
         referrer: &str,
@@ -68,8 +68,10 @@ pub trait ModuleLoader {
     ) -> Result<ResolvedModule, String>;
 }
 
-pub type HostCallback = Box<dyn FnMut(&str) -> String>;
-pub type PrintCallback = Box<dyn FnMut(&str)>;
+pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
+pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
+/// Polled while a script runs. Returning `true` stops it uncatchably.
+pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
@@ -86,10 +88,22 @@ pub struct EvalFailure {
     pub error_name: Option<String>,
 }
 
+/// A JavaScript engine with its heap, realms and callbacks. It can move to
+/// another thread between calls, but two threads can't use it at once.
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<sandbolt_runtime::api::JsEngine>();
+/// ```
 pub struct JsEngine {
     runtime: Runtime,
     print_installed: bool,
 }
+
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<JsEngine>();
+};
 
 impl JsEngine {
     /// Sets the default time zone for every realm in this engine.
@@ -180,7 +194,7 @@ impl JsEngine {
         self.runtime.default_realm()
     }
 
-    pub fn set_interrupt_handler(&mut self, handler: Option<Box<dyn FnMut() -> bool>>) {
+    pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
         self.runtime.set_interrupt_handler(handler);
     }
 

@@ -530,7 +530,7 @@ pub(crate) const HEAVY_TICKS: u32 = 50;
 #[inline]
 pub(crate) fn tick_interrupt(
     ticks: &mut u32,
-    handler: &mut Option<Box<dyn FnMut() -> bool>>,
+    handler: &mut Option<crate::api::InterruptHandler>,
     weight: u32,
 ) -> bool {
     let Some(handler) = handler.as_mut() else {
@@ -558,7 +558,7 @@ pub struct VmState {
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
     pub(crate) stack_capture: Option<(Value, Option<Value>)>,
-    pub(crate) interrupt_handler: Option<Box<dyn FnMut() -> bool>>,
+    pub(crate) interrupt_handler: Option<crate::api::InterruptHandler>,
     /// Ticks left before [`tick_interrupt`] polls the handler.
     pub(crate) interrupt_ticks: u32,
     pub can_block: bool,

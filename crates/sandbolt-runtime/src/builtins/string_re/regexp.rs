@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use sandbolt_regexp::{CompiledRegExp, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput};
 
@@ -289,7 +289,7 @@ pub(crate) fn create<'s>(
                 props,
                 flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                 data: ObjectData::RegExp(RegExpData {
-                    program: Rc::clone(&program),
+                    program: Arc::clone(&program),
                     realm,
                 }),
             },
@@ -303,7 +303,7 @@ fn initialize<'s>(
     obj: Handle<'s>,
     pattern: Handle<'s>,
     flags: Handle<'s>,
-    program: Option<Rc<RegExpProgram>>,
+    program: Option<Arc<RegExpProgram>>,
 ) -> JsResult<()> {
     let source = if ctx.get(pattern) == Value::UNDEFINED {
         ctx.new_string("")?
@@ -401,7 +401,7 @@ fn compile<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     source: Handle<'s>,
     flags: Handle<'s>,
-) -> JsResult<Rc<RegExpProgram>> {
+) -> JsResult<Arc<RegExpProgram>> {
     let mut mask = 0;
     if ctx.get(flags) != Value::UNDEFINED {
         let flags = text(ctx, flags)?;
@@ -460,7 +460,7 @@ fn compile<'s>(
     let literal_source = compiled.matches_literal(RegExpInput::Utf16(&source));
     let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|rt| rt.heap.ledger.charge_bytes(bytes))?;
-    Ok(Rc::new(RegExpProgram {
+    Ok(Arc::new(RegExpProgram {
         source: original_source,
         compiled,
         literal_source,
@@ -787,7 +787,7 @@ fn fast_exec<const LITERAL: bool>(
             _ => return Ok(None),
         }
     };
-    let program = Rc::clone(&data.program);
+    let program = Arc::clone(&data.program);
     let source = program.source;
     let legacy = if LITERAL {
         legacy::Update::Record

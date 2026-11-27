@@ -12,7 +12,7 @@ use crate::value::*;
 
 struct Host<'a> {
     ledger: &'a HeapLedger,
-    handler: &'a mut Option<Box<dyn FnMut() -> bool>>,
+    handler: &'a mut Option<crate::api::InterruptHandler>,
     charged: usize,
     failpoint: bool,
 }
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn inline_bigint_operations_keep_the_read_polls() {
-        use std::{cell::Cell, rc::Rc};
+        use crate::tests::Shared;
 
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         let realm = engine.default_realm();
@@ -1033,7 +1033,7 @@ mod tests {
             let b = store_inline(ctx, false, [5, 0, 1, 0, 0, 0, 0, 0]).unwrap();
             ctx.root(b).unwrap();
             for op in [Opcode::Add, Opcode::Mul, Opcode::And, Opcode::Sar] {
-                let polls = Rc::new(Cell::new(0));
+                let polls = Shared::new(0);
                 ctx.runtime.set_interrupt_handler(Some(Box::new({
                     let polls = polls.clone();
                     move || {

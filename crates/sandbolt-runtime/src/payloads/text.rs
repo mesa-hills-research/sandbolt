@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use sandbolt_regexp::CompiledRegExp;
 
@@ -10,7 +10,7 @@ payloads!(StringObjectData { value: Value });
 
 #[derive(Debug)]
 pub struct RegExpData {
-    pub(crate) program: Rc<RegExpProgram>,
+    pub(crate) program: Arc<RegExpProgram>,
     pub(crate) realm: RealmId,
 }
 

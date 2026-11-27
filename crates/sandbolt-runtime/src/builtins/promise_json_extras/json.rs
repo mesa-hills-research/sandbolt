@@ -198,7 +198,7 @@ impl Fault {
 }
 
 /// Polls the interrupt handler, which the heap can stay borrowed beside.
-fn interrupted(stop: &mut Option<Box<dyn FnMut() -> bool>>) -> bool {
+fn interrupted(stop: &mut Option<crate::api::InterruptHandler>) -> bool {
     stop.as_mut().is_some_and(|stop| stop())
 }
 
@@ -216,7 +216,7 @@ fn hex_digit(unit: u16) -> Option<u16> {
 fn scan_latin1(
     bytes: &[u8],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<(usize, bool, bool), Fault> {
     let mut end = start;
     let mut wide = false;
@@ -318,7 +318,7 @@ fn decode_latin1_inline(
 fn decode_latin1(
     bytes: &[u8],
     out: &mut UnitBuffer,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<(), Fault> {
     let mut index = 0;
     let mut next_poll = if stop.is_some() { 4096 } else { usize::MAX };
@@ -384,7 +384,7 @@ enum NumberFault {
 fn scan_number_latin1(
     bytes: &[u8],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<ScannedNumber, NumberFault> {
     let mut p = start;
     let neg = bytes.get(p) == Some(&b'-');
@@ -534,7 +534,7 @@ fn insert_units_raw(ctx: &mut ExecCtx<'_, '_>, units: UnitBuffer) -> JsResult<Va
 fn scan<U: Unit>(
     units: &[U],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<(usize, bool), Fault> {
     let mut end = start;
     let mut wide = false;
@@ -590,7 +590,7 @@ fn hex<U: Unit>(digits: Option<&[U]>) -> Option<u16> {
 fn decode<U: Unit>(
     units: &[U],
     out: &mut UnitBuffer,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<(), Fault> {
     let mut index = 0;
     for step in 1usize.. {
@@ -1841,7 +1841,7 @@ fn needs_json_escape(byte: u8) -> bool {
 
 fn measure_latin1_quoted(
     bytes: &[u8],
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut Option<crate::api::InterruptHandler>,
 ) -> Result<(usize, Option<usize>), ()> {
     let mut first_esc: Option<usize> = None;
     let mut extra = 0usize;

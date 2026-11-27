@@ -1,7 +1,8 @@
-use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AllocError {
@@ -12,19 +13,26 @@ pub enum AllocError {
 
 pub type AllocResult<T> = Result<T, AllocError>;
 
+/// The failpoint countdown when no failpoint is armed.
+const DISARMED: usize = usize::MAX;
+
+/// The counts behind a ledger. Engines on different threads may share one
+/// account, so `used_bytes`, which enforces the cap, changes only by
+/// compare-and-swap. The other counts steer collection and tests, and plain
+/// loads and stores keep them exact on one thread.
 #[derive(Debug)]
 struct Account {
-    used_bytes: Cell<usize>,
-    peak_bytes: Cell<usize>,
+    used_bytes: AtomicUsize,
+    peak_bytes: AtomicUsize,
     limit_bytes: usize,
-    gc_threshold: Cell<usize>,
-    gc_allocated: Cell<usize>,
+    gc_threshold: AtomicUsize,
+    gc_allocated: AtomicUsize,
     reserve_bytes: usize,
-    failpoint_countdown: Cell<Option<usize>>,
+    failpoint_countdown: AtomicUsize,
 }
 
 #[derive(Clone, Debug)]
-pub struct HeapLedger(Rc<Account>);
+pub struct HeapLedger(Arc<Account>);
 
 impl HeapLedger {
     pub fn new(limit_bytes: usize, reserve_bytes: usize) -> AllocResult<Self> {
@@ -32,26 +40,26 @@ impl HeapLedger {
         if used_bytes > limit_bytes.saturating_sub(reserve_bytes) {
             return Err(AllocError::Limit);
         }
-        Ok(Self(Rc::new(Account {
-            used_bytes: Cell::new(used_bytes),
-            peak_bytes: Cell::new(used_bytes),
+        Ok(Self(Arc::new(Account {
+            used_bytes: AtomicUsize::new(used_bytes),
+            peak_bytes: AtomicUsize::new(used_bytes),
             limit_bytes,
-            gc_threshold: Cell::new((limit_bytes - reserve_bytes).min(2 * 1024 * 1024)),
-            gc_allocated: Cell::new(used_bytes),
+            gc_threshold: AtomicUsize::new((limit_bytes - reserve_bytes).min(2 * 1024 * 1024)),
+            gc_allocated: AtomicUsize::new(used_bytes),
             reserve_bytes,
-            failpoint_countdown: Cell::new(None),
+            failpoint_countdown: AtomicUsize::new(DISARMED),
         })))
     }
 
     pub(crate) fn same_account(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn used_bytes(&self) -> usize {
-        self.0.used_bytes.get()
+        self.0.used_bytes.load(Relaxed)
     }
     pub fn peak_bytes(&self) -> usize {
-        self.0.peak_bytes.get()
+        self.0.peak_bytes.load(Relaxed)
     }
     pub fn limit_bytes(&self) -> usize {
         self.0.limit_bytes
@@ -60,30 +68,31 @@ impl HeapLedger {
         self.0.reserve_bytes
     }
     pub fn gc_threshold(&self) -> usize {
-        self.0.gc_threshold.get()
+        self.0.gc_threshold.load(Relaxed)
     }
     pub fn set_gc_threshold(&self, bytes: usize) {
-        self.0.gc_threshold.set(bytes);
+        self.0.gc_threshold.store(bytes, Relaxed);
     }
     #[inline]
     pub(crate) fn gc_allocated(&self) -> usize {
-        self.0.gc_allocated.get()
+        self.0.gc_allocated.load(Relaxed)
     }
     #[inline]
     pub(crate) fn reset_gc_allocated(&self, baseline: usize) {
-        self.0.gc_allocated.set(baseline);
+        self.0.gc_allocated.store(baseline, Relaxed);
     }
     #[inline]
     pub(crate) fn note_slot_allocation(&self, bytes: usize) {
-        self.0
-            .gc_allocated
-            .set(self.0.gc_allocated.get().saturating_add(bytes));
+        let allocated = &self.0.gc_allocated;
+        allocated.store(allocated.load(Relaxed).saturating_add(bytes), Relaxed);
     }
+    /// Fails the charge after `successful_charges` more succeed, once.
     pub fn fail_after(&self, successful_charges: Option<usize>) {
-        self.0.failpoint_countdown.set(successful_charges);
+        let countdown = successful_charges.map_or(DISARMED, |n| n.min(DISARMED - 1));
+        self.0.failpoint_countdown.store(countdown, Relaxed);
     }
     pub fn failpoint_armed(&self) -> bool {
-        self.0.failpoint_countdown.get().is_some()
+        self.0.failpoint_countdown.load(Relaxed) != DISARMED
     }
 
     pub fn charge_bytes(&self, bytes: usize) -> AllocResult<()> {
@@ -94,34 +103,40 @@ impl HeapLedger {
         if bytes == 0 {
             return Ok(());
         }
-        if !emergency && self.0.failpoint_countdown.get() == Some(0) {
-            self.0.failpoint_countdown.set(None);
+        let account = &*self.0;
+        let countdown = if emergency {
+            DISARMED
+        } else {
+            account.failpoint_countdown.load(Relaxed)
+        };
+        if countdown == 0 {
+            account.failpoint_countdown.store(DISARMED, Relaxed);
             return Err(AllocError::Failpoint);
         }
         let limit = if emergency {
-            self.limit_bytes()
+            account.limit_bytes
         } else {
-            self.limit_bytes() - self.reserve_bytes()
+            account.limit_bytes - account.reserve_bytes
         };
-        let used = self
-            .used_bytes()
-            .checked_add(bytes)
-            .filter(|used| *used <= limit)
-            .ok_or(AllocError::Limit)?;
-        if !emergency && let Some(remaining) = self.0.failpoint_countdown.get() {
-            self.0.failpoint_countdown.set(Some(remaining - 1));
+        let used = account
+            .used_bytes
+            .fetch_update(Relaxed, Relaxed, |used| {
+                used.checked_add(bytes).filter(|used| *used <= limit)
+            })
+            .map_err(|_| AllocError::Limit)?
+            + bytes;
+        if countdown != DISARMED {
+            account.failpoint_countdown.store(countdown - 1, Relaxed);
         }
-        self.0.used_bytes.set(used);
-        self.0.peak_bytes.set(self.peak_bytes().max(used));
+        if used > account.peak_bytes.load(Relaxed) {
+            account.peak_bytes.fetch_max(used, Relaxed);
+        }
         Ok(())
     }
 
     pub fn release_bytes(&self, bytes: usize) {
-        self.0.used_bytes.set(
-            self.used_bytes()
-                .checked_sub(bytes)
-                .expect("heap charge underflow"),
-        );
+        let previous = self.0.used_bytes.fetch_sub(bytes, Relaxed);
+        assert!(previous >= bytes, "heap charge underflow");
     }
 }
 
@@ -230,7 +245,7 @@ impl<T> TrackedVec<T> {
 
     fn grow(&mut self, ledger: &HeapLedger, target: usize, emergency: bool) -> AllocResult<()> {
         if let Some(previous) = &self.charge {
-            assert!(Rc::ptr_eq(&previous.0, &ledger.0), "mismatched heap ledger");
+            assert!(previous.same_account(ledger), "mismatched heap ledger");
         }
         let old = self.capacity();
         if target <= old {
@@ -249,7 +264,9 @@ impl<T> TrackedVec<T> {
         debug_assert_eq!(next.capacity(), target);
         next.append(&mut self.data);
         self.data = next;
-        self.charge = Some(ledger.clone());
+        if self.charge.is_none() {
+            self.charge = Some(ledger.clone());
+        }
         ledger.release_bytes(old * size_of::<T>());
         Ok(())
     }
@@ -483,6 +500,37 @@ mod tests {
             },
         );
         assert!(matches!(failed, Err(AllocError::Failpoint)));
+        assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn threads_sharing_a_ledger_never_pass_its_cap_together() {
+        let ledger = HeapLedger::new(64 * 1024, 1024).unwrap();
+        let base = ledger.used_bytes();
+        let room = ledger.limit_bytes() - ledger.reserve_bytes() - base;
+        let filling = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (ledger, filling) = (ledger.clone(), filling.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..20_000 {
+                        ledger.charge_bytes(3).unwrap();
+                        ledger.release_bytes(3);
+                    }
+                    filling.wait();
+                    let mut held = 0;
+                    while ledger.charge_bytes(8).is_ok() {
+                        held += 8;
+                    }
+                    held
+                })
+            })
+            .collect();
+        let held: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert_eq!(ledger.used_bytes(), base + held);
+        assert!(room - held < 8, "{held} of {room} bytes charged");
+        assert!(ledger.peak_bytes() <= ledger.limit_bytes() - ledger.reserve_bytes());
+        ledger.release_bytes(held);
         assert_eq!(ledger.used_bytes(), base);
     }
 

@@ -13,6 +13,8 @@
 - `ShadowRealm.prototype.importValue` uses the engine's module loader with `<ShadowRealm>` as the referrer.
 - A module loader can return `ResolvedModule::SourceObject` to supply a source-only module. Embedders can expose `%AbstractModuleSource%` on a host object with `ExecCtx::define_abstract_module_source`.
 - `Runtime::set_native_dispatch` takes at most 4,096 functions, for `NativeFnId`s `0x0000` to `0x0FFF` (`realm::HOST_NATIVE_LIMIT`), and panics on a longer table. The ids above belong to the built-ins. Before, an id from `0x2000` up reached the embedder's table.
+- `JsEngine` is `Send`, so a host can move an engine to another thread between calls. It isn't `Sync`. The interrupt handler, the `__host` bridge, the print callback and the module loader must be `Send` as well, which breaks callbacks that capture `Rc`, `Cell` or `RefCell`. `Arc`, `Mutex` and atomics take their place.
+- Engines on different threads may share one `HeapLedger` and its cap.
 
 ## 0.1.1 (2026-11-25)
 

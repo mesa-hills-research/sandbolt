@@ -700,7 +700,7 @@ fn an_interrupt_stops_creation_before_it_starts() {
 #[test]
 fn creation_asks_the_interrupt_handler_however_much_ran_before() {
     let mut engine = engine();
-    let stop = std::rc::Rc::new(std::cell::Cell::new(false));
+    let stop = crate::tests::Shared::new(false);
     let flag = stop.clone();
     engine.set_interrupt_handler(Some(Box::new(move || flag.get())));
     // The script's first poll leaves a full count of steps before the next.

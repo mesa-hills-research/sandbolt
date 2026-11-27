@@ -3900,7 +3900,7 @@ fn handle_fast_break(
                     let ObjectData::RegExp(data) = &ctx.heap().object(template_id).data else {
                         unreachable!()
                     };
-                    std::rc::Rc::clone(&data.program)
+                    std::sync::Arc::clone(&data.program)
                 };
                 let obj = ctx.allocate(|rt| {
                     let heap = &mut rt.heap;
@@ -3911,7 +3911,7 @@ fn handle_fast_break(
                             props: crate::object::PropSlots::one(Value::int32(0)),
                             flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                             data: ObjectData::RegExp(crate::object::RegExpData {
-                                program: std::rc::Rc::clone(&program),
+                                program: std::sync::Arc::clone(&program),
                                 realm: frame.realm,
                             }),
                         },

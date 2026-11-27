@@ -1,5 +1,4 @@
-use std::cell::Cell;
-use std::rc::Rc;
+use crate::tests::Shared;
 
 use crate::object::{ErrorKind, ObjectFlags};
 use crate::ops::call::construct;
@@ -312,7 +311,7 @@ fn repeat_and_pad_poll_during_copy() {
         rt.with_scope(rt.default_realm(), |ctx| {
             let s = ctx.new_string("x").unwrap();
             let n = num(ctx, 200_000.0);
-            let count = Rc::new(Cell::new(0));
+            let count = Shared::new(0);
             let polls = count.clone();
             ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
                 let n = polls.get() + 1;
@@ -457,7 +456,7 @@ fn catastrophic_regexp_backtracking_is_interruptible() {
             .new_string("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
             .unwrap();
         let re = re(ctx, "^(a+)+$", "");
-        let count = Rc::new(Cell::new(0));
+        let count = Shared::new(0);
         let polls = count.clone();
         ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
             let n = polls.get() + 1;

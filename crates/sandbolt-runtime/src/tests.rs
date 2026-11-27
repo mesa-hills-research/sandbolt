@@ -8,6 +8,31 @@ use crate::value::StrId;
 use crate::vm::MiniOp as Op;
 use crate::*;
 
+/// A value that callbacks share with the test that installs them. Callbacks
+/// are `Send`, so this stands in for `Rc<Cell<T>>`.
+pub(crate) struct Shared<T>(std::sync::Arc<std::sync::Mutex<T>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: Copy> Shared<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(value)))
+    }
+    pub(crate) fn get(&self) -> T {
+        *self.0.lock().unwrap()
+    }
+    pub(crate) fn set(&self, value: T) {
+        *self.0.lock().unwrap() = value;
+    }
+    pub(crate) fn replace(&self, value: T) -> T {
+        std::mem::replace(&mut *self.0.lock().unwrap(), value)
+    }
+}
+
 const LENGTH: PropKey = PropKey::atom(Atom::LENGTH);
 const MESSAGE: PropKey = PropKey::atom(Atom::MESSAGE);
 const INDEX_0: PropKey = PropKey::index(0).unwrap();
