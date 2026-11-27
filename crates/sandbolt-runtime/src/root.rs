@@ -201,6 +201,39 @@ impl<'s> ExecCtx<'_, 's> {
         new_target: ObjId,
         default_proto: impl FnOnce(&Realm) -> ObjId,
         flags: ObjectFlags,
+        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
+    ) -> JsResult<Handle<'s>> {
+        self.ordinary_create_with(
+            new_target,
+            |ctx, realm| Ok(default_proto(ctx.heap().realm(realm))),
+            flags,
+            make_data,
+        )
+    }
+
+    /// [`Self::ordinary_create_from_constructor`] with an intrinsic of a family
+    /// created on first use as the default prototype.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn ordinary_create_from_intrinsic(
+        &mut self,
+        new_target: ObjId,
+        default_proto: crate::builtins::family::Intrinsic,
+        flags: ObjectFlags,
+        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
+    ) -> JsResult<Handle<'s>> {
+        self.ordinary_create_with(
+            new_target,
+            |ctx, realm| ctx.intrinsic_in(realm, default_proto),
+            flags,
+            make_data,
+        )
+    }
+
+    fn ordinary_create_with(
+        &mut self,
+        new_target: ObjId,
+        default_proto: impl FnOnce(&mut Self, RealmId) -> JsResult<ObjId>,
+        flags: ObjectFlags,
         mut make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
     ) -> JsResult<Handle<'s>> {
         let rooted_nt = self.root(Value::object(new_target))?;
@@ -213,7 +246,7 @@ impl<'s> ExecCtx<'_, 's> {
             obj
         } else {
             let realm_id = crate::ops::call::get_function_realm(self, new_target)?;
-            default_proto(self.heap().realm(realm_id))
+            default_proto(self, realm_id)?
         };
         let rooted_proto = self.root(Value::object(proto_id))?;
         let id = self.allocate(|runtime| {

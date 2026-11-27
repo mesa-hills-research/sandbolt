@@ -246,7 +246,7 @@ pub(crate) fn prepare_plain_at(
             (data.realm, Some(code), Some(function), None)
         }
         ObjectData::NativeFunction(data)
-            if (0x1000..=0x1fff).contains(&data.function.0)
+            if crate::builtins::is_builtin(data.function)
                 && exec::NativeForward::from_id(data.function.0).is_none() =>
         {
             (data.realm, None, None, Some(data.function))
@@ -366,9 +366,7 @@ fn enter_call(
         }
     }
     let (realm, code, preallocate) = match &ctx.heap().object(callee).data {
-        ObjectData::NativeFunction(f) => {
-            (f.realm, None, !(0x1000..=0x1fff).contains(&f.function.0))
-        }
+        ObjectData::NativeFunction(f) => (f.realm, None, !crate::builtins::is_builtin(f.function)),
         ObjectData::BytecodeFunction(f) => {
             if f.is_class_constructor && new_target.is_none() {
                 let realm = f.realm;
@@ -592,7 +590,7 @@ fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
         unreachable!()
     };
     let id = data.function;
-    if (0x1000..=0x1fff).contains(&id.0) {
+    if crate::builtins::is_builtin(id) {
         return builtin(ctx, id, frame);
     }
     let base = frame.base as usize;

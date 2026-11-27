@@ -196,6 +196,9 @@ fn materialize_auto_native(
     key: PropKey,
     raw: Value,
 ) -> JsResult<Value> {
+    if let Some((index, realm_index)) = raw.as_lazy_intrinsic() {
+        return materialize_intrinsic(ctx, obj_id, key, raw, index, realm_index);
+    }
     let (fn_id_raw, length, realm_index) =
         raw.as_auto_native().expect("expected auto-native value");
     ctx.with_scope(|ctx| {
@@ -235,6 +238,36 @@ fn materialize_auto_native(
             }
             Ok(value)
         })
+    })
+}
+
+/// Replaces a global's lazy intrinsic sentinel with the object it stands for.
+#[cold]
+fn materialize_intrinsic(
+    ctx: &mut ExecCtx<'_, '_>,
+    obj_id: ObjId,
+    key: PropKey,
+    raw: Value,
+    index: u16,
+    realm_index: u32,
+) -> JsResult<Value> {
+    ctx.with_scope(|ctx| {
+        ctx.root(Value::object(obj_id))?;
+        root_key(ctx, key)?;
+        let value = Value::object(crate::builtins::family::materialize(
+            ctx,
+            index,
+            realm_index,
+        )?);
+        let heap = &mut ctx.runtime.heap;
+        let owner_shape = heap.object(obj_id).shape;
+        if let Some((slot, _)) = heap.shape(owner_shape).find(key) {
+            let slot_ref = &mut heap.objects.get_mut(obj_id).unwrap().props[slot];
+            if *slot_ref == raw {
+                *slot_ref = value;
+            }
+        }
+        Ok(value)
     })
 }
 

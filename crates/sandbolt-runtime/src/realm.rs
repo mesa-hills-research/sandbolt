@@ -135,6 +135,10 @@ macro_rules! intrinsics {
             pub(crate) regexp_result_shape: Option<ShapeId>,
             pub(crate) null_proto_shape: Option<ShapeId>,
             uri_error: Option<(ShapeId, StrId)>,
+            /// The objects of built-in families created on first use, indexed by
+            /// [`crate::builtins::family::Intrinsic`]. It stays empty until the
+            /// first family is created and grows to cover the families created since.
+            pub(crate) lazy: TrackedVec<Value>,
         }
 
         impl Trace for Realm {
@@ -173,6 +177,9 @@ macro_rules! intrinsics {
                 if let Some((shape, message)) = self.uri_error {
                     shape.trace(tracer);
                     message.trace(tracer);
+                }
+                for value in self.lazy.iter() {
+                    value.trace(tracer);
                 }
             }
         }
@@ -273,6 +280,7 @@ macro_rules! intrinsics {
                 native_fn_shape, ctor_proto_shape, ctor_shape,
                 regexp_shape: None, regexp_result_shape: None, null_proto_shape: None,
                 uri_error: None,
+                lazy: TrackedVec::new(),
             });
             let prev_building = heap.building_shapes;
             heap.building_shapes = true;
@@ -731,6 +739,9 @@ pub struct Runtime {
     pub(crate) modules: TrackedVec<ModId>,
     pub(crate) active_coroutines: TrackedVec<CoroId>,
     pub(crate) native_dispatch: &'static [NativeFn],
+    /// Whether `install_builtins` also defines the families kept for tests.
+    #[cfg(test)]
+    pub(crate) test_families: bool,
     #[cfg(feature = "gc_stress")]
     stress_interval: usize,
     #[cfg(feature = "gc_stress")]
@@ -767,6 +778,8 @@ impl Runtime {
             modules: TrackedVec::new(),
             active_coroutines: TrackedVec::new(),
             native_dispatch: &[],
+            #[cfg(test)]
+            test_families: false,
             #[cfg(feature = "gc_stress")]
             stress_interval: 1,
             #[cfg(feature = "gc_stress")]

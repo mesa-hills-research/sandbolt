@@ -14,7 +14,7 @@ mod object;
 pub use object::object_to_string;
 pub(crate) const OBJECT_CTOR: NativeFnId = NativeFnId(CORE_BASE);
 mod proxy;
-mod reflect;
+pub(super) mod reflect;
 #[cfg(test)]
 mod tests;
 

@@ -1,0 +1,503 @@
+//! Built-in families, created in a realm the first time anything reaches them.
+//!
+//! A family is the set of objects one built-in brings: its constructors,
+//! prototypes and namespace objects. A realm starts with one entry per global
+//! name of the family in `globalThis`, holding a sentinel, and nothing else.
+//! The family is created on the first global read, descriptor read or
+//! intrinsic lookup, as one step that either completes or leaves the realm as
+//! it was, so a failed creation (out of memory, an interrupt) can be retried.
+//!
+//! To add a family:
+//!
+//! 1. List it in [`families!`] below with a `create` function and one name for
+//!    each object it creates. Each name becomes an [`Intrinsic`] constant.
+//! 2. In `create`, make each of those objects once with [`new_prototype`],
+//!    [`new_constructor`] or [`new_namespace`], and give them methods with
+//!    [`install_natives`] from a static [`Native`] table listed with the family,
+//!    or with [`super::install_method`] for a `NativeFnId` of an existing block.
+//!    It adds properties only to its own objects and reads other objects only
+//!    through [`ExecCtx::intrinsic`], since user code may have changed them.
+//! 3. Define its globals where `install_all` builds `globalThis`, with
+//!    [`define_lazy_global`]. A name among the built-in atoms (`atom.rs`) costs
+//!    no string, so a family adds 16 bytes per global name to a new engine.
+//! 4. Everywhere else, reach its objects with `ctx.intrinsic(NAME)?`, which
+//!    creates the family when it doesn't exist yet.
+
+use std::ops::Range;
+
+use crate::object::{JsObject, NativeFunctionData, ObjectData, ObjectFlags, PropSlots};
+use crate::realm::{NativeFn, NativeFnId};
+use crate::root::{ExecCtx, Handle};
+use crate::shape::PropFlags;
+use crate::value::{JsResult, ObjId, RealmId, Value};
+
+/// The first `NativeFnId` of the functions in families' [`Native`] tables.
+pub(crate) const NATIVE_BASE: u16 = 0x2000;
+/// The last `NativeFnId` the tables may use.
+pub(crate) const NATIVE_LAST: u16 = 0x2fff;
+
+/// Marks a slot whose family is being created.
+const CREATING: Value = Value::NULL;
+
+/// One object of a family, such as a constructor or a prototype.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Intrinsic {
+    index: u16,
+    family: u8,
+}
+
+impl Intrinsic {
+    const fn new(index: u16, family: u8) -> Self {
+        Self { index, family }
+    }
+}
+
+/// What a [`Native`] table entry installs.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeKind {
+    /// A method, a writable, configurable, non-enumerable data property.
+    Method,
+    /// The getter of a configurable accessor, named `get <name>`.
+    Getter,
+    /// A constructor, made with [`new_constructor`].
+    Constructor,
+}
+
+/// A built-in function in a family's static table. Its `NativeFnId` is
+/// [`NATIVE_BASE`] plus its position among all tables of all families.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Native {
+    pub(crate) name: &'static str,
+    pub(crate) length: u8,
+    pub(crate) kind: NativeKind,
+    pub(crate) call: NativeFn,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Native {
+    pub(crate) const fn method(name: &'static str, length: u8, call: NativeFn) -> Self {
+        Self {
+            name,
+            length,
+            kind: NativeKind::Method,
+            call,
+        }
+    }
+
+    pub(crate) const fn getter(name: &'static str, call: NativeFn) -> Self {
+        Self {
+            name,
+            length: 0,
+            kind: NativeKind::Getter,
+            call,
+        }
+    }
+
+    pub(crate) const fn constructor(name: &'static str, length: u8, call: NativeFn) -> Self {
+        Self {
+            name,
+            length,
+            kind: NativeKind::Constructor,
+            call,
+        }
+    }
+}
+
+pub(crate) struct Family {
+    pub(crate) name: &'static str,
+    first: u16,
+    count: u16,
+    create: fn(&mut ExecCtx<'_, '_>) -> JsResult<()>,
+    natives: &'static [&'static [Native]],
+}
+
+impl Family {
+    fn slots(&self) -> Range<usize> {
+        let first = usize::from(self.first);
+        first..first + usize::from(self.count)
+    }
+}
+
+/// Declares the families, each as `Name: create => [INTRINSIC, ...]`, with an
+/// optional `natives [TABLE, ...]`. A family under `#[cfg(...)]` goes last, and
+/// comments on a family are `//` comments.
+macro_rules! families {
+    ($(
+        $(#[$attr:meta])*
+        $family:ident: $create:path => [$($slot:ident),+ $(,)?] $(natives [$($table:path),* $(,)?])?;
+    )*) => {
+        pub(crate) static FAMILIES: &[Family] = &[$(
+            $(#[$attr])*
+            Family {
+                name: stringify!($family),
+                first: $family::FIRST,
+                count: $family::COUNT,
+                create: $create,
+                natives: &[$($(&$table),*)?],
+            },
+        )*];
+        families!(@slots 0u16, 0u8; $($(#[$attr])* $family [$($slot),+])*);
+    };
+    (@slots $first:expr, $index:expr;) => {};
+    (@slots $first:expr, $index:expr; $(#[$attr:meta])* $family:ident [$($slot:ident),+] $($rest:tt)*) => {
+        $(#[$attr])*
+        #[allow(non_snake_case)]
+        mod $family {
+            use super::Intrinsic;
+
+            #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+            #[repr(u16)]
+            enum Slot {
+                $($slot,)+
+                Count,
+            }
+
+            pub(super) const FIRST: u16 = $first;
+            pub(super) const COUNT: u16 = Slot::Count as u16;
+            pub(super) const INDEX: u8 = $index;
+            $(pub(crate) const $slot: Intrinsic = Intrinsic::new(FIRST + Slot::$slot as u16, INDEX);)+
+        }
+        $(#[$attr])*
+        #[allow(unused_imports)]
+        pub(crate) use $family::{$($slot),+};
+        families!(@slots super::$family::FIRST + super::$family::COUNT, super::$family::INDEX + 1; $($rest)*);
+    };
+}
+
+families! {
+    Reflect: super::core::reflect::create => [REFLECT];
+    // A test family shaped as Temporal, a namespace holding four constructors,
+    // each with a prototype and methods.
+    #[cfg(test)]
+    TemporalShaped: tests::create => [
+        TS_NAMESPACE,
+        TS_DATE, TS_DATE_PROTO,
+        TS_TIME, TS_TIME_PROTO,
+        TS_DURATION, TS_DURATION_PROTO,
+        TS_INSTANT, TS_INSTANT_PROTO,
+    ] natives [tests::NAMESPACE, tests::DATE, tests::TIME, tests::DURATION, tests::INSTANT];
+}
+
+impl crate::realm::Realm {
+    /// The intrinsic if its family exists in this realm.
+    pub(crate) fn created(&self, which: Intrinsic) -> Option<ObjId> {
+        self.lazy
+            .get(usize::from(which.index))
+            .and_then(|value| value.as_object())
+    }
+}
+
+impl ExecCtx<'_, '_> {
+    /// The current realm's intrinsic, creating its family first if needed.
+    #[inline]
+    pub(crate) fn intrinsic(&mut self, which: Intrinsic) -> JsResult<ObjId> {
+        let realm = self.realm_id();
+        self.intrinsic_in(realm, which)
+    }
+
+    /// `realm`'s intrinsic, creating its family there first if needed.
+    #[inline]
+    pub(crate) fn intrinsic_in(&mut self, realm: RealmId, which: Intrinsic) -> JsResult<ObjId> {
+        if let Some(id) = self.heap().realm(realm).created(which) {
+            return Ok(id);
+        }
+        create_family(self, realm, which)
+    }
+}
+
+/// Creates the family of `which` in `realm` and returns `which`.
+#[cold]
+#[inline(never)]
+fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) -> JsResult<ObjId> {
+    let family = &FAMILIES[usize::from(which.family)];
+    let slots = family.slots();
+    if ctx.heap().realm(realm).lazy.get(usize::from(which.index)) == Some(&CREATING) {
+        debug_assert!(
+            false,
+            "{} reached its own object before making it",
+            family.name
+        );
+        return Err(ctx.throw_error(
+            crate::object::ErrorKind::Internal,
+            "built-in reached before it was created",
+        ));
+    }
+    ctx.tick_interrupt(crate::vm::HEAVY_TICKS)?;
+    ctx.allocate(|runtime| {
+        let ledger = &runtime.heap.ledger;
+        let lazy = &mut runtime.heap.realms.get_mut(realm).unwrap().lazy;
+        if lazy.len() < slots.end {
+            lazy.try_reserve_exact(ledger, slots.end - lazy.len())?;
+            while lazy.len() < slots.end {
+                lazy.push_reserved(Value::UNDEFINED);
+            }
+        }
+        Ok(())
+    })?;
+    let lazy = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy;
+    lazy[slots.clone()].fill(CREATING);
+    let building = std::mem::replace(&mut ctx.runtime.heap.building_shapes, true);
+    let created = ctx.with_realm(realm, |ctx| (family.create)(ctx));
+    ctx.runtime.heap.building_shapes = building;
+    let finished = finish_shapes(ctx, realm, slots.clone(), created.is_ok());
+    if let Err(error) = created.and(finished) {
+        let lazy = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy;
+        lazy[slots].fill(Value::UNDEFINED);
+        return Err(error);
+    }
+    debug_assert!(
+        ctx.heap().realm(realm).lazy[slots]
+            .iter()
+            .all(|v| v.as_object().is_some()),
+        "{} left an object unmade",
+        family.name
+    );
+    #[cfg(debug_assertions)]
+    if !building {
+        let heap = ctx.heap();
+        assert!(
+            heap.shapes.iter().all(|(_, shape)| !shape.is_building()),
+            "{} added properties to an object that isn't one of its intrinsics",
+            family.name
+        );
+    }
+    Ok(ctx.heap().realm(realm).created(which).unwrap())
+}
+
+/// Gives the family's objects shared-mode shapes with exact storage, as
+/// `install_all` does for the objects it builds, and lookup tables if `done`.
+fn finish_shapes(
+    ctx: &mut ExecCtx<'_, '_>,
+    realm: RealmId,
+    slots: Range<usize>,
+    done: bool,
+) -> JsResult<()> {
+    ctx.allocate(|runtime| {
+        let heap = &mut runtime.heap;
+        let ledger = heap.ledger.clone();
+        for slot in slots.clone() {
+            let Some(id) = heap.realm(realm).lazy[slot].as_object() else {
+                continue;
+            };
+            let object = heap.objects.get_mut(id).unwrap();
+            let len = object.props.len();
+            object.props.shrink_to(&ledger, len);
+            let shape = heap.shapes.get_mut(object.shape).unwrap();
+            shape.clear_building(&ledger);
+            if done {
+                shape.ensure_lookup(&ledger)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Records `object` as the current realm's `which`, during its family's `create`.
+pub(crate) fn set_intrinsic(ctx: &mut ExecCtx<'_, '_>, which: Intrinsic, object: ObjId) {
+    let realm = ctx.realm_id();
+    let slot = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy[usize::from(which.index)];
+    debug_assert_eq!(*slot, CREATING, "an intrinsic is made once, by its family");
+    *slot = Value::object(object);
+}
+
+/// Makes the prototype object `which`, inheriting from `parent`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn new_prototype<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    which: Intrinsic,
+    parent: Option<ObjId>,
+) -> JsResult<Handle<'s>> {
+    let flags = ObjectFlags::EXTENSIBLE | ObjectFlags::IS_PROTOTYPE;
+    let object = ctx.make_object(parent, flags, |_| Ok(ObjectData::Ordinary))?;
+    let id = ctx.object_id(object)?;
+    set_intrinsic(ctx, which, id);
+    Ok(object)
+}
+
+/// Makes the ordinary object `which`, such as a namespace like `Math`.
+pub(crate) fn new_namespace<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    which: Intrinsic,
+) -> JsResult<Handle<'s>> {
+    let object = ctx.new_object()?;
+    let id = ctx.object_id(object)?;
+    set_intrinsic(ctx, which, id);
+    Ok(object)
+}
+
+/// Makes the constructor `which` calling `function`, with `prototype`,
+/// `length` and `name` in that order, and points `prototype.constructor` back.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn new_constructor<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    which: Intrinsic,
+    function: NativeFnId,
+    name: &str,
+    length: u32,
+    prototype: Option<Handle<'s>>,
+) -> JsResult<Handle<'s>> {
+    let realm = ctx.realm_id();
+    let proto = match prototype {
+        Some(handle) => Some(ctx.object_id(handle)?),
+        None => None,
+    };
+    let length = Value::int32(length as i32);
+    let id = ctx.allocate(|runtime| {
+        let heap = &mut runtime.heap;
+        let name = Value::string(super::alloc_fn_name(heap, name, true)?);
+        let (shape, props) = match proto {
+            Some(proto) => {
+                let mut props = PropSlots::new();
+                props.try_reserve_exact(&heap.ledger, 3)?;
+                props.push_reserved(Value::object(proto));
+                props.push_reserved(length);
+                props.push_reserved(name);
+                (heap.realm(realm).ctor_shape, props)
+            }
+            None => (
+                heap.realm(realm).native_fn_shape,
+                PropSlots::two(length, name),
+            ),
+        };
+        heap.objects.insert(
+            &heap.ledger,
+            JsObject {
+                shape,
+                props,
+                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_CONSTRUCTOR,
+                data: ObjectData::NativeFunction(NativeFunctionData { function, realm }),
+            },
+        )
+    })?;
+    let ctor = ctx.root(Value::object(id))?;
+    if let Some(prototype) = prototype {
+        let key = crate::atom::Atom::get("constructor");
+        super::define_data(
+            ctx,
+            prototype,
+            key,
+            ctor,
+            PropFlags::WRITABLE | PropFlags::CONFIGURABLE,
+        )?;
+    }
+    set_intrinsic(ctx, which, id);
+    Ok(ctor)
+}
+
+/// The `NativeFnId` of `table[index]`, for a table listed with a family.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn native_id(table: &'static [Native], index: usize) -> NativeFnId {
+    debug_assert!(index < table.len());
+    let base = table_base(table).expect("a native table is listed with its family");
+    NativeFnId(base + index as u16)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn table_base(table: &'static [Native]) -> Option<u16> {
+    let mut base = usize::from(NATIVE_BASE);
+    for family in FAMILIES {
+        for &listed in family.natives {
+            if std::ptr::eq(listed, table) {
+                return u16::try_from(base).ok();
+            }
+            base += listed.len();
+        }
+    }
+    None
+}
+
+/// The function of a `NativeFnId` from a family's table.
+pub(crate) fn native(id: NativeFnId) -> Option<NativeFn> {
+    let mut offset = usize::from(id.0.checked_sub(NATIVE_BASE)?);
+    for family in FAMILIES {
+        for table in family.natives {
+            if let Some(entry) = table.get(offset) {
+                return Some(entry.call);
+            }
+            offset -= table.len();
+        }
+    }
+    None
+}
+
+/// Installs a table's methods and getters on `target`. Its constructors are
+/// made with [`new_constructor`] and [`native_id`] instead.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn install_natives<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    target: Handle<'s>,
+    table: &'static [Native],
+) -> JsResult<()> {
+    let base = table_base(table).expect("a native table is listed with its family");
+    for (index, entry) in table.iter().enumerate() {
+        let id = NativeFnId(base + index as u16);
+        let target = ctx.get(target);
+        ctx.with_scope(|ctx| {
+            let target = ctx.root(target)?;
+            let key = ctx.intern_str(entry.name)?;
+            match entry.kind {
+                NativeKind::Method => {
+                    super::install_method(ctx, target, key, id, entry.name, u32::from(entry.length))
+                }
+                NativeKind::Getter => {
+                    let name = format!("get {}", entry.name);
+                    super::install_accessor(ctx, target, key, Some((id, &name)), None, true)
+                }
+                NativeKind::Constructor => Ok(()),
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Defines the global `name` for `which`, created when first read.
+pub(crate) fn define_lazy_global(
+    ctx: &mut ExecCtx<'_, '_>,
+    name: &str,
+    which: Intrinsic,
+    flags: PropFlags,
+) -> JsResult<()> {
+    let global = ctx.realm().global_object;
+    let key = ctx.intern_str(name)?;
+    if let Some(sentinel) = Value::lazy_intrinsic(which.index, ctx.realm_id().index()) {
+        return crate::ops::property::define_auto_native(ctx, global, key, flags, sentinel);
+    }
+    let object = ctx.intrinsic(which)?;
+    let global = ctx.root(Value::object(global))?;
+    let object = ctx.root(Value::object(object))?;
+    super::define_data(ctx, global, key, object, flags)
+}
+
+/// The object a lazy intrinsic sentinel stands for, creating its family.
+pub(crate) fn materialize(
+    ctx: &mut ExecCtx<'_, '_>,
+    index: u16,
+    realm_index: u32,
+) -> JsResult<ObjId> {
+    let realm = ctx
+        .runtime
+        .realms
+        .iter()
+        .copied()
+        .find(|id| id.index() == realm_index)
+        .expect("missing lazy intrinsic realm");
+    let family = FAMILIES
+        .iter()
+        .position(|family| family.slots().contains(&usize::from(index)))
+        .expect("lazy intrinsic of no family");
+    ctx.intrinsic_in(realm, Intrinsic::new(index, family as u8))
+}
+
+/// Whether `key` names a property that `define_lazy_global` gave a sentinel.
+#[cfg(test)]
+pub(crate) fn is_pending(ctx: &ExecCtx<'_, '_>, object: ObjId, key: crate::atom::PropKey) -> bool {
+    let heap = ctx.heap();
+    let object = heap.object(object);
+    heap.shape(object.shape)
+        .find(key)
+        .is_some_and(|(slot, _)| object.props[slot].as_lazy_intrinsic().is_some())
+}
+
+#[cfg(test)]
+mod tests;
