@@ -1,7 +1,7 @@
 use super::*;
 use crate::ledger::TrackedBox;
 use crate::object::{DomExceptionData, PerformanceData};
-use crate::ops::property::{PropertyDescriptor, define_own_property, delete_property};
+use crate::ops::property::{PropertyDescriptor, define_own_property};
 
 const DOM_EXCEPTION: NativeFnId = NativeFnId(BASE + 0xa0);
 const DOM_NAME: NativeFnId = NativeFnId(BASE + 0xa1);
@@ -45,15 +45,25 @@ const CODES: [(Option<&str>, &str); 25] = [
 ];
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    family::define_lazy_global(ctx, "DOMException", family::DOM_EXCEPTION_CTOR, mutable())?;
+    family::define_lazy_global(ctx, "performance", family::PERFORMANCE, DATA)?;
     let global = global(ctx)?;
-    let ctor = super::super::configure_ctor(
+    define_method(ctx, global, "atob", ATOB, 1)?;
+    define_method(ctx, global, "btoa", BTOA, 1)?;
+    define_method(ctx, global, "queueMicrotask", QUEUE_MICROTASK, 1)
+}
+
+pub(crate) fn create_dom_exception(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().error_proto;
+    let proto = family::new_prototype(ctx, family::DOM_EXCEPTION_PROTO, Some(parent))?;
+    let ctor = family::new_constructor(
         ctx,
-        ctx.realm().dom_exception_ctor,
+        family::DOM_EXCEPTION_CTOR,
         DOM_EXCEPTION,
         "DOMException",
         0,
+        Some(proto),
     )?;
-    let proto = ctx.root(Value::object(ctx.realm().dom_exception_proto))?;
     for (name, getter, id) in [
         ("name", "get name", DOM_NAME),
         ("message", "get message", DOM_MESSAGE),
@@ -74,29 +84,30 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         )?;
     }
     tag(ctx, proto, "DOMException")?;
+    let (ctor, proto) = (ctx.get(ctor), ctx.get(proto));
     for (index, (_, name)) in CODES.iter().enumerate() {
         ctx.with_scope(|ctx| {
-            let ctor = ctx.root(Value::object(ctx.realm().dom_exception_ctor))?;
-            let proto = ctx.root(Value::object(ctx.realm().dom_exception_proto))?;
+            let ctor = ctx.root(ctor)?;
+            let proto = ctx.root(proto)?;
             let number = ctx.root(Value::int32(index as i32 + 1))?;
             data(ctx, ctor, name, number, PropFlags::ENUMERABLE)?;
             data(ctx, proto, name, number, PropFlags::ENUMERABLE)
         })?;
     }
-    data(ctx, global, "DOMException", ctor, mutable())?;
+    Ok(())
+}
 
-    let performance_id = ctx.realm().performance_proto;
-    let performance = ctx.root(Value::object(performance_id))?;
-    delete_property(ctx, performance, Atom::get("constructor"))?;
+pub(crate) fn create_performance(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().object_proto;
     let start = ctx.realm().time_origin_instant;
-    let payload =
-        ctx.allocate(|runtime| TrackedBox::new(&runtime.heap.ledger, PerformanceData { start }))?;
-    ctx.runtime
-        .heap
-        .objects
-        .get_mut(performance_id)
-        .unwrap()
-        .data = ObjectData::Performance(payload);
+    let performance = ctx.make_object(Some(parent), ObjectFlags::EXTENSIBLE, |ledger| {
+        Ok(ObjectData::Performance(TrackedBox::new(
+            ledger,
+            PerformanceData { start },
+        )?))
+    })?;
+    let id = ctx.object_id(performance)?;
+    family::set_intrinsic(ctx, family::PERFORMANCE, id);
     let now = super::super::make_native_fn(ctx, NOW, "now", 0, false)?;
     data(ctx, performance, "now", now, PropFlags::ENUMERABLE)?;
     let millis = ctx.root(Value::number(ctx.realm().time_origin_epoch_ms))?;
@@ -106,11 +117,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "timeOrigin",
         millis,
         PropFlags::ENUMERABLE,
-    )?;
-    data(ctx, global, "performance", performance, DATA)?;
-    define_method(ctx, global, "atob", ATOB, 1)?;
-    define_method(ctx, global, "btoa", BTOA, 1)?;
-    define_method(ctx, global, "queueMicrotask", QUEUE_MICROTASK, 1)
+    )
 }
 
 pub(super) fn dispatch<'s>(
@@ -133,9 +140,8 @@ pub(super) fn dispatch<'s>(
             })
         }
         NOW => {
-            let ObjectData::Performance(performance) =
-                &ctx.heap().object(ctx.realm().performance_proto).data
-            else {
+            let performance = ctx.intrinsic(family::PERFORMANCE)?;
+            let ObjectData::Performance(performance) = &ctx.heap().object(performance).data else {
                 unreachable!()
             };
             Ok(Value::number(
@@ -165,9 +171,9 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let target = ctx
         .new_target()
         .ok_or_else(|| ctx.throw_type_error("DOMException must be called with new"))?;
-    let object = ctx.ordinary_create_from_constructor(
+    let object = ctx.ordinary_create_from_intrinsic(
         target,
-        |realm| realm.dom_exception_proto,
+        family::DOM_EXCEPTION_PROTO,
         ObjectFlags::EXTENSIBLE,
         |heap| {
             let slots = DomExceptionData {
@@ -255,16 +261,13 @@ fn invalid_character<T>(ctx: &mut ExecCtx<'_, '_>, encode: bool) -> JsResult<T> 
         "The string to be decoded is not correctly encoded"
     })?;
     let name = ctx.new_string("InvalidCharacterError")?;
-    let error = ctx.make_object(
-        Some(ctx.realm().dom_exception_proto),
-        ObjectFlags::EXTENSIBLE,
-        |ledger| {
-            Ok(ObjectData::DomException(TrackedBox::new(
-                ledger,
-                DomExceptionData::default(),
-            )?))
-        },
-    )?;
+    let proto = ctx.intrinsic(family::DOM_EXCEPTION_PROTO)?;
+    let error = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
+        Ok(ObjectData::DomException(TrackedBox::new(
+            ledger,
+            DomExceptionData::default(),
+        )?))
+    })?;
     initialize_dom_exception(ctx, error, message, name)?;
     Err(ctx.throw(error))
 }

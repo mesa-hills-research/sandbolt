@@ -67,10 +67,12 @@ const METHODS: &[(&str, u32, Operation)] = &[
 ];
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    family::define_lazy_global(ctx, "Math", family::MATH, mutable())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     use std::f64::consts::*;
-    let math = ctx.new_object()?;
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    define(ctx, global, "Math", math, mutable())?;
+    let math = family::new_namespace(ctx, family::MATH)?;
     set_tag(ctx, math, "Math")?;
     constants(
         ctx,

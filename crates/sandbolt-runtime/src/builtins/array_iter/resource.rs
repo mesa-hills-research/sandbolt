@@ -1,8 +1,6 @@
 use super::*;
 use crate::builtins::promise_json_extras::fulfill_promise;
-use crate::builtins::{
-    configure_ctor, define_data, install_accessor, install_method, make_native_fn,
-};
+use crate::builtins::{define_data, family, install_accessor, install_method, make_native_fn};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     AsyncDisposableStackData, DisposableResource, DisposableStackData, ErrorData, ErrorKind,
@@ -27,66 +25,78 @@ const fn id(n: u16) -> NativeFnId {
 }
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    for (async_, ctor, proto, name) in [
-        (
-            false,
-            ctx.realm().disposable_stack_ctor,
-            ctx.realm().disposable_stack_proto,
-            "DisposableStack",
-        ),
-        (
-            true,
-            ctx.realm().async_disposable_stack_ctor,
-            ctx.realm().async_disposable_stack_proto,
-            "AsyncDisposableStack",
-        ),
+    let attrs = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
+    for (name, ctor) in [
+        ("DisposableStack", family::DISPOSABLE_STACK_CTOR),
+        ("AsyncDisposableStack", family::ASYNC_DISPOSABLE_STACK_CTOR),
     ] {
-        ctx.with_scope(|ctx| {
-            let offset = if async_ { ASYNC } else { 0 };
-            let attrs = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
-            let ctor = configure_ctor(ctx, ctor, id(offset + CTOR), name, 0)?;
-            let proto = ctx.root(Value::object(proto))?;
-            let global = ctx.root(Value::object(ctx.realm().global_object))?;
-            let k = key(ctx, name)?;
-            define_data(ctx, global, k, ctor, attrs)?;
-            let k = key(ctx, "disposed")?;
-            install_accessor(
-                ctx,
-                proto,
-                k,
-                Some((id(offset + DISPOSED), "get disposed")),
-                None,
-                true,
-            )?;
-            for (op, name, length) in [
-                (USE, "use", 1),
-                (ADOPT, "adopt", 2),
-                (DEFER, "defer", 1),
-                (MOVE, "move", 0),
-            ] {
-                let k = key(ctx, name)?;
-                install_method(ctx, proto, k, id(offset + op), name, length)?;
-            }
-            let (well_known, dispose) = if async_ {
-                (WellKnown::AsyncDispose, "disposeAsync")
-            } else {
-                (WellKnown::Dispose, "dispose")
-            };
-            let method = make_native_fn(ctx, id(offset + DISPOSE), dispose, 0, false)?;
-            let k = key(ctx, dispose)?;
-            define_data(ctx, proto, k, method, attrs)?;
-            define_data(ctx, proto, symbol(ctx, well_known), method, attrs)?;
-            let tag = ctx.new_string(name)?;
-            define_data(
-                ctx,
-                proto,
-                symbol(ctx, WellKnown::ToStringTag),
-                tag,
-                PropFlags::CONFIGURABLE,
-            )
-        })?;
+        family::define_lazy_global(ctx, name, ctor, attrs)?;
     }
     Ok(())
+}
+
+pub(crate) fn create_disposable_stack(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    create(ctx, false)
+}
+
+pub(crate) fn create_async_disposable_stack(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    create(ctx, true)
+}
+
+fn create(ctx: &mut ExecCtx<'_, '_>, async_: bool) -> JsResult<()> {
+    let (ctor, proto, name) = if async_ {
+        (
+            family::ASYNC_DISPOSABLE_STACK_CTOR,
+            family::ASYNC_DISPOSABLE_STACK_PROTO,
+            "AsyncDisposableStack",
+        )
+    } else {
+        (
+            family::DISPOSABLE_STACK_CTOR,
+            family::DISPOSABLE_STACK_PROTO,
+            "DisposableStack",
+        )
+    };
+    let offset = if async_ { ASYNC } else { 0 };
+    let attrs = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, proto, Some(parent))?;
+    family::new_constructor(ctx, ctor, id(offset + CTOR), name, 0, Some(proto))?;
+    let k = key(ctx, "disposed")?;
+    install_accessor(
+        ctx,
+        proto,
+        k,
+        Some((id(offset + DISPOSED), "get disposed")),
+        None,
+        true,
+    )?;
+    for (op, name, length) in [
+        (USE, "use", 1),
+        (ADOPT, "adopt", 2),
+        (DEFER, "defer", 1),
+        (MOVE, "move", 0),
+    ] {
+        let k = key(ctx, name)?;
+        install_method(ctx, proto, k, id(offset + op), name, length)?;
+    }
+    let (well_known, dispose) = if async_ {
+        (WellKnown::AsyncDispose, "disposeAsync")
+    } else {
+        (WellKnown::Dispose, "dispose")
+    };
+    let method = make_native_fn(ctx, id(offset + DISPOSE), dispose, 0, false)?;
+    let k = key(ctx, dispose)?;
+    define_data(ctx, proto, k, method, attrs)?;
+    define_data(ctx, proto, symbol(ctx, well_known), method, attrs)?;
+    let tag = ctx.new_string(name)?;
+    define_data(
+        ctx,
+        proto,
+        symbol(ctx, WellKnown::ToStringTag),
+        tag,
+        PropFlags::CONFIGURABLE,
+    )
 }
 
 pub(super) fn dispatch<'s>(
@@ -117,15 +127,9 @@ pub(super) fn dispatch<'s>(
         let target = ctx
             .new_target()
             .ok_or_else(|| ctx.throw_type_error("Stack constructor requires new"))?;
-        let result = ctx.ordinary_create_from_constructor(
+        let result = ctx.ordinary_create_from_intrinsic(
             target,
-            |realm| {
-                if async_ {
-                    realm.async_disposable_stack_proto
-                } else {
-                    realm.disposable_stack_proto
-                }
-            },
+            stack_proto(async_),
             ObjectFlags::EXTENSIBLE,
             |heap| new_data(&heap.ledger, async_),
         )?;
@@ -177,12 +181,16 @@ fn new_data(
     }
 }
 
-fn new_stack<'s>(ctx: &mut ExecCtx<'_, 's>, async_: bool) -> JsResult<Handle<'s>> {
-    let proto = if async_ {
-        ctx.realm().async_disposable_stack_proto
+fn stack_proto(async_: bool) -> family::Intrinsic {
+    if async_ {
+        family::ASYNC_DISPOSABLE_STACK_PROTO
     } else {
-        ctx.realm().disposable_stack_proto
-    };
+        family::DISPOSABLE_STACK_PROTO
+    }
+}
+
+fn new_stack<'s>(ctx: &mut ExecCtx<'_, 's>, async_: bool) -> JsResult<Handle<'s>> {
+    let proto = ctx.intrinsic(stack_proto(async_))?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         new_data(ledger, async_)
     })

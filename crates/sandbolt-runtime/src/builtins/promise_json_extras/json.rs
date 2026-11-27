@@ -19,7 +19,11 @@ const FRAME_COST: usize = 4096;
 const MAX_DEPTH: usize = 256;
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let json = ctx.new_object()?;
+    family::define_lazy_global(ctx, "JSON", family::JSON, mutable())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let json = family::new_namespace(ctx, family::JSON)?;
     for (name, id, length) in [
         ("isRawJSON", IS_RAW_JSON, 1),
         ("parse", PARSE, 2),
@@ -28,9 +32,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     ] {
         define_method(ctx, json, name, id, length)?;
     }
-    tag(ctx, json, "JSON")?;
-    let global = global(ctx)?;
-    data(ctx, global, "JSON", json, mutable())
+    tag(ctx, json, "JSON")
 }
 
 pub(super) fn dispatch<'s>(

@@ -12,7 +12,7 @@ use crate::value::{Abrupt, JsResult, Value, ValueKind};
 
 mod array;
 mod iterator;
-mod resource;
+pub(super) mod resource;
 
 pub(crate) use array::array_to_string;
 pub(crate) use iterator::new_array_iterator;

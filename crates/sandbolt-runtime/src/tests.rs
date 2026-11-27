@@ -882,10 +882,11 @@ fn lazy_auto_native_methods_materialize_once_in_owner_realm() {
             .filter(|v| v.is_auto_native())
             .count()
     };
+    // Families created on first use bring their methods when they are created.
     let initial_lazy = count_auto_natives(engine.runtime());
     assert!(
-        initial_lazy > 300,
-        "expected >300 lazy builtin methods, got {initial_lazy}"
+        initial_lazy > 200,
+        "expected >200 lazy builtin methods, got {initial_lazy}"
     );
 
     // Key enumeration and `in` checks should not eagerly materialize builtin methods.

@@ -332,12 +332,10 @@ intrinsics!(object_proto, internal_error_proto, range_error_proto, array_proto, 
     (suppressed_error_proto, suppressed_error_ctor, error_proto), (promise_proto, promise_ctor, object_proto),
     (symbol_proto, symbol_ctor, object_proto), (string_proto, string_ctor, object_proto),
     (number_proto, number_ctor, object_proto), (boolean_proto, boolean_ctor, object_proto),
-    (bigint_proto, bigint_ctor, object_proto), (date_proto, date_ctor, object_proto),
+    (bigint_proto, bigint_ctor, object_proto),
     (regexp_proto, regexp_ctor, object_proto),
     (iterator_proto, iterator_ctor, object_proto), (async_iterator_proto, async_iterator_ctor, object_proto),
     (generator_proto, generator_ctor, iterator_proto), (async_generator_proto, async_generator_ctor, async_iterator_proto),
-    (disposable_stack_proto, disposable_stack_ctor, object_proto), (async_disposable_stack_proto, async_disposable_stack_ctor, object_proto),
-    (dom_exception_proto, dom_exception_ctor, error_proto), (performance_proto, performance_ctor, object_proto),
 );
 
 impl ArenaItem for Realm {

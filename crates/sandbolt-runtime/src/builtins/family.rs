@@ -197,6 +197,17 @@ families! {
     Float64Array: super::typed_atomics::typed::create_float64 => [FLOAT64_ARRAY_CTOR, FLOAT64_ARRAY_PROTO];
     DataView: super::typed_atomics::view::create => [DATA_VIEW_CTOR, DATA_VIEW_PROTO];
     Atomics: super::typed_atomics::atomics::create => [ATOMICS];
+    Math: super::num_date::math::create => [MATH];
+    Date: super::num_date::date::create => [DATE_CTOR, DATE_PROTO];
+    JSON: super::promise_json_extras::json::create => [JSON];
+    Proxy: super::core::proxy::create => [PROXY];
+    DOMException: super::promise_json_extras::extras::create_dom_exception
+        => [DOM_EXCEPTION_CTOR, DOM_EXCEPTION_PROTO];
+    Performance: super::promise_json_extras::extras::create_performance => [PERFORMANCE];
+    DisposableStack: super::array_iter::resource::create_disposable_stack
+        => [DISPOSABLE_STACK_CTOR, DISPOSABLE_STACK_PROTO];
+    AsyncDisposableStack: super::array_iter::resource::create_async_disposable_stack
+        => [ASYNC_DISPOSABLE_STACK_CTOR, ASYNC_DISPOSABLE_STACK_PROTO];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]

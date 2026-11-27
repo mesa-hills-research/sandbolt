@@ -13,7 +13,7 @@ pub(crate) use function::THROW_TYPE_ERROR;
 mod object;
 pub use object::object_to_string;
 pub(crate) const OBJECT_CTOR: NativeFnId = NativeFnId(CORE_BASE);
-mod proxy;
+pub(super) mod proxy;
 pub(super) mod reflect;
 #[cfg(test)]
 mod tests;

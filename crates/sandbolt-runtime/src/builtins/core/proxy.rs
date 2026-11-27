@@ -1,5 +1,5 @@
 use crate::atom::Atom;
-use crate::builtins::make_native_fn;
+use crate::builtins::{family, make_native_fn};
 
 use super::*;
 
@@ -8,9 +8,14 @@ const REVOCABLE: u16 = 0xa1;
 const REVOKE: u16 = 0xa2;
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    family::define_lazy_global(ctx, "Proxy", family::PROXY, method_flags())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let ctor = make_native_fn(ctx, id(CTOR), "Proxy", 2, true)?;
-    methods(ctx, ctor, &[(REVOCABLE, "revocable", 2)])?;
-    define_global(ctx, "Proxy", ctor)
+    let ctor_id = ctx.object_id(ctor)?;
+    family::set_intrinsic(ctx, family::PROXY, ctor_id);
+    methods(ctx, ctor, &[(REVOCABLE, "revocable", 2)])
 }
 
 pub(super) fn dispatch<'s>(
