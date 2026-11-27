@@ -166,7 +166,7 @@ pub(super) fn dispatch<'s>(
                 return Err(ctx.throw_type_error("cannot set stack on Error.prototype"));
             }
             let key = Atom::get("stack");
-            if property::get_own_property_descriptor(ctx, this, key)?.is_some() {
+            if property::get_own_property_attributes(ctx, this, key)?.is_some() {
                 set_or_throw(ctx, this, key, value)?;
             } else {
                 put(ctx, this, key, value)?;

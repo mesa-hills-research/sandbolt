@@ -1101,8 +1101,8 @@ pub(super) fn dynamic_import<'s>(
                 let type_key = ctx.intern_str("type")?;
                 for &key in property::own_property_keys(ctx, attrs)?.iter() {
                     if matches!(key.decode(), KeyKind::Symbol(_))
-                        || !property::get_own_property_descriptor(ctx, attrs, key)?
-                            .is_some_and(|d| d.enumerable == Some(true))
+                        || !property::get_own_property_attributes(ctx, attrs, key)?
+                            .is_some_and(|attributes| attributes.enumerable)
                     {
                         continue;
                     }

@@ -755,10 +755,10 @@ pub(crate) fn for_in_next<'s>(
                 } else {
                     ctx.with_scope(|ctx| {
                         let target = ctx.root(Value::object(target))?;
-                        let desc = property::get_own_property_descriptor(ctx, target, key)?;
+                        let attributes = property::get_own_property_attributes(ctx, target, key)?;
                         Ok((
-                            desc.is_some(),
-                            desc.is_some_and(|desc| desc.enumerable == Some(true)),
+                            attributes.is_some(),
+                            attributes.is_some_and(|attributes| attributes.enumerable),
                         ))
                     })?
                 };
@@ -814,7 +814,8 @@ pub(crate) fn for_in_next<'s>(
                 if !data.has_seen(key) {
                     let enumerable = ctx.with_scope(|ctx| {
                         let target = ctx.root(Value::object(target))?;
-                        let Some(desc) = property::get_own_property_descriptor(ctx, target, key)?
+                        let Some(attributes) =
+                            property::get_own_property_attributes(ctx, target, key)?
                         else {
                             return Ok(false);
                         };
@@ -823,7 +824,7 @@ pub(crate) fn for_in_next<'s>(
                             let ledger = heap.ledger.clone();
                             for_in_data_mut(heap, iterator).visit(&ledger, key)
                         })?;
-                        Ok(desc.enumerable == Some(true))
+                        Ok(attributes.enumerable)
                     })?;
                     if enumerable {
                         let name = convert::key_value(ctx, key)?;

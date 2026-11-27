@@ -8,7 +8,7 @@ use crate::object::{
     IteratorRecordData,
 };
 use crate::ops::convert::{to_number, to_object};
-use crate::ops::property::{get_own_property_descriptor, get_prototype_of, set_property};
+use crate::ops::property::{get_own_property_attributes, get_prototype_of, set_property};
 use crate::shape::PropFlags;
 use crate::value::{ObjId, ValueKind};
 
@@ -223,7 +223,7 @@ pub(super) fn dispatch<'s>(
                 symbol(ctx, WellKnown::ToStringTag)
             };
             let value = arg(ctx, args, 0)?;
-            if get_own_property_descriptor(ctx, this, k)?.is_some() {
+            if get_own_property_attributes(ctx, this, k)?.is_some() {
                 if !set_property(ctx, this, k, value)? {
                     return Err(ctx.throw_type_error("Cannot set Iterator property"));
                 }

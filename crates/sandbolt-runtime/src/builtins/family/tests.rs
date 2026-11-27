@@ -231,14 +231,40 @@ fn listing_global_names_creates_nothing() {
     assert_eq!(listed, "true,true,true");
     assert!(!created(&engine));
     assert!(pending(&mut engine));
-    // Listing enumerable keys reads each descriptor, which creates the family.
-    let enumerable = eval(
+}
+
+#[test]
+fn checking_a_global_s_attributes_creates_nothing() {
+    let mut engine = engine();
+    let checked = eval(
         &mut engine,
-        "let seen = [];
+        "const seen = [];
          for (const key in globalThis) seen.push(key);
-         [Object.keys(globalThis).includes('CallSite'), seen.includes('CallSite')].join()",
+         const copy = Object.assign({}, globalThis);
+         const spread = {...globalThis};
+         const proxy = new Proxy(globalThis, {
+           ownKeys: t => Reflect.ownKeys(t),
+           has: () => true,
+           deleteProperty: () => false,
+         });
+         [seen.includes('CallSite'), Object.keys(globalThis).includes('CallSite'),
+          Object.values(globalThis).length === Object.keys(globalThis).length,
+          'CallSite' in copy, 'CallSite' in spread,
+          Object.hasOwn(globalThis, 'CallSite'), globalThis.hasOwnProperty('CallSite'),
+          globalThis.propertyIsEnumerable('CallSite'), Object.isFrozen(globalThis),
+          Reflect.ownKeys(proxy).includes('CallSite'), 'CallSite' in proxy,
+          Reflect.deleteProperty(proxy, 'CallSite'),
+          JSON.stringify(globalThis).includes('CallSite')].join()",
     );
-    assert_eq!(enumerable, "false,false");
+    assert_eq!(
+        checked,
+        "false,false,true,false,false,true,true,false,false,true,true,false,false"
+    );
+    assert!(!created(&engine));
+    // Declarations check the global's attributes before they replace it.
+    eval(&mut engine, "var CallSite = 1; function F() {}");
+    assert!(!created(&engine));
+    assert_eq!(eval(&mut engine, "CallSite"), "1");
 }
 
 #[test]

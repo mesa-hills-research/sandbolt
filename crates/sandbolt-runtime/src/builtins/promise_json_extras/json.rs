@@ -7,7 +7,7 @@ use crate::ledger::TrackedBox;
 use crate::object::ErrorKind;
 use crate::ops::compare::same_value_raw;
 use crate::ops::convert::{key_value, to_length, to_number, to_string};
-use crate::ops::property::{delete_property, get_own_property_descriptor, own_property_keys};
+use crate::ops::property::{delete_property, get_own_property_attributes, own_property_keys};
 use crate::string::{JsString, UnitBuffer};
 use crate::value::{Abrupt, ObjId, RealmId, ShapeId, StrId};
 
@@ -1674,8 +1674,8 @@ fn enumerable_keys<'s>(
     for j in 0..keys.len() {
         let key = keys[j];
         if !matches!(key.decode(), KeyKind::Symbol(_))
-            && get_own_property_descriptor(ctx, object, key)?
-                .is_some_and(|desc| desc.enumerable == Some(true))
+            && get_own_property_attributes(ctx, object, key)?
+                .is_some_and(|attributes| attributes.enumerable)
         {
             keys[i] = key;
             i += 1;

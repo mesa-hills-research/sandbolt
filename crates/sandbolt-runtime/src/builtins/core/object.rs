@@ -159,10 +159,11 @@ pub(super) fn dispatch<'s>(
             let obj = convert::to_object(ctx, a)?;
             let b = arg(ctx, args, 1)?;
             let key = convert::to_property_key(ctx, b)?;
-            let desc = property::get_own_property_descriptor(ctx, obj, key)?;
             if op == HAS_OWN {
-                Ok(Value::bool(desc.is_some()))
+                let attributes = property::get_own_property_attributes(ctx, obj, key)?;
+                Ok(Value::bool(attributes.is_some()))
             } else {
+                let desc = property::get_own_property_descriptor(ctx, obj, key)?;
                 from_descriptor(ctx, desc)
             }
         }
@@ -193,9 +194,9 @@ pub(super) fn dispatch<'s>(
         HAS_OWN_PROPERTY | IS_ENUMERABLE => {
             let key = convert::to_property_key(ctx, a)?;
             let obj = convert::to_object(ctx, this)?;
-            let desc = property::get_own_property_descriptor(ctx, obj, key)?;
-            Ok(Value::bool(desc.is_some_and(|desc| {
-                op == HAS_OWN_PROPERTY || desc.enumerable == Some(true)
+            let attributes = property::get_own_property_attributes(ctx, obj, key)?;
+            Ok(Value::bool(attributes.is_some_and(|attributes| {
+                op == HAS_OWN_PROPERTY || attributes.enumerable
             })))
         }
         IS_PROTO_OF => {
@@ -390,8 +391,8 @@ fn is_enumerable<'s>(
     source: Handle<'s>,
     key: PropKey,
 ) -> JsResult<bool> {
-    Ok(property::get_own_property_descriptor(ctx, source, key)?
-        .is_some_and(|desc| desc.enumerable == Some(true)))
+    Ok(property::get_own_property_attributes(ctx, source, key)?
+        .is_some_and(|attributes| attributes.enumerable))
 }
 
 fn read_if_present<'s>(
@@ -575,10 +576,10 @@ fn set_integrity<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, op: u16) -> 
                 ..PropertyDescriptor::default()
             };
             if op == FREEZE {
-                let Some(current) = property::get_own_property_descriptor(ctx, object, key)? else {
+                let Some(current) = property::get_own_property_attributes(ctx, object, key)? else {
                     return Ok(());
                 };
-                if current.is_data() {
+                if !current.accessor {
                     desc.writable = Some(false);
                 }
             }
@@ -599,12 +600,12 @@ fn test_integrity<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, op: u16) ->
     let keys = property::own_property_keys(ctx, object)?;
     root_keys(ctx, &keys)?;
     for &key in keys.iter() {
-        let desc = ctx.with_scope(|ctx| {
+        let attributes = ctx.with_scope(|ctx| {
             let object = ctx.root(value)?;
-            property::get_own_property_descriptor(ctx, object, key)
+            property::get_own_property_attributes(ctx, object, key)
         })?;
-        if desc.is_some_and(|desc| {
-            desc.configurable == Some(true) || (op == IS_FROZEN && desc.writable == Some(true))
+        if attributes.is_some_and(|attributes| {
+            attributes.configurable || (op == IS_FROZEN && attributes.writable)
         }) {
             return Ok(Value::bool(false));
         }

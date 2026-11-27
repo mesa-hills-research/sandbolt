@@ -568,12 +568,11 @@ pub(super) fn binding_op(
                     flags |= 1;
                 }
                 let lexical_binding = flags & 0x80 != 0;
-                let existing = property::get_own_property_descriptor(ctx, global, key)?;
+                let existing = property::get_own_property_attributes(ctx, global, key)?;
                 match op {
                     CheckDefineVar => {
                         if lexical(ctx, key).is_some()
-                            || (lexical_binding
-                                && existing.is_some_and(|d| d.configurable == Some(false)))
+                            || (lexical_binding && existing.is_some_and(|a| !a.configurable))
                         {
                             let name = binding_name(ctx, key);
                             return Err(ctx.throw_error(
@@ -588,10 +587,8 @@ pub(super) fn binding_op(
                             return Err(ctx.throw_type_error("cannot define global binding"));
                         }
                         if flags & 0x40 != 0
-                            && existing.is_some_and(|d| {
-                                d.configurable == Some(false)
-                                    && (d.writable != Some(true) || d.enumerable != Some(true))
-                            })
+                            && existing
+                                .is_some_and(|a| !a.configurable && (!a.writable || !a.enumerable))
                         {
                             return Err(ctx.throw_type_error("cannot define global function"));
                         }
@@ -607,9 +604,7 @@ pub(super) fn binding_op(
                         } else {
                             ctx.root(Value::UNDEFINED)?
                         };
-                        if op == DefineFunc
-                            && existing.is_some_and(|d| d.configurable == Some(false))
-                        {
+                        if op == DefineFunc && existing.is_some_and(|a| !a.configurable) {
                             if !property::define_own_property(
                                 ctx,
                                 global,
