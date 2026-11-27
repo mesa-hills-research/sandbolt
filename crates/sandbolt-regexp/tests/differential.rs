@@ -255,9 +255,22 @@ fn ascii_libregexp() {
         r"\Bb",
         "(?=b)",
         "ab+c?",
+        "(^|[^a])bc",
+        "(?:a|bb)cd",
+        "a*bcd",
+        "[ab]{2,3}cd",
+        "(?=cd)c",
+        "(a)?cd",
+        "(?<=a)bcd",
+        "x(?:bc)+d",
     ] {
         for flags in [0, F::MULTILINE, F::IGNORECASE, F::GLOBAL | F::UNICODE] {
-            for input in [b"ba ab;c=1; b".as_slice(), b"aab\nba  ", b""] {
+            for input in [
+                b"ba ab;c=1; b".as_slice(),
+                b"aab\nba  ",
+                b"",
+                b"xbcd abbcd acd bc",
+            ] {
                 for start in 0..=input.len() {
                     c.compare(pattern.as_bytes(), flags, RegExpInput::Latin1(input), start);
                 }

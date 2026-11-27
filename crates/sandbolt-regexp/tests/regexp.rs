@@ -499,7 +499,8 @@ fn long_character_repeats_use_bounded_backtracking_space() {
 #[test]
 fn start_loops_and_scans_poll_the_host() {
     // Each of these runs long without backtracking: a scan for a first
-    // character, a run of one character, a lazy run, and a start loop.
+    // character, a run of one character, a lazy run, a start loop and a scan
+    // for a string every match contains.
     let subject = "a".repeat(100_000);
     let input = RegExpInput::Latin1(subject.as_bytes());
     for pattern in [
@@ -508,6 +509,7 @@ fn start_loops_and_scans_poll_the_host() {
         br"^a+?$",
         br"(?:a|b)c",
         br"\bz",
+        br"(?:a|b)?zq",
     ] {
         let re = compiled(pattern, 0);
         let mut host = Host {

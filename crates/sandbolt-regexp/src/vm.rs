@@ -339,6 +339,8 @@ trait Text: Copy {
     fn starts_with(self, at: usize, literal: &[u16]) -> bool;
     /// Whether a match can't start at `at`, inside a surrogate pair.
     fn mid_pair(self, at: usize) -> bool;
+    /// The first position in `from..to` holding `unit`.
+    fn find_unit(self, from: usize, to: usize, unit: u16) -> Option<usize>;
 
     #[inline]
     fn next(self, at: usize) -> Option<(u32, usize)> {
@@ -389,6 +391,14 @@ impl Text for Latin1<'_> {
     fn mid_pair(self, _at: usize) -> bool {
         false
     }
+
+    fn find_unit(self, from: usize, to: usize, unit: u16) -> Option<usize> {
+        let byte = u8::try_from(unit).ok()?;
+        self.0[from..to]
+            .iter()
+            .position(|&b| b == byte)
+            .map(|i| from + i)
+    }
 }
 
 /// UTF-16 read unit by unit, outside Unicode mode.
@@ -434,6 +444,13 @@ impl Text for Utf16<'_> {
     #[inline]
     fn mid_pair(self, _at: usize) -> bool {
         false
+    }
+
+    fn find_unit(self, from: usize, to: usize, unit: u16) -> Option<usize> {
+        self.0[from..to]
+            .iter()
+            .position(|&u| u == unit)
+            .map(|i| from + i)
     }
 }
 
@@ -496,6 +513,10 @@ impl Text for Utf16Pairs<'_> {
             && at < self.0.len()
             && is_low(u32::from(self.0[at]))
             && is_high(u32::from(self.0[at - 1]))
+    }
+
+    fn find_unit(self, from: usize, to: usize, unit: u16) -> Option<usize> {
+        Utf16(self.0).find_unit(from, to, unit)
     }
 }
 
@@ -681,10 +702,35 @@ impl Vm<'_, '_> {
             };
         }
         let mut pos = start;
+        // With a needle, the last start its current occurrence allows.
+        let mut window = None;
         loop {
-            let Some(at) = self.candidate(text, pos)?.filter(|&at| at <= last) else {
+            if let Some(needle) = self.program.needle
+                && window.is_none_or(|end| pos > end)
+            {
+                let literal =
+                    &self.program.units[needle.at as usize..(needle.at + needle.len) as usize];
+                let from = pos.saturating_add(needle.min as usize);
+                let Some(found) = self.find(text, from, literal)? else {
+                    return Ok(None);
+                };
+                let end = found - needle.min as usize;
+                if let Some(max) = needle.max {
+                    pos = pos.max(found.saturating_sub(max as usize));
+                }
+                window = Some(end);
+            }
+            let limit = window.map_or(last, |end| end.min(last));
+            let Some(at) = self.candidate(text, pos)? else {
                 return Ok(None);
             };
+            if at > limit {
+                if limit == last {
+                    return Ok(None);
+                }
+                pos = limit + 1;
+                continue;
+            }
             pos = at;
             self.tick()?;
             if self.attempt(text, pos)? {
@@ -698,11 +744,45 @@ impl Vm<'_, '_> {
         }
     }
 
+    /// The first position at or after `from` where `literal` occurs.
+    fn find<T: Text>(
+        &mut self,
+        text: T,
+        mut from: usize,
+        literal: &[u16],
+    ) -> Result<Option<usize>> {
+        let len = text.len();
+        let Some(last) = len.checked_sub(literal.len()) else {
+            return Ok(None);
+        };
+        let mut polled = from;
+        while from <= last {
+            let end = (from + SCAN_POLL_CHUNK).min(last + 1);
+            match text.find_unit(from, end, literal[0]) {
+                Some(at) if text.starts_with(at, literal) => return Ok(Some(at)),
+                Some(at) => from = at + 1,
+                None => from = end,
+            }
+            if from - polled >= SCAN_POLL_CHUNK {
+                polled = from;
+                if self.budget.host.poll_interrupt() {
+                    return Err(RegExpError::Interrupted);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// The first position at or after `pos` where a match may start.
     fn candidate<T: Text>(&mut self, text: T, mut pos: usize) -> Result<Option<usize>> {
         let len = text.len();
         match &self.program.start {
-            Start::Any => Ok(Some(pos)),
+            Start::Any => {
+                while text.mid_pair(pos) {
+                    pos += 1;
+                }
+                Ok(Some(pos))
+            }
             Start::Anchored => Ok((pos == 0).then_some(0)),
             Start::Units {
                 latin1,

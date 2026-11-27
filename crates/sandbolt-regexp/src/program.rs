@@ -775,7 +775,188 @@ pub(crate) fn analyze(
             at_end: first.at_end,
         }
     };
-    Ok((start, None))
+    let needle = if start == Start::Anchored {
+        None
+    } else {
+        find_needle(program, budget)?
+    };
+    Ok((start, needle))
+}
+
+/// Distances from the start of a match, in code units.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Span {
+    min: u32,
+    /// `None` for no bound.
+    max: Option<u32>,
+}
+
+impl Span {
+    fn add(self, min: u32, max: Option<u32>) -> Self {
+        Self {
+            min: self.min.saturating_add(min),
+            max: self.max.zip(max).map(|(a, b)| a.saturating_add(b)),
+        }
+    }
+
+    fn merge(into: &mut Option<Self>, span: Self) {
+        *into = Some(match *into {
+            None => span,
+            Some(old) => Self {
+                min: old.min.min(span.min),
+                max: old.max.zip(span.max).map(|(a, b)| a.max(b)),
+            },
+        });
+    }
+}
+
+/// The units the instruction at `pc` consumes, at least and at most, whether
+/// it can go on to the next, and where it can jump. `None` for an instruction
+/// whose effect on the position this analysis doesn't follow.
+fn effect(program: &Program, pc: usize) -> Option<(u32, Option<u32>, bool, Option<u32>)> {
+    let char_width = if program.unicode { Some(2) } else { Some(1) };
+    Some(match program.insts[pc] {
+        Inst::Char(c) => {
+            let width = if program.unicode && c > 0xffff { 2 } else { 1 };
+            (width, Some(width), true, None)
+        }
+        Inst::Str { len, .. } => (len, Some(len), true, None),
+        Inst::CharI(_)
+        | Inst::Dot
+        | Inst::Any
+        | Inst::Space
+        | Inst::NotSpace
+        | Inst::Class(_)
+        | Inst::ClassI(_) => (1, char_width, true, None),
+        Inst::LineStart
+        | Inst::LineStartM
+        | Inst::LineEnd
+        | Inst::LineEndM
+        | Inst::Save(_)
+        | Inst::SaveReset { .. }
+        | Inst::SetI32 { .. }
+        | Inst::SetCharPos(_)
+        | Inst::CheckAdvance(_)
+        | Inst::WordBoundary { .. } => (0, Some(0), true, None),
+        Inst::Goto(t) => (0, Some(0), false, Some(t)),
+        Inst::SplitNext(t)
+        | Inst::SplitGoto(t)
+        | Inst::Look(t)
+        | Inst::NegLook(t)
+        | Inst::Loop { target: t, .. }
+        | Inst::LoopSplit { target: t, .. } => (0, Some(0), true, Some(t)),
+        Inst::Star(_) | Inst::LazyStar(_) | Inst::BackRef { .. } => (0, None, true, None),
+        Inst::LookMatch | Inst::NegLookMatch | Inst::Match | Inst::Prev => return None,
+    })
+}
+
+/// A literal every match contains, at a bounded distance from its start if
+/// one is: the `Str` (or a `Char` standing for one unit) at an instruction
+/// every path to `Match` goes through, and the distances it can lie at.
+fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Needle>> {
+    let insts = &program.insts;
+    let n = insts.len();
+    // Instructions inside a lookaround, which no path to `Match` runs as such.
+    let mut inner = Vec::new();
+    budget.reserve(&mut inner, n + 1)?;
+    inner.resize(n + 1, 0i32);
+    // Instructions a forward jump or a `Match` lets a path skip.
+    let mut skipped = Vec::new();
+    budget.reserve(&mut skipped, n + 1)?;
+    skipped.resize(n + 1, 0i32);
+    let mut looped = Vec::new();
+    budget.reserve(&mut looped, n)?;
+    looped.resize(n, false);
+    for (pc, inst) in insts.iter().enumerate() {
+        match *inst {
+            Inst::Look(t) | Inst::NegLook(t) => {
+                inner[pc + 1] += 1;
+                inner[t as usize] -= 1;
+            }
+            Inst::Match if pc + 1 < n => {
+                skipped[pc + 1] += 1;
+                skipped[n] -= 1;
+            }
+            _ => {}
+        }
+        if let Some((_, _, _, Some(t))) = effect(program, pc) {
+            let t = t as usize;
+            if t > pc + 1 {
+                skipped[pc + 1] += 1;
+                skipped[t] -= 1;
+            } else if t <= pc {
+                looped[t] = true;
+            }
+        }
+    }
+    let mut spans: Vec<Option<Span>> = Vec::new();
+    budget.reserve(&mut spans, n + 1)?;
+    spans.resize(n + 1, None);
+    spans[0] = Some(Span {
+        min: 0,
+        max: Some(0),
+    });
+    let (mut depth, mut skip) = (0i32, 0i32);
+    let mut best: Option<Needle> = None;
+    let mut sound = true;
+    for pc in 0..n {
+        depth += inner[pc];
+        skip += skipped[pc];
+        if depth > 0 {
+            continue;
+        }
+        let Some(mut span) = spans[pc] else {
+            continue;
+        };
+        if looped[pc] {
+            span.max = None;
+            spans[pc] = Some(span);
+        }
+        let Some((min, max, falls, jump)) = effect(program, pc) else {
+            if !matches!(insts[pc], Inst::Match) {
+                sound = false;
+            }
+            continue;
+        };
+        if skip == 0 {
+            let found = match insts[pc] {
+                Inst::Str { at, len } => Some((at, len)),
+                _ => None,
+            };
+            if let Some((at, len)) = found {
+                let candidate = Needle {
+                    at,
+                    len,
+                    min: span.min,
+                    max: span.max,
+                };
+                let better = best.is_none_or(|b| {
+                    (candidate.max.is_some(), candidate.len) > (b.max.is_some(), b.len)
+                });
+                if better {
+                    best = Some(candidate);
+                }
+            }
+        }
+        if falls {
+            Span::merge(&mut spans[pc + 1], span.add(min, max));
+        }
+        if let Some(t) = jump {
+            let t = t as usize;
+            if t > pc {
+                Span::merge(&mut spans[t], span);
+            } else if spans[t].is_none_or(|target| target.min > span.min) {
+                // A loop back to where a path can arrive shorter than this
+                // analysis assumed: give up rather than overstate a distance.
+                sound = false;
+            }
+        }
+    }
+    budget.free(inner);
+    budget.free(skipped);
+    budget.free(looped);
+    budget.free(spans);
+    Ok(best.filter(|_| sound))
 }
 
 #[derive(Default)]
