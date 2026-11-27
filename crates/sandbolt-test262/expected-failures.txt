@@ -707,49 +707,6 @@ test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-d
 test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-resize-to-zero.js
 test/staging/sm/Atomics/detached-buffers.js
 
-# A derived class constructor without super() can't read the enclosing function's variables.
-# It throws ReferenceError: missing closure binding. The SharedTypedArray class of
-# harness/sm/non262-TypedArray-shell.js is such a constructor.
-test/staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js
-test/staging/sm/TypedArray/at.js
-test/staging/sm/TypedArray/bug1526838.js
-test/staging/sm/TypedArray/element-setting-converts-using-ToNumber.js
-test/staging/sm/TypedArray/entries.js
-test/staging/sm/TypedArray/every-and-some.js
-test/staging/sm/TypedArray/fill.js
-test/staging/sm/TypedArray/find-and-findIndex.js
-test/staging/sm/TypedArray/findLast-and-findLastIndex.js
-test/staging/sm/TypedArray/forEach.js
-test/staging/sm/TypedArray/from_basics.js
-test/staging/sm/TypedArray/from_constructor.js
-test/staging/sm/TypedArray/from_errors.js
-test/staging/sm/TypedArray/from_iterable.js
-test/staging/sm/TypedArray/from_mapping.js
-test/staging/sm/TypedArray/from_realms.js
-test/staging/sm/TypedArray/from_this.js
-test/staging/sm/TypedArray/has-property-op.js
-test/staging/sm/TypedArray/includes.js
-test/staging/sm/TypedArray/indexOf-and-lastIndexOf.js
-test/staging/sm/TypedArray/join.js
-test/staging/sm/TypedArray/keys.js
-test/staging/sm/TypedArray/map-and-filter.js
-test/staging/sm/TypedArray/object-defineproperty.js
-test/staging/sm/TypedArray/of.js
-test/staging/sm/TypedArray/reduce-and-reduceRight.js
-test/staging/sm/TypedArray/reverse.js
-test/staging/sm/TypedArray/set-with-receiver.js
-test/staging/sm/TypedArray/set-wrapped.js
-test/staging/sm/TypedArray/slice-bitwise-same.js
-test/staging/sm/TypedArray/slice.js
-test/staging/sm/TypedArray/sort-negative-nan.js
-test/staging/sm/TypedArray/sort_byteoffset.js
-test/staging/sm/TypedArray/sort_large_countingsort.js
-test/staging/sm/TypedArray/sorting_buffer_access.js
-test/staging/sm/TypedArray/toLocaleString-nointl.js
-test/staging/sm/TypedArray/toLocaleString.js
-test/staging/sm/TypedArray/toString.js
-test/staging/sm/TypedArray/values.js
-
 # Reading caller or arguments on a sloppy function gives undefined.
 # These SpiderMonkey tests expect the legacy function reflection of SpiderMonkey and V8 (the
 # calling function, the active arguments object, or null), which the spec leaves out.

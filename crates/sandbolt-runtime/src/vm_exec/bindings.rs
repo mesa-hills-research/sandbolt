@@ -46,6 +46,10 @@ pub(super) fn local_ref(
     slot: usize,
 ) -> JsResult<Value> {
     let cell = capture_slot(frame, slot);
+    debug_assert!(
+        cell < frame.floor as usize,
+        "slot {slot} captured in a frame without capture cells"
+    );
     let cached = ctx.runtime.vm.stack[cell];
     if cached != Value::UNDEFINED {
         return Ok(cached);

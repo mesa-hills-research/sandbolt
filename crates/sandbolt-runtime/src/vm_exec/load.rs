@@ -172,9 +172,20 @@ fn execution_metadata(code: &[u8]) -> (bool, bool) {
             needs_arguments = true;
             needs_captures = true;
         }
+        // Every instruction that can capture a slot of the frame: closures,
+        // class constructors (built from a constant by `define_class`),
+        // references for `with` and direct eval, and closing a captured slot.
         needs_captures |= matches!(
             op,
-            Fclosure | Fclosure8 | MakeLocRef | MakeArgRef | Eval | ApplyEval | CloseLoc
+            Fclosure
+                | Fclosure8
+                | DefineClass
+                | DefineClassComputed
+                | MakeLocRef
+                | MakeArgRef
+                | Eval
+                | ApplyEval
+                | CloseLoc
         );
         pc += usize::from(op.info().size);
     }

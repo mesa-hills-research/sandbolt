@@ -1344,6 +1344,24 @@ fn classes_use_super_and_private_brands() {
 }
 
 #[test]
+fn derived_constructors_without_super_read_enclosing_bindings() {
+    // A class whose constructor captures the enclosing frame, with no other
+    // closure there, so `define_class` is the only instruction that captures.
+    assert_eq!(
+        run(r#"
+        function fromVar() { var base = 1; class S extends Object { constructor() { return {b: base}; } } return new S().b; }
+        function fromParam(p) { class S extends Object { constructor() { return {b: p}; } } return new S().b; }
+        function fromLet() { let l = 3; const c = 4; class S extends Object { constructor() { return {b: l + c}; } } return new S().b; }
+        function computed(p) { var key = 'k'; var o = {[key]: class extends Object { constructor() { return {b: p, n: o.k.name}; } }}; var r = new o.k(); return r.b + r.n; }
+        function kept(a) { var x = 6; var C = class extends Object { constructor() { x++; return {b: a + x}; } }; var o = new C(); return [o.b, a, x].join('/'); }
+        function* gen(p) { class S extends Object { constructor() { return {b: p}; } } yield new S().b; }
+        [fromVar(), fromParam(2), fromLet(), computed(5), kept(10), gen(8).next().value].join(',')
+        "#),
+        "1,2,7,5k,17/10/7,8"
+    );
+}
+
+#[test]
 fn rethrow_keeps_error_creation_frames() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine
