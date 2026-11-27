@@ -825,3 +825,57 @@ fn plain_regexp_paths_match_the_spec_steps() {
     );
     assert_eq!(callback, "a1c3 0 abcb 1");
 }
+
+#[cfg(feature = "gc_stress")]
+#[test]
+fn plain_regexp_paths_keep_their_strings_rooted() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.runtime_mut().set_gc_stress_interval(1);
+    let result = engine
+        .eval_to_string(
+            r#"
+            const s = 'abcb'.repeat(3);
+            [
+                s.replace(/b/g, (m, i) => '(' + m + ':' + i + ')'),
+                s.replace(/(b)(x)?/g, '[$1$2$&]'),
+                s.split(/(b)/).join(','),
+                s.match(/c./g).join(','),
+            ].join(' ')
+        "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "a(b:1)c(b:3)a(b:5)c(b:7)a(b:9)c(b:11) a[bb]c[bb]a[bb]c[bb]a[bb]c[bb] \
+         a,b,c,b,a,b,c,b,a,b,c,b, cb,cb,cb"
+    );
+}
+
+#[test]
+fn split_tries_no_match_at_the_end_of_the_subject() {
+    use crate::EngineError;
+    use crate::api::{EvalOptions, JsEngine};
+
+    // At the end, `$` holds and the loop after it runs 2^31 times. Split never
+    // tries a match there, so the polls stay few.
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = Rc::new(Cell::new(0));
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() > 1000
+        }
+    })));
+    let result = engine.eval_to_string(
+        "['a', 'ab'].map((s) => s.split(/$(?:){2147483647}/).join()).join('|')",
+        EvalOptions::default(),
+    );
+    assert_eq!(
+        result.map_err(|e| e == EngineError::Interrupted),
+        Ok("a|ab".into())
+    );
+}

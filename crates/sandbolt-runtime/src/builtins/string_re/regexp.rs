@@ -802,11 +802,15 @@ pub(crate) fn fast_regexp_exec(
     }
 }
 
+/// Runs `program` on the flat string `input_id` from `start`, trying start
+/// positions up to `last` only, and retries once after a collection when the
+/// heap limit stopped it.
 fn exec_spans_match(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
     input_id: StrId,
     start: usize,
+    last: usize,
 ) -> JsResult<Option<sandbolt_regexp::MatchSpans>> {
     let (result, hit_limit) = {
         let rt = &mut *ctx.runtime;
@@ -816,25 +820,34 @@ fn exec_spans_match(
             ledger: &rt.heap.ledger,
             hit_limit: false,
         };
-        let result = sandbolt_regexp::exec_spans(program, input_slice, start, &mut host);
+        let result =
+            sandbolt_regexp::exec_spans_within(program, input_slice, start, last, &mut host);
         (result, host.hit_limit)
     };
     match result {
         Err(RegExpError::OutOfMemory) if hit_limit => {
             ctx.collect();
             let copied = units(ctx, Value::string(input_id))?;
-            sandbolt_regexp::exec_spans(program, RegExpInput::Utf16(&copied), start, &mut Host(ctx))
-                .map_err(|e| re_error(ctx, e))
+            sandbolt_regexp::exec_spans_within(
+                program,
+                RegExpInput::Utf16(&copied),
+                start,
+                last,
+                &mut Host(ctx),
+            )
+            .map_err(|e| re_error(ctx, e))
         }
         other => other.map_err(|e| re_error(ctx, e)),
     }
 }
 
+/// [`exec_spans_match`] for the span of the whole match only.
 fn exec_single_match(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
     input_id: StrId,
     start: usize,
+    last: usize,
 ) -> JsResult<Option<(usize, usize)>> {
     let (result, hit_limit) = {
         let rt = &mut *ctx.runtime;
@@ -844,17 +857,19 @@ fn exec_single_match(
             ledger: &rt.heap.ledger,
             hit_limit: false,
         };
-        let result = sandbolt_regexp::exec_single(program, input_slice, start, &mut host);
+        let result =
+            sandbolt_regexp::exec_single_within(program, input_slice, start, last, &mut host);
         (result, host.hit_limit)
     };
     match result {
         Err(RegExpError::OutOfMemory) if hit_limit => {
             ctx.collect();
             let copied = units(ctx, Value::string(input_id))?;
-            sandbolt_regexp::exec_single(
+            sandbolt_regexp::exec_single_within(
                 program,
                 RegExpInput::Utf16(&copied),
                 start,
+                last,
                 &mut Host(ctx),
             )
             .map_err(|e| re_error(ctx, e))
@@ -904,7 +919,8 @@ fn builtin_exec<'s>(
     ctx.check_interrupt()?;
     let flags = program.compiled.flags;
     if program.compiled.capture_count == 1 && !flags.contains(F::NAMED_GROUPS | F::INDICES) {
-        let result = exec_single_match(ctx, &program.compiled, input_id, start as usize)?;
+        let result =
+            exec_single_match(ctx, &program.compiled, input_id, start as usize, usize::MAX)?;
         let Some((m_start, m_end)) = result else {
             if update {
                 set_last_index(ctx, this, 0.0)?;
@@ -916,7 +932,7 @@ fn builtin_exec<'s>(
         }
         return build_single_result(ctx, input_id, m_start, m_end);
     }
-    let result = exec_spans_match(ctx, &program.compiled, input_id, start as usize)?;
+    let result = exec_spans_match(ctx, &program.compiled, input_id, start as usize, usize::MAX)?;
     let Some(result) = result else {
         if update {
             set_last_index(ctx, this, 0.0)?;

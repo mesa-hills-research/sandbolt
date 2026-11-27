@@ -63,18 +63,20 @@ fn advance_flat(ctx: &ExecCtx<'_, '_>, input: StrId, index: usize, unicode: bool
     }
 }
 
-/// Runs `program` on `input` from `start`, as the builtin exec does, and adds
-/// the span of the match (and of its captures, with `captures`) to `out`.
+/// Runs `program` on `input` from `start`, as the builtin exec does but trying
+/// start positions up to `last` only, and adds the span of the match (and of
+/// its captures, with `captures`) to `out`.
 fn find(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
     input: StrId,
     start: usize,
+    last: usize,
     captures: bool,
     out: &mut TrackedVec<usize>,
 ) -> JsResult<Option<(usize, usize)>> {
     if !captures {
-        let Some((s, e)) = exec_single_match(ctx, program, input, start)? else {
+        let Some((s, e)) = exec_single_match(ctx, program, input, start, last)? else {
             return Ok(None);
         };
         ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, 2))?;
@@ -82,7 +84,7 @@ fn find(
         out.push_reserved(e);
         return Ok(Some((s, e)));
     }
-    let Some(spans) = exec_spans_match(ctx, program, input, start)? else {
+    let Some(spans) = exec_spans_match(ctx, program, input, start, last)? else {
         return Ok(None);
     };
     let spans = spans.as_slice();
@@ -144,7 +146,7 @@ fn collect(
         let found = if index > len {
             None
         } else {
-            find(ctx, program, input, index, captures, &mut spans)?
+            find(ctx, program, input, index, usize::MAX, captures, &mut spans)?
         };
         let Some((start, end)) = found else {
             if update {
@@ -324,7 +326,7 @@ pub(super) fn replace<'s>(
         match template {
             Some(template) => substitute(ctx, &mut out, template, input, len, spans)?,
             None => {
-                let part = ctx.with_scope(|ctx| {
+                ctx.with_scope(|ctx| {
                     let s = ctx.root(subject)?;
                     let mut args = TrackedVec::new();
                     for pair in spans.chunks_exact(2) {
@@ -344,11 +346,11 @@ pub(super) fn replace<'s>(
                     let part = ctx.root(part)?;
                     let part = to_string(ctx, part)?;
                     ctx.flatten_string(part)?;
-                    Ok(ctx.get(part))
+                    // The part stays rooted in this scope while it is copied.
+                    let part = string_id(ctx.get(part));
+                    let part_len = ctx.heap().string(part).len() as usize;
+                    push_units(ctx, &mut out, part, 0..part_len)
                 })?;
-                let part_id = string_id(part);
-                let part_len = ctx.heap().string(part_id).len() as usize;
-                push_units(ctx, &mut out, part_id, 0..part_len)?;
             }
         }
         next = end;
@@ -384,9 +386,9 @@ pub(super) fn match_all_strings<'s>(
     Ok(ctx.get(array))
 }
 
-/// The start of the leftmost match at or after `from`, and its spans in `out`,
-/// as the sticky splitter of `RegExp.prototype[Symbol.split]` finds it trying
-/// one position after another.
+/// The leftmost match that starts at or after `from` and before the end of the
+/// input, with its spans in `out`, as the sticky splitter of
+/// `RegExp.prototype[Symbol.split]` finds it trying one position after another.
 fn search(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
@@ -396,13 +398,14 @@ fn search(
     out: &mut TrackedVec<usize>,
 ) -> JsResult<Option<(usize, usize)>> {
     let captures = program.capture_count > 1;
+    let last = len - 1;
     if !program.flags.contains(F::STICKY) {
-        return find(ctx, program, input, from, captures, out);
+        return find(ctx, program, input, from, last, captures, out);
     }
     let unicode = program.flags.contains(F::UNICODE | F::UNICODE_SETS);
     let mut at = from;
-    while at <= len {
-        if let Some(found) = find(ctx, program, input, at, captures, out)? {
+    while at < len {
+        if let Some(found) = find(ctx, program, input, at, at, captures, out)? {
             return Ok(Some(found));
         }
         ctx.check_interrupt()?;
@@ -439,7 +442,7 @@ pub(super) fn split<'s>(
     let mut spans = TrackedVec::new();
     if size == 0 {
         let captures = compiled.capture_count > 1;
-        if find(ctx, compiled, input, 0, captures, &mut spans)?.is_none() {
+        if find(ctx, compiled, input, 0, 0, captures, &mut spans)?.is_none() {
             push_element(ctx, array, ctx.get(s))?;
         }
         return Ok(ctx.get(result));
@@ -453,9 +456,6 @@ pub(super) fn split<'s>(
         let Some((start, end)) = search(ctx, compiled, input, size, q, &mut spans)? else {
             break;
         };
-        if start >= size {
-            break;
-        }
         let e = end.min(size);
         if e == p {
             q = advance_flat(ctx, input, start, unicode);
@@ -511,7 +511,7 @@ pub(super) fn search_index<'s>(
         store_last_index(ctx, id, 0);
     }
     ctx.check_interrupt()?;
-    let found = exec_single_match(ctx, &program.compiled, input, 0)?;
+    let found = exec_single_match(ctx, &program.compiled, input, 0, usize::MAX)?;
     ctx.runtime.heap.objects.write(id).unwrap().props[0] = previous;
     Ok(match found {
         Some((start, _)) => Value::int32(start as i32),
@@ -530,7 +530,7 @@ pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> J
         return Ok(false);
     }
     ctx.check_interrupt()?;
-    let found = exec_single_match(ctx, &program.compiled, input, start as usize)?;
+    let found = exec_single_match(ctx, &program.compiled, input, start as usize, usize::MAX)?;
     if update {
         store_last_index(ctx, id, found.map_or(0, |(_, end)| end));
     }
