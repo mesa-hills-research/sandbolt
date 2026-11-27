@@ -3,9 +3,13 @@
 
 #![deny(unsafe_code)]
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc;
+use std::time::Duration;
+
 use sandbolt_runtime::api::{EvalOptions, JsEngine};
 use sandbolt_runtime::ledger::HeapLedger;
-use sandbolt_runtime::{EngineLimits, Value};
+use sandbolt_runtime::{EngineError, EngineLimits, Value};
 
 fn eval(engine: &mut JsEngine, source: &str) -> String {
     engine
@@ -26,6 +30,132 @@ fn an_engine_runs_on_the_thread_it_moves_to() {
     assert_eq!(answer, "2,4,6");
     let mut engine = engine;
     assert_eq!(eval(&mut engine, "made.length"), "3");
+}
+
+/// Starts a thread that interrupts `engine` once `started` says the script
+/// is under way, and returns the sender the script signals on.
+fn interrupt_once_started(engine: &mut JsEngine) -> mpsc::Sender<()> {
+    let stop = engine.interrupt_handle();
+    let (started, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        if wait.recv().is_ok() {
+            std::thread::sleep(Duration::from_millis(10));
+            stop.interrupt();
+        }
+    });
+    started
+}
+
+#[test]
+fn another_thread_stops_a_loop_past_catch_and_finally() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let started = interrupt_once_started(&mut engine);
+    engine.set_print_callback(Box::new(move |_| started.send(()).unwrap()));
+    let result = engine.eval(
+        "var after = 'nothing';
+         try { print('go'); for (;;) {} } catch { after = 'catch'; } finally { after = 'finally'; }",
+        EvalOptions::default(),
+    );
+    assert_eq!(result, Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+    assert_eq!(eval(&mut engine, "after"), "nothing");
+}
+
+#[test]
+fn a_moved_engine_is_stopped_from_the_thread_it_left() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    let (started, wait) = mpsc::channel();
+    engine.set_print_callback(Box::new(move |_| started.send(()).unwrap()));
+    let worker = std::thread::spawn(move || {
+        let result = engine.eval("print(); while (true) {}", EvalOptions::default());
+        (engine, result)
+    });
+    wait.recv().unwrap();
+    stop.interrupt();
+    let (mut engine, result) = worker.join().unwrap();
+    assert_eq!(result, Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+    assert_eq!(eval(&mut engine, "1 + 1"), "2");
+}
+
+#[test]
+fn a_request_stands_until_cleared_and_clearing_disarms_old_handles() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let old = engine.interrupt_handle();
+    eval(
+        &mut engine,
+        "var jobs = 0; Promise.resolve().then(() => { for (;;) jobs++; })",
+    );
+    // A request made between a script and its jobs still stops the jobs.
+    old.interrupt();
+    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert_eq!(
+        engine.eval("1", EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+    engine.clear_interrupt();
+    assert_eq!(eval(&mut engine, "jobs"), "0");
+    // A handle made before the clear can't stop a later task.
+    old.interrupt();
+    let sum = "let n = 0; for (let i = 0; i < 100000; i++) n += i; n";
+    assert_eq!(eval(&mut engine, sum), "4999950000");
+    let new = engine.interrupt_handle();
+    new.interrupt();
+    assert_eq!(
+        engine.eval(sum, EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+}
+
+#[test]
+fn a_panic_in_the_host_bridge_reaches_the_host_and_leaves_the_engine_usable() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .install_host_bridge(Box::new(|_| panic!("bridge panic")))
+        .unwrap();
+    let first = catch_unwind(AssertUnwindSafe(|| {
+        engine.eval(
+            "var after = 'nothing';
+             (function () {
+                 let captured = 41;
+                 globalThis.saved = () => captured;
+                 try { __host('x'); } finally { after = 'finally'; }
+             })();",
+            EvalOptions::default(),
+        )
+    }));
+    let payload = first.expect_err("the panic reaches the host");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"bridge panic"));
+    assert_eq!(eval(&mut engine, "saved() + 1"), "42");
+    assert_eq!(eval(&mut engine, "after"), "nothing");
+}
+
+#[test]
+fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        assert!(polls < 3, "handler panic");
+        false
+    })));
+    let script = "(function () { let x = 1; globalThis.f = () => x; for (;;) {} })()";
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        engine.eval(script, EvalOptions::default())
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"handler panic"));
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "f()"), "1");
+
+    engine.set_print_callback(Box::new(|_| panic!("print panic")));
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        engine.eval("try { print(1) } catch {}", EvalOptions::default())
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"print panic"));
+    assert_eq!(eval(&mut engine, "f() + 1"), "2");
 }
 
 #[test]

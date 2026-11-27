@@ -326,11 +326,10 @@ impl<'s> ExecCtx<'_, 's> {
         self.runtime.clear_kept_objects();
     }
 
-    /// Counts `weight` ticks toward a poll of the interrupt handler, see
-    /// [`crate::vm::tick_interrupt`], and is interrupted once it says stop.
+    /// Counts `weight` ticks toward a poll for a stop, see
+    /// [`crate::vm::Interrupts::tick`], and is interrupted once one says stop.
     pub(crate) fn tick_interrupt(&mut self, weight: u32) -> JsResult<()> {
-        let vm = &mut self.runtime.vm;
-        if crate::vm::tick_interrupt(&mut vm.interrupt_ticks, &mut vm.interrupt_handler, weight) {
+        if self.runtime.vm.interrupts.tick(weight) {
             self.take_exception();
             Err(Abrupt::Interrupted)
         } else {
@@ -338,14 +337,11 @@ impl<'s> ExecCtx<'_, 's> {
         }
     }
 
+    /// Stops uncatchably if the interrupt handler or an interrupt handle
+    /// asks to, or a stop was already reported. Long host code calls it to
+    /// end early.
     pub fn check_interrupt(&mut self) -> JsResult<()> {
-        if self
-            .runtime
-            .vm
-            .interrupt_handler
-            .as_mut()
-            .is_some_and(|handler| handler())
-        {
+        if self.runtime.vm.interrupts.poll() {
             self.take_exception();
             Err(Abrupt::Interrupted)
         } else {

@@ -1,3 +1,9 @@
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
 use crate::gc::{Trace, Tracer};
@@ -524,25 +530,163 @@ pub(crate) const INTERRUPT_TICKS: u32 = 1000;
 /// toward [`INTERRUPT_TICKS`], since each costs many backward jumps.
 pub(crate) const HEAVY_TICKS: u32 = 50;
 
-/// Counts `weight` ticks, a backward jump or a call being one, and polls the
-/// interrupt handler every [`INTERRUPT_TICKS`] of them. Once it says stop,
-/// the next tick polls it too.
-#[inline]
-pub(crate) fn tick_interrupt(
-    ticks: &mut u32,
-    handler: &mut Option<crate::api::InterruptHandler>,
-    weight: u32,
-) -> bool {
-    let Some(handler) = handler.as_mut() else {
-        return false;
-    };
-    if *ticks > weight {
-        *ticks -= weight;
-        return false;
+/// What stops a running script: the host's interrupt handler, a request
+/// through an [`crate::api::InterruptHandle`], and a host panic waiting to
+/// be resumed. Once one of them stops the script, every poll reports it
+/// until the next entry point, so the stop passes through host code that
+/// would swallow it.
+pub(crate) struct Interrupts {
+    handler: Option<crate::api::InterruptHandler>,
+    /// The handles' generation shifted left by one, with the low bit set
+    /// while a request stands.
+    requests: Option<Arc<AtomicU64>>,
+    panic: Option<Box<dyn Any + Send>>,
+    raised: bool,
+    /// Whether polls can report a stop, so ticks are counted at all.
+    active: bool,
+    /// Ticks left before [`Interrupts::tick`] polls.
+    ticks: u32,
+}
+
+impl Interrupts {
+    fn new() -> Self {
+        Self {
+            handler: None,
+            requests: None,
+            panic: None,
+            raised: false,
+            active: false,
+            ticks: INTERRUPT_TICKS,
+        }
     }
-    let stop = handler();
-    *ticks = if stop { 1 } else { INTERRUPT_TICKS };
-    stop
+
+    fn refresh(&mut self) {
+        self.active = self.handler.is_some() || self.requests.is_some() || self.raised;
+        // A new source of stops is polled at the next tick.
+        self.ticks = 1;
+    }
+
+    pub(crate) fn set_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
+        self.handler = handler;
+        self.raised = false;
+        self.refresh();
+    }
+
+    /// The request word behind the engine's interrupt handles, made on
+    /// first use, and its current generation.
+    pub(crate) fn requests(&mut self) -> (Arc<AtomicU64>, u64) {
+        if self.requests.is_none() {
+            self.requests = Some(Arc::default());
+            self.refresh();
+        }
+        let requests = self.requests.clone().unwrap();
+        let generation = requests.load(Relaxed) >> 1;
+        (requests, generation)
+    }
+
+    /// Drops a standing request and starts a new generation, so handles
+    /// made before can't make another.
+    pub(crate) fn clear_requests(&mut self) {
+        if let Some(requests) = &self.requests {
+            let next = (requests.load(Relaxed) >> 1).wrapping_add(1);
+            requests.store(next << 1, Relaxed);
+        }
+        self.begin();
+    }
+
+    /// Forgets that the last run was stopped, as an entry point starts. A
+    /// standing request still stops the new run.
+    pub(crate) fn begin(&mut self) {
+        if self.raised {
+            self.raised = false;
+            self.refresh();
+        }
+    }
+
+    /// Whether a poll can report a stop. Code that would poll in a loop
+    /// takes a faster path when it can't.
+    #[inline]
+    pub(crate) fn active(&self) -> bool {
+        self.active
+    }
+
+    /// Records a stop that came from elsewhere.
+    pub(crate) fn raise(&mut self) {
+        if !self.raised {
+            self.raised = true;
+            self.refresh();
+        }
+    }
+
+    /// Keeps a host panic to resume at the entry point and stops the script.
+    pub(crate) fn keep_panic(&mut self, payload: Box<dyn Any + Send>) {
+        if self.panic.is_none() {
+            self.panic = Some(payload);
+        }
+        self.raise();
+    }
+
+    pub(crate) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
+        self.panic.take()
+    }
+
+    /// Runs host code. A panic in it stops the script uncatchably, so the
+    /// VM unwinds its own frames, and the panic resumes when the engine
+    /// returns to the host.
+    pub(crate) fn run_host<R>(&mut self, host: impl FnOnce() -> R) -> JsResult<R> {
+        catch_unwind(AssertUnwindSafe(host)).map_err(|payload| {
+            self.keep_panic(payload);
+            Abrupt::Interrupted
+        })
+    }
+
+    /// Counts `weight` ticks, a backward jump or a call being one, and polls
+    /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
+    /// tick polls too.
+    #[inline]
+    pub(crate) fn tick(&mut self, weight: u32) -> bool {
+        if !self.active {
+            return false;
+        }
+        if self.ticks > weight {
+            self.ticks -= weight;
+            return false;
+        }
+        let stop = self.poll();
+        self.ticks = if stop { 1 } else { INTERRUPT_TICKS };
+        stop
+    }
+
+    /// Whether the script must stop now.
+    pub(crate) fn poll(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        let stop = self.raised || self.requested() || self.ask_handler();
+        if stop {
+            self.raise();
+        }
+        stop
+    }
+
+    fn requested(&self) -> bool {
+        self.requests
+            .as_ref()
+            .is_some_and(|requests| requests.load(Relaxed) & 1 != 0)
+    }
+
+    fn ask_handler(&mut self) -> bool {
+        let Some(handler) = self.handler.as_mut() else {
+            return false;
+        };
+        match catch_unwind(AssertUnwindSafe(handler)) {
+            Ok(stop) => stop,
+            Err(payload) => {
+                self.keep_panic(payload);
+                true
+            }
+        }
+    }
 }
 
 pub struct VmState {
@@ -558,9 +702,7 @@ pub struct VmState {
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
     pub(crate) stack_capture: Option<(Value, Option<Value>)>,
-    pub(crate) interrupt_handler: Option<crate::api::InterruptHandler>,
-    /// Ticks left before [`tick_interrupt`] polls the handler.
-    pub(crate) interrupt_ticks: u32,
+    pub(crate) interrupts: Interrupts,
     pub can_block: bool,
     pub limits: EngineLimits,
     pub(crate) thrown_frames: Vec<crate::Frame>,
@@ -582,8 +724,7 @@ impl VmState {
             exception: None,
             oom_thrown: false,
             stack_capture: None,
-            interrupt_handler: None,
-            interrupt_ticks: INTERRUPT_TICKS,
+            interrupts: Interrupts::new(),
             can_block: false,
             limits,
             thrown_frames: Vec::new(),

@@ -12,7 +12,7 @@ use crate::value::*;
 
 struct Host<'a> {
     ledger: &'a HeapLedger,
-    handler: &'a mut Option<crate::api::InterruptHandler>,
+    interrupts: &'a mut crate::vm::Interrupts,
     charged: usize,
     failpoint: bool,
 }
@@ -39,7 +39,7 @@ impl BigIntHost for Host<'_> {
         self.charged -= bytes;
     }
     fn poll_interrupt(&mut self) -> bool {
-        self.handler.as_mut().is_some_and(|handler| handler())
+        self.interrupts.poll()
     }
 }
 
@@ -59,7 +59,7 @@ fn with_host<R>(
             let ledger = ctx.heap().ledger.clone();
             let mut host = Host {
                 ledger: &ledger,
-                handler: &mut ctx.runtime.vm.interrupt_handler,
+                interrupts: &mut ctx.runtime.vm.interrupts,
                 charged: 0,
                 failpoint: false,
             };
@@ -226,7 +226,7 @@ pub(crate) fn compare_big_string(
             Err(error) => return Err(error),
         };
         let mut short = [0; 2];
-        if host.handler.is_some() {
+        if host.interrupts.active() {
             let value = read(heap, host, value)?;
             return Ok(Some(value.cmp_bigint(&other)));
         }
@@ -744,7 +744,7 @@ pub(super) fn bigint_mul_add(
     a: Value,
     b: Value,
 ) -> JsResult<Value> {
-    if ctx.runtime.vm.interrupt_handler.is_none() {
+    if !ctx.runtime.vm.interrupts.active() {
         let heap = ctx.heap();
         let (mut d_short, mut a_short, mut b_short) = ([0; 2], [0; 2], [0; 2]);
         if let (Some(d_mag), Some(a_mag), Some(b_mag)) = (
@@ -784,12 +784,12 @@ pub(super) fn bigint_binary(
         return Err(ctx.throw_type_error("BigInt has no unsigned right shift"));
     }
     if let (ValueKind::ShortBigInt(a), ValueKind::ShortBigInt(b)) = (a.decode(), b.decode())
-        && let Some(result) = short_binary(op, a, b, ctx.runtime.vm.interrupt_handler.is_some())
+        && let Some(result) = short_binary(op, a, b, ctx.runtime.vm.interrupts.active())
     {
         return Ok(result);
     }
     // The general bridge polls when reading arena values.
-    if ctx.runtime.vm.interrupt_handler.is_none()
+    if !ctx.runtime.vm.interrupts.active()
         && let Some((negative, words)) = inline_binary(ctx.heap(), op, a, b)
     {
         return store_inline(ctx, negative, words);
@@ -863,7 +863,7 @@ pub(super) fn unary<'s>(
         if op == Plus {
             return Err(ctx.throw_type_error("cannot convert BigInt to number"));
         }
-        if ctx.runtime.vm.interrupt_handler.is_none()
+        if !ctx.runtime.vm.interrupts.active()
             && let Some((negative, words)) = inline_unary(ctx.heap(), op, raw)
         {
             return Ok((raw, store_inline(ctx, negative, words)?));

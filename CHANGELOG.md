@@ -15,6 +15,9 @@
 - `Runtime::set_native_dispatch` takes at most 4,096 functions, for `NativeFnId`s `0x0000` to `0x0FFF` (`realm::HOST_NATIVE_LIMIT`), and panics on a longer table. The ids above belong to the built-ins. Before, an id from `0x2000` up reached the embedder's table.
 - `JsEngine` is `Send`, so a host can move an engine to another thread between calls. It isn't `Sync`. The interrupt handler, the `__host` bridge, the print callback and the module loader must be `Send` as well, which breaks callbacks that capture `Rc`, `Cell` or `RefCell`. `Arc`, `Mutex` and atomics take their place.
 - Engines on different threads may share one `HeapLedger` and its cap.
+- Another thread can stop a running script through an `InterruptHandle` from `JsEngine::interrupt_handle`. A request stands until `JsEngine::clear_interrupt`, so it also stops the jobs a script left. Clearing disarms the handles made before it, so a watchdog left over from one task can't stop the next.
+- Once the interrupt handler or a handle stops a script, the stop holds until the next call into the engine, so host code that swallows `Interrupted` can't resume the script.
+- A panic in the interrupt handler, the `__host` bridge, the print callback or the module loader no longer unwinds through the VM. The script stops without running `catch` or `finally`, and the panic resumes in the host once the engine has unwound its frames, so the engine stays usable.
 
 ## 0.1.1 (2026-11-25)
 

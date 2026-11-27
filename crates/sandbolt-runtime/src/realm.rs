@@ -864,9 +864,7 @@ impl Runtime {
         self.native_dispatch = dispatch;
     }
     pub fn set_interrupt_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
-        self.vm.interrupt_handler = handler;
-        // A new handler is polled at the next tick.
-        self.vm.interrupt_ticks = 1;
+        self.vm.interrupts.set_handler(handler);
     }
     pub fn can_block(&self) -> bool {
         self.vm.can_block

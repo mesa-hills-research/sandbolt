@@ -377,13 +377,11 @@ fn resolve_request(
         }
         return Err(ctx.throw_error(ErrorKind::Reference, "module loader is not installed"));
     }
-    let loaded = ctx
-        .runtime
-        .vm
-        .module_loader
-        .as_mut()
-        .unwrap()
-        .resolve(referrer, &specifier, kind);
+    let vm = &mut ctx.runtime.vm;
+    let loader = vm.module_loader.as_mut().unwrap();
+    let loaded = vm
+        .interrupts
+        .run_host(|| loader.resolve(referrer, &specifier, kind))?;
     let loaded = loaded.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
     let name = match &loaded {
         ResolvedModule::Source { name, .. }

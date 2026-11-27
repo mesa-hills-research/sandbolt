@@ -650,12 +650,7 @@ struct DirectHost<'a> {
 
 impl RegExpHost for DirectHost<'_> {
     fn poll_interrupt(&mut self) -> bool {
-        if self
-            .vm
-            .interrupt_handler
-            .as_mut()
-            .is_some_and(|handler| handler())
-        {
+        if self.vm.interrupts.poll() {
             self.vm.exception = None;
             true
         } else {
