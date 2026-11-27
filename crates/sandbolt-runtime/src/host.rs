@@ -9,6 +9,66 @@
 //! JS values the data holds, and the data's `Drop` is the object's finalizer.
 //! It runs once, in the collection that finds the object dead or when the
 //! engine drops, with no access to the engine.
+//!
+//! A `Counter` class whose instances call back into JS, stopped from
+//! another thread:
+//!
+//! ```
+//! use sandbolt_runtime::api::{EvalOptions, JsEngine};
+//! use sandbolt_runtime::gc::{Trace, Tracer};
+//! use sandbolt_runtime::host::{HostData, Stored};
+//! use sandbolt_runtime::ops::call;
+//! use sandbolt_runtime::{EngineError, EngineLimits, Value};
+//!
+//! struct Counter {
+//!     on_tick: Stored, // a JS callback, alive while the counter is
+//!     ticks: i32,
+//! }
+//!
+//! impl HostData for Counter {
+//!     fn trace(&self, tracer: &Tracer<'_>) {
+//!         self.on_tick.trace(tracer);
+//!     }
+//! }
+//!
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! engine
+//!     .scope(|ctx| {
+//!         let proto = ctx.new_object()?;
+//!         let tick = ctx.new_function("tick", 0, |ctx, call| {
+//!             let counter = ctx.host_data_mut::<Counter>(call.this)?;
+//!             counter.ticks += 1;
+//!             let (on_tick, ticks) = (counter.on_tick, counter.ticks);
+//!             let on_tick = ctx.load(on_tick)?;
+//!             let ticks = ctx.root(Value::int32(ticks))?;
+//!             let args = ctx.args(&[ticks])?;
+//!             let result = call::call(ctx, on_tick, call.this, args)?;
+//!             ctx.root(result)
+//!         })?;
+//!         ctx.define(proto, "tick", tick)?;
+//!         let counter = ctx.new_constructor("Counter", 1, proto, |ctx, call| {
+//!             if call.new_target.is_none() {
+//!                 return Err(ctx.throw_type_error("Counter needs new"));
+//!             }
+//!             let on_tick = call.args.get(0);
+//!             let on_tick = on_tick.ok_or_else(|| ctx.throw_type_error("no callback"))?;
+//!             let on_tick = ctx.store(on_tick);
+//!             ctx.new_instance(&call, Counter { on_tick, ticks: 0 })
+//!         })?;
+//!         ctx.define_global("Counter", counter)
+//!     })
+//!     .unwrap();
+//!
+//! let stop = engine.interrupt_handle();
+//! std::thread::spawn(move || {
+//!     std::thread::sleep(std::time::Duration::from_millis(20));
+//!     stop.interrupt();
+//! });
+//! let script = "const c = new Counter(n => n); for (;;) c.tick();";
+//! let result = engine.eval(script, EvalOptions::default());
+//! assert_eq!(result, Err(EngineError::Interrupted));
+//! engine.clear_interrupt();
+//! ```
 
 use std::any::Any;
 use std::cell::Cell;
@@ -49,7 +109,23 @@ pub trait HostData: Send + 'static {
 /// another engine.
 ///
 /// It is `Send`, as host data must be, but not `Sync`, so a host function's
-/// closure, which must be `Sync`, can't capture one.
+/// closure, which must be `Sync`, can't capture one:
+///
+/// ```compile_fail
+/// use sandbolt_runtime::api::JsEngine;
+/// use sandbolt_runtime::{EngineLimits, Value};
+///
+/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// engine.scope(|ctx| {
+///     let object = ctx.new_object()?;
+///     let stored = ctx.store(object);
+///     ctx.new_function("f", 0, move |ctx, _| {
+///         let _copy = stored;
+///         ctx.root(Value::UNDEFINED)
+///     })?;
+///     Ok(())
+/// });
+/// ```
 #[derive(Clone, Copy)]
 pub struct Stored {
     value: Value,
@@ -105,6 +181,71 @@ impl<T: HostData> HostCell for [HostCellInner<T>; 1] {
         let trace = AssertUnwindSafe(|| self[0].value.trace(tracer));
         if let Err(payload) = catch_unwind(trace) {
             tracer.keep_panic(payload);
+        }
+    }
+}
+
+/// Engine state of one type, which the host owns and the heap's cap leaves
+/// out.
+struct StateCell<T>(T);
+
+impl<T: HostData> HostCell for StateCell<T> {
+    fn data(&self) -> &dyn Any {
+        &self.0
+    }
+
+    fn data_mut(&mut self) -> &mut dyn Any {
+        &mut self.0
+    }
+
+    fn trace(&self, tracer: &Tracer<'_>) {
+        let trace = AssertUnwindSafe(|| self.0.trace(tracer));
+        if let Err(payload) = catch_unwind(trace) {
+            tracer.keep_panic(payload);
+        }
+    }
+}
+
+/// Engine state, one value per type, traced as a root at every collection.
+#[derive(Default)]
+pub(crate) struct EngineState(Vec<Box<dyn HostCell>>);
+
+impl EngineState {
+    /// Replaces the state of `T`.
+    pub(crate) fn set<T: HostData>(&mut self, state: T) {
+        match self.0.iter_mut().find(|cell| cell.data().is::<T>()) {
+            Some(cell) => *cell = Box::new(StateCell(state)),
+            None => self.0.push(Box::new(StateCell(state))),
+        }
+    }
+
+    fn get<T: HostData>(&self) -> Option<&T> {
+        self.0.iter().find_map(|cell| cell.data().downcast_ref())
+    }
+
+    fn get_mut<T: HostData>(&mut self) -> Option<&mut T> {
+        self.0
+            .iter_mut()
+            .find_map(|cell| cell.data_mut().downcast_mut())
+    }
+
+    /// Drops every state, each under its own catch, and returns the first
+    /// panic.
+    pub(crate) fn clear(&mut self) -> Option<Box<dyn Any + Send>> {
+        let mut first = None;
+        for cell in self.0.drain(..) {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(cell))) {
+                first.get_or_insert(payload);
+            }
+        }
+        first
+    }
+}
+
+impl Trace for EngineState {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        for cell in &self.0 {
+            cell.trace(tracer);
         }
     }
 }
@@ -498,6 +639,17 @@ impl<'s> ExecCtx<'_, 's> {
             Some(id) if holds(id) => Ok(id),
             _ => Err(self.throw_type_error("the object holds no host data of this type")),
         }
+    }
+
+    /// The engine's state of type `T`, set with `JsEngine::set_state`.
+    pub fn state<T: HostData>(&self) -> Option<&T> {
+        self.heap().state.get()
+    }
+
+    /// The engine's state of type `T`, to change. The borrow ends before the
+    /// next call into JS.
+    pub fn state_mut<T: HostData>(&mut self) -> Option<&mut T> {
+        self.runtime.heap.state.get_mut()
     }
 
     /// `value`, to keep in host data.

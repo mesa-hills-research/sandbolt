@@ -140,14 +140,17 @@ pub struct Heap {
     pub(crate) collections: usize,
     empty_shapes: EmptyShapeCache,
     pub(crate) building_shapes: bool,
+    /// The host's state, set through `JsEngine::set_state`.
+    pub(crate) state: crate::host::EngineState,
 }
 
 impl Drop for Heap {
-    /// Runs the finalizers of the host objects still alive, each under its
-    /// own catch, then resumes the first panic unless the thread is already
-    /// unwinding, when a second panic would abort.
+    /// Runs the finalizers of the host objects still alive and drops the
+    /// host's state, each under its own catch, then resumes the first panic
+    /// unless the thread is already unwinding, when a second panic would
+    /// abort.
     fn drop(&mut self) {
-        let mut first = None;
+        let mut first = self.state.clear();
         self.objects.remove_where(
             |object| object.data.runs_host_code(),
             |object| {
@@ -193,6 +196,7 @@ impl Heap {
             collections: 0,
             empty_shapes: EmptyShapeCache::default(),
             building_shapes: false,
+            state: Default::default(),
         };
         for symbol in WellKnown::ALL {
             heap.symbol_registry.insert(

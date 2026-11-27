@@ -1050,3 +1050,62 @@ fn a_scope_asks_the_interrupt_handler_once_as_it_starts() {
     engine.scope(|_| Ok(())).unwrap();
     assert_eq!(polls.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn engine_state_is_shared_by_host_functions_and_traced_as_a_root() {
+    struct Registry {
+        callbacks: Vec<Stored>,
+        _drops: Finalized,
+    }
+    impl HostData for Registry {
+        fn trace(&self, tracer: &Tracer<'_>) {
+            self.callbacks
+                .iter()
+                .for_each(|callback| callback.trace(tracer));
+        }
+    }
+    let drops = Drops::default();
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_state(Registry {
+        callbacks: Vec::new(),
+        _drops: drops.track(),
+    });
+    define(&mut engine, |ctx| {
+        let register = ctx.new_function("register", 1, |ctx, call| {
+            let callback = ctx.store(call.args.get(0).unwrap());
+            let registry = ctx.state_mut::<Registry>().unwrap();
+            registry.callbacks.push(callback);
+            let count = registry.callbacks.len() as i32;
+            ctx.root(Value::int32(count))
+        })?;
+        ctx.define_global("register", register)?;
+        let fire = ctx.new_function("fire", 0, |ctx, call| {
+            let count = ctx.state::<Registry>().unwrap().callbacks.len();
+            for index in 0..count {
+                let callback = ctx.state::<Registry>().unwrap().callbacks[index];
+                let callback = ctx.load(callback)?;
+                sandbolt_runtime::ops::call::call(ctx, callback, call.this, Args::empty())?;
+            }
+            ctx.root(Value::UNDEFINED)
+        })?;
+        ctx.define_global("fire", fire)
+    });
+    eval(
+        &mut engine,
+        "var log = []; register(() => log.push('a')); register(() => log.push('b'))",
+    );
+    engine.collect_garbage();
+    assert_eq!(eval(&mut engine, "fire(); fire(); log.join('')"), "abab");
+    engine.set_state(Registry {
+        callbacks: Vec::new(),
+        _drops: drops.track(),
+    });
+    assert_eq!(drops.count(), 1, "the state it replaced dropped");
+    assert_eq!(eval(&mut engine, "fire(); log.length"), "4");
+    struct Unset;
+    impl HostData for Unset {}
+    let missing = engine.scope(|ctx| Ok(ctx.state::<Unset>().is_none()));
+    assert_eq!(missing, Ok(true));
+    drop(engine);
+    assert_eq!(drops.count(), 2);
+}

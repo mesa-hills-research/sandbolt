@@ -8,6 +8,7 @@ use sandbolt_bytecode::ProgramImage;
 use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
+use crate::host::HostData;
 use crate::object::{ErrorKind, ObjectData, ObjectFlags};
 use crate::ops::{call, convert, property};
 use crate::root::{ExecCtx, Handle, Persistent};
@@ -442,6 +443,14 @@ impl JsEngine {
 
     pub fn collect_garbage(&mut self) {
         self.entry(|engine| engine.runtime.collect());
+    }
+
+    /// Sets the engine's state of type `T`, dropping any it had. Host
+    /// functions reach it with `ctx.state::<T>()` and `ctx.state_mut::<T>()`.
+    /// The collector traces it at every collection, and it drops with the
+    /// engine.
+    pub fn set_state<T: HostData>(&mut self, state: T) {
+        self.runtime.heap.state.set(state);
     }
 
     /// Runs `run` in the default realm, as the host's own entry into the

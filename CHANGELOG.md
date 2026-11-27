@@ -23,6 +23,7 @@
 - `JsEngine::scope` runs host code in the default realm as an entry point, and `ExecCtx::define` and `ExecCtx::define_global` define properties as built-in methods are defined.
 - Host objects carry Rust data, a `host::HostData`, made with `ExecCtx::new_host_object`, `ExecCtx::new_instance` in a host constructor, or `ExecCtx::new_function_with_data`, and read with `ExecCtx::host_data` and `ExecCtx::host_data_mut`. The collector traces the JS values the data holds, kept as `host::Stored`, which `ExecCtx::load` checks and refuses with a TypeError once the value has died or when it belongs to another engine. The data's `Drop` is the finalizer, run once in the collection that finds the object dead or when the engine drops. A panic in a finalizer or in `trace` stops the running script and resumes in the host.
 - `ExecCtx::charge_bytes` charges memory the host owns against the heap's cap, as a `ledger::HeapCharge` that lasts until it drops.
+- `JsEngine::set_state` gives the engine host state of any `HostData` type, one value per type, which host functions reach with `ExecCtx::state` and `ExecCtx::state_mut`. The collector traces it at every collection, and it drops with the engine.
 
 ## 0.1.1 (2026-11-25)
 
