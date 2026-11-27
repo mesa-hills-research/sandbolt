@@ -203,7 +203,7 @@ fn parse_row(text: &str) -> Option<(Key, Failure)> {
     ))
 }
 
-fn replace(path: &Path, source: &str) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, source: &str) -> io::Result<()> {
     let suffix = format!("test262-{}.tmp", std::process::id());
     let temporary = path.with_extension(suffix);
     let mut file = File::create_new(&temporary)?;

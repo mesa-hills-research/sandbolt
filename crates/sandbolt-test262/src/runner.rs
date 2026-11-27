@@ -23,15 +23,19 @@ pub(crate) struct Results {
     pub skipped: usize,
     pub excluded: usize,
     pub notices: Vec<String>,
+    /// The name of every test file the config's directories and tests hold, whether it ran or not.
+    pub suite: Vec<String>,
 }
 
 pub(crate) fn run(config: &Config, options: &Options) -> Result<Results, String> {
-    let (files, excluded) = discover(config, options.filter.as_deref(), options.limit)?;
+    let selection = discover(config, options.filter.as_deref(), options.limit)?;
+    let files = selection.files;
     let mut results = Results {
         executions: Vec::new(),
         skipped: 0,
-        excluded,
+        excluded: selection.excluded,
         notices: Vec::new(),
+        suite: selection.suite,
     };
     let mode = if options.all_modes {
         Mode::Both
@@ -87,11 +91,19 @@ fn in_parallel<T: Sync, C, R: Send>(
     })
 }
 
+struct Selection {
+    /// The files to run, in name order.
+    files: Vec<PathBuf>,
+    excluded: usize,
+    /// The names of all the files found, before the filter, exclusions and limit.
+    suite: Vec<String>,
+}
+
 fn discover(
     config: &Config,
     filter: Option<&str>,
     limit: Option<usize>,
-) -> Result<(Vec<PathBuf>, usize), String> {
+) -> Result<Selection, String> {
     let mut files: Vec<_> = config
         .tests
         .iter()
@@ -107,6 +119,7 @@ fn discover(
         .collect();
     files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
     files.dedup_by(|a, b| natural_cmp(&a.0, &b.0) == Ordering::Equal);
+    let suite = files.iter().map(|(name, _)| name.clone()).collect();
     let mut excluded = 0;
     files.retain(|(name, path)| {
         if filter.is_some_and(|filter| !name.contains(filter)) {
@@ -122,7 +135,11 @@ fn discover(
     if let Some(limit) = limit {
         files.truncate(limit);
     }
-    Ok((files.into_iter().map(|(_, path)| path).collect(), excluded))
+    Ok(Selection {
+        files: files.into_iter().map(|(_, path)| path).collect(),
+        excluded,
+        suite,
+    })
 }
 
 fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -563,19 +580,32 @@ mod tests {
         tree.write("cases/dir/one.js", "");
         tree.write("cases/dir/keep/one.js", "");
         let path = tree.write("test262.conf", "[config]\ntestdir=cases\n[tests]\ncases/2.js\n[exclude]\ncases/skip.js\ncases/dir/\n!cases/dir/keep/\n");
-        let config = Config::load(&path).unwrap();
-        let (files, excluded) = discover(&config, None, Some(3)).unwrap();
+        let config = Config::load(&path, None).unwrap();
+        let selection = discover(&config, None, Some(3)).unwrap();
         assert_eq!(
-            files
+            selection
+                .files
                 .iter()
                 .map(|path| config.name(path))
                 .collect::<Vec<_>>(),
             ["cases/00.js", "cases/2.js", "cases/10.js"]
         );
-        assert_eq!(excluded, 2);
-        let (files, _) = discover(&config, Some("dir/"), None).unwrap();
+        assert_eq!(selection.excluded, 2);
         assert_eq!(
-            files
+            selection.suite,
+            [
+                "cases/00.js",
+                "cases/2.js",
+                "cases/10.js",
+                "cases/dir/keep/one.js",
+                "cases/dir/one.js",
+                "cases/skip.js"
+            ]
+        );
+        let selection = discover(&config, Some("dir/"), None).unwrap();
+        assert_eq!(
+            selection
+                .files
                 .iter()
                 .map(|path| config.name(path))
                 .collect::<Vec<_>>(),
@@ -687,7 +717,7 @@ mod tests {
         tree.write("cases/runtime.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: runtime, type: TypeError}\n---*/\nnull.x;");
         tree.write("cases/wrong-phase.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: parse, type: TypeError}\n---*/\nnull.x;");
         tree.write("cases/wrong-type.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: runtime, type: TypeError}\n---*/\nthrow 'TypeError: text';");
-        let config = Config::load(&path).unwrap();
+        let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["-j".into(), "3".into()]).unwrap().unwrap();
         let results = run(&config, &options).unwrap();
         assert_eq!(results.executions.len(), 5);
@@ -725,7 +755,7 @@ mod tests {
             "cases/loop.js",
             "/*---\nflags: [qjs:no-detect-module]\n---*/\nwhile (true) {}",
         );
-        let config = Config::load(&path).unwrap();
+        let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["--timeout-ms".into(), "150".into()])
             .unwrap()
             .unwrap();
@@ -750,8 +780,10 @@ mod tests {
             ("test262.conf", Mode::Both, (48770, 4802, 5736, 82220)),
             ("tests.conf", Mode::DefaultSloppy, (116, 9, 0, 116)),
         ] {
-            let config = Config::load(&root.join(config_name)).unwrap();
-            let (files, excluded) = discover(&config, None, None).unwrap();
+            let config = Config::load(&root.join(config_name), None).unwrap();
+            let Selection {
+                files, excluded, ..
+            } = discover(&config, None, None).unwrap();
             let mut skipped = 0;
             let mut executions = 0;
             let mut unknown = BTreeSet::new();
