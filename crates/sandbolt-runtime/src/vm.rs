@@ -632,12 +632,28 @@ impl Interrupts {
 
     /// Runs host code. A panic in it stops the script uncatchably, so the
     /// VM unwinds its own frames, and the panic resumes when the engine
-    /// returns to the host.
+    /// returns to the host. A stop requested while the host code ran stops
+    /// the script as it returns.
     pub(crate) fn run_host<R>(&mut self, host: impl FnOnce() -> R) -> JsResult<R> {
-        catch_unwind(AssertUnwindSafe(host)).map_err(|payload| {
+        let result = catch_unwind(AssertUnwindSafe(host)).map_err(|payload| {
             self.keep_panic(payload);
             Abrupt::Interrupted
-        })
+        })?;
+        if self.after_host() {
+            return Err(Abrupt::Interrupted);
+        }
+        Ok(result)
+    }
+
+    /// Whether the script must stop as host code returns. A request or an
+    /// earlier stop counts at once, and the handler is ticked as for a call,
+    /// so a costly handler isn't asked after every short host call.
+    pub(crate) fn after_host(&mut self) -> bool {
+        if self.raised || self.requested() {
+            self.raise();
+            return true;
+        }
+        self.tick(1)
     }
 
     /// Counts `weight` ticks, a backward jump or a call being one, and polls

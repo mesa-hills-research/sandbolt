@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine};
+use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
 use sandbolt_runtime::ledger::HeapLedger;
 use sandbolt_runtime::{EngineError, EngineLimits, Value};
 
@@ -156,6 +156,60 @@ fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
     .unwrap_err();
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"print panic"));
     assert_eq!(eval(&mut engine, "f() + 1"), "2");
+}
+
+#[test]
+fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    engine.set_print_callback(Box::new(move |_| stop.interrupt()));
+    let printed = engine.eval(
+        "var after = 'nothing'; try { print(1); after = 'print'; } finally { after = 'finally'; }",
+        EvalOptions::default(),
+    );
+    assert_eq!(printed, Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+    assert_eq!(eval(&mut engine, "after"), "nothing");
+
+    struct Refusing(sandbolt_runtime::api::InterruptHandle);
+    impl ModuleLoader for Refusing {
+        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+            self.0.interrupt();
+            Err("no modules".into())
+        }
+    }
+    let stop = engine.interrupt_handle();
+    engine.set_module_loader(Box::new(Refusing(stop)));
+    eval(
+        &mut engine,
+        "import('m').then(() => { after = 'then'; }, () => { after = 'catch'; })",
+    );
+    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+    engine.run_jobs().unwrap();
+    assert_eq!(eval(&mut engine, "after"), "nothing");
+}
+
+#[test]
+fn a_panicking_module_loader_reaches_the_host_and_leaves_the_engine_usable() {
+    struct Panicking;
+    impl ModuleLoader for Panicking {
+        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+            panic!("loader panic")
+        }
+    }
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_module_loader(Box::new(Panicking));
+    let options = EvalOptions {
+        module: true,
+        ..EvalOptions::default()
+    };
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        engine.eval("import 'm'; globalThis.after = 'body';", options)
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"loader panic"));
+    assert_eq!(eval(&mut engine, "typeof after"), "undefined");
 }
 
 #[test]

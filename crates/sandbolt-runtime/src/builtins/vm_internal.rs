@@ -298,6 +298,7 @@ pub fn dispatch<'s>(
                 return Err(ctx.throw_type_error("host callback is not installed"));
             };
             let answer = vm.interrupts.run_host(|| callback(&text))?;
+            // A bridge call can take long, so the handler is asked as well.
             ctx.check_interrupt()?;
             let answer = ctx.new_string(&answer)?;
             Ok(ctx.get(answer))
