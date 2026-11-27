@@ -59,6 +59,10 @@ impl PropKey {
         self.0
     }
 
+    pub(crate) const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
     pub const fn decode(self) -> KeyKind {
         match self.0 >> 30 {
             0 => KeyKind::Index(self.0),

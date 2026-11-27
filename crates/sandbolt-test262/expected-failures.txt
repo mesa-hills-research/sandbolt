@@ -666,23 +666,6 @@ test/annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js
 test/annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js
 test/staging/sm/statements/regress-642975.js
 
-# An assignment to a name resolves the name after evaluating the right-hand side.
-# When the right-hand side declares a closer binding with a sloppy direct eval, the value goes to
-# that binding instead of the one the name referred to first.
-test/language/expressions/assignment/S11.13.1_A6_T1.js
-test/language/expressions/assignment/S11.13.1_A6_T2.js
-test/language/expressions/compound-assignment/S11.13.2_A6.1_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.2_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.3_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.4_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.5_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.6_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.7_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.8_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.9_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.10_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.11_T1.js
-
 # DataView byteLength and byteOffset throw for a detached or out-of-bounds view.
 # They throw a TypeError when the buffer is detached or has shrunk past the view. The spec now has
 # them return 0.

@@ -32,6 +32,7 @@ pub(crate) fn to_boolean_value(heap: &Heap, value: Value) -> bool {
         ValueKind::BigInt(id) => heap.bigints.get(id).unwrap().limbs.iter().any(|&n| n != 0),
         ValueKind::Object(id) => !heap.object(id).flags.contains(ObjectFlags::IS_HTML_DDA),
         ValueKind::CatchOffset(_)
+        | ValueKind::BindingKey(_, _)
         | ValueKind::Symbol(_)
         | ValueKind::Bytecode(_)
         | ValueKind::Module(_)
@@ -60,6 +61,7 @@ pub fn typeof_str<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> &'static str 
         ValueKind::Object(id) if super::call::is_callable(ctx.heap(), id) => "function",
         ValueKind::Null | ValueKind::Object(_) => "object",
         ValueKind::CatchOffset(_)
+        | ValueKind::BindingKey(_, _)
         | ValueKind::Bytecode(_)
         | ValueKind::Module(_)
         | ValueKind::VarRef(_)

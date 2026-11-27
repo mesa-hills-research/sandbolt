@@ -46,6 +46,38 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether a direct eval in the current function could declare a
+    /// variable that comes before the binding `name` resolves to. Sloppy
+    /// eval code declares its variables in the variable scope of the
+    /// function that runs it, or in a scope of their own between the
+    /// parameters and the body, as `prepare_eval_objects` sets up.
+    pub(crate) fn eval_can_shadow(&self, name: ScopedName) -> bool {
+        let draft = self.f();
+        if draft.bytecode.strict
+            || (draft.parent.is_none()
+                && !matches!(
+                    self.options.goal,
+                    sandbolt_syntax::ParseGoal::FunctionBody { .. }
+                ))
+        {
+            return false;
+        }
+        let mut scope = name.scope;
+        loop {
+            let block = &draft.scopes[usize::from(scope)];
+            if block.names.contains_key(&name.name) {
+                return false;
+            }
+            if scope == draft.vars_scope || block.parameter_end {
+                return true;
+            }
+            match block.info.parent {
+                Some(parent) => scope = parent,
+                None => return false,
+            }
+        }
+    }
+
     /// Whether `name` resolves to a global without passing a `with` scope,
     /// in code that can't call `eval` directly, and if so, whether this
     /// script declares it lexically, which makes it a binding that can't

@@ -1362,6 +1362,67 @@ fn derived_constructors_without_super_read_enclosing_bindings() {
 }
 
 #[test]
+fn assignment_stores_to_the_binding_named_before_a_direct_eval_shadows_it() {
+    // The value on the right declares a closer `x` with a sloppy direct
+    // eval. The store still goes to the `x` the name meant before.
+    assert_eq!(
+        run(r#"
+        function plain() { var x = 0; var inner = (function () { x = (eval("var x = 2"), 1); return x; })(); return [inner, x]; }
+        function compound() { var x = 3; var inner = (function () { x *= (eval("var x = 2"), 4); return x; })(); return [inner, x]; }
+        function logical() { var x = 0; var inner = (function () { x ||= (eval("var x = 2"), 5); return x; })(); return [inner, x]; }
+        function arrayDefault() { var x = 0; var inner = (function () { [x = (eval("var x = 2"), 7)] = []; return x; })(); return [inner, x]; }
+        function objectDefault() { var x = 0; var inner = (function () { ({x = (eval("var x = 2"), 7)} = {}); return x; })(); return [inner, x]; }
+        function parameter(a = 1) { a = (eval("var a = 2"), 3); return [a, (() => a)()]; }
+        function arrow() { var x = 0; var inner = (() => { x = (eval("var x = 2"), 1); return x; })(); return [inner, x]; }
+        var g = 0;
+        function global() { var inner = (function () { g = (eval("var g = 2"), 1); return g; })(); return [inner, g]; }
+        function nested() { var x = 0; var inner = (function () { x = (function () { eval("var x = 2"); return 9; })(); return x; })(); return [inner, x]; }
+        function same() { var x = 0; x = (eval("var x = 2"), 1); return x; }
+        [plain(), compound(), logical(), arrayDefault(), objectDefault(), parameter(), arrow(), global(), nested(), same()].join(' ')
+        "#),
+        "2,1 2,12 2,5 2,7 2,7 2,2 2,1 2,1 9,9 1"
+    );
+}
+
+#[test]
+fn assignment_references_keep_the_binding_write_rules() {
+    assert_eq!(
+        run(r#"
+        function result(write) { try { return write(); } catch (e) { return e.name; } }
+        function ordinary() { const x = 1; return [result(function () { return x = (eval(''), 3); }), x]; }
+        function shadowed() { const x = 1; return [result(function () { return x += (eval('var x = 2'), 3); }), x]; }
+        function resource() { using x = null; return [result(function () { return x = (eval(''), 3); }), x === null]; }
+        function beforeInit() {
+            const r = result(function () { return x = (eval(''), 3); });
+            const x = 1;
+            return r;
+        }
+        function fromWith() {
+            const x = 1;
+            const o = {x: 0};
+            let r;
+            with ({}) { try { x = 3; } catch (e) { r = e.name; } }
+            with (o) { x = 3; }
+            return [r, x, o.x];
+        }
+        function withName() {
+            return (function f() { const before = f; let r; with ({}) { r = (f = 3); } return [r, f === before]; })();
+        }
+        function sloppyName() {
+            return (function f() { const before = f; const r = (function () { return f = (eval(''), 3); })(); return [r, f === before]; })();
+        }
+        function strictName() {
+            return (function f() { 'use strict'; return result(() => eval('f = 3')); })();
+        }
+        const globalX = 1;
+        function globalConst() { return [result(function () { return globalX = (eval(''), 3); }), globalX]; }
+        [ordinary(), shadowed(), resource(), beforeInit(), fromWith(), withName(), sloppyName(), strictName(), globalConst()].join(' ')
+        "#),
+        "TypeError,1 TypeError,1 TypeError,true ReferenceError TypeError,1,3 3,true 3,true TypeError TypeError,1"
+    );
+}
+
+#[test]
 fn rethrow_keeps_error_creation_frames() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine

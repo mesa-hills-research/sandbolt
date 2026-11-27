@@ -98,6 +98,7 @@ impl Trace for Value {
             ValueKind::Module(id) => id.trace(tracer),
             ValueKind::VarRef(id) => id.trace(tracer),
             ValueKind::Accessor(id) => id.trace(tracer),
+            ValueKind::BindingKey(key, _) => key.trace(tracer),
             ValueKind::Float64(_)
             | ValueKind::Int32(_)
             | ValueKind::Bool(_)

@@ -12,7 +12,10 @@ use crate::symbol::WellKnown;
 use crate::value::*;
 use crate::vm::{CallFrame, EvalBinding, EvalDeclarations, EvalEnvironment};
 
-use super::{bindings, compiled, key, load, well_known};
+use super::{
+    bindings::{self, ResolvedBinding},
+    compiled, key, load, well_known,
+};
 
 pub(super) fn is_intrinsic(ctx: &ExecCtx<'_, '_>, value: Value) -> bool {
     value.as_object().is_some_and(|id| matches!(&ctx.heap().object(id).data, ObjectData::NativeFunction(f) if f.function == EVAL && f.realm == ctx.realm_id()))
@@ -373,7 +376,7 @@ pub(super) fn lookup(
     ctx: &mut ExecCtx<'_, '_>,
     code: BcId,
     name: PropKey,
-) -> JsResult<Option<Value>> {
+) -> JsResult<Option<ResolvedBinding>> {
     let Some(env) = compiled(ctx, code).eval.as_ref() else {
         return Ok(None);
     };
@@ -394,8 +397,17 @@ pub(super) fn lookup(
     for index in 0..len {
         let binding = compiled(ctx, code).eval.as_ref().unwrap().bindings[index];
         match binding {
-            EvalBinding::Cell { name: key, id, .. } if key == name => {
-                return Ok(Some(Value::var_ref(id)));
+            EvalBinding::Cell {
+                name: key,
+                id,
+                kind,
+                writable,
+                ..
+            } if key == name => {
+                return Ok(Some(ResolvedBinding::new(
+                    Value::var_ref(id),
+                    BindingWrite::for_binding(writable, kind),
+                )));
             }
             EvalBinding::Object { id, with } if !internal => {
                 let found = ctx.with_scope(|ctx| {
@@ -420,31 +432,13 @@ pub(super) fn lookup(
                     Ok(true)
                 })?;
                 if found {
-                    return Ok(Some(Value::object(id)));
+                    return Ok(Some(ResolvedBinding::property(Value::object(id))));
                 }
             }
             _ => {}
         }
     }
     Ok(None)
-}
-
-pub(super) fn immutable_kind(ctx: &ExecCtx<'_, '_>, id: VarRefId) -> Option<VarKind> {
-    let code = ctx.runtime.vm.frames.last()?.code?;
-    compiled(ctx, code)
-        .eval
-        .as_ref()?
-        .bindings
-        .iter()
-        .find_map(|binding| match *binding {
-            EvalBinding::Cell {
-                id: other,
-                writable: false,
-                kind,
-                ..
-            } if other == id => Some(kind),
-            _ => None,
-        })
 }
 
 pub(super) fn declaration<'s>(

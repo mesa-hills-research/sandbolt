@@ -2022,8 +2022,15 @@ pub(crate) fn run_frame(
                                 }
                                 (
                                     FastOp::MakeVarRef(_),
-                                    cache::GlobalBinding::Lexical { binding, key, .. },
+                                    cache::GlobalBinding::Lexical {
+                                        binding,
+                                        key,
+                                        writable,
+                                    },
                                 ) => {
+                                    if !writable {
+                                        break FastBreak::Slow(orig_pcs[cur_ip]);
+                                    }
                                     stack[sp] = Value::var_ref(binding);
                                     stack[sp + 1] = key;
                                     sp += 2;

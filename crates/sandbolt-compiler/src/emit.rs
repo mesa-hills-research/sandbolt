@@ -91,6 +91,8 @@ pub(crate) struct Emitter<'a> {
     /// function's scope while it runs. (A direct call spells `eval`, or
     /// escapes a letter of it.)
     pub(crate) may_eval: bool,
+    /// Where each direct call of `eval` starts, in source order.
+    pub(crate) eval_calls: Vec<u32>,
 }
 
 pub(crate) fn compile(
@@ -113,8 +115,12 @@ pub(crate) fn compile(
             let text = source.as_bytes();
             text.windows(4).any(|w| w == b"eval") || text.windows(2).any(|w| w == b"\\u")
         },
+        eval_calls: Vec::new(),
     };
     emitter.charge(source.as_bytes().len())?;
+    if emitter.may_eval {
+        emitter.find_eval_calls()?;
+    }
     for (count, size) in [
         (program.arena.expressions().len(), size_of::<Node<Expr>>()),
         (program.arena.statements().len(), size_of::<Node<Stmt>>()),
