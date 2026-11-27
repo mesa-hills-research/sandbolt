@@ -15,13 +15,24 @@
 //!    [`new_constructor`] or [`new_namespace`], and give them methods with
 //!    [`install_natives`] from a static [`Native`] table listed with the family,
 //!    or with [`super::install_method`] for a `NativeFnId` of an existing block.
-//!    It adds properties only to its own objects and reads other objects only
-//!    through [`ExecCtx::intrinsic`], since user code may have changed them.
+//!    An object made another way is recorded with [`set_intrinsic`] as soon as
+//!    it exists, before anything is added to it. `create` adds properties only
+//!    to its own objects and reads other objects only through
+//!    [`ExecCtx::intrinsic`] or a realm field, since user code may have
+//!    changed them. %TypedArray%.prototype.toString, for example, comes from
+//!    `Realm::array_to_string` rather than from `Array.prototype`.
 //! 3. Define its globals where `install_all` builds `globalThis`, with
 //!    [`define_lazy_global`]. A name among the built-in atoms (`atom.rs`) costs
 //!    no string, so a family adds 16 bytes per global name to a new engine.
 //! 4. Everywhere else, reach its objects with `ctx.intrinsic(NAME)?`, which
 //!    creates the family when it doesn't exist yet.
+//!
+//! A family's global reads as a data property holding its object, so code
+//! that only asks whether a property exists or how it is configured uses
+//! [`get_own_property_attributes`], which leaves the family uncreated, rather
+//! than a full descriptor.
+//!
+//! [`get_own_property_attributes`]: crate::ops::property::get_own_property_attributes
 
 use std::ops::Range;
 
