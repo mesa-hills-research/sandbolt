@@ -706,12 +706,12 @@ fn copy_data<'s>(
     let keys = property::own_property_keys(ctx, source)?;
     for &key in keys.iter() {
         if ctx.get(exclude).as_object().is_some()
-            && property::get_own_property_descriptor(ctx, exclude, key)?.is_some()
+            && property::get_own_property_attributes(ctx, exclude, key)?.is_some()
         {
             continue;
         }
-        if property::get_own_property_descriptor(ctx, source, key)?
-            .is_some_and(|d| d.enumerable == Some(true))
+        if property::get_own_property_attributes(ctx, source, key)?
+            .is_some_and(|attributes| attributes.enumerable)
         {
             let value = property::get_property(ctx, source, key)?;
             let value = ctx.root(value)?;

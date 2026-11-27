@@ -96,6 +96,25 @@ impl JsEngine {
         })
     }
 
+    /// An engine whose realms also define the families kept for tests.
+    #[cfg(test)]
+    pub(crate) fn new_with_test_families(limits: EngineLimits) -> Result<Self, EngineError> {
+        let ledger =
+            crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
+                .map_err(|_| EngineError::OutOfMemory)?;
+        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
+            .map_err(|_| EngineError::OutOfMemory)?;
+        runtime.test_families = true;
+        let realm = runtime.default_realm();
+        runtime
+            .install_builtins(realm)
+            .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
+        Ok(Self {
+            runtime,
+            print_installed: false,
+        })
+    }
+
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }

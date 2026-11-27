@@ -1,4 +1,5 @@
 use super::*;
+use crate::builtins::family;
 
 const APPLY: u16 = 0x80;
 const CONSTRUCT: u16 = 0x81;
@@ -31,7 +32,11 @@ const METHODS: &[(u16, &str, u32)] = &[
 ];
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let reflect = ctx.new_object()?;
+    family::define_lazy_global(ctx, "Reflect", family::REFLECT, method_flags())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let reflect = family::new_namespace(ctx, family::REFLECT)?;
     methods(ctx, reflect, METHODS)?;
     let tag = ctx.new_string("Reflect")?;
     define_data(
@@ -40,8 +45,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         symbol_key(ctx, WellKnown::ToStringTag),
         tag,
         PropFlags::CONFIGURABLE,
-    )?;
-    define_global(ctx, "Reflect", reflect)
+    )
 }
 
 pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {

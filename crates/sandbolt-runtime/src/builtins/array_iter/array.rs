@@ -108,6 +108,24 @@ const fn id(offset: u16) -> NativeFnId {
     NativeFnId(ARRAY_ITER_BASE + offset)
 }
 
+/// The realm's original `Array.prototype.toString`, made the first time it
+/// is needed.
+pub(crate) fn array_to_string<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
+    let existing = ctx.realm().array_to_string;
+    if existing.as_object().is_some() {
+        return ctx.root(existing);
+    }
+    let function = make_native_fn(ctx, id(TO_STRING), "toString", 0, false)?;
+    let realm = ctx.realm_id();
+    ctx.runtime
+        .heap
+        .realms
+        .get_mut(realm)
+        .unwrap()
+        .array_to_string = ctx.get(function);
+    Ok(function)
+}
+
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let ctor = configure_ctor(ctx, ctx.realm().array_ctor, id(CTOR), "Array", 1)?;
     let proto = ctx.root(Value::object(ctx.realm().array_proto))?;
@@ -134,7 +152,13 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     )?;
     for &(name, op, length) in METHODS {
         let k = key(ctx, name)?;
-        install_method(ctx, proto, k, id(op), name, length)?;
+        if op == TO_STRING {
+            // A function from the start, since %TypedArray%.prototype shares it.
+            let function = array_to_string(ctx)?;
+            define_data(ctx, proto, k, function, attrs)?;
+        } else {
+            install_method(ctx, proto, k, id(op), name, length)?;
+        }
     }
     let values = make_native_fn(ctx, id(VALUES), "values", 0, false)?;
     let k = key(ctx, "values")?;

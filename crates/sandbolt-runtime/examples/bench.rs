@@ -7,11 +7,12 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sandbolt_runtime::EngineLimits;
 use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
 use sandbolt_runtime::object::{JsObject, ObjectData};
+use sandbolt_runtime::ops::property::get_property;
 use sandbolt_runtime::shape::Shape;
 use sandbolt_runtime::string::JsString;
+use sandbolt_runtime::{Abrupt, EngineLimits, Value};
 
 const ARKO_PRELUDE: &str = include_str!("../tests/arko_code_mode.rs");
 
@@ -293,6 +294,53 @@ fn bench_startup_and_memory() {
         per_engine_kb
     );
     drop(engines);
+
+    bench_first_use();
+}
+
+/// Globals whose objects may be created on first use, with the largest first.
+const FIRST_USE: &[&str] = &[
+    "Int8Array",
+    "Date",
+    "DOMException",
+    "Promise",
+    "Map",
+    "Math",
+    "ArrayBuffer",
+    "Reflect",
+    "JSON",
+];
+
+/// Times the first read of each global in `FIRST_USE` in a new engine, which
+/// creates its objects when the engine makes them on first use.
+fn bench_first_use() {
+    for name in FIRST_USE {
+        let mut times = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let mut e = JsEngine::new(EngineLimits::default()).unwrap();
+            let realm = e.default_realm();
+            let elapsed = e
+                .runtime_mut()
+                .with_scope(realm, |ctx| {
+                    let global = ctx.root(Value::object(ctx.realm().global_object))?;
+                    let key = ctx.intern_str(name)?;
+                    let t0 = Instant::now();
+                    let value = get_property(ctx, global, key)?;
+                    let elapsed = t0.elapsed().as_nanos();
+                    assert!(value.as_object().is_some(), "{name} is not an object");
+                    Ok::<_, Abrupt>(elapsed)
+                })
+                .unwrap();
+            times.push(elapsed);
+        }
+        times.sort_unstable();
+        println!(
+            "First use of {name} (n=50): p50={:.4} ms, min={:.4} ms, p95={:.4} ms",
+            times[25] as f64 / 1e6,
+            times[0] as f64 / 1e6,
+            times[47] as f64 / 1e6,
+        );
+    }
 }
 
 fn bench_gc_and_uri(test262_root: Option<&str>) {

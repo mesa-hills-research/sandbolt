@@ -483,14 +483,8 @@ fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> J
                 src_len * size,
             );
         } else if buffer::same_storage(ctx.heap(), source.buffer, dest.buffer) {
-            let copy = allocate_length(
-                ctx,
-                ctx.realm().typed_array_concrete[source.kind as usize]
-                    .unwrap()
-                    .1,
-                source.kind,
-                src_len,
-            )?;
+            let proto = kind_proto(ctx, source.kind)?;
+            let copy = allocate_length(ctx, proto, source.kind, src_len)?;
             let copied = data(ctx.heap(), ctx.get(copy).as_object().unwrap()).unwrap();
             buffer::copy(
                 ctx,

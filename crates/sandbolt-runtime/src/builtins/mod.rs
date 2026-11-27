@@ -1,7 +1,9 @@
 //! Builtin ECMAScript object installers and native function dispatchers.
 //!
-//! Each builtin family owns a disjoint 512-ID block in `NativeFnId(u16)`
-//! (`0x1000..=0x1FFF`) so families develop and merge without conflicts:
+//! The embedder's `Runtime::set_native_dispatch` table has the ids below
+//! `0x1000` ([`crate::realm::HOST_NATIVE_LIMIT`]). Each builtin family owns a
+//! disjoint 512-ID block in `NativeFnId(u16)` (`0x1000..=0x1FFF`) so families
+//! develop and merge without conflicts:
 //! - `0x1000..=0x11FF`: `core` (Object, Function, Error/*Error, Reflect, Proxy)
 //! - `0x1200..=0x13FF`: `array_iter` (Array, Iterator + helpers + zip, Array.fromAsync, DisposableStack, AsyncDisposableStack)
 //! - `0x1400..=0x15FF`: `string_re` (String, RegExp, URI + escape/unescape)
@@ -10,10 +12,12 @@
 //! - `0x1A00..=0x1BFF`: `typed_atomics` (ArrayBuffer, SharedArrayBuffer, TypedArray + Float16Array, DataView, Atomics)
 //! - `0x1C00..=0x1DFF`: `promise_json_extras` (Promise, JSON, DOMException, performance, atob, btoa, queueMicrotask)
 //! - `0x1E00..=0x1FFF`: `vm_internal` (eval, Function ctor, Generator/Async/AsyncGenerator/AsyncFromSyncIterator)
+//! - `0x2000..=0x2FFF`: the static tables of families created on first use (`family`)
 
 pub mod array_iter;
 pub mod coll_weak;
 pub mod core;
+pub(crate) mod family;
 pub mod num_date;
 pub mod promise_json_extras;
 pub mod string_re;
@@ -70,6 +74,11 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         typed_atomics::install(ctx)?;
         promise_json_extras::install(ctx)?;
         vm_internal::install(ctx)?;
+        #[cfg(test)]
+        if ctx.runtime.test_families {
+            let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
+            family::define_lazy_global(ctx, "CallSite", family::TS_NAMESPACE, flags)?;
+        }
         Ok(())
     })();
     ctx.runtime.heap.finish_bootstrap_shapes();
@@ -85,7 +94,13 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     Ok(())
 }
 
-/// Dispatches a reserved builtin `NativeFnId` (`0x1000..=0x1FFF`).
+/// Whether `id` belongs to a built-in, dispatched by [`dispatch`].
+#[inline]
+pub(crate) const fn is_builtin(id: NativeFnId) -> bool {
+    id.0 >= crate::realm::HOST_NATIVE_LIMIT && id.0 <= family::NATIVE_LAST
+}
+
+/// Dispatches a reserved builtin `NativeFnId` (`0x1000..=0x2FFF`).
 /// Returns `None` if `id` is outside the builtin ranges.
 pub fn dispatch<'s>(
     id: NativeFnId,
@@ -102,6 +117,10 @@ pub fn dispatch<'s>(
         0x1A00..=0x1BFF => Some(typed_atomics::dispatch(id, ctx, this, args)),
         0x1C00..=0x1DFF => Some(promise_json_extras::dispatch(id, ctx, this, args)),
         0x1E00..=0x1FFF => Some(vm_internal::dispatch(id, ctx, this, args)),
+        family::NATIVE_BASE..=family::NATIVE_LAST => Some(match family::native(id) {
+            Some(function) => function(ctx, this, args),
+            None => Err(ctx.throw_type_error("native function is not installed")),
+        }),
         _ => None,
     }
 }

@@ -82,9 +82,15 @@ const fn id(n: u16) -> NativeFnId {
 }
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    // The local time zone loads with the engine, before any script runs.
     zone::init();
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    let ctor = constructor(ctx, global, ctx.realm().date_ctor, id(CTOR), "Date", 7)?;
+    family::define_lazy_global(ctx, "Date", family::DATE_CTOR, mutable())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, family::DATE_PROTO, Some(parent))?;
+    let ctor = family::new_constructor(ctx, family::DATE_CTOR, id(CTOR), "Date", 7, Some(proto))?;
     install_methods(
         ctx,
         ctor,
@@ -94,7 +100,6 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
             ("UTC", 7, id(UTC)),
         ],
     )?;
-    let proto = ctx.root(Value::object(ctx.realm().date_proto))?;
     install_methods(
         ctx,
         proto,
@@ -266,9 +271,9 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
         _ => from_parts(ctx, args, true)?,
     };
     let time = Value::number(clip(t));
-    let object = ctx.ordinary_create_from_constructor(
+    let object = ctx.ordinary_create_from_intrinsic(
         target,
-        |realm| realm.date_proto,
+        family::DATE_PROTO,
         ObjectFlags::EXTENSIBLE,
         |heap| {
             Ok(ObjectData::Date(TrackedBox::new(

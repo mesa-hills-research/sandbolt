@@ -142,9 +142,7 @@ fn collect_keyed<'s>(
         ctx.with_scope(|ctx| {
             ctx.check_interrupt()?;
             let items = ctx.root(inputs)?;
-            if get_own_property_descriptor(ctx, items, key)?
-                .is_some_and(|d| d.enumerable == Some(true))
-            {
+            if get_own_property_attributes(ctx, items, key)?.is_some_and(|a| a.enumerable) {
                 let value = get_property(ctx, items, key)?;
                 if value != Value::UNDEFINED {
                     let value = ctx.root(value)?;

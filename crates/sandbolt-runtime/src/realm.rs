@@ -26,6 +26,10 @@ impl NativeFnId {
     pub(crate) const EMPTY: Self = Self(0xfff4);
 }
 
+/// The number of `NativeFnId`s an embedder's [`Runtime::set_native_dispatch`]
+/// table may use, `0x0000..=0x0FFF`. The built-ins own the ids above.
+pub const HOST_NATIVE_LIMIT: u16 = 0x1000;
+
 pub type NativeFn = for<'rt, 's> fn(&mut ExecCtx<'rt, 's>, Handle<'s>, Args<'s>) -> JsResult<Value>;
 
 #[derive(Clone, Copy, Debug)]
@@ -113,13 +117,13 @@ macro_rules! intrinsics {
             pub array_iterator_proto: ObjId,
             pub string_iterator_proto: ObjId,
             pub regexp_string_iterator_proto: ObjId,
-            pub map_iterator_proto: ObjId,
-            pub set_iterator_proto: ObjId,
             pub iterator_helper_proto: ObjId,
             pub iterator_wrap_proto: ObjId,
             pub async_from_sync_iterator_proto: ObjId,
             pub for_in_iterator_proto: ObjId,
-            pub typed_array_concrete: [Option<(ObjId, ObjId)>; 12],
+            /// The original `Array.prototype.toString`, which is also
+            /// `%TypedArray%.prototype.toString`, once the built-ins define it.
+            pub(crate) array_to_string: Value,
             pub std_array_prototype_intact: bool,
             pub(crate) callsite_proto: ObjId,
             pub(crate) error_stack_limit: Value,
@@ -135,6 +139,10 @@ macro_rules! intrinsics {
             pub(crate) regexp_result_shape: Option<ShapeId>,
             pub(crate) null_proto_shape: Option<ShapeId>,
             uri_error: Option<(ShapeId, StrId)>,
+            /// The objects of built-in families created on first use, indexed by
+            /// [`crate::builtins::family::Intrinsic`]. It stays empty until the
+            /// first family is created and grows to cover the families created since.
+            pub(crate) lazy: TrackedVec<Value>,
         }
 
         impl Trace for Realm {
@@ -149,16 +157,11 @@ macro_rules! intrinsics {
                 self.array_iterator_proto.trace(tracer);
                 self.string_iterator_proto.trace(tracer);
                 self.regexp_string_iterator_proto.trace(tracer);
-                self.map_iterator_proto.trace(tracer);
-                self.set_iterator_proto.trace(tracer);
                 self.iterator_helper_proto.trace(tracer);
                 self.iterator_wrap_proto.trace(tracer);
                 self.async_from_sync_iterator_proto.trace(tracer);
                 self.for_in_iterator_proto.trace(tracer);
-                for pair in self.typed_array_concrete.into_iter().flatten() {
-                    pair.0.trace(tracer);
-                    pair.1.trace(tracer);
-                }
+                self.array_to_string.trace(tracer);
                 self.callsite_proto.trace(tracer);
                 self.error_stack_limit.trace(tracer);
                 self.error_prepare_stack.trace(tracer);
@@ -173,6 +176,9 @@ macro_rules! intrinsics {
                 if let Some((shape, message)) = self.uri_error {
                     shape.trace(tracer);
                     message.trace(tracer);
+                }
+                for value in self.lazy.iter() {
+                    value.trace(tracer);
                 }
             }
         }
@@ -233,8 +239,6 @@ macro_rules! intrinsics {
             let array_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let regexp_string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let map_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let set_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let iterator_helper_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let iterator_wrap_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
             let async_from_sync_iterator_proto = heap.insert_object(Some($async_iterator), proto, ObjectData::Ordinary)?;
@@ -256,13 +260,11 @@ macro_rules! intrinsics {
                 array_iterator_proto,
                 string_iterator_proto,
                 regexp_string_iterator_proto,
-                map_iterator_proto,
-                set_iterator_proto,
                 iterator_helper_proto,
                 iterator_wrap_proto,
                 async_from_sync_iterator_proto,
                 for_in_iterator_proto,
-                typed_array_concrete: [None; 12],
+                array_to_string: Value::UNDEFINED,
                 std_array_prototype_intact: true,
                 callsite_proto,
                 error_stack_limit: Value::int32(10),
@@ -273,6 +275,7 @@ macro_rules! intrinsics {
                 native_fn_shape, ctor_proto_shape, ctor_shape,
                 regexp_shape: None, regexp_result_shape: None, null_proto_shape: None,
                 uri_error: None,
+                lazy: TrackedVec::new(),
             });
             let prev_building = heap.building_shapes;
             heap.building_shapes = true;
@@ -326,19 +329,13 @@ intrinsics!(object_proto, internal_error_proto, range_error_proto, array_proto, 
     (reference_error_proto, reference_error_ctor, error_proto), (syntax_error_proto, syntax_error_ctor, error_proto),
     (uri_error_proto, uri_error_ctor, error_proto), (eval_error_proto, eval_error_ctor, error_proto),
     (internal_error_proto, internal_error_ctor, error_proto), (aggregate_error_proto, aggregate_error_ctor, error_proto),
-    (suppressed_error_proto, suppressed_error_ctor, error_proto), (promise_proto, promise_ctor, object_proto),
+    (suppressed_error_proto, suppressed_error_ctor, error_proto),
     (symbol_proto, symbol_ctor, object_proto), (string_proto, string_ctor, object_proto),
     (number_proto, number_ctor, object_proto), (boolean_proto, boolean_ctor, object_proto),
-    (bigint_proto, bigint_ctor, object_proto), (date_proto, date_ctor, object_proto),
-    (regexp_proto, regexp_ctor, object_proto), (map_proto, map_ctor, object_proto), (set_proto, set_ctor, object_proto),
-    (weakmap_proto, weakmap_ctor, object_proto), (weakset_proto, weakset_ctor, object_proto),
-    (weakref_proto, weakref_ctor, object_proto), (finalization_registry_proto, finalization_registry_ctor, object_proto),
-    (array_buffer_proto, array_buffer_ctor, object_proto), (shared_array_buffer_proto, shared_array_buffer_ctor, object_proto),
-    (typed_array_proto, typed_array_ctor, object_proto), (data_view_proto, data_view_ctor, object_proto),
+    (bigint_proto, bigint_ctor, object_proto),
+    (regexp_proto, regexp_ctor, object_proto),
     (iterator_proto, iterator_ctor, object_proto), (async_iterator_proto, async_iterator_ctor, object_proto),
     (generator_proto, generator_ctor, iterator_proto), (async_generator_proto, async_generator_ctor, async_iterator_proto),
-    (disposable_stack_proto, disposable_stack_ctor, object_proto), (async_disposable_stack_proto, async_disposable_stack_ctor, object_proto),
-    (dom_exception_proto, dom_exception_ctor, error_proto), (performance_proto, performance_ctor, object_proto),
 );
 
 impl ArenaItem for Realm {
@@ -605,6 +602,13 @@ fn install_property(
         return shape.push_building_prop(&ledger, &mut obj.props, change, value);
     }
     if heap.building_shapes {
+        // Room for the value first, so a failure leaves no shape that no
+        // object holds.
+        heap.objects
+            .get_mut(object)
+            .unwrap()
+            .props
+            .try_reserve(&heap.ledger, 1)?;
         let shape = heap.shape(id);
         let next = Shape::build_building(
             &heap.ledger,
@@ -615,7 +619,7 @@ fn install_property(
         )?;
         let new_id = heap.shapes.insert(&heap.ledger, next)?;
         let obj = heap.objects.get_mut(object).unwrap();
-        obj.props.push(&heap.ledger, value)?;
+        obj.props.push_reserved(value);
         obj.shape = new_id;
         return Ok(());
     }
@@ -731,6 +735,9 @@ pub struct Runtime {
     pub(crate) modules: TrackedVec<ModId>,
     pub(crate) active_coroutines: TrackedVec<CoroId>,
     pub(crate) native_dispatch: &'static [NativeFn],
+    /// Whether `install_builtins` also defines the families kept for tests.
+    #[cfg(test)]
+    pub(crate) test_families: bool,
     #[cfg(feature = "gc_stress")]
     stress_interval: usize,
     #[cfg(feature = "gc_stress")]
@@ -767,6 +774,8 @@ impl Runtime {
             modules: TrackedVec::new(),
             active_coroutines: TrackedVec::new(),
             native_dispatch: &[],
+            #[cfg(test)]
+            test_families: false,
             #[cfg(feature = "gc_stress")]
             stress_interval: 1,
             #[cfg(feature = "gc_stress")]
@@ -792,7 +801,19 @@ impl Runtime {
     pub fn default_realm(&self) -> RealmId {
         self.realms[0]
     }
+    /// Sets the embedder's native functions: a function made with
+    /// `NativeFnId(n)` calls `dispatch[n]`. The embedder's ids are
+    /// `0..HOST_NATIVE_LIMIT`, and the ids above belong to the built-ins.
+    ///
+    /// # Panics
+    ///
+    /// If `dispatch` holds more than [`HOST_NATIVE_LIMIT`] functions.
     pub fn set_native_dispatch(&mut self, dispatch: &'static [NativeFn]) {
+        assert!(
+            dispatch.len() <= usize::from(HOST_NATIVE_LIMIT),
+            "an embedder has native ids 0..{HOST_NATIVE_LIMIT:#x}, and the table holds {}",
+            dispatch.len()
+        );
         self.native_dispatch = dispatch;
     }
     pub fn set_interrupt_handler(&mut self, handler: Option<Box<dyn FnMut() -> bool>>) {

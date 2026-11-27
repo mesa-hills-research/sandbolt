@@ -2,74 +2,75 @@ use super::iterable::populate;
 use super::*;
 use crate::ops::weak as ops;
 
-pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    ctx.with_scope(|ctx| {
-        let (_, proto) = class(
-            ctx,
-            ctx.realm().weakmap_ctor,
-            ctx.realm().weakmap_proto,
-            WEAK_MAP_CTOR,
-            "WeakMap",
-            0,
-        )?;
-        install_methods(
-            ctx,
-            proto,
-            &[
-                ("set", WEAK_MAP_SET, 2),
-                ("get", WEAK_MAP_GET, 1),
-                ("has", WEAK_MAP_HAS, 1),
-                ("delete", WEAK_MAP_DELETE, 1),
-                ("getOrInsert", WEAK_MAP_UPSERT, 2),
-                ("getOrInsertComputed", WEAK_MAP_UPSERT_COMPUTED, 2),
-            ],
-        )
-    })?;
-    ctx.with_scope(|ctx| {
-        let (_, proto) = class(
-            ctx,
-            ctx.realm().weakset_ctor,
-            ctx.realm().weakset_proto,
-            WEAK_SET_CTOR,
-            "WeakSet",
-            0,
-        )?;
-        install_methods(
-            ctx,
-            proto,
-            &[
-                ("add", WEAK_SET_ADD, 1),
-                ("has", WEAK_SET_HAS, 1),
-                ("delete", WEAK_SET_DELETE, 1),
-            ],
-        )
-    })?;
-    ctx.with_scope(|ctx| {
-        let (_, proto) = class(
-            ctx,
-            ctx.realm().weakref_ctor,
-            ctx.realm().weakref_proto,
-            WEAK_REF_CTOR,
-            "WeakRef",
-            1,
-        )?;
-        install_methods(ctx, proto, &[("deref", WEAK_REF_DEREF, 0)])
-    })?;
-    ctx.with_scope(|ctx| {
-        let (_, proto) = class(
-            ctx,
-            ctx.realm().finalization_registry_ctor,
-            ctx.realm().finalization_registry_proto,
-            REGISTRY_CTOR,
-            "FinalizationRegistry",
-            1,
-        )?;
-        install_methods(
-            ctx,
-            proto,
-            &[("register", REGISTER, 2), ("unregister", UNREGISTER, 1)],
-        )
-    })
+pub(crate) fn create_weak_map(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (_, proto) = class(
+        ctx,
+        family::WEAK_MAP_CTOR,
+        family::WEAK_MAP_PROTO,
+        WEAK_MAP_CTOR,
+        "WeakMap",
+        0,
+    )?;
+    install_methods(
+        ctx,
+        proto,
+        &[
+            ("set", WEAK_MAP_SET, 2),
+            ("get", WEAK_MAP_GET, 1),
+            ("has", WEAK_MAP_HAS, 1),
+            ("delete", WEAK_MAP_DELETE, 1),
+            ("getOrInsert", WEAK_MAP_UPSERT, 2),
+            ("getOrInsertComputed", WEAK_MAP_UPSERT_COMPUTED, 2),
+        ],
+    )
+}
+
+pub(crate) fn create_weak_set(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (_, proto) = class(
+        ctx,
+        family::WEAK_SET_CTOR,
+        family::WEAK_SET_PROTO,
+        WEAK_SET_CTOR,
+        "WeakSet",
+        0,
+    )?;
+    install_methods(
+        ctx,
+        proto,
+        &[
+            ("add", WEAK_SET_ADD, 1),
+            ("has", WEAK_SET_HAS, 1),
+            ("delete", WEAK_SET_DELETE, 1),
+        ],
+    )
+}
+
+pub(crate) fn create_weak_ref(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (_, proto) = class(
+        ctx,
+        family::WEAK_REF_CTOR,
+        family::WEAK_REF_PROTO,
+        WEAK_REF_CTOR,
+        "WeakRef",
+        1,
+    )?;
+    install_methods(ctx, proto, &[("deref", WEAK_REF_DEREF, 0)])
+}
+
+pub(crate) fn create_registry(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (_, proto) = class(
+        ctx,
+        family::REGISTRY_CTOR,
+        family::REGISTRY_PROTO,
+        REGISTRY_CTOR,
+        "FinalizationRegistry",
+        1,
+    )?;
+    install_methods(
+        ctx,
+        proto,
+        &[("register", REGISTER, 2), ("unregister", UNREGISTER, 1)],
+    )
 }
 
 pub(super) fn construct<'s>(

@@ -9,16 +9,18 @@ const FROM: u16 = 5;
 const OF: u16 = 6;
 const METHODS: u16 = 7;
 
-pub(super) fn install<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<()> {
-    let abstract_ctor = configure_ctor(
+/// Creates %TypedArray%, the constructor and prototype the typed arrays share.
+pub(crate) fn create_abstract(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, family::TYPED_ARRAY_PROTO, Some(parent))?;
+    let abstract_ctor = family::new_constructor(
         ctx,
-        ctx.realm().typed_array_ctor,
+        family::TYPED_ARRAY_CTOR,
         id(ABSTRACT_TA),
         "TypedArray",
         0,
+        Some(proto),
     )?;
-    let proto = ctx.root(Value::object(ctx.realm().typed_array_proto))?;
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
     species(ctx, abstract_ctor)?;
     super::methods(
         ctx,
@@ -46,52 +48,98 @@ pub(super) fn install<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<()> {
     let values = ctx.root(values)?;
     let iterator = symbol(ctx, WellKnown::Iterator);
     define_data(ctx, proto, iterator, values, method_flags())?;
-    let array_proto = ctx.root(Value::object(ctx.realm().array_proto))?;
-    let to_string = property::get_property(ctx, array_proto, PropKey::atom(Atom::TO_STRING))?;
-    let to_string = ctx.root(to_string)?;
+    // %TypedArray%.prototype.toString is the realm's original
+    // Array.prototype.toString, whatever that property holds now.
+    let to_string = crate::builtins::array_iter::array_to_string(ctx)?;
     define_data(
         ctx,
         proto,
         PropKey::atom(Atom::TO_STRING),
         to_string,
         method_flags(),
+    )
+}
+
+/// The constructor and prototype intrinsics of `kind`.
+pub(super) const fn intrinsics(kind: TypedArrayKind) -> (Intrinsic, Intrinsic) {
+    match kind {
+        TypedArrayKind::Int8 => (family::INT8_ARRAY_CTOR, family::INT8_ARRAY_PROTO),
+        TypedArrayKind::Uint8 => (family::UINT8_ARRAY_CTOR, family::UINT8_ARRAY_PROTO),
+        TypedArrayKind::Uint8Clamped => (
+            family::UINT8_CLAMPED_ARRAY_CTOR,
+            family::UINT8_CLAMPED_ARRAY_PROTO,
+        ),
+        TypedArrayKind::Int16 => (family::INT16_ARRAY_CTOR, family::INT16_ARRAY_PROTO),
+        TypedArrayKind::Uint16 => (family::UINT16_ARRAY_CTOR, family::UINT16_ARRAY_PROTO),
+        TypedArrayKind::Int32 => (family::INT32_ARRAY_CTOR, family::INT32_ARRAY_PROTO),
+        TypedArrayKind::Uint32 => (family::UINT32_ARRAY_CTOR, family::UINT32_ARRAY_PROTO),
+        TypedArrayKind::BigInt64 => (family::BIG_INT64_ARRAY_CTOR, family::BIG_INT64_ARRAY_PROTO),
+        TypedArrayKind::BigUint64 => (
+            family::BIG_UINT64_ARRAY_CTOR,
+            family::BIG_UINT64_ARRAY_PROTO,
+        ),
+        TypedArrayKind::Float16 => (family::FLOAT16_ARRAY_CTOR, family::FLOAT16_ARRAY_PROTO),
+        TypedArrayKind::Float32 => (family::FLOAT32_ARRAY_CTOR, family::FLOAT32_ARRAY_PROTO),
+        TypedArrayKind::Float64 => (family::FLOAT64_ARRAY_CTOR, family::FLOAT64_ARRAY_PROTO),
+    }
+}
+
+/// The prototype of `kind` in the current realm.
+pub(super) fn kind_proto(ctx: &mut ExecCtx<'_, '_>, kind: TypedArrayKind) -> JsResult<ObjId> {
+    ctx.intrinsic(intrinsics(kind).1)
+}
+
+macro_rules! kind_families {
+    ($($create:ident: $kind:ident,)+) => {$(
+        pub(crate) fn $create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+            create_kind(ctx, TypedArrayKind::$kind)
+        }
+    )+};
+}
+
+kind_families! {
+    create_int8: Int8,
+    create_uint8: Uint8,
+    create_uint8_clamped: Uint8Clamped,
+    create_int16: Int16,
+    create_uint16: Uint16,
+    create_int32: Int32,
+    create_uint32: Uint32,
+    create_big_int64: BigInt64,
+    create_big_uint64: BigUint64,
+    create_float16: Float16,
+    create_float32: Float32,
+    create_float64: Float64,
+}
+
+/// Creates the constructor and prototype of `kind`, which inherit from
+/// %TypedArray% and its prototype.
+fn create_kind(ctx: &mut ExecCtx<'_, '_>, kind: TypedArrayKind) -> JsResult<()> {
+    let (ctor_slot, proto_slot) = intrinsics(kind);
+    let abstract_ctor = ctx.intrinsic(family::TYPED_ARRAY_CTOR)?;
+    let abstract_proto = ctx.intrinsic(family::TYPED_ARRAY_PROTO)?;
+    let abstract_ctor = ctx.root(Value::object(abstract_ctor))?;
+    let abstract_proto = ctx.root(Value::object(abstract_proto))?;
+    let ctor = make_native_fn(ctx, id(TA_START + kind as u16), kind.name(), 3, true)?;
+    let ctor_id = ctx.object_id(ctor)?;
+    family::set_intrinsic(ctx, ctor_slot, ctor_id);
+    property::set_prototype_of(ctx, ctor, Some(abstract_ctor))?;
+    let child = ctx.new_object_with_proto(Some(abstract_proto))?;
+    let child_id = ctx.object_id(child)?;
+    family::set_intrinsic(ctx, proto_slot, child_id);
+    define_data(
+        ctx,
+        ctor,
+        PropKey::atom(Atom::PROTOTYPE),
+        child,
+        PropFlags::default(),
     )?;
-    for kind in TypedArrayKind::ALL {
-        let abstract_ctor = ctx.get(abstract_ctor);
-        let proto = ctx.get(proto);
-        let global = ctx.get(global);
-        ctx.with_scope(|ctx| {
-            let abstract_ctor = ctx.root(abstract_ctor)?;
-            let proto = ctx.root(proto)?;
-            let global = ctx.root(global)?;
-            let ctor = make_native_fn(ctx, id(TA_START + kind as u16), kind.name(), 3, true)?;
-            property::set_prototype_of(ctx, ctor, Some(abstract_ctor))?;
-            let child = ctx.new_object_with_proto(Some(proto))?;
-            define_data(
-                ctx,
-                ctor,
-                PropKey::atom(Atom::PROTOTYPE),
-                child,
-                PropFlags::default(),
-            )?;
-            put(ctx, child, "constructor", ctx.get(ctor), method_flags())?;
-            let size = number(kind.size());
-            put(ctx, child, "BYTES_PER_ELEMENT", size, PropFlags::default())?;
-            put(ctx, ctor, "BYTES_PER_ELEMENT", size, PropFlags::default())?;
-            put(ctx, global, kind.name(), ctx.get(ctor), method_flags())?;
-            let pair = (ctx.object_id(ctor)?, ctx.object_id(child)?);
-            let realm = ctx.realm_id();
-            ctx.runtime
-                .heap
-                .realms
-                .get_mut(realm)
-                .unwrap()
-                .typed_array_concrete[kind as usize] = Some(pair);
-            if kind == TypedArrayKind::Uint8 {
-                encoding::install(ctx, ctor, child)?;
-            }
-            Ok(())
-        })?;
+    put(ctx, child, "constructor", ctx.get(ctor), method_flags())?;
+    let size = number(kind.size());
+    put(ctx, child, "BYTES_PER_ELEMENT", size, PropFlags::default())?;
+    put(ctx, ctor, "BYTES_PER_ELEMENT", size, PropFlags::default())?;
+    if kind == TypedArrayKind::Uint8 {
+        encoding::install(ctx, ctor, child)?;
     }
     Ok(())
 }
@@ -213,7 +261,7 @@ pub(super) fn intrinsic<'s>(
     kind: TypedArrayKind,
     length: usize,
 ) -> JsResult<Handle<'s>> {
-    let proto = ctx.realm().typed_array_concrete[kind as usize].unwrap().1;
+    let proto = kind_proto(ctx, kind)?;
     allocate_length(ctx, proto, kind, length)
 }
 
@@ -230,9 +278,7 @@ pub(super) fn construct<'s>(
     } else {
         0
     };
-    let proto = proto_from_target(ctx, target, |realm| {
-        realm.typed_array_concrete[kind as usize].unwrap().1
-    })?;
+    let proto = proto_from_target(ctx, target, intrinsics(kind).1)?;
     let proto = ctx.object_id(proto)?;
     let result = if let Some(obj) = object {
         if let Some(src) = data(ctx.heap(), obj) {
@@ -449,9 +495,7 @@ fn species_create<'s>(
     let ctor = if let Some(ctor) = species_constructor(ctx, source)? {
         ctor
     } else {
-        let ctor = ctx.realm().typed_array_concrete[from.kind as usize]
-            .unwrap()
-            .0;
+        let ctor = ctx.intrinsic(intrinsics(from.kind).0)?;
         ctx.root(Value::object(ctor))?
     };
     let result = create(ctx, ctor, args, len)?;

@@ -9,7 +9,7 @@ pub(super) fn start<'s>(
     constructor: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
-    let promise_ctor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let promise_ctor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, promise_ctor)?;
     let promise = ctx.get(capability.promise);
     let resolve = ctx.get(capability.resolve);

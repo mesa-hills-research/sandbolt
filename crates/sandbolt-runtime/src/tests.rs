@@ -882,10 +882,11 @@ fn lazy_auto_native_methods_materialize_once_in_owner_realm() {
             .filter(|v| v.is_auto_native())
             .count()
     };
+    // Families created on first use bring their methods when they are created.
     let initial_lazy = count_auto_natives(engine.runtime());
     assert!(
-        initial_lazy > 300,
-        "expected >300 lazy builtin methods, got {initial_lazy}"
+        initial_lazy > 200,
+        "expected >200 lazy builtin methods, got {initial_lazy}"
     );
 
     // Key enumeration and `in` checks should not eagerly materialize builtin methods.
@@ -969,10 +970,12 @@ fn lazy_auto_native_accessors_materialize_independently_in_owner_realm() {
             })
             .sum()
     };
+    // Families created on first use, such as the typed arrays, bring theirs
+    // when they are created.
     let initial_lazy = count_lazy_accessors(engine.runtime());
     assert!(
-        initial_lazy >= 40,
-        "expected >=40 lazy builtin accessors, got {initial_lazy}"
+        initial_lazy >= 20,
+        "expected >=20 lazy builtin accessors, got {initial_lazy}"
     );
 
     // Invoking a getter materializes only that getter, keeping its setter and other accessors lazy.
@@ -1007,7 +1010,12 @@ fn lazy_auto_native_accessors_materialize_independently_in_owner_realm() {
         .runtime_mut()
         .with_scope(default_realm, |ctx| ctx.create_realm_with_builtins())
         .unwrap();
-    let other_map_proto = engine.runtime().heap().realm(other_realm).map_proto;
+    let other_map_proto = engine
+        .runtime_mut()
+        .with_scope(other_realm, |ctx| {
+            ctx.intrinsic(crate::builtins::family::MAP_PROTO)
+        })
+        .unwrap();
     let other_fn_proto = engine.runtime().heap().realm(other_realm).function_proto;
     let same_proto = engine.runtime_mut().with_scope(default_realm, |ctx| {
         let proto = ctx.root(Value::object(other_map_proto)).unwrap();
@@ -1057,4 +1065,47 @@ fn fast_regexp_concat_and_null_proto_object_literals() {
             crate::api::EvalOptions::default(),
         )
         .unwrap();
+}
+
+fn host_first<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    Ok(Value::int32(1))
+}
+fn host_last<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    Ok(Value::int32(2))
+}
+const HOST_IDS: usize = realm::HOST_NATIVE_LIMIT as usize;
+static FULL_HOST_TABLE: [NativeFn; HOST_IDS] = {
+    let mut table: [NativeFn; HOST_IDS] = [host_first; HOST_IDS];
+    table[HOST_IDS - 1] = host_last;
+    table
+};
+static OVERSIZED_HOST_TABLE: [NativeFn; HOST_IDS + 1] = [host_first; HOST_IDS + 1];
+
+#[test]
+fn an_embedder_table_covers_ids_below_the_builtins_only() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&FULL_HOST_TABLE);
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let this = ctx.root(Value::UNDEFINED).unwrap();
+        let last = realm::HOST_NATIVE_LIMIT - 1;
+        for (id, expected) in [(0, 1), (last, 2)] {
+            let native = ctx.new_native(NativeFnId(id), false).unwrap();
+            let result = call::call(ctx, native, this, Args::empty());
+            assert_eq!(result, Ok(Value::int32(expected)));
+        }
+        // The family tables' ids never reach the embedder's table, installed or not.
+        let native = ctx.new_native(NativeFnId(0x2fff), false).unwrap();
+        assert_eq!(
+            call::call(ctx, native, this, Args::empty()),
+            Err(Abrupt::Thrown)
+        );
+        ctx.take_exception();
+    });
+}
+
+#[test]
+#[should_panic(expected = "an embedder has native ids 0..0x1000")]
+fn an_embedder_table_over_the_limit_is_refused() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&OVERSIZED_HOST_TABLE);
 }

@@ -8,7 +8,9 @@ const INDEX_MASK: u64 = (1 << 31) - 1;
 const AUTO_NATIVE_BIT: u64 = 1 << 46;
 const AUTO_NATIVE_PREFIX: u64 = TAG_BASE | (5 << TAG_SHIFT) | AUTO_NATIVE_BIT;
 const AUTO_NATIVE_MASK: u64 = 0xffff_c000_0000_0000;
-pub(crate) const AUTO_NATIVE_MAX_REALM: u32 = (1 << 22) - 1;
+/// Marks a lazy slot that stands for an intrinsic rather than a method.
+const LAZY_INTRINSIC_BIT: u64 = 1 << 45;
+pub(crate) const AUTO_NATIVE_MAX_REALM: u32 = (1 << 21) - 1;
 
 pub trait ArenaId: Copy + Eq + Hash + fmt::Debug {
     fn from_parts(index: u32, generation: u16) -> Self;
@@ -139,20 +141,41 @@ impl Value {
             | ((realm_index as u64) << 24);
         Some(Self::tag(5, payload))
     }
+    /// Internal sentinel stored only in property slots for an intrinsic whose
+    /// family has not been created yet, such as `globalThis.Map` before first use.
+    pub(crate) const fn lazy_intrinsic(index: u16, realm_index: u32) -> Option<Self> {
+        if realm_index > AUTO_NATIVE_MAX_REALM {
+            return None;
+        }
+        let payload =
+            AUTO_NATIVE_BIT | LAZY_INTRINSIC_BIT | (index as u64) | ((realm_index as u64) << 24);
+        Some(Self::tag(5, payload))
+    }
+    /// Whether this is a lazy slot sentinel of either kind, a method or an
+    /// intrinsic, which a read replaces with the object it stands for.
     #[inline]
     pub(crate) const fn is_auto_native(self) -> bool {
         (self.0 & AUTO_NATIVE_MASK) == AUTO_NATIVE_PREFIX
     }
     #[inline]
     pub(crate) const fn as_auto_native(self) -> Option<(u16, u8, u32)> {
-        if !self.is_auto_native() {
+        if !self.is_auto_native() || self.0 & LAZY_INTRINSIC_BIT != 0 {
             return None;
         }
-        let payload = self.0 & (AUTO_NATIVE_BIT - 1);
+        let payload = self.0 & (LAZY_INTRINSIC_BIT - 1);
         let fn_id = (payload & 0xffff) as u16;
         let length = ((payload >> 16) & 0xff) as u8;
         let realm_index = (payload >> 24) as u32;
         Some((fn_id, length, realm_index))
+    }
+    /// The intrinsic index and realm index of a [`Self::lazy_intrinsic`] sentinel.
+    #[inline]
+    pub(crate) const fn as_lazy_intrinsic(self) -> Option<(u16, u32)> {
+        if !self.is_auto_native() || self.0 & LAZY_INTRINSIC_BIT == 0 {
+            return None;
+        }
+        let payload = self.0 & (LAZY_INTRINSIC_BIT - 1);
+        Some(((payload & 0xffff) as u16, (payload >> 24) as u32))
     }
     pub const fn bits(self) -> u64 {
         self.0
@@ -322,5 +345,20 @@ mod tests {
             Value::auto_native(0x1000, 0, AUTO_NATIVE_MAX_REALM + 1),
             None
         );
+    }
+
+    #[test]
+    fn lazy_intrinsic_sentinel_round_trip_apart_from_methods() {
+        for &(index, realm) in &[(0u16, 0u32), (7, 1), (u16::MAX, AUTO_NATIVE_MAX_REALM)] {
+            let v = Value::lazy_intrinsic(index, realm).unwrap();
+            assert!(v.is_auto_native());
+            assert!(!v.is_number() && !v.is_gc());
+            assert_eq!(v.as_lazy_intrinsic(), Some((index, realm)));
+            assert_eq!(v.as_auto_native(), None);
+            let method = Value::auto_native(index, 0, realm).unwrap();
+            assert_ne!(v, method);
+            assert_eq!(method.as_lazy_intrinsic(), None);
+        }
+        assert_eq!(Value::lazy_intrinsic(0, AUTO_NATIVE_MAX_REALM + 1), None);
     }
 }

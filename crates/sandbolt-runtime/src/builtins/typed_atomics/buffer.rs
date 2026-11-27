@@ -9,65 +9,79 @@ const SLICE_TO_IMMUTABLE: u16 = 15;
 // QuickJS limits binary data blocks to INT32_MAX bytes.
 const MAX_BUFFER_LEN: usize = i32::MAX as usize;
 
-pub(super) fn install<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<()> {
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    for (offset, name, ctor, proto) in [
-        (
-            AB,
-            "ArrayBuffer",
-            ctx.realm().array_buffer_ctor,
-            ctx.realm().array_buffer_proto,
-        ),
+pub(crate) fn create_array_buffer(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (ctor, proto) = class(ctx, false)?;
+    let key = ctx.intern_str("isView")?;
+    install_method(ctx, ctor, key, id(IS_VIEW), "isView", 1)?;
+    getters(
+        ctx,
+        proto,
+        BUFFER_START,
+        &["byteLength", "maxByteLength", "resizable", "detached"],
+    )?;
+    methods(
+        ctx,
+        proto,
+        BUFFER_START + 4,
+        &[
+            ("resize", 1),
+            ("slice", 2),
+            ("transfer", 0),
+            ("transferToFixedLength", 0),
+        ],
+    )?;
+    getters(ctx, proto, BUFFER_START + IMMUTABLE, &["immutable"])?;
+    methods(
+        ctx,
+        proto,
+        BUFFER_START + TRANSFER_TO_IMMUTABLE,
+        &[("transferToImmutable", 0), ("sliceToImmutable", 2)],
+    )
+}
+
+pub(crate) fn create_shared_array_buffer(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let (_, proto) = class(ctx, true)?;
+    getters(
+        ctx,
+        proto,
+        BUFFER_START + 8,
+        &["byteLength", "maxByteLength", "growable"],
+    )?;
+    methods(ctx, proto, BUFFER_START + 11, &[("grow", 1), ("slice", 2)])
+}
+
+/// Makes a buffer constructor and its prototype, with `@@species` and the tag.
+fn class<'s>(ctx: &mut ExecCtx<'_, 's>, shared: bool) -> JsResult<(Handle<'s>, Handle<'s>)> {
+    let (offset, name, ctor, proto) = if shared {
         (
             SAB,
             "SharedArrayBuffer",
-            ctx.realm().shared_array_buffer_ctor,
-            ctx.realm().shared_array_buffer_proto,
-        ),
-    ] {
-        let ctor = configure_ctor(ctx, ctor, id(offset), name, 1)?;
-        let proto = ctx.root(Value::object(proto))?;
-        put(ctx, global, name, ctx.get(ctor), method_flags())?;
-        species(ctx, ctor)?;
-        tag(ctx, proto, name)?;
-        if offset == AB {
-            let key = ctx.intern_str("isView")?;
-            install_method(ctx, ctor, key, id(IS_VIEW), "isView", 1)?;
-            getters(
-                ctx,
-                proto,
-                BUFFER_START,
-                &["byteLength", "maxByteLength", "resizable", "detached"],
-            )?;
-            methods(
-                ctx,
-                proto,
-                BUFFER_START + 4,
-                &[
-                    ("resize", 1),
-                    ("slice", 2),
-                    ("transfer", 0),
-                    ("transferToFixedLength", 0),
-                ],
-            )?;
-            getters(ctx, proto, BUFFER_START + IMMUTABLE, &["immutable"])?;
-            methods(
-                ctx,
-                proto,
-                BUFFER_START + TRANSFER_TO_IMMUTABLE,
-                &[("transferToImmutable", 0), ("sliceToImmutable", 2)],
-            )?;
-        } else {
-            getters(
-                ctx,
-                proto,
-                BUFFER_START + 8,
-                &["byteLength", "maxByteLength", "growable"],
-            )?;
-            methods(ctx, proto, BUFFER_START + 11, &[("grow", 1), ("slice", 2)])?;
-        }
-    }
-    Ok(())
+            family::SHARED_ARRAY_BUFFER_CTOR,
+            family::SHARED_ARRAY_BUFFER_PROTO,
+        )
+    } else {
+        (
+            AB,
+            "ArrayBuffer",
+            family::ARRAY_BUFFER_CTOR,
+            family::ARRAY_BUFFER_PROTO,
+        )
+    };
+    let parent = ctx.realm().object_proto;
+    let proto = family::new_prototype(ctx, proto, Some(parent))?;
+    let ctor = family::new_constructor(ctx, ctor, id(offset), name, 1, Some(proto))?;
+    species(ctx, ctor)?;
+    tag(ctx, proto, name)?;
+    Ok((ctor, proto))
+}
+
+/// The default prototype of a new buffer in the current realm.
+fn default_proto(ctx: &mut ExecCtx<'_, '_>, shared: bool) -> JsResult<ObjId> {
+    ctx.intrinsic(if shared {
+        family::SHARED_ARRAY_BUFFER_PROTO
+    } else {
+        family::ARRAY_BUFFER_PROTO
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -196,7 +210,7 @@ pub(super) fn detach(ctx: &mut ExecCtx<'_, '_>, obj: ObjId) -> JsResult<()> {
 }
 
 pub(super) fn new_array_buffer<'s>(ctx: &mut ExecCtx<'_, 's>, len: usize) -> JsResult<Handle<'s>> {
-    let proto = ctx.realm().array_buffer_proto;
+    let proto = default_proto(ctx, false)?;
     allocate(ctx, proto, len, None, false)
 }
 
@@ -240,7 +254,7 @@ pub(super) fn wrap_shared<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     backing: Arc<SharedBufferBacking>,
 ) -> JsResult<Handle<'s>> {
-    let proto = ctx.realm().shared_array_buffer_proto;
+    let proto = default_proto(ctx, true)?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         let data = SharedArrayBufferData::from_arc(ledger, backing.clone())?;
         Ok(ObjectData::SharedArrayBuffer(TrackedBox::new(
@@ -268,13 +282,15 @@ pub(super) fn construct<'s>(
     if max.is_some_and(|n| len > n) {
         return Err(ctx.throw_range_error("Length exceeds maxByteLength"));
     }
-    let proto = proto_from_target(ctx, target, |realm| {
+    let proto = proto_from_target(
+        ctx,
+        target,
         if shared {
-            realm.shared_array_buffer_proto
+            family::SHARED_ARRAY_BUFFER_PROTO
         } else {
-            realm.array_buffer_proto
-        }
-    })?;
+            family::ARRAY_BUFFER_PROTO
+        },
+    )?;
     let proto = ctx.object_id(proto)?;
     let result = allocate(ctx, proto, len, max, shared)?;
     Ok(ctx.get(result))
@@ -344,7 +360,7 @@ pub(super) fn dispatch<'s>(
             if max.is_some_and(|n| len > n) {
                 return Err(ctx.throw_range_error("Length exceeds maxByteLength"));
             }
-            let proto = ctx.realm().array_buffer_proto;
+            let proto = default_proto(ctx, false)?;
             let result = allocate(ctx, proto, 0, max, false)?;
             resize(ctx, obj, len)?;
             let dest = ctx.object_id(result)?;
@@ -412,11 +428,7 @@ fn slice<'s>(
         let result = call::construct(ctx, ctor, args, ctor)?;
         ctx.root(result)?
     } else {
-        let proto = if state.shared {
-            ctx.realm().shared_array_buffer_proto
-        } else {
-            ctx.realm().array_buffer_proto
-        };
+        let proto = default_proto(ctx, state.shared)?;
         allocate(ctx, proto, count, None, state.shared)?
     };
     let target = ctx.object_id(dest)?;

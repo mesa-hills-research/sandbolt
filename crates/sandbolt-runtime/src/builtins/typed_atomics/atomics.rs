@@ -17,10 +17,8 @@ const SUB: u16 = 10;
 const WAIT: u16 = 11;
 const XOR: u16 = 12;
 
-pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let atomics = ctx.new_object()?;
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    put(ctx, global, "Atomics", ctx.get(atomics), method_flags())?;
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let atomics = family::new_namespace(ctx, family::ATOMICS)?;
     tag(ctx, atomics, "Atomics")?;
     methods(
         ctx,

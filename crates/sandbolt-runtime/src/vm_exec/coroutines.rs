@@ -193,7 +193,7 @@ pub(super) fn suspend(ctx: &mut ExecCtx<'_, '_>, index: usize, opcode: Opcode) -
 }
 
 fn capability(ctx: &mut ExecCtx<'_, '_>) -> JsResult<[Value; 3]> {
-    let constructor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let c = new_promise_capability(ctx, constructor)?;
     Ok([ctx.get(c.promise), ctx.get(c.resolve), ctx.get(c.reject)])
 }
@@ -227,7 +227,7 @@ fn await_value(ctx: &mut ExecCtx<'_, '_>, id: CoroId, value: Value) -> JsResult<
     let owner = state(ctx, id).owner.unwrap();
     ctx.with_scope(|ctx| {
         let value = ctx.root(value)?;
-        let constructor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+        let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
         let promise = promise_resolve(ctx, constructor, value)?;
         let owner = ctx.root(Value::object(owner))?;
         let yes = bind(ctx, AWAIT_FULFILLED, owner)?;

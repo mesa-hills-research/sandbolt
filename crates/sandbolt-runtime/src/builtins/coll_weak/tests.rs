@@ -207,11 +207,12 @@ fn iterators_survive_compaction_and_clear_but_stay_done() {
             }
             let iter = invoke(ctx, object, "keys", &[]).unwrap();
             let iter = ctx.root(iter).unwrap();
-            let proto = if is_set {
-                ctx.realm().set_iterator_proto
+            let proto = ctx.realm().created(if is_set {
+                family::SET_ITERATOR_PROTO
             } else {
-                ctx.realm().map_iterator_proto
-            };
+                family::MAP_ITERATOR_PROTO
+            });
+            let proto = proto.expect("an iterator made its family");
             assert_eq!(get_prototype_of(ctx, iter).unwrap(), Some(proto));
             assert_eq!(
                 ctx.heap().shape(ctx.heap().object(proto).shape).proto,

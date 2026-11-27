@@ -417,7 +417,7 @@ fn resolve_request(
 }
 
 fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
-    let prototype = ctx.realm().array_buffer_proto;
+    let prototype = ctx.intrinsic(crate::builtins::family::ARRAY_BUFFER_PROTO)?;
     let buffer = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(ObjectData::ArrayBuffer(TrackedBox::new(
             ledger,
@@ -430,8 +430,7 @@ fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
     })?;
     let buffer = ctx.object_id(buffer)?;
     let kind = TypedArrayKind::Uint8;
-    let proto = ctx.realm().typed_array_concrete[kind as usize]
-        .map_or(ctx.realm().typed_array_proto, |(_, proto)| proto);
+    let proto = ctx.intrinsic(crate::builtins::family::UINT8_ARRAY_PROTO)?;
     let array = ctx.make_object(
         Some(proto),
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
@@ -899,7 +898,7 @@ fn ensure_capability(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<(Value, (
         return Ok(cap);
     }
     let cap = ctx.with_scope(|ctx| {
-        let promise = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+        let promise = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
         let cap = new_promise_capability(ctx, promise)?;
         Ok((
             ctx.get(cap.promise),
@@ -1083,7 +1082,7 @@ pub(super) fn dynamic_import<'s>(
     specifier: Handle<'s>,
     options: Handle<'s>,
 ) -> JsResult<Value> {
-    let constructor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, constructor)?;
     let result = (|| {
         let specifier = convert::to_string(ctx, specifier)?;
@@ -1102,8 +1101,8 @@ pub(super) fn dynamic_import<'s>(
                 let type_key = ctx.intern_str("type")?;
                 for &key in property::own_property_keys(ctx, attrs)?.iter() {
                     if matches!(key.decode(), KeyKind::Symbol(_))
-                        || !property::get_own_property_descriptor(ctx, attrs, key)?
-                            .is_some_and(|d| d.enumerable == Some(true))
+                        || !property::get_own_property_attributes(ctx, attrs, key)?
+                            .is_some_and(|attributes| attributes.enumerable)
                     {
                         continue;
                     }

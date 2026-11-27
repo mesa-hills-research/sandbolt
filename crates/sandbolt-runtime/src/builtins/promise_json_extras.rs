@@ -1,4 +1,5 @@
 use crate::atom::{Atom, PropKey};
+use crate::builtins::family;
 use crate::ledger::TrackedVec;
 use crate::object::{HostObjectData, ObjectData, ObjectFlags};
 use crate::ops::call::{call, is_callable};
@@ -10,9 +11,9 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, Value, ValueKind};
 
-mod extras;
-mod json;
-mod promise;
+pub(super) mod extras;
+pub(super) mod json;
+pub(super) mod promise;
 
 #[cfg(test)]
 mod tests;

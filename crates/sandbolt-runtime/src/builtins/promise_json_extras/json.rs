@@ -7,7 +7,7 @@ use crate::ledger::TrackedBox;
 use crate::object::ErrorKind;
 use crate::ops::compare::same_value_raw;
 use crate::ops::convert::{key_value, to_length, to_number, to_string};
-use crate::ops::property::{delete_property, get_own_property_descriptor, own_property_keys};
+use crate::ops::property::{delete_property, get_own_property_attributes, own_property_keys};
 use crate::string::{JsString, UnitBuffer};
 use crate::value::{Abrupt, ObjId, RealmId, ShapeId, StrId};
 
@@ -19,7 +19,11 @@ const FRAME_COST: usize = 4096;
 const MAX_DEPTH: usize = 256;
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let json = ctx.new_object()?;
+    family::define_lazy_global(ctx, "JSON", family::JSON, mutable())
+}
+
+pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let json = family::new_namespace(ctx, family::JSON)?;
     for (name, id, length) in [
         ("isRawJSON", IS_RAW_JSON, 1),
         ("parse", PARSE, 2),
@@ -28,9 +32,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     ] {
         define_method(ctx, json, name, id, length)?;
     }
-    tag(ctx, json, "JSON")?;
-    let global = global(ctx)?;
-    data(ctx, global, "JSON", json, mutable())
+    tag(ctx, json, "JSON")
 }
 
 pub(super) fn dispatch<'s>(
@@ -1672,8 +1674,8 @@ fn enumerable_keys<'s>(
     for j in 0..keys.len() {
         let key = keys[j];
         if !matches!(key.decode(), KeyKind::Symbol(_))
-            && get_own_property_descriptor(ctx, object, key)?
-                .is_some_and(|desc| desc.enumerable == Some(true))
+            && get_own_property_attributes(ctx, object, key)?
+                .is_some_and(|attributes| attributes.enumerable)
         {
             keys[i] = key;
             i += 1;

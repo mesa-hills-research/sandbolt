@@ -167,7 +167,7 @@ fn bind<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, args: Args<'s>) -> Js
     let bound = ctx.root(Value::object(bound_id))?;
     let length_key = PropKey::atom(Atom::LENGTH);
     let mut length = 0.0;
-    if property::get_own_property_descriptor(ctx, target, length_key)?.is_some() {
+    if property::get_own_property_attributes(ctx, target, length_key)?.is_some() {
         let value = get(ctx, target, length_key)?;
         if ctx.get(value).is_number() {
             length =

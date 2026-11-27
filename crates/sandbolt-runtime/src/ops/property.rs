@@ -196,6 +196,9 @@ fn materialize_auto_native(
     key: PropKey,
     raw: Value,
 ) -> JsResult<Value> {
+    if let Some((index, realm_index)) = raw.as_lazy_intrinsic() {
+        return materialize_intrinsic(ctx, obj_id, key, raw, index, realm_index);
+    }
     let (fn_id_raw, length, realm_index) =
         raw.as_auto_native().expect("expected auto-native value");
     ctx.with_scope(|ctx| {
@@ -235,6 +238,36 @@ fn materialize_auto_native(
             }
             Ok(value)
         })
+    })
+}
+
+/// Replaces a global's lazy intrinsic sentinel with the object it stands for.
+#[cold]
+fn materialize_intrinsic(
+    ctx: &mut ExecCtx<'_, '_>,
+    obj_id: ObjId,
+    key: PropKey,
+    raw: Value,
+    index: u16,
+    realm_index: u32,
+) -> JsResult<Value> {
+    ctx.with_scope(|ctx| {
+        ctx.root(Value::object(obj_id))?;
+        root_key(ctx, key)?;
+        let value = Value::object(crate::builtins::family::materialize(
+            ctx,
+            index,
+            realm_index,
+        )?);
+        let heap = &mut ctx.runtime.heap;
+        let owner_shape = heap.object(obj_id).shape;
+        if let Some((slot, _)) = heap.shape(owner_shape).find(key) {
+            let slot_ref = &mut heap.objects.get_mut(obj_id).unwrap().props[slot];
+            if *slot_ref == raw {
+                *slot_ref = value;
+            }
+        }
+        Ok(value)
     })
 }
 
@@ -643,6 +676,92 @@ fn is_proxy(ctx: &ExecCtx<'_, '_>, id: ObjId) -> bool {
     matches!(ctx.heap().object(id).data, ObjectData::Proxy(_))
 }
 
+/// The attributes of an own property, as `[[GetOwnProperty]]` reports them,
+/// without its value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct OwnAttributes {
+    pub(crate) accessor: bool,
+    pub(crate) writable: bool,
+    pub(crate) enumerable: bool,
+    pub(crate) configurable: bool,
+}
+
+impl OwnAttributes {
+    fn of(value: Value, flags: PropFlags) -> Self {
+        let accessor = matches!(value.decode(), ValueKind::Accessor(_));
+        Self {
+            accessor,
+            writable: !accessor && flags.contains(PropFlags::WRITABLE),
+            enumerable: flags.contains(PropFlags::ENUMERABLE),
+            configurable: flags.contains(PropFlags::CONFIGURABLE),
+        }
+    }
+}
+
+impl From<PropertyDescriptor> for OwnAttributes {
+    fn from(desc: PropertyDescriptor) -> Self {
+        Self {
+            accessor: desc.is_accessor(),
+            writable: desc.writable == Some(true),
+            enumerable: desc.enumerable == Some(true),
+            configurable: desc.configurable == Some(true),
+        }
+    }
+}
+
+/// `object`'s own property `key` when the object's own storage answers for
+/// it, with no trap or getter to run: `Some(None)` when it is absent, and
+/// `None` when `[[GetOwnProperty]]` has to run.
+fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnAttributes>> {
+    let object = heap.object(id);
+    if (matches!(object.data, ObjectData::Proxy(_)) && !is_private(heap, key))
+        || namespace_binding(heap, id, key).is_some()
+        || typed_index(heap, id, key).is_some()
+    {
+        return None;
+    }
+    match own(heap, id, key) {
+        Some((value, flags)) => Some(Some(OwnAttributes::of(value, flags))),
+        None if string_property(heap, id, key).is_some() => None,
+        None => Some(None),
+    }
+}
+
+/// Whether `object` has the own property `key` and its attributes, as
+/// `[[GetOwnProperty]]` reports them, for callers that don't need its value.
+/// The value stays as it is stored, so a method or built-in made on first use
+/// is not made by a check of its attributes. A proxy's
+/// `getOwnPropertyDescriptor` trap and the other exotic objects run as
+/// `[[GetOwnProperty]]` does.
+pub(crate) fn get_own_property_attributes<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    object: Handle<'s>,
+    key: PropKey,
+) -> JsResult<Option<OwnAttributes>> {
+    let id = ctx.object_id(object)?;
+    if let Some(stored) = stored_attributes(ctx.heap(), id, key) {
+        return Ok(stored);
+    }
+    Ok(get_own_property_descriptor(ctx, object, key)?.map(OwnAttributes::from))
+}
+
+/// The target's own descriptor for a proxy invariant that only constrains a
+/// non-configurable property. A configurable or missing property in the
+/// target's own storage gives `None` without reading its value.
+fn non_configurable_descriptor<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    target: Handle<'s>,
+    key: PropKey,
+) -> JsResult<Option<PropertyDescriptor>> {
+    let id = ctx.object_id(target)?;
+    if let Some(stored) = stored_attributes(ctx.heap(), id, key)
+        && stored.is_none_or(|attributes| attributes.configurable)
+    {
+        return Ok(None);
+    }
+    get_own_property_descriptor(ctx, target, key)
+}
+
 pub fn get_own_property_descriptor<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     object: Handle<'s>,
@@ -830,7 +949,7 @@ fn get_from<'s>(
                     let args = ctx.args(&[target, key_value, receiver])?;
                     let value = super::call::call(ctx, trap, handler, args)?;
                     let value = ctx.root(value)?;
-                    if let Some(desc) = get_own_property_descriptor(ctx, target, key)? {
+                    if let Some(desc) = non_configurable_descriptor(ctx, target, key)? {
                         check_proxy_get_set(ctx, desc, ctx.get(value), false)?;
                     }
                     return Ok(ctx.get(value));
@@ -895,8 +1014,8 @@ pub fn has_property<'s>(
                 let result = super::call::call(ctx, trap, handler, args)?;
                 let found = super::convert::to_boolean_value(ctx.heap(), result);
                 if !found
-                    && let Some(desc) = get_own_property_descriptor(ctx, target, key)?
-                    && (desc.configurable == Some(false) || !is_extensible(ctx, target)?)
+                    && let Some(attributes) = get_own_property_attributes(ctx, target, key)?
+                    && (!attributes.configurable || !is_extensible(ctx, target)?)
                 {
                     return Err(ctx.throw_type_error("proxy has trap hid a protected property"));
                 }
@@ -1106,7 +1225,7 @@ fn set_from<'s>(
                     if !super::convert::to_boolean_value(ctx.heap(), result) {
                         return Ok(Err(SetFailure::Proxy));
                     }
-                    if let Some(desc) = get_own_property_descriptor(ctx, target_root, key)? {
+                    if let Some(desc) = non_configurable_descriptor(ctx, target_root, key)? {
                         check_proxy_get_set(ctx, desc, ctx.get(value), true)?;
                     }
                     return Ok(Ok(()));
@@ -1161,11 +1280,11 @@ fn set_from<'s>(
     let Some(receiver_id) = ctx.get(receiver).as_object() else {
         return Ok(Err(SetFailure::NotObject));
     };
-    if let Some(desc) = get_own_property_descriptor(ctx, receiver, key)? {
-        if desc.is_accessor() {
+    if let Some(existing) = get_own_property_attributes(ctx, receiver, key)? {
+        if existing.accessor {
             return Ok(Err(SetFailure::NoSetter));
         }
-        if desc.writable == Some(false) {
+        if !existing.writable {
             return Ok(Err(SetFailure::ReadOnly));
         }
         let ok = define_own_property(
@@ -1497,8 +1616,8 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
             let extensible = is_extensible(ctx, target)?;
             let actual = own_property_keys(ctx, target)?;
             for &key in actual.iter() {
-                let desc = get_own_property_descriptor(ctx, target, key)?;
-                if (!extensible || desc.is_some_and(|d| d.configurable == Some(false)))
+                let attributes = get_own_property_attributes(ctx, target, key)?;
+                if (!extensible || attributes.is_some_and(|a| !a.configurable))
                     && !keys.contains(&key)
                 {
                     return Err(ctx.throw_type_error("proxy ownKeys trap omitted a protected key"));
@@ -1776,6 +1895,10 @@ fn define_new_slot(
     if ctx.heap().building_shapes {
         return ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
+            // Room for the value first, so a failure leaves no shape that no
+            // object holds.
+            let object = heap.objects.get_mut(id).unwrap();
+            object.props.try_reserve(&heap.ledger, 1)?;
             let shape = heap.shape(old_shape);
             let next = Shape::build_building(
                 &heap.ledger,
@@ -1786,7 +1909,7 @@ fn define_new_slot(
             )?;
             let next = heap.shapes.insert(&heap.ledger, next)?;
             let object = heap.objects.get_mut(id).unwrap();
-            object.props.push(&heap.ledger, value)?;
+            object.props.push_reserved(value);
             object.shape = next;
             Ok(())
         });
@@ -2096,8 +2219,8 @@ pub fn delete_property<'s>(
             if !super::convert::to_boolean_value(ctx.heap(), result) {
                 return Ok(false);
             }
-            if let Some(desc) = get_own_property_descriptor(ctx, target, key)?
-                && (desc.configurable == Some(false) || !is_extensible(ctx, target)?)
+            if let Some(attributes) = get_own_property_attributes(ctx, target, key)?
+                && (!attributes.configurable || !is_extensible(ctx, target)?)
             {
                 return Err(
                     ctx.throw_type_error("proxy deleteProperty trap hid a protected property")

@@ -12,8 +12,9 @@ use crate::value::{Abrupt, JsResult, Value, ValueKind};
 
 mod array;
 mod iterator;
-mod resource;
+pub(super) mod resource;
 
+pub(crate) use array::array_to_string;
 pub(crate) use iterator::new_array_iterator;
 
 use crate::builtins::promise_json_extras::{perform_promise_then, promise_resolve, reject_promise};
@@ -25,7 +26,7 @@ fn await_value<'s>(
     fulfilled: NativeFnId,
     rejected: NativeFnId,
 ) -> JsResult<()> {
-    let ctor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let ctor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let promise = promise_resolve(ctx, ctor, value)?;
     let on_fulfilled = ctx.new_native(fulfilled, false)?;
     let on_fulfilled = ctx.bind_function(on_fulfilled, state, Args::empty())?;

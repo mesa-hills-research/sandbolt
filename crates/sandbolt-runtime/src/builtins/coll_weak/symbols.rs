@@ -1,13 +1,17 @@
 use super::*;
-use crate::builtins::{install_accessor, make_native_fn};
+use crate::builtins::{configure_ctor, install_accessor, make_native_fn};
 use crate::object::ObjectData;
 use crate::ops::convert;
 use crate::symbol::SymbolDescription;
 use crate::value::{SymId, ValueKind};
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let ctor_id = ctx.realm().symbol_ctor;
-    let (ctor, proto) = class(ctx, ctor_id, ctx.realm().symbol_proto, SYMBOL, "Symbol", 0)?;
+    let ctor = configure_ctor(ctx, ctx.realm().symbol_ctor, SYMBOL, "Symbol", 0)?;
+    let proto = ctx.root(Value::object(ctx.realm().symbol_proto))?;
+    let global = ctx.root(Value::object(ctx.realm().global_object))?;
+    let key = ctx.intern_str("Symbol")?;
+    define_data(ctx, global, key, ctor, methods())?;
+    tag(ctx, proto, "Symbol")?;
     install_methods(
         ctx,
         ctor,

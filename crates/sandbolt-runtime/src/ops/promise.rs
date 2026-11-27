@@ -5,7 +5,7 @@ use crate::value::JsResult;
 use crate::vm::Job;
 
 pub fn new_promise<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
-    let proto = ctx.realm().promise_proto;
+    let proto = ctx.intrinsic(crate::builtins::family::PROMISE_PROTO)?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(ObjectData::Promise(TrackedBox::new(
             ledger,

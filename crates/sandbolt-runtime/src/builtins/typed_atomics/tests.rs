@@ -318,11 +318,11 @@ fn concrete_arrays_use_their_intrinsics_and_numeric_conversions() {
                 let proto = get(ctx, ctor, "prototype");
                 assert_eq!(
                     property::get_prototype_of(ctx, ctor).unwrap(),
-                    Some(ctx.realm().typed_array_ctor)
+                    ctx.realm().created(family::TYPED_ARRAY_CTOR)
                 );
                 assert_eq!(
                     property::get_prototype_of(ctx, proto).unwrap(),
-                    Some(ctx.realm().typed_array_proto)
+                    ctx.realm().created(family::TYPED_ARRAY_PROTO)
                 );
                 assert_eq!(
                     number_prop(ctx, ctor, "BYTES_PER_ELEMENT"),
@@ -813,4 +813,42 @@ fn atomics_wait_checks_blocking_permission_and_interrupts() {
             Some(0.0)
         );
     });
+}
+
+#[test]
+fn typed_arrays_share_the_original_array_to_string() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine.eval_to_string(
+        "const original = Array.prototype.toString;
+         Array.prototype.toString = function () { return 'replaced'; };
+         const first = Int8Array.prototype.toString === original;
+         delete Array.prototype.toString;
+         [first, Float64Array.prototype.toString === original,
+          Object.getPrototypeOf(Int8Array.prototype).toString === original,
+          new Uint8Array([1, 2]).toString()].join()",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("true,true,true,1,2".into()));
+}
+
+#[test]
+fn reading_one_typed_array_creates_it_and_typed_array_only() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval("Int8Array", crate::api::EvalOptions::default())
+        .unwrap();
+    let realm = engine.default_realm();
+    let made = |which| {
+        engine
+            .runtime()
+            .heap()
+            .realm(realm)
+            .created(which)
+            .is_some()
+    };
+    assert!(made(family::INT8_ARRAY_PROTO));
+    assert!(made(family::TYPED_ARRAY_PROTO));
+    assert!(!made(family::UINT8_ARRAY_PROTO));
+    assert!(!made(family::ARRAY_BUFFER_PROTO));
+    assert!(!made(family::DATA_VIEW_PROTO));
 }

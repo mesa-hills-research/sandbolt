@@ -8,7 +8,7 @@ use crate::object::{
     IteratorRecordData,
 };
 use crate::ops::convert::{to_number, to_object};
-use crate::ops::property::{get_own_property_descriptor, get_prototype_of, set_property};
+use crate::ops::property::{get_own_property_attributes, get_prototype_of, set_property};
 use crate::shape::PropFlags;
 use crate::value::{ObjId, ValueKind};
 
@@ -223,7 +223,7 @@ pub(super) fn dispatch<'s>(
                 symbol(ctx, WellKnown::ToStringTag)
             };
             let value = arg(ctx, args, 0)?;
-            if get_own_property_descriptor(ctx, this, k)?.is_some() {
+            if get_own_property_attributes(ctx, this, k)?.is_some() {
                 if !set_property(ctx, this, k, value)? {
                     return Err(ctx.throw_type_error("Cannot set Iterator property"));
                 }
@@ -248,7 +248,7 @@ pub(super) fn dispatch<'s>(
 }
 
 fn async_dispose<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
-    let ctor = ctx.root(Value::object(ctx.realm().promise_ctor))?;
+    let ctor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, ctor)?;
     let status = (|| {
         let object = to_object(ctx, this)?;
