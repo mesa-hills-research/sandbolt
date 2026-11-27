@@ -26,6 +26,10 @@ impl NativeFnId {
     pub(crate) const EMPTY: Self = Self(0xfff4);
 }
 
+/// The number of `NativeFnId`s an embedder's [`Runtime::set_native_dispatch`]
+/// table may use, `0x0000..=0x0FFF`. The built-ins own the ids above.
+pub const HOST_NATIVE_LIMIT: u16 = 0x1000;
+
 pub type NativeFn = for<'rt, 's> fn(&mut ExecCtx<'rt, 's>, Handle<'s>, Args<'s>) -> JsResult<Value>;
 
 #[derive(Clone, Copy, Debug)]
@@ -802,7 +806,19 @@ impl Runtime {
     pub fn default_realm(&self) -> RealmId {
         self.realms[0]
     }
+    /// Sets the embedder's native functions: a function made with
+    /// `NativeFnId(n)` calls `dispatch[n]`. The embedder's ids are
+    /// `0..HOST_NATIVE_LIMIT`, and the ids above belong to the built-ins.
+    ///
+    /// # Panics
+    ///
+    /// If `dispatch` holds more than [`HOST_NATIVE_LIMIT`] functions.
     pub fn set_native_dispatch(&mut self, dispatch: &'static [NativeFn]) {
+        assert!(
+            dispatch.len() <= usize::from(HOST_NATIVE_LIMIT),
+            "an embedder has native ids 0..{HOST_NATIVE_LIMIT:#x}, and the table holds {}",
+            dispatch.len()
+        );
         self.native_dispatch = dispatch;
     }
     pub fn set_interrupt_handler(&mut self, handler: Option<Box<dyn FnMut() -> bool>>) {

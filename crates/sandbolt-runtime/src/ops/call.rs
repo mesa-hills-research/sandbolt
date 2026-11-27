@@ -595,7 +595,7 @@ fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
     }
     let base = frame.base as usize;
     let function = super::convert::builtin_native(id).or_else(|| {
-        (id.0 < 0xfff0)
+        (id.0 < crate::realm::HOST_NATIVE_LIMIT)
             .then(|| ctx.runtime.native_dispatch.get(id.0 as usize).copied())
             .flatten()
     });

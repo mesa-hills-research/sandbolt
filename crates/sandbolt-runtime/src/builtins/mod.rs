@@ -1,7 +1,9 @@
 //! Builtin ECMAScript object installers and native function dispatchers.
 //!
-//! Each builtin family owns a disjoint 512-ID block in `NativeFnId(u16)`
-//! (`0x1000..=0x1FFF`) so families develop and merge without conflicts:
+//! The embedder's `Runtime::set_native_dispatch` table has the ids below
+//! `0x1000` ([`crate::realm::HOST_NATIVE_LIMIT`]). Each builtin family owns a
+//! disjoint 512-ID block in `NativeFnId(u16)` (`0x1000..=0x1FFF`) so families
+//! develop and merge without conflicts:
 //! - `0x1000..=0x11FF`: `core` (Object, Function, Error/*Error, Reflect, Proxy)
 //! - `0x1200..=0x13FF`: `array_iter` (Array, Iterator + helpers + zip, Array.fromAsync, DisposableStack, AsyncDisposableStack)
 //! - `0x1400..=0x15FF`: `string_re` (String, RegExp, URI + escape/unescape)
@@ -95,7 +97,7 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 /// Whether `id` belongs to a built-in, dispatched by [`dispatch`].
 #[inline]
 pub(crate) const fn is_builtin(id: NativeFnId) -> bool {
-    id.0 >= 0x1000 && id.0 <= family::NATIVE_LAST
+    id.0 >= crate::realm::HOST_NATIVE_LIMIT && id.0 <= family::NATIVE_LAST
 }
 
 /// Dispatches a reserved builtin `NativeFnId` (`0x1000..=0x2FFF`).

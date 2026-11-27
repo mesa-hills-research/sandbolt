@@ -1063,3 +1063,46 @@ fn fast_regexp_concat_and_null_proto_object_literals() {
         )
         .unwrap();
 }
+
+fn host_first<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    Ok(Value::int32(1))
+}
+fn host_last<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    Ok(Value::int32(2))
+}
+const HOST_IDS: usize = realm::HOST_NATIVE_LIMIT as usize;
+static FULL_HOST_TABLE: [NativeFn; HOST_IDS] = {
+    let mut table: [NativeFn; HOST_IDS] = [host_first; HOST_IDS];
+    table[HOST_IDS - 1] = host_last;
+    table
+};
+static OVERSIZED_HOST_TABLE: [NativeFn; HOST_IDS + 1] = [host_first; HOST_IDS + 1];
+
+#[test]
+fn an_embedder_table_covers_ids_below_the_builtins_only() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&FULL_HOST_TABLE);
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let this = ctx.root(Value::UNDEFINED).unwrap();
+        let last = realm::HOST_NATIVE_LIMIT - 1;
+        for (id, expected) in [(0, 1), (last, 2)] {
+            let native = ctx.new_native(NativeFnId(id), false).unwrap();
+            let result = call::call(ctx, native, this, Args::empty());
+            assert_eq!(result, Ok(Value::int32(expected)));
+        }
+        // The family tables' ids never reach the embedder's table, installed or not.
+        let native = ctx.new_native(NativeFnId(0x2fff), false).unwrap();
+        assert_eq!(
+            call::call(ctx, native, this, Args::empty()),
+            Err(Abrupt::Thrown)
+        );
+        ctx.take_exception();
+    });
+}
+
+#[test]
+#[should_panic(expected = "an embedder has native ids 0..0x1000")]
+fn an_embedder_table_over_the_limit_is_refused() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&OVERSIZED_HOST_TABLE);
+}
