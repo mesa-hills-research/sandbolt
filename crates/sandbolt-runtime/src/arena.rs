@@ -364,6 +364,9 @@ impl<T: ArenaItem> Default for Arena<T> {
     }
 }
 
+#[cfg(test)]
+mod barrier_tests;
+
 /// Test builds record the write barrier's calls, so tests can show that a store reaches it.
 #[cfg(test)]
 pub(crate) mod barrier_log {
