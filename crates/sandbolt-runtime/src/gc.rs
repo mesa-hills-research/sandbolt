@@ -22,6 +22,10 @@ pub trait Trace {
     fn trace(&self, tracer: &Tracer<'_>);
 }
 
+/// Shows that the collector is running. Only this module makes one, so only the collector can
+/// open cells without the write barrier, which it does to drop references, never to add them.
+pub(crate) struct Collecting(());
+
 pub struct Tracer<'h> {
     heap: &'h Heap,
 }
@@ -120,6 +124,7 @@ fn marked(
 
 impl Runtime {
     pub fn collect(&mut self) {
+        let collecting = Collecting(());
         let heap = &mut self.heap;
         let mut weak_maps = None;
         let mut finalizers = None;
@@ -219,33 +224,35 @@ impl Runtime {
         heap_arenas!(sweep_all);
 
         for list in [weak_maps, finalizers, other_weak] {
-            heap.objects.for_each_linked_mut(list, |object, objects| {
-                let alive = |key| match key {
-                    WeakKey::Object(id) => objects(id),
-                    WeakKey::Symbol(id) => heap.symbols.get_weak(id).is_some(),
-                };
-                match &mut object.data {
-                    ObjectData::WeakMap(map) => map.entries.retain(|(key, _)| alive(*key)),
-                    ObjectData::WeakSet(set) => set.entries.retain(|key| alive(*key)),
-                    ObjectData::WeakRef(reference)
-                        if reference.target.is_some_and(|key| !alive(key)) =>
-                    {
-                        reference.target = None
-                    }
-                    ObjectData::FinalizationRegistry(registry) => {
-                        registry.entries.retain(|entry| alive(entry.target));
-                        for entry in registry.entries.iter_mut() {
-                            if entry.token.is_some_and(|token| !alive(token)) {
-                                entry.token = None;
+            heap.objects
+                .sweep_linked_mut(&collecting, list, |object, objects| {
+                    let alive = |key| match key {
+                        WeakKey::Object(id) => objects(id),
+                        WeakKey::Symbol(id) => heap.symbols.get_weak(id).is_some(),
+                    };
+                    match &mut object.data {
+                        ObjectData::WeakMap(map) => map.entries.retain(|(key, _)| alive(*key)),
+                        ObjectData::WeakSet(set) => set.entries.retain(|key| alive(*key)),
+                        ObjectData::WeakRef(reference)
+                            if reference.target.is_some_and(|key| !alive(key)) =>
+                        {
+                            reference.target = None
+                        }
+                        ObjectData::FinalizationRegistry(registry) => {
+                            registry.entries.retain(|entry| alive(entry.target));
+                            for entry in registry.entries.iter_mut() {
+                                if entry.token.is_some_and(|token| !alive(token)) {
+                                    entry.token = None;
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            });
+                });
         }
-        heap.shapes
-            .for_each_live_mut(|shape, shapes| shape.retain_transitions(shapes));
+        heap.shapes.sweep_live_mut(&collecting, |shape, shapes| {
+            shape.retain_transitions(shapes)
+        });
 
         let mut slack = 0;
         macro_rules! shrink_all {

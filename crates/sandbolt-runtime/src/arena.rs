@@ -4,12 +4,15 @@
 //! a built-in's payload, a closed-over variable, a shape's prototype or a realm's intrinsic, needs
 //! a `&mut` to the cell that holds it. Slots are private to this module, and the arena hands out
 //! mutable access only after calling `Arena::write_barrier` for the cell. [`Arena::write`] opens
-//! one cell, the bulk visitors walk many, and `insert` writes a new cell's first contents. Code
-//! elsewhere has no other way to change a cell, so the compiler keeps every store on this path.
+//! one cell, `for_each_live_mut` walks them all, and `insert` writes a new cell's first contents.
+//! Code elsewhere has no other way to change a cell, so the compiler keeps every store on this
+//! path. The one exception is the collector, which drops dead references while it has the heap to
+//! itself, through visitors that take a `Collecting` token only the `gc` module can make.
 
 use std::cell::Cell;
 use std::num::NonZeroU32;
 
+use crate::gc::Collecting;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::ArenaId;
 
@@ -188,34 +191,50 @@ impl<T: ArenaItem> Arena<T> {
         })
     }
 
+    /// Opens every live cell for writing in turn, each after the write barrier has seen it.
     pub(crate) fn for_each_live_mut(
         &mut self,
         mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         for index in 0..self.slots.len() {
-            self.visit_index_mut(index, &mut visit);
+            self.visit_index_mut(index, true, &mut visit);
         }
     }
 
-    pub(crate) fn for_each_linked_mut(
+    /// Lets the collector drop dead references from every live cell. It has the heap to itself
+    /// and adds no references, so the barrier has nothing to see. `Collecting` keeps this to it.
+    pub(crate) fn sweep_live_mut(
         &mut self,
+        _: &Collecting,
+        mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
+    ) {
+        for index in 0..self.slots.len() {
+            self.visit_index_mut(index, false, &mut visit);
+        }
+    }
+
+    /// Lets the collector drop dead references from the cells on a list it linked while marking.
+    pub(crate) fn sweep_linked_mut(
+        &mut self,
+        _: &Collecting,
         mut head: SlotLink,
         mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         while let Some(entry) = head {
             let i = index(entry);
             head = self.slots[i].next.take();
-            self.visit_index_mut(i, &mut visit);
+            self.visit_index_mut(i, false, &mut visit);
         }
     }
 
     fn visit_index_mut(
         &mut self,
         index: usize,
+        barrier: bool,
         visit: &mut impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         let generation = self.slots[index].generation;
-        if self.slots[index].value.is_some() {
+        if barrier && self.slots[index].value.is_some() {
             self.write_barrier(T::Id::from_parts(index as u32, generation));
         }
         let (before, rest) = self.slots.split_at_mut(index);
@@ -430,14 +449,6 @@ mod tests {
         let (_, visited) = barrier_log::recording(|| arena.for_each_live_mut(|_, _| {}));
         assert!(visited.saw::<Item>(second));
         assert_eq!(visited.count::<Item>(), 1);
-
-        arena.mark(second);
-        let mut head = None;
-        let (gray, _) = arena.pop_gray().unwrap();
-        arena.link_black(gray, &mut head);
-        let (_, linked) = barrier_log::recording(|| arena.for_each_linked_mut(head, |_, _| {}));
-        assert!(linked.saw::<Item>(second));
-        assert_eq!(linked.count::<Item>(), 1);
     }
 
     #[cfg(not(feature = "gc_stress"))]
