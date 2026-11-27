@@ -173,7 +173,7 @@ pub fn set_fn_metadata<'s>(
     Ok(())
 }
 
-fn alloc_fn_name(
+pub(crate) fn alloc_fn_name(
     heap: &mut crate::heap::Heap,
     name: &str,
     share_atom: bool,

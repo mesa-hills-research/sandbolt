@@ -444,6 +444,27 @@ impl JsEngine {
         self.entry(|engine| engine.runtime.collect());
     }
 
+    /// Runs `run` in the default realm, as the host's own entry into the
+    /// engine. It defines host functions and globals, and it can call into
+    /// JS. A throw becomes an [`EngineError`], a host panic kept while it ran
+    /// resumes here, and a standing interrupt request stops it as it does a
+    /// script.
+    pub fn scope<R>(
+        &mut self,
+        run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
+        self.entry(|engine| {
+            engine.begin_eval().map_err(|e| e.error)?;
+            let realm = engine.default_realm();
+            let result = engine.runtime.with_scope(realm, |ctx| {
+                ctx.check_interrupt()?;
+                run(ctx)
+            });
+            engine.runtime.clear_kept_objects();
+            result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })
+    }
+
     pub fn new_shared_bytes(len: usize) -> Arc<Vec<std::sync::atomic::AtomicU8>> {
         let mut buf = Vec::with_capacity(len);
         for _ in 0..len {

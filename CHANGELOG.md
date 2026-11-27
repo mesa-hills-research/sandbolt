@@ -19,6 +19,8 @@
 - Once the interrupt handler or a handle stops a script, the stop holds until the next call into the engine, so host code that swallows `Interrupted` can't resume the script.
 - A panic in the interrupt handler, the `__host` bridge, the print callback or the module loader no longer unwinds through the VM. The script stops without running `catch` or `finally`, and the panic resumes in the host once the engine has unwound its frames, so the engine stays usable.
 - Each engine draws `Math.random` from a stream of its own, so engines on one thread no longer share one, and the local time zone is read once per process rather than once per thread.
+- The host can define functions as Rust closures with `ExecCtx::new_function` and `ExecCtx::new_constructor`. A closure gets `this`, the arguments and `new.target` in a `host::HostCall`, can call back into JS, and can reach itself again through JS. A panic in it stops the script and resumes in the host, and a stop requested while it ran takes effect as it returns. The closure's memory counts toward the heap cap, and the engine drops the closure when the function dies.
+- `JsEngine::scope` runs host code in the default realm as an entry point, and `ExecCtx::define` and `ExecCtx::define_global` define properties as built-in methods are defined.
 
 ## 0.1.1 (2026-11-25)
 

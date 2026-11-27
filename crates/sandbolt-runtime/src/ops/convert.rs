@@ -544,6 +544,7 @@ fn object_to_string<'s>(
             ObjectData::Array(_) => "Array",
             ObjectData::NativeFunction(_)
             | ObjectData::BytecodeFunction(_)
+            | ObjectData::HostFunction(_)
             | ObjectData::BoundFunction(_) => "Function",
             ObjectData::Error(_) => "Error",
             ObjectData::BooleanObject(_) => "Boolean",

@@ -140,6 +140,64 @@ impl HeapLedger {
     }
 }
 
+/// Bytes charged against a heap's cap, released when the charge is dropped.
+///
+/// Host data that owns memory outside the engine, such as a `Vec`'s buffer,
+/// holds one so that memory counts toward the cap for as long as it lives.
+#[derive(Debug)]
+pub struct HeapCharge {
+    ledger: HeapLedger,
+    bytes: usize,
+}
+
+impl HeapCharge {
+    /// Charges `bytes`, without collecting first. `ExecCtx::charge_bytes`
+    /// collects and retries once when the cap is reached.
+    pub fn new(ledger: &HeapLedger, bytes: usize) -> AllocResult<Self> {
+        ledger.charge_bytes(bytes)?;
+        Ok(Self {
+            ledger: ledger.clone(),
+            bytes,
+        })
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Grows or shrinks the charge to `bytes`. Growth past the cap fails and
+    /// leaves the charge as it was. It doesn't collect, so growth that should
+    /// collect first takes a charge from `ExecCtx::charge_bytes` and merges it.
+    pub fn resize(&mut self, bytes: usize) -> AllocResult<()> {
+        if bytes > self.bytes {
+            self.ledger.charge_bytes(bytes - self.bytes)?;
+        } else {
+            self.ledger.release_bytes(self.bytes - bytes);
+        }
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    /// Adds the bytes of `other`, a charge against the same heap.
+    ///
+    /// # Panics
+    ///
+    /// When `other` was charged to another ledger.
+    pub fn merge(&mut self, mut other: HeapCharge) {
+        assert!(
+            self.ledger.same_account(&other.ledger),
+            "merged charges of different heaps"
+        );
+        self.bytes += std::mem::take(&mut other.bytes);
+    }
+}
+
+impl Drop for HeapCharge {
+    fn drop(&mut self) {
+        self.ledger.release_bytes(self.bytes);
+    }
+}
+
 pub struct TrackedVec<T> {
     data: Vec<T>,
     charge: Option<HeapLedger>,

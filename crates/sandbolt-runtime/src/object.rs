@@ -15,6 +15,7 @@ use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox};
 use crate::value::{AccId, ObjId, ShapeId, Value};
 
+pub use crate::host::HostFunctionData;
 pub use crate::payloads::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -464,4 +465,5 @@ object_data!(
     DomException(DomExceptionData),
     Performance(PerformanceData),
     HostObject(HostObjectData),
+    HostFunction(HostFunctionData),
 );
