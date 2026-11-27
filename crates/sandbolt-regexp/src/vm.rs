@@ -258,7 +258,7 @@ pub(crate) fn exec_single(
             exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, host)?
         }
         FastMatch::None => {
-            return Ok(run(re, input, start, last, host)?.and_then(|spans| spans.as_slice()[0]));
+            return run(re, input, start, last, host, |vm| Ok(vm.span())).map(Option::flatten);
         }
     };
     Ok(found.filter(|&(s, _)| s <= last))
@@ -284,20 +284,22 @@ pub(crate) fn exec_spans(
             literal_depth(re, host)?;
             exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, host)?
         }
-        FastMatch::None => return run(re, input, start, last, host),
+        FastMatch::None => return run(re, input, start, last, host, |vm| vm.result()),
     };
     Ok(found
         .filter(|&(s, _)| s <= last)
         .map(|(s, e)| MatchSpans::single(s, e)))
 }
 
-fn run(
+/// Runs the VM and reads what `output` takes from a match.
+fn run<R>(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
     start: usize,
     last: usize,
     host: &mut dyn RegExpHost,
-) -> Result<Option<MatchSpans>> {
+    output: impl FnOnce(&mut Vm<'_, '_>) -> Result<R>,
+) -> Result<Option<R>> {
     let program = &re.plan.program;
     if input.len() >= u32::MAX as usize {
         return Err(RegExpError::OutOfMemory);
@@ -319,10 +321,15 @@ fn run(
         base: program.search,
         stack_ok: depth,
     };
-    match input {
-        RegExpInput::Latin1(bytes) => vm.exec(Latin1(bytes), start, last),
-        RegExpInput::Utf16(units) if program.unicode => vm.exec(Utf16Pairs(units), start, last),
-        RegExpInput::Utf16(units) => vm.exec(Utf16(units), start, last),
+    let matched = match input {
+        RegExpInput::Latin1(bytes) => vm.exec(Latin1(bytes), start, last)?,
+        RegExpInput::Utf16(units) if program.unicode => vm.exec(Utf16Pairs(units), start, last)?,
+        RegExpInput::Utf16(units) => vm.exec(Utf16(units), start, last)?,
+    };
+    if matched {
+        output(&mut vm).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -693,13 +700,9 @@ impl Vm<'_, '_> {
 
     /// Tries start positions from `start` to `last`, or only `start` if the
     /// program has no start-position loop.
-    fn exec<T: Text>(&mut self, text: T, start: usize, last: usize) -> Result<Option<MatchSpans>> {
+    fn exec<T: Text>(&mut self, text: T, start: usize, last: usize) -> Result<bool> {
         if !self.program.search {
-            return if self.attempt(text, start)? {
-                self.result().map(Some)
-            } else {
-                Ok(None)
-            };
+            return self.attempt(text, start);
         }
         let mut pos = start;
         // With a needle, the last start its current occurrence allows.
@@ -712,7 +715,7 @@ impl Vm<'_, '_> {
                     &self.program.units[needle.at as usize..(needle.at + needle.len) as usize];
                 let from = pos.saturating_add(needle.min as usize);
                 let Some(found) = self.find(text, from, literal)? else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 let end = found - needle.min as usize;
                 if let Some(max) = needle.max {
@@ -722,11 +725,11 @@ impl Vm<'_, '_> {
             }
             let limit = window.map_or(last, |end| end.min(last));
             let Some(at) = self.candidate(text, pos)? else {
-                return Ok(None);
+                return Ok(false);
             };
             if at > limit {
                 if limit == last {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 pos = limit + 1;
                 continue;
@@ -734,12 +737,12 @@ impl Vm<'_, '_> {
             pos = at;
             self.tick()?;
             if self.attempt(text, pos)? {
-                return self.result().map(Some);
+                return Ok(true);
             }
             self.restore(0);
             match text.next(pos) {
                 Some((_, next)) => pos = next,
-                None => return Ok(None),
+                None => return Ok(false),
             }
         }
     }
@@ -1099,6 +1102,12 @@ impl Vm<'_, '_> {
             break;
         }
         Ok(Some(pos))
+    }
+
+    /// The span of the whole match.
+    fn span(&self) -> Option<(usize, usize)> {
+        let slots = self.slots.as_slice();
+        (slots[0] != MISSING && slots[1] != MISSING).then_some((slots[0], slots[1]))
     }
 
     fn result(&mut self) -> Result<MatchSpans> {

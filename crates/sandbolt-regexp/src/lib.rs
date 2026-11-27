@@ -121,10 +121,14 @@ pub struct MatchResult {
     pub captures: Vec<Option<(usize, usize)>>,
 }
 
-pub(crate) const INLINE_CAPTURES: usize = 8;
+pub(crate) const INLINE_CAPTURES: usize = 16;
 
-/// Capture spans stored inline for common patterns with at most 8 captures.
+/// Capture spans stored inline for common patterns with at most 16 captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "spans live briefly on the stack, and inline they need no allocation"
+)]
 pub enum MatchSpans {
     Inline {
         len: u8,

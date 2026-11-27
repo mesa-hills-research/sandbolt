@@ -617,7 +617,13 @@ fn set_last_index<'s>(ctx: &mut ExecCtx<'_, 's>, obj: Handle<'s>, index: f64) ->
     if let Some(id) = ctx.get(obj).as_object()
         && Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape
     {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(index);
+        let value =
+            if index.fract() == 0.0 && index.is_sign_positive() && index <= f64::from(i32::MAX) {
+                Value::int32(index as i32)
+            } else {
+                Value::number(index)
+            };
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = value;
         return Ok(());
     }
     let val = ctx.root(Value::number(index))?;
@@ -736,7 +742,6 @@ pub(crate) fn fast_regexp_exec(
         return Ok(None);
     };
     if Some(object.shape) != ctx.realm().regexp_shape
-        || data.program.compiled.capture_count != 1
         || data
             .program
             .compiled
@@ -750,56 +755,51 @@ pub(crate) fn fast_regexp_exec(
         ValueKind::Int32(index) if index >= 0 => index as usize,
         _ => return Ok(None),
     };
-    let update = data.program.compiled.flags.contains(F::GLOBAL | F::STICKY);
+    let program = Rc::clone(&data.program);
+    let update = program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > heap.string(input).len() as usize {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(0.0);
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::int32(0);
         return Ok(Some(Value::NULL));
     }
     ctx.check_interrupt()?;
-    let (result, hit_limit) = {
-        let rt = &mut *ctx.runtime;
-        let ObjectData::RegExp(data) = &rt.heap.objects.get(id).unwrap().data else {
-            unreachable!()
-        };
-        let input_slice = flat_regexp_input(&rt.heap.strings, input);
-        let mut host = DirectHost {
-            vm: &mut rt.vm,
-            ledger: &rt.heap.ledger,
-            hit_limit: false,
-        };
-        let result =
-            sandbolt_regexp::exec_single(&data.program.compiled, input_slice, start, &mut host);
-        (result, host.hit_limit)
-    };
-    let result = match result {
-        Err(RegExpError::OutOfMemory) if hit_limit => {
-            let program = {
-                let ObjectData::RegExp(data) = &ctx.heap().object(id).data else {
-                    unreachable!()
-                };
-                Rc::clone(&data.program)
-            };
-            ctx.collect();
-            let copied = units(ctx, Value::string(input))?;
-            sandbolt_regexp::exec_single(
-                &program.compiled,
-                RegExpInput::Utf16(&copied),
-                start,
-                &mut Host(ctx),
-            )
-            .map_err(|e| re_error(ctx, e))?
+    if program.compiled.capture_count == 1 {
+        let result = exec_single_match(ctx, &program.compiled, input, start, usize::MAX)?;
+        if update {
+            ctx.runtime.heap.objects.write(id).unwrap().props[0] =
+                index_value(result.map_or(0, |(_, end)| end));
         }
-        other => other.map_err(|e| re_error(ctx, e))?,
-    };
+        return match result {
+            Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
+            None => Ok(Some(Value::NULL)),
+        };
+    }
+    // Bytecode loaded from an image could match without capture 0.
+    let result = exec_spans_match(ctx, &program.compiled, input, start, usize::MAX)?
+        .filter(|spans| spans.as_slice()[0].is_some());
     if update {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] =
-            Value::number(result.map_or(0.0, |(_, end)| end as f64));
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = index_value(
+            result
+                .as_ref()
+                .and_then(|spans| spans.as_slice()[0])
+                .map_or(0, |(_, end)| end),
+        );
     }
-    match result {
-        Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
-        None => Ok(Some(Value::NULL)),
-    }
+    let Some(spans) = result else {
+        return Ok(Some(Value::NULL));
+    };
+    let heap_bytes = spans.heap_bytes();
+    let _charge = if heap_bytes > 0 {
+        Some(Charge::new(ctx, heap_bytes)?)
+    } else {
+        None
+    };
+    build_spans_result(ctx, input, spans.as_slice()).map(Some)
+}
+
+/// A `lastIndex` value: an int32 when it fits, as the fast paths read it.
+fn index_value(index: usize) -> Value {
+    i32::try_from(index).map_or(Value::number(index as f64), Value::int32)
 }
 
 /// Runs `program` on the flat string `input_id` from `start`, trying start
@@ -1024,73 +1024,103 @@ fn build_single_result(
     start: usize,
     end: usize,
 ) -> JsResult<Value> {
-    let input_len = ctx.heap().string(input_id).len() as usize;
-    let slice_len = end - start;
-    let input_val = Value::string(input_id);
-    if slice_len <= 1 || slice_len == input_len {
-        let cap0 = if slice_len == input_len {
-            input_val
-        } else if slice_len == 0 {
-            let empty = ctx.new_latin1(&[])?;
-            ctx.get(empty)
-        } else {
-            let unit = JsString::unit_at(&ctx.heap().strings, input_id, start as u32).unwrap();
-            let unit = ctx.new_utf16(&[unit])?;
-            ctx.get(unit)
-        };
-        let obj = alloc_result_array(ctx, 1, Some(cap0), start, input_val, Value::UNDEFINED)?;
-        return Ok(Value::object(obj));
+    build_spans_result(ctx, input_id, &[Some((start, end))])
+}
+
+/// The string `input[start..end]`, made in place: the input itself, a cached
+/// one-unit string, a slice of a wide or large backing string, or a copy.
+fn substring(
+    heap: &mut crate::heap::Heap,
+    input_id: StrId,
+    start: usize,
+    end: usize,
+) -> crate::ledger::AllocResult<StrId> {
+    let len = end - start;
+    if start == 0 && len == heap.string(input_id).len() as usize {
+        return Ok(input_id);
     }
+    let (base, offset) = match heap.string(input_id) {
+        JsString::Slice { base, start, .. } => (*base, *start as usize),
+        _ => (input_id, 0),
+    };
+    let backing = heap.string(base);
+    let range = offset + start..offset + end;
+    if len <= 1 {
+        let slot = match backing.as_latin1() {
+            _ if len == 0 => Some(128),
+            Some(bytes) => bytes[range.start]
+                .is_ascii()
+                .then(|| usize::from(bytes[range.start])),
+            None => {
+                let unit = backing.as_utf16().unwrap()[range.start];
+                (unit < 128).then_some(usize::from(unit))
+            }
+        };
+        if let Some(id) = slot.and_then(|slot| heap.atoms.ascii_string(slot)) {
+            return Ok(id);
+        }
+    }
+    let string = if (len >= 4096 || backing.is_wide())
+        && backing.len() as usize <= len.saturating_mul(4)
+        && len > 1
+    {
+        JsString::Slice {
+            base,
+            start: (offset + start) as u32,
+            len: len as u32,
+            is_wide: backing.is_wide(),
+        }
+    } else if let Some(bytes) = backing.as_latin1() {
+        let slice = &bytes[range];
+        let is_ascii = backing.is_ascii() || slice.is_ascii();
+        if len <= crate::string::INLINE_LATIN1_CAPACITY {
+            let mut data = [0u8; crate::string::INLINE_LATIN1_CAPACITY];
+            data[..len].copy_from_slice(slice);
+            JsString::InlineLatin1 {
+                len: len as u8,
+                is_ascii,
+                data,
+            }
+        } else {
+            JsString::Latin1 {
+                data: TrackedVec::from_slice(&heap.ledger, slice)?,
+                is_ascii,
+            }
+        }
+    } else {
+        JsString::from_utf16(&heap.ledger, &backing.as_utf16().unwrap()[range])?
+    };
+    heap.strings.insert(&heap.ledger, string)
+}
+
+/// exec's result for a match without named groups or indices: an array of
+/// the captures of the flat string `input_id`, with `index`, `input` and
+/// `groups`, built in one allocation step.
+fn build_spans_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    input_id: StrId,
+    spans: &[Option<(usize, usize)>],
+) -> JsResult<Value> {
     let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
     let realm = ctx.realm_id();
+    let (start, _) = spans[0].expect("a match");
     let obj = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let (base, offset) = match heap.string(input_id) {
-            JsString::Slice { base, start, .. } => (*base, *start as usize),
-            _ => (input_id, 0),
-        };
-        let backing = heap.string(base);
-        let matched_string = if (slice_len >= 4096 || backing.is_wide())
-            && backing.len() as usize <= slice_len.saturating_mul(4)
-        {
-            JsString::Slice {
-                base,
-                start: (offset + start) as u32,
-                len: slice_len as u32,
-                is_wide: backing.is_wide(),
-            }
-        } else {
-            let range = offset + start..offset + end;
-            if let Some(bytes) = backing.as_latin1() {
-                let slice = &bytes[range];
-                let is_ascii = backing.is_ascii() || slice.is_ascii();
-                if slice_len <= crate::string::INLINE_LATIN1_CAPACITY {
-                    let mut data = [0u8; crate::string::INLINE_LATIN1_CAPACITY];
-                    data[..slice_len].copy_from_slice(slice);
-                    JsString::InlineLatin1 {
-                        len: slice_len as u8,
-                        is_ascii,
-                        data,
-                    }
-                } else {
-                    JsString::Latin1 {
-                        data: TrackedVec::from_slice(&heap.ledger, slice)?,
-                        is_ascii,
-                    }
-                }
-            } else {
-                JsString::from_utf16(&heap.ledger, &backing.as_utf16().unwrap()[range])?
-            }
-        };
-        let cap0_id = heap.strings.insert(&heap.ledger, matched_string)?;
         let mut elements = TrackedVec::new();
-        elements.try_reserve_exact(&heap.ledger, 1)?;
-        elements.push_reserved(Value::string(cap0_id));
+        elements.try_reserve_exact(&heap.ledger, spans.len())?;
+        for span in spans {
+            // A failure here leaves the strings made so far unreachable, for
+            // the collection before the retry.
+            elements.push_reserved(match *span {
+                Some((s, e)) => Value::string(substring(heap, input_id, s, e)?),
+                None => Value::UNDEFINED,
+            });
+        }
         let array = TrackedBox::new(
             &heap.ledger,
             ArrayData {
                 elements,
-                length: 1,
+                length: spans.len() as u32,
                 length_writable: true,
                 realm,
             },
@@ -1098,7 +1128,7 @@ fn build_single_result(
         let mut props = PropSlots::new();
         props.try_reserve_exact(&heap.ledger, 3)?;
         props.push_reserved(Value::int32(start as i32));
-        props.push_reserved(input_val);
+        props.push_reserved(Value::string(input_id));
         props.push_reserved(Value::UNDEFINED);
         heap.objects.insert(
             &heap.ledger,

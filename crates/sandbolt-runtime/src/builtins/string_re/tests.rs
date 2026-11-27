@@ -879,3 +879,40 @@ fn split_tries_no_match_at_the_end_of_the_subject() {
         Ok("a|ab".into())
     );
 }
+
+#[test]
+fn exec_builds_every_capture_on_the_fast_path() {
+    // `re.exec(s)` in a function takes the interpreter's direct call to exec.
+    let result = eval_fresh(
+        r#"
+        function run() {
+            const out = [];
+            const show = (m) => m === null ? null : [Array.from(m), m.index, m.groups, Object.keys(m).length];
+            const url = /(((\w+):\/\/)([^\/:]*)(:(\d+))?)?([^#?]*)(\?([^#]*))?(#(.*))?/;
+            for (const s of ['http://a.b:80/p?q=1#f', '', '\u0100x://y']) out.push(show(url.exec(s)));
+            const g = /(a)(b)?/g;
+            let m;
+            while ((m = g.exec('abaab'))) out.push([show(m), g.lastIndex]);
+            const y = /(x)|(y)/y;
+            y.lastIndex = 1;
+            for (let i = 0; i < 3; i++) out.push([show(y.exec('axy')), y.lastIndex]);
+            out.push(show(/(.)(.)/u.exec('\ud83d\ude00\ud83d\ude01x')));
+            out.push(show(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)(q)(r)/.exec('xabcdefghijklmnopqrz')));
+            return JSON.stringify(out);
+        }
+        run()
+    "#,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            r##"[[["http://a.b:80/p?q=1#f","http://a.b:80","http://","http","a.b",":80","80","/p","?q=1","q=1","#f","f"],0,null,15],"##,
+            r##"[["",null,null,null,null,null,null,"",null,null,null,null],0,null,15],"##,
+            r##"[["Āx://y",null,null,null,null,null,null,"Āx://y",null,null,null,null],0,null,15],"##,
+            r##"[[["ab","a","b"],0,null,6],2],[[["a","a",null],2,null,6],3],[[["ab","a","b"],3,null,6],5],"##,
+            r##"[[["x","x",null],1,null,6],2],[[["y",null,"y"],2,null,6],3],[null,0],"##,
+            r##"[["😀😁","😀","😁"],0,null,6],"##,
+            r##"[["abcdefghijklmnopqr","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r"],1,null,22]]"##,
+        )
+    );
+}
