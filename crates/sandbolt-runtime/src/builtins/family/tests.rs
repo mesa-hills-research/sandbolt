@@ -66,6 +66,11 @@ pub(super) static INSTANT: [Native; 9] = [
     Native::method("toString", 0, arg_count),
     Native::getter("epochMilliseconds", this_value),
 ];
+// Static methods, which give a constructor its own building shape.
+pub(super) static INSTANT_STATICS: [Native; 2] = [
+    Native::method("fromEpochMilliseconds", 1, arg_count),
+    Native::method("compare", 2, arg_count),
+];
 
 fn arg_count<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     Ok(Value::int32(args.len() as i32))
@@ -126,6 +131,9 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
             let length = u32::from(entry.length);
             let constructor = new_constructor(ctx, ctor, id, entry.name, length, Some(prototype))?;
             install_natives(ctx, prototype, table)?;
+            if ctor == TS_INSTANT {
+                install_natives(ctx, constructor, &INSTANT_STATICS)?;
+            }
             let key = ctx.intern_str(entry.name)?;
             let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
             define_data(ctx, namespace, key, constructor, flags)
@@ -252,12 +260,14 @@ fn the_first_read_creates_the_family_once() {
           T.PlainDate.name, T.PlainDate.length, T.PlainDate.prototype.add.name,
           desc.get.name, typeof desc.set, Object.getPrototypeOf(T.Instant) === Function.prototype,
           Object.getOwnPropertyNames(T.PlainDate).join('/'),
+          Object.getOwnPropertyNames(T.Instant).join('/'), T.Instant.compare(1, 2),
           Object.getOwnPropertyNames(T).join('/')].join()",
     );
     assert_eq!(
         checks,
         "true,true,true,2,true,0,true,PlainDate,3,add,get year,undefined,true,\
-         prototype/length/name,now/calendar/PlainDate/PlainTime/Duration/Instant"
+         prototype/length/name,prototype/length/name/fromEpochMilliseconds/compare,2,\
+         now/calendar/PlainDate/PlainTime/Duration/Instant"
     );
     let realm = engine.default_realm();
     let namespace = engine.runtime().heap().realm(realm).created(TS_NAMESPACE);
@@ -384,14 +394,15 @@ fn running_out_of_memory_while_creating_leaves_the_family_to_a_retry() {
             made || slots.iter().all(|v| *v == Value::UNDEFINED),
             "{slots:?}"
         );
-        engine.collect_garbage();
+        // The retry runs on the heap the failure left, without a collection.
         let checks = eval(
             &mut engine,
             "const T = CallSite;
              [T === CallSite, T.Duration.prototype.constructor === T.Duration,
-              T.Duration.prototype.round.name, new T.Instant().add(1)].join()",
+              T.Duration.prototype.round.name, new T.Instant().add(1),
+              T.Instant.compare.name].join()",
         );
-        assert_eq!(checks, "true,true,round,1", "charge {k}");
+        assert_eq!(checks, "true,true,round,1,compare", "charge {k}");
     }
 }
 
@@ -483,4 +494,79 @@ fn each_native_of_every_table_has_its_own_id() {
     }
     let after = NativeFnId(NATIVE_BASE + seen.len() as u16);
     assert!(native(after).is_none());
+}
+
+/// Describes the object a global holds, its own properties three levels deep
+/// with their flags, as a string to compare between engines.
+fn describe(engine: &mut JsEngine, name: &str) -> String {
+    let source = format!(
+        "(() => {{
+           const seen = [];
+           const out = [];
+           const walk = (o, path, depth) => {{
+             if (o === null || (typeof o !== 'object' && typeof o !== 'function')) {{
+               out.push(path + '=' + (typeof o === 'string' ? o : typeof o));
+               return;
+             }}
+             const at = seen.indexOf(o);
+             if (at >= 0) {{ out.push(path + '=#' + at); return; }}
+             seen.push(o);
+             if (depth > 2) {{ out.push(path + '=' + typeof o); return; }}
+             const keys = Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o));
+             for (const k of keys) {{
+               const d = Object.getOwnPropertyDescriptor(o, k);
+               const p = path + '.' + String(k) + '['
+                 + (d.writable ? 'w' : '') + (d.enumerable ? 'e' : '') + (d.configurable ? 'c' : '') + ']';
+               if ('value' in d) walk(d.value, p, depth + 1);
+               else {{ walk(d.get, p + 'get', depth + 1); walk(d.set, p + 'set', depth + 1); }}
+             }}
+           }};
+           walk(globalThis[{name:?}], {name:?}, 0);
+           return out.join('\\n');
+         }})()"
+    );
+    eval(engine, &source)
+}
+
+/// The globals of a new engine that hold a family not created yet.
+fn lazy_globals() -> Vec<String> {
+    let mut engine = engine();
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx.realm().global_object;
+        let heap = ctx.heap();
+        let shape = heap.shape(heap.object(global).shape);
+        let keys: Vec<_> = shape.live_props().map(|(_, prop)| prop.key).collect();
+        keys.into_iter()
+            .filter(|&key| is_pending(ctx, global, key))
+            .map(|key| property::key_text(ctx.heap(), key))
+            .collect()
+    })
+}
+
+#[test]
+fn every_family_survives_running_out_of_memory_while_it_is_created() {
+    let names = lazy_globals();
+    assert!(names.len() >= FAMILIES.len() - 1, "{names:?}");
+    for name in names {
+        let expected = describe(&mut engine(), &name);
+        let mut fired_any = false;
+        for k in 0.. {
+            let mut engine = engine();
+            let ledger = engine.runtime().heap().ledger.clone();
+            ledger.fail_after(Some(k));
+            let result = engine.eval_to_string(&format!("typeof {name}"), EvalOptions::default());
+            let fired = !ledger.failpoint_armed();
+            ledger.fail_after(None);
+            if !fired {
+                assert!(result.is_ok(), "{name}: {result:?}");
+                assert!(fired_any, "{name}");
+                break;
+            }
+            fired_any = true;
+            assert_eq!(result, Err(EngineError::OutOfMemory), "{name}, charge {k}");
+            // The retry runs on the heap the failure left, without a collection.
+            assert_eq!(describe(&mut engine, &name), expected, "{name}, charge {k}");
+        }
+    }
 }

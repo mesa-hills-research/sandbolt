@@ -603,6 +603,13 @@ fn install_property(
         return shape.push_building_prop(&ledger, &mut obj.props, change, value);
     }
     if heap.building_shapes {
+        // Room for the value first, so a failure leaves no shape that no
+        // object holds.
+        heap.objects
+            .get_mut(object)
+            .unwrap()
+            .props
+            .try_reserve(&heap.ledger, 1)?;
         let shape = heap.shape(id);
         let next = Shape::build_building(
             &heap.ledger,
@@ -613,7 +620,7 @@ fn install_property(
         )?;
         let new_id = heap.shapes.insert(&heap.ledger, next)?;
         let obj = heap.objects.get_mut(object).unwrap();
-        obj.props.push(&heap.ledger, value)?;
+        obj.props.push_reserved(value);
         obj.shape = new_id;
         return Ok(());
     }

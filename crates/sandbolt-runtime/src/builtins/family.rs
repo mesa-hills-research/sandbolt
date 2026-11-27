@@ -182,7 +182,10 @@ families! {
         TS_TIME, TS_TIME_PROTO,
         TS_DURATION, TS_DURATION_PROTO,
         TS_INSTANT, TS_INSTANT_PROTO,
-    ] natives [tests::NAMESPACE, tests::DATE, tests::TIME, tests::DURATION, tests::INSTANT];
+    ] natives [
+        tests::NAMESPACE, tests::DATE, tests::TIME, tests::DURATION, tests::INSTANT,
+        tests::INSTANT_STATICS,
+    ];
 }
 
 impl crate::realm::Realm {
@@ -259,11 +262,16 @@ fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) ->
         "{} left an object unmade",
         family.name
     );
+    // A shape left building on an object outside the family means `create`
+    // added properties there. Shapes no object holds, from an allocation that
+    // failed after making one, are garbage and don't count.
     #[cfg(debug_assertions)]
     if !building {
         let heap = ctx.heap();
         assert!(
-            heap.shapes.iter().all(|(_, shape)| !shape.is_building()),
+            heap.objects
+                .iter()
+                .all(|(_, object)| !heap.shape(object.shape).is_building()),
             "{} added properties to an object that isn't one of its intrinsics",
             family.name
         );
@@ -273,27 +281,39 @@ fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) ->
 
 /// Gives the family's objects shared-mode shapes with exact storage, as
 /// `install_all` does for the objects it builds, and lookup tables if `done`.
+///
+/// Every shape leaves building mode before any lookup table is built, so a
+/// table that fails to allocate leaves no object of the family building.
 fn finish_shapes(
     ctx: &mut ExecCtx<'_, '_>,
     realm: RealmId,
     slots: Range<usize>,
     done: bool,
 ) -> JsResult<()> {
+    let heap = &mut ctx.runtime.heap;
+    let ledger = heap.ledger.clone();
+    for slot in slots.clone() {
+        let Some(id) = heap.realm(realm).lazy[slot].as_object() else {
+            continue;
+        };
+        let object = heap.objects.get_mut(id).unwrap();
+        let len = object.props.len();
+        object.props.shrink_to(&ledger, len);
+        let shape = object.shape;
+        heap.shapes.get_mut(shape).unwrap().clear_building(&ledger);
+    }
+    if !done {
+        return Ok(());
+    }
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ledger = heap.ledger.clone();
         for slot in slots.clone() {
-            let Some(id) = heap.realm(realm).lazy[slot].as_object() else {
-                continue;
-            };
-            let object = heap.objects.get_mut(id).unwrap();
-            let len = object.props.len();
-            object.props.shrink_to(&ledger, len);
-            let shape = heap.shapes.get_mut(object.shape).unwrap();
-            shape.clear_building(&ledger);
-            if done {
-                shape.ensure_lookup(&ledger)?;
-            }
+            let id = heap.realm(realm).lazy[slot].as_object().unwrap();
+            let shape = heap.objects.get(id).unwrap().shape;
+            heap.shapes
+                .get_mut(shape)
+                .unwrap()
+                .ensure_lookup(&heap.ledger)?;
         }
         Ok(())
     })

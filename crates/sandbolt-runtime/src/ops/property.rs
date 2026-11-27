@@ -1809,6 +1809,10 @@ fn define_new_slot(
     if ctx.heap().building_shapes {
         return ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
+            // Room for the value first, so a failure leaves no shape that no
+            // object holds.
+            let object = heap.objects.get_mut(id).unwrap();
+            object.props.try_reserve(&heap.ledger, 1)?;
             let shape = heap.shape(old_shape);
             let next = Shape::build_building(
                 &heap.ledger,
@@ -1819,7 +1823,7 @@ fn define_new_slot(
             )?;
             let next = heap.shapes.insert(&heap.ledger, next)?;
             let object = heap.objects.get_mut(id).unwrap();
-            object.props.push(&heap.ledger, value)?;
+            object.props.push_reserved(value);
             object.shape = next;
             Ok(())
         });
