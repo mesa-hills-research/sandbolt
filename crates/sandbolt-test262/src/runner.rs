@@ -23,15 +23,19 @@ pub(crate) struct Results {
     pub skipped: usize,
     pub excluded: usize,
     pub notices: Vec<String>,
+    /// The name of every test file the config's directories and tests hold, whether it ran or not.
+    pub suite: Vec<String>,
 }
 
 pub(crate) fn run(config: &Config, options: &Options) -> Result<Results, String> {
-    let (files, excluded) = discover(config, options.filter.as_deref(), options.limit)?;
+    let selection = discover(config, options.filter.as_deref(), options.limit)?;
+    let files = selection.files;
     let mut results = Results {
         executions: Vec::new(),
         skipped: 0,
-        excluded,
+        excluded: selection.excluded,
         notices: Vec::new(),
+        suite: selection.suite,
     };
     let mode = if options.all_modes {
         Mode::Both
@@ -87,11 +91,19 @@ fn in_parallel<T: Sync, C, R: Send>(
     })
 }
 
+struct Selection {
+    /// The files to run, in name order.
+    files: Vec<PathBuf>,
+    excluded: usize,
+    /// The names of all the files found, before the filter, exclusions and limit.
+    suite: Vec<String>,
+}
+
 fn discover(
     config: &Config,
     filter: Option<&str>,
     limit: Option<usize>,
-) -> Result<(Vec<PathBuf>, usize), String> {
+) -> Result<Selection, String> {
     let mut files: Vec<_> = config
         .tests
         .iter()
@@ -105,8 +117,9 @@ fn discover(
         .into_iter()
         .map(|path| (config.name(&path), path))
         .collect();
-    files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
-    files.dedup_by(|a, b| natural_cmp(&a.0, &b.0) == Ordering::Equal);
+    files.sort_by(|a, b| name_cmp(&a.0, &b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+    let suite = files.iter().map(|(name, _)| name.clone()).collect();
     let mut excluded = 0;
     files.retain(|(name, path)| {
         if filter.is_some_and(|filter| !name.contains(filter)) {
@@ -122,7 +135,11 @@ fn discover(
     if let Some(limit) = limit {
         files.truncate(limit);
     }
-    Ok((files.into_iter().map(|(_, path)| path).collect(), excluded))
+    Ok(Selection {
+        files: files.into_iter().map(|(_, path)| path).collect(),
+        excluded,
+        suite,
+    })
 }
 
 fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -142,7 +159,14 @@ fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
+/// The order tests run and report in: numbers in names compare by value, as in QuickJS's runner,
+/// and names that differ only in leading zeros, such as `u0023.js` and `u23.js`, compare
+/// lexically, so that only the same name compares equal.
+pub(crate) fn name_cmp(a: &str, b: &str) -> Ordering {
+    natural_cmp(a, b).then_with(|| a.cmp(b))
+}
+
+fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     while let (Some(&ac), Some(&bc)) = (a.first(), b.first()) {
         if ac.is_ascii_digit() && bc.is_ascii_digit() {
@@ -449,7 +473,7 @@ fn eval(
 fn eval(engine: &mut JsEngine, source: &str, options: EvalOptions, _: u32) -> Result<(), Outcome> {
     engine
         .eval(source, options)
-        .map_err(|error| Outcome::HostFailure(engine_message(&error)))
+        .map_err(|error| stopped(&error))
 }
 
 #[cfg(feature = "integrated-runtime")]
@@ -461,9 +485,7 @@ fn jobs(engine: &mut JsEngine, name: &str, line: u32) -> Result<(), Outcome> {
 
 #[cfg(not(feature = "integrated-runtime"))]
 fn jobs(engine: &mut JsEngine, _: &str, _: u32) -> Result<(), Outcome> {
-    engine
-        .run_jobs()
-        .map_err(|error| Outcome::HostFailure(engine_message(&error)))
+    engine.run_jobs().map_err(|error| stopped(&error))
 }
 
 #[cfg(feature = "integrated-runtime")]
@@ -488,7 +510,16 @@ fn observation(failure: sandbolt_runtime::api::EvalFailure, name: &str, line: u3
                 .find(|frame| frame.file == name)
                 .map_or(line, |frame| frame.line),
         }),
-        error => Outcome::HostFailure(engine_message(&error)),
+        error => stopped(&error),
+    }
+}
+
+/// The outcome of an engine error other than a thrown value. Running out of heap is the engine
+/// keeping to its configured cap, and anything else leaves the test without an answer.
+fn stopped(error: &EngineError) -> Outcome {
+    match error {
+        EngineError::OutOfMemory => Outcome::OutOfMemory,
+        error => Outcome::HostFailure(engine_message(error)),
     }
 }
 
@@ -563,25 +594,91 @@ mod tests {
         tree.write("cases/dir/one.js", "");
         tree.write("cases/dir/keep/one.js", "");
         let path = tree.write("test262.conf", "[config]\ntestdir=cases\n[tests]\ncases/2.js\n[exclude]\ncases/skip.js\ncases/dir/\n!cases/dir/keep/\n");
-        let config = Config::load(&path).unwrap();
-        let (files, excluded) = discover(&config, None, Some(3)).unwrap();
+        let config = Config::load(&path, None).unwrap();
+        let selection = discover(&config, None, Some(3)).unwrap();
         assert_eq!(
-            files
+            selection
+                .files
                 .iter()
                 .map(|path| config.name(path))
                 .collect::<Vec<_>>(),
             ["cases/00.js", "cases/2.js", "cases/10.js"]
         );
-        assert_eq!(excluded, 2);
-        let (files, _) = discover(&config, Some("dir/"), None).unwrap();
+        assert_eq!(selection.excluded, 2);
         assert_eq!(
-            files
+            selection.suite,
+            [
+                "cases/00.js",
+                "cases/2.js",
+                "cases/10.js",
+                "cases/dir/keep/one.js",
+                "cases/dir/one.js",
+                "cases/skip.js"
+            ]
+        );
+        let selection = discover(&config, Some("dir/"), None).unwrap();
+        assert_eq!(
+            selection
+                .files
                 .iter()
                 .map(|path| config.name(path))
                 .collect::<Vec<_>>(),
             ["cases/dir/keep/one.js"]
         );
         assert_eq!(natural_cmp("p/a001e", "p/a1e"), Ordering::Equal);
+        assert_eq!(name_cmp("p/a001e", "p/a1e"), Ordering::Less);
+    }
+
+    const ZERO_NAMES: [&str; 8] = [
+        "cases/2.js",
+        "cases/0008n.js",
+        "cases/08n.js",
+        "cases/10.js",
+        "cases/u0021.js",
+        "cases/u21.js",
+        "cases/u0023.js",
+        "cases/u23.js",
+    ];
+
+    /// A suite whose names differ only in leading zeros, with one file also listed under [tests].
+    fn zero_names() -> (Scratch, Config) {
+        let tree = Scratch::new();
+        for name in ZERO_NAMES.iter().rev() {
+            tree.write(name, "");
+        }
+        let path = tree.write(
+            "tests.conf",
+            "[config]\nlocal=yes\ntestdir=cases\n[tests]\ncases/u23.js\ncases/08n.js\n",
+        );
+        let config = Config::load(&path, None).unwrap();
+        (tree, config)
+    }
+
+    #[test]
+    fn names_that_differ_only_in_leading_zeros_are_different_files() {
+        let (_tree, config) = zero_names();
+        let selection = discover(&config, None, None).unwrap();
+        let names: Vec<_> = selection
+            .files
+            .iter()
+            .map(|path| config.name(path))
+            .collect();
+        assert_eq!(names, ZERO_NAMES);
+        assert_eq!(selection.suite, ZERO_NAMES);
+    }
+
+    #[cfg(feature = "integrated-runtime")]
+    #[test]
+    fn every_file_runs_once() {
+        let (_tree, config) = zero_names();
+        let options = Options::parse(["-j".into(), "3".into()]).unwrap().unwrap();
+        let results = run(&config, &options).unwrap();
+        let ran: Vec<_> = results
+            .executions
+            .iter()
+            .map(|run| run.key.path.as_str())
+            .collect();
+        assert_eq!(ran, ZERO_NAMES);
     }
 
     #[test]
@@ -687,7 +784,7 @@ mod tests {
         tree.write("cases/runtime.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: runtime, type: TypeError}\n---*/\nnull.x;");
         tree.write("cases/wrong-phase.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: parse, type: TypeError}\n---*/\nnull.x;");
         tree.write("cases/wrong-type.js", "/*---\nflags: [qjs:no-detect-module]\nnegative: {phase: runtime, type: TypeError}\n---*/\nthrow 'TypeError: text';");
-        let config = Config::load(&path).unwrap();
+        let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["-j".into(), "3".into()]).unwrap().unwrap();
         let results = run(&config, &options).unwrap();
         assert_eq!(results.executions.len(), 5);
@@ -710,7 +807,7 @@ mod tests {
 
     #[cfg(feature = "integrated-runtime")]
     #[test]
-    fn async_jobs_finish_and_a_loop_times_out() {
+    fn async_jobs_finish_a_loop_times_out_and_the_heap_cap_stops_a_test() {
         let tree = Scratch::new();
         let path = tree.write(
             "tests.conf",
@@ -725,19 +822,35 @@ mod tests {
             "cases/loop.js",
             "/*---\nflags: [qjs:no-detect-module]\n---*/\nwhile (true) {}",
         );
-        let config = Config::load(&path).unwrap();
+        tree.write(
+            "cases/heap.js",
+            "/*---\nflags: [qjs:no-detect-module]\n---*/\nvar big = 'x'.repeat(100 * 1024 * 1024);",
+        );
+        let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["--timeout-ms".into(), "150".into()])
             .unwrap()
             .unwrap();
         let results = run(&config, &options).unwrap();
-        assert_eq!(results.executions.len(), 2);
+        assert_eq!(results.executions.len(), 3);
         for run in results.executions {
             if run.key.path.ends_with("async.js") {
                 assert!(run.failure(true).is_none(), "{:?}", run.outcome);
+            } else if run.key.path.ends_with("heap.js") {
+                assert!(
+                    matches!(run.outcome, Outcome::OutOfMemory),
+                    "{:?}",
+                    run.outcome
+                );
+                assert!(run.finished());
+                assert_eq!(
+                    run.failure(false).unwrap().message,
+                    "engine ran out of memory"
+                );
             } else {
                 assert!(
-                    matches!(run.outcome, Outcome::HostFailure(message) if message == "timed out after 150 ms")
+                    matches!(&run.outcome, Outcome::HostFailure(message) if message == "timed out after 150 ms")
                 );
+                assert!(!run.finished());
             }
         }
     }
@@ -747,11 +860,13 @@ mod tests {
     fn pinned_execution_selection() {
         let root = PathBuf::from(std::env::var_os("QUICKJS_REF").unwrap());
         for (config_name, mode, expected) in [
-            ("test262.conf", Mode::Both, (48770, 4802, 5736, 82220)),
+            ("test262.conf", Mode::Both, (48773, 4802, 5736, 82224)),
             ("tests.conf", Mode::DefaultSloppy, (116, 9, 0, 116)),
         ] {
-            let config = Config::load(&root.join(config_name)).unwrap();
-            let (files, excluded) = discover(&config, None, None).unwrap();
+            let config = Config::load(&root.join(config_name), None).unwrap();
+            let Selection {
+                files, excluded, ..
+            } = discover(&config, None, None).unwrap();
             let mut skipped = 0;
             let mut executions = 0;
             let mut unknown = BTreeSet::new();

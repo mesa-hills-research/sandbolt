@@ -38,7 +38,14 @@ impl Mode {
 
 #[derive(Debug, Default)]
 pub(crate) struct Config {
+    /// The directory that test names, module names and the suite's paths are relative to: the
+    /// Test262 checkout when the config names one, and the config's own directory otherwise.
     pub root: PathBuf,
+    /// The Test262 checkout, from `test262dir` or `--test262`.
+    pub test262: Option<PathBuf>,
+    /// The full commit hash of Test262 that the config pins.
+    pub revision: Option<String>,
+    pub expect_file: Option<PathBuf>,
     pub mode: Mode,
     pub local: bool,
     pub verbose: usize,
@@ -55,6 +62,15 @@ pub(crate) struct Config {
     exclude_dirs: Vec<(PathBuf, bool)>,
 }
 
+/// The paths of the suite as the config gives them, resolved once the root is known.
+#[derive(Default)]
+struct Suite {
+    directories: Vec<String>,
+    harness: Option<String>,
+    tests: Vec<String>,
+    excludes: Vec<String>,
+}
+
 #[derive(Clone, Copy, Default)]
 enum Section {
     #[default]
@@ -66,13 +82,16 @@ enum Section {
 }
 
 impl Config {
-    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+    /// Reads a config. `test262` is a checkout that replaces the config's `test262dir`.
+    pub(crate) fn load(path: &Path, test262: Option<&Path>) -> Result<Self, String> {
         let cwd = env::current_dir().map_err(|error| error.to_string())?;
         let path = normalize(&cwd.join(path));
+        let dir = path.parent().unwrap_or(&cwd).to_owned();
         let mut config = Self {
-            root: path.parent().unwrap_or(&cwd).to_owned(),
+            root: dir.clone(),
             ..Self::default()
         };
+        let mut suite = Suite::default();
         let text = read(&path)?;
         let mut section = Section::Other;
         for (index, line) in text.lines().enumerate() {
@@ -96,10 +115,10 @@ impl Config {
                         format!("{}:{}: expected name=value", path.display(), index + 1)
                     })?;
                     config
-                        .setting(key, value)
+                        .setting(key, value, &dir, &mut suite)
                         .map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))?;
                 }
-                Section::Exclude => config.exclude(&config.root.clone(), key),
+                Section::Exclude => suite.excludes.push(key.into()),
                 Section::Features => {
                     // The reference compares the entire value, including any inline comment.
                     let set = if matches!(value, None | Some("yes" | "!tcc")) {
@@ -109,19 +128,59 @@ impl Config {
                     };
                     set.insert(key.into());
                 }
-                Section::Tests => config.tests.push(normalize(&config.root.join(key))),
+                Section::Tests => suite.tests.push(key.into()),
                 Section::Other => {}
             }
+        }
+        if let Some(checkout) = test262 {
+            if config.test262.is_none() {
+                return Err(format!(
+                    "{}: --test262 needs a config that names its checkout with test262dir",
+                    path.display()
+                ));
+            }
+            config.test262 = Some(normalize(&cwd.join(checkout)));
+        }
+        if let Some(checkout) = &config.test262 {
+            config.root.clone_from(checkout);
+        }
+        let root = config.root.clone();
+        let resolve = |relative: &String| normalize(&root.join(relative));
+        config.directories = suite.directories.iter().map(resolve).collect();
+        config.harness = suite.harness.as_ref().map(resolve);
+        config.tests = suite.tests.iter().map(resolve).collect();
+        for name in &suite.excludes {
+            config.exclude(&root, name);
         }
         Ok(config)
     }
 
-    fn setting(&mut self, key: &str, value: &str) -> Result<(), String> {
+    fn setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        dir: &Path,
+        suite: &mut Suite,
+    ) -> Result<(), String> {
         match key {
             "local" => self.local = value == "yes",
-            "testdir" => self.directories.push(normalize(&self.root.join(value))),
-            "harnessdir" => self.harness = Some(normalize(&self.root.join(value))),
-            "errorfile" => self.error_file = Some(normalize(&self.root.join(value))),
+            "test262dir" => self.test262 = Some(normalize(&dir.join(value))),
+            "revision" => {
+                if value.len() != 40
+                    || !value
+                        .bytes()
+                        .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    return Err(format!(
+                        "revision {value} is not a full commit hash (40 lowercase hex digits)"
+                    ));
+                }
+                self.revision = Some(value.into());
+            }
+            "expectfile" => self.expect_file = Some(normalize(&dir.join(value))),
+            "testdir" => suite.directories.push(value.into()),
+            "harnessdir" => suite.harness = Some(value.into()),
+            "errorfile" => self.error_file = Some(normalize(&dir.join(value))),
             "harnessexclude" => self.harness_excludes.extend(words(value)),
             "features" => self.features.extend(words(value)),
             "skip-features" => self.skip_features.extend(words(value)),
@@ -142,13 +201,13 @@ impl Config {
             "module" => self.skip_module = value != "yes",
             "verbose" => self.verbose = self.verbose.max(value.matches("yes").count()),
             "excludefile" => {
-                let path = normalize(&self.root.join(value));
+                let path = normalize(&dir.join(value));
                 let base = path.parent().unwrap_or(Path::new(""));
                 for name in read(&path)?.lines().filter_map(entry) {
                     self.exclude(base, name);
                 }
             }
-            _ => self.exclude(&self.root.clone(), key),
+            _ => suite.excludes.push(key.into()),
         }
         Ok(())
     }
@@ -210,6 +269,21 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
     result
 }
 
+/// The commit checked out in a Test262 checkout. Only the checkout's own repository counts, so a
+/// copy inside another repository has no revision.
+pub(crate) fn checkout_revision(dir: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["--git-dir=.git", "rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 pub(crate) fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -227,6 +301,7 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 pub(crate) struct Options {
     pub config: PathBuf,
+    pub test262: Option<PathBuf>,
     pub all_modes: bool,
     pub memory: usize,
     pub filter: Option<String>,
@@ -237,21 +312,29 @@ pub(crate) struct Options {
     pub summary_by_dir: bool,
     pub update_errors: bool,
     pub fail_on_regression: bool,
+    pub check_expected: bool,
+    pub update_expected: bool,
     pub limit: Option<usize>,
 }
 
 pub(crate) const HELP: &str = "Usage: sandbolt-test262 [options]\n\
   -c FILE              Read test262.conf or tests.conf (default: test262.conf)\n\
+  --test262 DIR        Run the Test262 checkout in DIR instead of the config's test262dir\n\
   -a                   Run strict and non-strict variants\n\
   -m                   Show retained engine heap usage (-mm adds min/max)\n\
   -f FILTER            Run paths containing FILTER\n\
   -j THREADS           Set the worker count (default: available cores)\n\
   --timeout-ms MS       Limit each execution (default: 10000)\n\
-  --phase-strict       Show phase-strict failure details and summaries\n\
+  --phase-strict       Score negative tests by error type and phase in failure\n\
+                       details, summaries and the expected-failures check\n\
   --diff-errors        Compare failures with the configured error file\n\
   --summary-by-dir     Group failures by directory\n\
   --update-errors      Write the current failures to the configured error file\n\
   --fail-on-regression Exit nonzero on new or changed failures\n\
+  --check-expected     Compare failures with the configured expected failures, and exit\n\
+                       nonzero on an unexpected failure, a timeout or crash, or an\n\
+                       expected failure that passes\n\
+  --update-expected    Rewrite the expected failures to match this run, keeping their reasons\n\
   --limit N            Run at most N matching test files\n\
   -h, --help           Show this help";
 
@@ -259,6 +342,7 @@ impl Options {
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Self>, String> {
         let mut options = Self {
             config: "test262.conf".into(),
+            test262: None,
             all_modes: false,
             memory: 0,
             filter: None,
@@ -269,6 +353,8 @@ impl Options {
             summary_by_dir: false,
             update_errors: false,
             fail_on_regression: false,
+            check_expected: false,
+            update_expected: false,
             limit: None,
         };
         let mut args = args.into_iter();
@@ -277,6 +363,7 @@ impl Options {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
                 "-c" => options.config = value()?.into(),
+                "--test262" => options.test262 = Some(value()?.into()),
                 "-a" => options.all_modes = true,
                 "-m" => options.memory += 1,
                 "-mm" => options.memory += 2,
@@ -291,6 +378,8 @@ impl Options {
                 "--summary-by-dir" => options.summary_by_dir = true,
                 "--update-errors" | "-u" => options.update_errors = true,
                 "--fail-on-regression" => options.fail_on_regression = true,
+                "--check-expected" => options.check_expected = true,
+                "--update-expected" => options.update_expected = true,
                 _ => return Err(format!("unknown option {arg}. See --help.")),
             }
         }
@@ -323,7 +412,7 @@ mod tests {
             "config/lists/skips.txt",
             "# comment\n../cases/keep/two.js\n",
         );
-        let config = Config::load(&path).unwrap();
+        let config = Config::load(&path, None).unwrap();
         assert!(config.local && config.skip_async && config.skip_module);
         assert_eq!(config.mode, Mode::DefaultStrict);
         assert_eq!(
@@ -351,10 +440,85 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_roots_the_suite_and_the_config_roots_its_files() {
+        let tree = Scratch::new();
+        let path = tree.write(
+            "repo/conf/test262.conf",
+            "[config]\ntestdir=test\nharnessdir=harness\nexpectfile=expected.txt\nerrorfile=errors.txt\ntest262dir=../checkout\nrevision=2e58f87d8350ad51224617a041c6e041d52f8444\n[exclude]\ntest/skip/\n[tests]\ntest/one.js\n",
+        );
+        let config = Config::load(&path, None).unwrap();
+        let checkout = tree.0.join("repo/checkout");
+        assert_eq!(config.test262.as_ref(), Some(&checkout));
+        assert_eq!(config.root, checkout);
+        assert_eq!(config.directories, [checkout.join("test")]);
+        assert_eq!(config.harness, Some(checkout.join("harness")));
+        assert_eq!(config.name(&config.tests[0]), "test/one.js");
+        assert!(config.excluded(&checkout.join("test/skip/a.js")));
+        assert_eq!(
+            config.expect_file,
+            Some(tree.0.join("repo/conf/expected.txt"))
+        );
+        assert_eq!(config.error_file, Some(tree.0.join("repo/conf/errors.txt")));
+        assert_eq!(
+            config.revision.as_deref(),
+            Some("2e58f87d8350ad51224617a041c6e041d52f8444")
+        );
+        let other = tree.0.join("elsewhere");
+        let config = Config::load(&path, Some(&other)).unwrap();
+        assert_eq!(config.root, other);
+        assert_eq!(config.directories, [other.join("test")]);
+        assert_eq!(
+            config.expect_file,
+            Some(tree.0.join("repo/conf/expected.txt"))
+        );
+        let plain = tree.write("plain.conf", "[config]\ntestdir=test\n");
+        let error = Config::load(&plain, Some(&other)).unwrap_err();
+        assert!(
+            error.ends_with("--test262 needs a config that names its checkout with test262dir")
+        );
+        for revision in ["2e58f87", "2E58F87D8350AD51224617A041C6E041D52F8444"] {
+            let short = tree.write("short.conf", format!("[config]\nrevision={revision}\n"));
+            let error = Config::load(&short, None).unwrap_err();
+            assert!(error.contains("is not a full commit hash"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_pinned_config_names_its_checkout_revision_and_list() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = dir.join("test262.conf");
+        let config = Config::load(&path, None).unwrap();
+        assert_eq!(config.test262, Some(dir.join("test262")));
+        assert_eq!(config.directories, [dir.join("test262/test")]);
+        assert_eq!(config.harness, Some(dir.join("test262/harness")));
+        assert_eq!(config.mode, Mode::Both);
+        assert!(!config.skip_async && !config.skip_module);
+        assert!(config.skip_features.is_empty() && !config.features.is_empty());
+        // fetch-test262.sh reads the one line that starts with revision=.
+        let text = read(&path).unwrap();
+        let pins: Vec<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("revision="))
+            .collect();
+        assert_eq!(pins, [config.revision.as_deref().unwrap()]);
+        let list = config.expect_file.unwrap();
+        assert_eq!(list, dir.join("expected-failures.txt"));
+        crate::expected::Expectations::parse(&read(&list).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_directory_without_its_own_repository_has_no_revision() {
+        let tree = Scratch::new();
+        assert_eq!(checkout_revision(&tree.0), None);
+    }
+
+    #[test]
     fn cli() {
         let parse = |input: &str| Options::parse(input.split_whitespace().map(str::to_owned));
-        let options = parse("-c another.conf -a -m -f check -j 4 --timeout-ms 29 --phase-strict --diff-errors --summary-by-dir --update-errors --fail-on-regression --limit 0").unwrap().unwrap();
+        let options = parse("-c another.conf --test262 suite -a -m -f check -j 4 --timeout-ms 29 --phase-strict --diff-errors --summary-by-dir --update-errors --fail-on-regression --check-expected --update-expected --limit 0").unwrap().unwrap();
         assert_eq!(options.config, Path::new("another.conf"));
+        assert_eq!(options.test262.as_deref(), Some(Path::new("suite")));
+        assert!(options.check_expected && options.update_expected);
         assert!(options.all_modes);
         assert_eq!(options.memory, 1);
         assert_eq!(options.filter.as_deref(), Some("check"));
@@ -372,7 +536,7 @@ mod tests {
     #[ignore = "set QUICKJS_REF to the reference checkout"]
     fn pinned_configs() {
         let root = PathBuf::from(env::var_os("QUICKJS_REF").unwrap());
-        let config = Config::load(&root.join("test262.conf")).unwrap();
+        let config = Config::load(&root.join("test262.conf"), None).unwrap();
         assert_eq!(config.mode, Mode::DefaultSloppy);
         assert!(!config.local && !config.skip_async && !config.skip_module);
         assert_eq!(config.features.len(), 168);
@@ -380,7 +544,7 @@ mod tests {
         assert_eq!(config.exclude_files.len(), 17);
         assert_eq!(config.exclude_dirs.len(), 3);
         assert!(config.tests.is_empty());
-        let local = Config::load(&root.join("tests.conf")).unwrap();
+        let local = Config::load(&root.join("tests.conf"), None).unwrap();
         assert!(local.local);
         assert_eq!(local.features, ["skip-if-tcc".into()].into());
         assert!(local.skip_features.is_empty());

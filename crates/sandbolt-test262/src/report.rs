@@ -14,10 +14,18 @@ pub(crate) struct Exception {
     pub line: u32,
 }
 
+/// How an execution ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
+    /// The test ran to its end.
     Complete,
+    /// The test threw.
     Exception(Exception),
+    /// The engine stopped the test at its heap cap. This is the engine's answer to the test, as
+    /// an exception is, so a list of expected failures can hold it.
+    OutOfMemory,
+    /// The test has no answer: it ran past its deadline, the runner panicked, or the runner
+    /// couldn't set it up. A list of expected failures never holds one.
     HostFailure(String),
 }
 
@@ -31,11 +39,18 @@ pub(crate) struct Execution {
 }
 
 impl Execution {
+    /// Whether the engine gave the test an answer, rather than a timeout, a panic or a host
+    /// failure cutting it short.
+    pub(crate) fn finished(&self) -> bool {
+        !matches!(self.outcome, Outcome::HostFailure(_))
+    }
+
     pub(crate) fn failure(&self, phase_strict: bool) -> Option<Failure> {
         let host_line = self.test_line;
         let (line, message) = match (&self.negative, &self.outcome) {
             (None, Outcome::Complete) => return None,
             (_, Outcome::HostFailure(message)) => (host_line, message.clone()),
+            (_, Outcome::OutOfMemory) => (host_line, "engine ran out of memory".into()),
             (None, Outcome::Exception(error)) => (error.line, error.message.clone()),
             (Some(expected), Outcome::Complete) => (
                 host_line,
@@ -171,7 +186,7 @@ impl Baseline {
         let mut text = String::new();
         let mut entries: Vec<_> = self.0.iter().collect();
         entries.sort_by(|a, b| {
-            crate::runner::natural_cmp(&a.0.path, &b.0.path).then(a.0.strict.cmp(&b.0.strict))
+            crate::runner::name_cmp(&a.0.path, &b.0.path).then(a.0.strict.cmp(&b.0.strict))
         });
         for (key, failure) in entries {
             writeln!(&mut text, "{}", failure.row(key)).unwrap();
@@ -203,7 +218,7 @@ fn parse_row(text: &str) -> Option<(Key, Failure)> {
     ))
 }
 
-fn replace(path: &Path, source: &str) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, source: &str) -> io::Result<()> {
     let suffix = format!("test262-{}.tmp", std::process::id());
     let temporary = path.with_extension(suffix);
     let mut file = File::create_new(&temporary)?;

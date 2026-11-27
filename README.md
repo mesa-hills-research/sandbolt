@@ -62,7 +62,9 @@ C stays ahead on cold engine startup and bootstrap heap because Sandbolt builds 
 
 ## Test262
 
-On `tc39/test262` (`5ef1e57`) using QuickJS-ng's `test262.conf` (`-a -m --phase-strict`), with the same 4,802 excluded and 5,736 skipped tests as upstream, Sandbolt passes all 82,220 executed variants with 0 errors. Upstream C QuickJS-ng v0.17.0 reports 49 errors on the same configuration without `--phase-strict`.
+Sandbolt passes 45,104 of the 53,795 files of `tc39/test262` at `2e58f87`, with every feature turned on and nothing skipped. [`expected-failures.txt`](crates/sandbolt-test262/expected-failures.txt) lists the other 8,691 under the reasons they fail, most of them Temporal (6,738) and Intl (1,258), and [the runner's README](crates/sandbolt-test262/README.md) says how to check a run against it.
+
+On `tc39/test262` (`5ef1e57`) using QuickJS-ng's `test262.conf` (`-a -m --phase-strict`), with the same 4,802 excluded and 5,736 skipped tests as upstream, Sandbolt passes all 82,224 executed variants with 0 errors. Upstream C QuickJS-ng v0.17.0 reports 49 errors on the same configuration without `--phase-strict`. Its runner executes 82,220 variants, because it treats files whose names differ only in leading zeros, such as `escaped-hash-u0023.js` and `escaped-hash-u23.js`, as one file.
 
 ## License
 
