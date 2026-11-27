@@ -1194,12 +1194,11 @@ fn set_from<'s>(
     let Some(receiver_id) = ctx.get(receiver).as_object() else {
         return Ok(Err(SetFailure::NotObject));
     };
-    if let Some(desc) = get_own_property_descriptor(ctx, receiver, key)? {
-        if desc.is_accessor() {
-            return Ok(Err(SetFailure::NoSetter));
-        }
-        if desc.writable == Some(false) {
-            return Ok(Err(SetFailure::ReadOnly));
+    if let Some(existing) = receiver_own_kind(ctx, receiver, receiver_id, key)? {
+        match existing {
+            OwnKind::Accessor => return Ok(Err(SetFailure::NoSetter)),
+            OwnKind::ReadOnly => return Ok(Err(SetFailure::ReadOnly)),
+            OwnKind::Writable => {}
         }
         let ok = define_own_property(
             ctx,
@@ -1227,6 +1226,50 @@ fn set_from<'s>(
             Err(SetFailure::NotExtensible)
         })
     }
+}
+
+/// What [[Set]] reads of an existing own property of its receiver.
+enum OwnKind {
+    Accessor,
+    ReadOnly,
+    Writable,
+}
+
+/// The kind of the receiver's own property `key`, which is all
+/// OrdinarySetWithOwnDescriptor reads of it. Its value is never observed
+/// there, so an ordinary property's value stays as it is: a built-in created
+/// on first use is not created by a store that replaces it. A proxy's
+/// `getOwnPropertyDescriptor` trap and the other exotic objects still run as
+/// [[GetOwnProperty]] does.
+fn receiver_own_kind<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    receiver: Handle<'s>,
+    id: ObjId,
+    key: PropKey,
+) -> JsResult<Option<OwnKind>> {
+    let heap = ctx.heap();
+    let exotic = (is_proxy(ctx, id) && !is_private(heap, key))
+        || namespace_binding(heap, id, key).is_some()
+        || typed_index(heap, id, key).is_some();
+    if !exotic && let Some((value, flags)) = own(heap, id, key) {
+        return Ok(Some(if matches!(value.decode(), ValueKind::Accessor(_)) {
+            OwnKind::Accessor
+        } else if flags.contains(PropFlags::WRITABLE) {
+            OwnKind::Writable
+        } else {
+            OwnKind::ReadOnly
+        }));
+    }
+    let Some(desc) = get_own_property_descriptor(ctx, receiver, key)? else {
+        return Ok(None);
+    };
+    Ok(Some(if desc.is_accessor() {
+        OwnKind::Accessor
+    } else if desc.writable == Some(false) {
+        OwnKind::ReadOnly
+    } else {
+        OwnKind::Writable
+    }))
 }
 
 pub(crate) fn proxy_parts(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<(ObjId, ObjId)> {

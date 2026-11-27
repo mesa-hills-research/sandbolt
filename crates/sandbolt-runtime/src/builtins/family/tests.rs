@@ -306,6 +306,24 @@ fn a_global_changed_before_first_use_is_never_created() {
             false,
         ),
         ("var CallSite; typeof CallSite", "object", true),
+        // A store whose receiver differs from the target reads only the
+        // receiver property's kind, never its value.
+        (
+            "Reflect.set({}, 'CallSite', 42, globalThis) + ',' + CallSite",
+            "true,42",
+            false,
+        ),
+        (
+            "class B {}; class C extends B { m() { super.CallSite = 3; } };
+             C.prototype.m.call(globalThis); CallSite",
+            "3",
+            false,
+        ),
+        (
+            "Reflect.set({}, 'CallSite', 4, new Proxy(globalThis, {})) + ',' + CallSite",
+            "true,4",
+            true,
+        ),
     ] {
         let mut engine = engine();
         assert_eq!(eval(&mut engine, source), expected, "{source}");
