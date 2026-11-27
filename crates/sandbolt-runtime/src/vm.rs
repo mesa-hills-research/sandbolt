@@ -610,6 +610,12 @@ impl Interrupts {
         self.active
     }
 
+    /// Whether a stop was reported since the last entry point.
+    #[inline]
+    pub(crate) fn raised(&self) -> bool {
+        self.raised
+    }
+
     /// Records a stop that came from elsewhere.
     pub(crate) fn raise(&mut self) {
         if !self.raised {

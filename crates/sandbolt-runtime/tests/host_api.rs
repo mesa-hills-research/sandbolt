@@ -1109,3 +1109,55 @@ fn engine_state_is_shared_by_host_functions_and_traced_as_a_root() {
     drop(engine);
     assert_eq!(drops.count(), 2);
 }
+
+#[test]
+fn a_host_panic_in_a_collection_an_allocation_needed_stops_the_script_uncatchably() {
+    for (panic_in_drop, panic_in_trace, expected) in [
+        (true, false, "finalizer panic"),
+        (false, true, "trace panic"),
+    ] {
+        let mut engine = JsEngine::new(EngineLimits {
+            heap_bytes: 4 * 1024 * 1024,
+            ..EngineLimits::default()
+        })
+        .unwrap();
+        let drops = Drops::default();
+        let trace = Arc::new(AtomicBool::new(false));
+        define_touchy(&mut engine, &drops, &trace);
+        eval(
+            &mut engine,
+            "var after = 'nothing'; var kept = touchy(false); 0",
+        );
+        let dead = touchy_held_by_host(&mut engine, 1, panic_in_drop);
+        release(&mut engine, dead);
+        trace.store(panic_in_trace, Ordering::Relaxed);
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            engine.eval(
+                "try { 'a'.repeat(8 * 1024 * 1024); after = 'allocated'; }
+                 catch (e) { after = 'caught'; } finally { after += ':finally'; }",
+                EvalOptions::default(),
+            )
+        }))
+        .unwrap_err();
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&expected));
+        trace.store(false, Ordering::Relaxed);
+        assert_eq!(eval(&mut engine, "after"), "nothing", "{expected}");
+    }
+}
+
+#[test]
+fn installing_the_host_bridge_resumes_a_panic_from_its_collection() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let never = Arc::new(AtomicBool::new(false));
+    define_touchy(&mut engine, &drops, &never);
+    let dead = touchy_held_by_host(&mut engine, 1, true);
+    release(&mut engine, dead);
+    engine.runtime().heap().ledger.set_gc_threshold(1);
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        engine.install_host_bridge(Box::new(|text| text.to_owned()))
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
+    assert_eq!(drops.count(), 1);
+}

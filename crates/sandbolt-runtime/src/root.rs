@@ -405,6 +405,11 @@ impl<'s> ExecCtx<'_, 's> {
                     .iter()
                     .any(|realm| self.runtime.heap.realm(*realm).oom_error.object == object)
             });
+        // Once the script is stopping, as after a host panic in a collection,
+        // nothing it throws can be caught.
+        if self.runtime.vm.interrupts.raised() {
+            return Abrupt::Interrupted;
+        }
         Abrupt::Thrown
     }
 

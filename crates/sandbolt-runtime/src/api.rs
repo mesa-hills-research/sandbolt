@@ -433,10 +433,13 @@ impl JsEngine {
     }
 
     pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {
-        let realm = self.default_realm();
-        self.runtime
-            .with_scope(realm, crate::builtins::vm_internal::install_host)
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime).error)?;
+        self.entry(|engine| {
+            let realm = engine.default_realm();
+            engine
+                .runtime
+                .with_scope(realm, crate::builtins::vm_internal::install_host)
+                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })?;
         self.set_host_callback(callback);
         Ok(())
     }
