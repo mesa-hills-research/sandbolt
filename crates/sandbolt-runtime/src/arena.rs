@@ -23,6 +23,19 @@ pub trait ArenaItem {
     const ROOTS: bool = false;
 }
 
+/// What the write barrier is told about a store.
+///
+/// A collector handles the two differently. A generational one needn't remember a cell it has
+/// just allocated in the young generation, and an incremental one marks a new cell live instead
+/// of re-scanning it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Store {
+    /// A new cell's first contents, written as the arena inserts it.
+    Initial,
+    /// A later store into a cell that already exists.
+    Update,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mark {
     White,
@@ -113,32 +126,37 @@ impl<T: ArenaItem> Arena<T> {
             });
             T::Id::from_parts(index, generation)
         };
-        // The new cell's contents are its first stores.
-        self.write_barrier(id);
+        self.write_barrier(id, Store::Initial);
         id
     }
 
     /// The write barrier. Every store into a cell passes through here before it happens.
     ///
     /// It runs for a cell before the arena hands out `&mut` access to it, so it learns which cell
-    /// is written but not what goes in. That is what an object-granular remembered set
-    /// (generational) or a backward barrier that re-scans the cell (incremental) needs. The
-    /// collector can't run while that `&mut` lives, since it needs the whole heap, so nothing
-    /// comes between the barrier and the stores it covers. A later borrow calls it again.
+    /// is written and whether the cell is new, but not what goes in. That is what an
+    /// object-granular remembered set (generational) or a backward barrier that re-scans the cell
+    /// (incremental) needs. The collector can't run while that `&mut` lives, since it needs the
+    /// whole heap, so nothing comes between the barrier and the stores it covers. A later borrow
+    /// calls it again.
     ///
     /// An arena of roots skips it, since every collection scans roots whole. Every collection
     /// marks the whole heap today, so the barrier does nothing outside tests and compiles to
     /// nothing on the property and element paths of the fast loop. Traced data must never sit
     /// behind interior mutability (`Cell`, `RefCell`), which would let a store skip it.
     #[inline(always)]
-    fn write_barrier(&mut self, id: T::Id) {
+    fn write_barrier(&mut self, id: T::Id, store: Store) {
         if T::ROOTS {
             return;
         }
         #[cfg(test)]
-        barrier_log::record(std::any::type_name::<T>(), id.index(), id.generation());
+        barrier_log::record(
+            std::any::type_name::<T>(),
+            id.index(),
+            id.generation(),
+            store,
+        );
         #[cfg(not(test))]
-        let _ = id;
+        let _ = (id, store);
     }
 
     fn slot(&self, id: T::Id) -> Option<&Slot<T>> {
@@ -166,7 +184,7 @@ impl<T: ArenaItem> Arena<T> {
         if !live {
             return None;
         }
-        self.write_barrier(id);
+        self.write_barrier(id, Store::Update);
         self.slots[id.index() as usize].value.as_mut()
     }
 
@@ -242,7 +260,7 @@ impl<T: ArenaItem> Arena<T> {
     ) {
         let generation = self.slots[index].generation;
         if barrier && self.slots[index].value.is_some() {
-            self.write_barrier(T::Id::from_parts(index as u32, generation));
+            self.write_barrier(T::Id::from_parts(index as u32, generation), Store::Update);
         }
         let (before, rest) = self.slots.split_at_mut(index);
         let (slot, after) = rest.split_first_mut().unwrap();
@@ -372,7 +390,7 @@ mod barrier_tests;
 pub(crate) mod barrier_log {
     use std::cell::RefCell;
 
-    use super::ArenaItem;
+    use super::{ArenaItem, Store};
     use crate::value::ArenaId;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -380,19 +398,21 @@ pub(crate) mod barrier_log {
         item: &'static str,
         index: u32,
         generation: u16,
+        store: Store,
     }
 
     thread_local! {
         static LOG: RefCell<Option<Vec<Write>>> = const { RefCell::new(None) };
     }
 
-    pub(super) fn record(item: &'static str, index: u32, generation: u16) {
+    pub(super) fn record(item: &'static str, index: u32, generation: u16, store: Store) {
         LOG.with_borrow_mut(|log| {
             if let Some(log) = log {
                 log.push(Write {
                     item,
                     index,
                     generation,
+                    store,
                 });
             }
         });
@@ -409,20 +429,26 @@ pub(crate) mod barrier_log {
     pub(crate) struct Writes(Vec<Write>);
 
     impl Writes {
-        /// Whether the barrier saw the cell `id` of the arena of `T`.
-        pub(crate) fn saw<T: ArenaItem>(&self, id: T::Id) -> bool {
-            let item = std::any::type_name::<T>();
-            self.0.iter().any(|write| {
-                write.item == item
+        /// Whether the barrier saw a store of this kind into the cell `id` of the arena of `T`.
+        ///
+        /// A cell made while recording is seen first as it's inserted. Only `Store::Update`
+        /// shows that a store made after that, into the existing cell, reached the barrier too.
+        pub(crate) fn saw<T: ArenaItem>(&self, store: Store, id: T::Id) -> bool {
+            self.of::<T>().any(|write| {
+                write.store == store
                     && write.index == id.index()
                     && write.generation == id.generation()
             })
         }
 
-        /// How many times the barrier saw a cell of the arena of `T`.
-        pub(crate) fn count<T: ArenaItem>(&self) -> usize {
+        /// How many stores of this kind the barrier saw into cells of the arena of `T`.
+        pub(crate) fn count<T: ArenaItem>(&self, store: Store) -> usize {
+            self.of::<T>().filter(|write| write.store == store).count()
+        }
+
+        fn of<T: ArenaItem>(&self) -> impl Iterator<Item = &Write> {
             let item = std::any::type_name::<T>();
-            self.0.iter().filter(|write| write.item == item).count()
+            self.0.iter().filter(move |write| write.item == item)
         }
     }
 }
@@ -446,19 +472,23 @@ mod tests {
             arena.try_reserve_slot(&ledger).unwrap();
             (first, arena.insert_reserved(Item))
         });
-        assert!(inserted.saw::<Item>(first) && inserted.saw::<Item>(second));
-        assert_eq!(inserted.count::<Item>(), 2);
+        assert!(inserted.saw::<Item>(Store::Initial, first));
+        assert!(inserted.saw::<Item>(Store::Initial, second));
+        assert_eq!(inserted.count::<Item>(Store::Initial), 2);
+        assert_eq!(inserted.count::<Item>(Store::Update), 0);
 
         let (_, written) = barrier_log::recording(|| {
             arena.write(second).unwrap();
         });
-        assert!(written.saw::<Item>(second));
-        assert_eq!(written.count::<Item>(), 1);
+        assert!(written.saw::<Item>(Store::Update, second));
+        assert_eq!(written.count::<Item>(Store::Update), 1);
+        assert_eq!(written.count::<Item>(Store::Initial), 0);
 
         arena.remove(first).unwrap();
         let (_, visited) = barrier_log::recording(|| arena.for_each_live_mut(|_, _| {}));
-        assert!(visited.saw::<Item>(second));
-        assert_eq!(visited.count::<Item>(), 1);
+        assert!(visited.saw::<Item>(Store::Update, second));
+        assert_eq!(visited.count::<Item>(Store::Update), 1);
+        assert_eq!(visited.count::<Item>(Store::Initial), 0);
     }
 
     #[test]
@@ -475,7 +505,8 @@ mod tests {
             arena.write(id).unwrap();
             arena.for_each_live_mut(|_, _| {});
         });
-        assert_eq!(writes.count::<Root>(), 0);
+        assert_eq!(writes.count::<Root>(Store::Initial), 0);
+        assert_eq!(writes.count::<Root>(Store::Update), 0);
     }
 
     #[cfg(not(feature = "gc_stress"))]
@@ -487,7 +518,7 @@ mod tests {
         arena.remove(id).unwrap();
         let (opened, writes) = barrier_log::recording(|| arena.write(id).is_some());
         assert!(!opened);
-        assert_eq!(writes.count::<Item>(), 0);
+        assert_eq!(writes.count::<Item>(Store::Update), 0);
     }
 
     #[test]
