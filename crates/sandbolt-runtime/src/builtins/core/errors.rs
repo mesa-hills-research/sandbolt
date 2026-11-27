@@ -186,7 +186,7 @@ pub(super) fn dispatch<'s>(
             convert::require_object_coercible(ctx, ctx.get(this))?;
             let value = args.get(0).map_or(Value::UNDEFINED, |arg| ctx.get(arg));
             let id = ctx.realm_id();
-            let realm = ctx.runtime.heap.realms.get_mut(id).unwrap();
+            let realm = ctx.runtime.heap.realms.write(id).unwrap();
             if op == LIMIT_SET {
                 realm.error_stack_limit = value;
             } else {

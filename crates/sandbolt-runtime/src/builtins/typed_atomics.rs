@@ -372,7 +372,7 @@ pub(crate) fn fast_typed_array_set(
     index: usize,
     value: Value,
 ) -> Option<()> {
-    let ObjectData::ArrayBuffer(buffer) = &mut objects.get_mut(view.buffer).unwrap().data else {
+    let ObjectData::ArrayBuffer(buffer) = &mut objects.write(view.buffer).unwrap().data else {
         return None;
     };
     if buffer.immutable {

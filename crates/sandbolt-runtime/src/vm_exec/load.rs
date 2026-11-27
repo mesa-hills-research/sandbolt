@@ -152,7 +152,7 @@ pub(super) fn load_functions(
             ctx.runtime
                 .heap
                 .bytecode
-                .get_mut(id)
+                .write(id)
                 .unwrap()
                 .constants
                 .push_reserved(value);

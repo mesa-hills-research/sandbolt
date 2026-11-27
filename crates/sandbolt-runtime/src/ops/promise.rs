@@ -42,7 +42,7 @@ pub fn react_to_fulfillment<'s>(
     }
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Promise(promise) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Promise(promise) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         promise.reactions.push(

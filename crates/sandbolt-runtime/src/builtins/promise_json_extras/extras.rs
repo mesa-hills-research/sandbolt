@@ -225,7 +225,7 @@ fn initialize_dom_exception<'s>(
         })
         .map_or(0, |index| index as i32 + 1);
     let id = ctx.object_id(object)?;
-    let ObjectData::DomException(slots) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
+    let ObjectData::DomException(slots) = &mut ctx.runtime.heap.objects.write(id).unwrap().data
     else {
         unreachable!()
     };

@@ -75,7 +75,7 @@ pub(crate) fn array_from_stack<'s>(
     let id = ctx.object_id(array)?;
     ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let ObjectData::Array(data) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Array(data) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         data.elements
@@ -574,7 +574,7 @@ fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> bool {
         .and_then(|prog| TrackedBox::new(&heap.ledger, prog));
     if let Ok(prog) = compiled {
         heap.bytecode
-            .get_mut(code)
+            .write(code)
             .unwrap()
             .compiled
             .as_mut()
@@ -958,11 +958,11 @@ pub(crate) fn run_frame(
                                     break FastBreak::Slow(orig_pcs[cur_ip]);
                                 }
                             }
-                            let entry = heap.var_refs.get_mut(id).unwrap();
+                            let entry = heap.var_refs.write(id).unwrap();
                             match entry.state {
                                 VarRefState::OpenStack(i) => stack[i as usize] = value,
                                 VarRefState::OpenCoro { coro, local } => {
-                                    heap.coroutines.get_mut(coro).unwrap().stack[local as usize] =
+                                    heap.coroutines.write(coro).unwrap().stack[local as usize] =
                                         value;
                                 }
                                 VarRefState::Closed(_) => entry.state = VarRefState::Closed(value),
@@ -1011,7 +1011,7 @@ pub(crate) fn run_frame(
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
                             let inc = matches!(op, FastOp::IncVarRef(_));
-                            let entry = heap.var_refs.get_mut(id).unwrap();
+                            let entry = heap.var_refs.write(id).unwrap();
                             match entry.state {
                                 VarRefState::OpenStack(i) => {
                                     let cur = stack[i as usize];
@@ -1027,7 +1027,7 @@ pub(crate) fn run_frame(
                                 }
                                 VarRefState::OpenCoro { coro, local } => {
                                     let coro_stack =
-                                        &mut heap.coroutines.get_mut(coro).unwrap().stack;
+                                        &mut heap.coroutines.write(coro).unwrap().stack;
                                     let cur = coro_stack[local as usize];
                                     let next = if inc {
                                         fast_inc_value(cur)
@@ -2004,7 +2004,7 @@ pub(crate) fn run_frame(
                                     cache::GlobalBinding::Property { slot, .. },
                                 ) => {
                                     sp -= 1;
-                                    heap.objects.get_mut(id).unwrap().props[slot] = stack[sp];
+                                    heap.objects.write(id).unwrap().props[slot] = stack[sp];
                                 }
                                 (
                                     FastOp::MakeVarRef(_),
@@ -2077,7 +2077,7 @@ pub(crate) fn run_frame(
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
                             if writing {
-                                heap.objects.get_mut(global).unwrap().props[slot] = stack[sp - 1];
+                                heap.objects.write(global).unwrap().props[slot] = stack[sp - 1];
                                 sp = source;
                             } else {
                                 stack[sp] = object.props[slot];
@@ -2125,7 +2125,7 @@ pub(crate) fn run_frame(
                                                 .is_some_and(|&v| v != Value::EMPTY) =>
                                     {
                                         let ObjectData::Array(array) =
-                                            &mut heap.objects.get_mut(id).unwrap().data
+                                            &mut heap.objects.write(id).unwrap().data
                                         else {
                                             unreachable!()
                                         };
@@ -2149,7 +2149,7 @@ pub(crate) fn run_frame(
                                     {
                                         if element < array.elements.capacity() {
                                             let ObjectData::Array(array) =
-                                                &mut heap.objects.get_mut(id).unwrap().data
+                                                &mut heap.objects.write(id).unwrap().data
                                             else {
                                                 unreachable!()
                                             };
@@ -2197,7 +2197,7 @@ pub(crate) fn run_frame(
                                             {
                                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                                             }
-                                            heap.objects.get_mut(id).unwrap().props[slot] = value;
+                                            heap.objects.write(id).unwrap().props[slot] = value;
                                         } else {
                                             let proto_ok = shape.proto.is_none_or(|p_id| {
                                                 let p = heap.object(p_id);
@@ -2212,8 +2212,8 @@ pub(crate) fn run_frame(
                                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                                             }
                                             if shape.dict_has_spare_capacity(&object.props) {
-                                                let shape = heap.shapes.get_mut(shape_id).unwrap();
-                                                let object = heap.objects.get_mut(id).unwrap();
+                                                let shape = heap.shapes.write(shape_id).unwrap();
+                                                let object = heap.objects.write(id).unwrap();
                                                 shape.dict_insert_reserved(
                                                     &mut object.props,
                                                     crate::shape::ShapeProp {
@@ -2303,7 +2303,7 @@ pub(crate) fn run_frame(
                                             .is_some_and(|&v| v != Value::EMPTY) =>
                                 {
                                     let ObjectData::Array(array) =
-                                        &mut heap.objects.get_mut(id).unwrap().data
+                                        &mut heap.objects.write(id).unwrap().data
                                     else {
                                         unreachable!()
                                     };
@@ -2386,8 +2386,8 @@ pub(crate) fn run_frame(
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             }
                             let shape_id = obj.shape;
-                            let shape = heap.shapes.get_mut(shape_id).unwrap();
-                            let object = heap.objects.get_mut(id).unwrap();
+                            let shape = heap.shapes.write(shape_id).unwrap();
+                            let object = heap.objects.write(id).unwrap();
                             match shape.dict_delete_if_configurable(
                                 &heap.ledger,
                                 &mut object.props,
@@ -2576,7 +2576,7 @@ pub(crate) fn run_frame(
                                         }
                                         FN_ARRAY_POP if method && count == 0 => {
                                             if let Some(arr_id) = stack[base].as_object() {
-                                                let obj = heap.objects.get_mut(arr_id).unwrap();
+                                                let obj = heap.objects.write(arr_id).unwrap();
                                                 if obj.flags.contains(ObjectFlags::FAST_ARRAY)
                                                     && !obj
                                                         .flags
@@ -2633,7 +2633,7 @@ pub(crate) fn run_frame(
                                                 if can_push {
                                                     let ObjectData::Array(array) = &mut heap
                                                         .objects
-                                                        .get_mut(arr_id)
+                                                        .write(arr_id)
                                                         .unwrap()
                                                         .data
                                                     else {
@@ -2882,7 +2882,7 @@ pub(crate) fn run_frame(
                                                     let removed = if let Some(bucket) = bucket_opt {
                                                         match &mut heap
                                                             .objects
-                                                            .get_mut(id)
+                                                            .write(id)
                                                             .unwrap()
                                                             .data
                                                         {
@@ -2945,7 +2945,7 @@ pub(crate) fn run_frame(
                                                         if !is_set {
                                                             let ObjectData::Map(d) = &mut heap
                                                                 .objects
-                                                                .get_mut(id)
+                                                                .write(id)
                                                                 .unwrap()
                                                                 .data
                                                             else {
@@ -2958,7 +2958,7 @@ pub(crate) fn run_frame(
                                                     } else if spare {
                                                         let ok = match &mut heap
                                                             .objects
-                                                            .get_mut(id)
+                                                            .write(id)
                                                             .unwrap()
                                                             .data
                                                         {
@@ -3038,7 +3038,7 @@ pub(crate) fn run_frame(
                                                 let wk = heap.weak_key(key);
                                                 let removed = if let Some(wk) = wk {
                                                     let ObjectData::WeakMap(d) =
-                                                        &mut heap.objects.get_mut(id).unwrap().data
+                                                        &mut heap.objects.write(id).unwrap().data
                                                     else {
                                                         unreachable!()
                                                     };
@@ -3072,7 +3072,7 @@ pub(crate) fn run_frame(
                                                 };
                                                 if let Some(wk) = heap.weak_key(key) {
                                                     let ObjectData::WeakMap(d) =
-                                                        &mut heap.objects.get_mut(id).unwrap().data
+                                                        &mut heap.objects.write(id).unwrap().data
                                                     else {
                                                         unreachable!()
                                                     };
@@ -3632,8 +3632,8 @@ fn handle_fast_break(
             ctx.runtime.vm.frames[index].pc = next_pc;
             ctx.allocate(|rt| {
                 let heap = &mut rt.heap;
-                let shape = heap.shapes.get_mut(shape_id).unwrap();
-                let object = heap.objects.get_mut(id).unwrap();
+                let shape = heap.shapes.write(shape_id).unwrap();
+                let object = heap.objects.write(id).unwrap();
                 shape.dict_insert(
                     &heap.ledger,
                     &mut object.props,
@@ -3670,7 +3670,7 @@ fn handle_fast_break(
                     shape_alive = false;
                     return Ok(());
                 }
-                let obj = heap.objects.get_mut(id).unwrap();
+                let obj = heap.objects.write(id).unwrap();
                 obj.props.push(&heap.ledger, value)?;
                 obj.shape = to_shape;
                 Ok(())
@@ -4175,11 +4175,11 @@ fn set_var_ref_value(
     binding: VarRefId,
     value: Value,
 ) {
-    let entry = var_refs.get_mut(binding).unwrap();
+    let entry = var_refs.write(binding).unwrap();
     match entry.state {
         VarRefState::OpenStack(i) => stack[i as usize] = value,
         VarRefState::OpenCoro { coro, local } => {
-            coroutines.get_mut(coro).unwrap().stack[local as usize] = value;
+            coroutines.write(coro).unwrap().stack[local as usize] = value;
         }
         VarRefState::Closed(_) => entry.state = VarRefState::Closed(value),
     }
@@ -4457,7 +4457,7 @@ fn run_raw_frame(
 fn append_array_slot(ctx: &mut ExecCtx<'_, '_>, id: ObjId, value: Value) -> JsResult<()> {
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Array(array) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Array(array) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         array.elements.push(&heap.ledger, value)?;

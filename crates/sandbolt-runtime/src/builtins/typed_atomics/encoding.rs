@@ -217,7 +217,7 @@ fn decode_into(
     let heap = &mut ctx.runtime.heap;
     let str_len = heap.strings.get(input).unwrap().len() as usize;
     let units = StringUnits::new(&heap.strings, input);
-    let obj = heap.objects.get_mut(view.buffer).unwrap();
+    let obj = heap.objects.write(view.buffer).unwrap();
     decode(units, str_len, len, base64, url, last, |offset, bytes| {
         let offset = view.byte_offset + offset;
         match &mut obj.data {

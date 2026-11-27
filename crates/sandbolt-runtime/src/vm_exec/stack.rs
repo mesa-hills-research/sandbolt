@@ -104,7 +104,7 @@ fn save_error_data(
     if let Some(stack) = build_stack(ctx, error, skip, parse, Some(id))?
         && !has_own_stack(ctx.heap(), id)
     {
-        let object = ctx.runtime.heap.objects.get_mut(id).unwrap();
+        let object = ctx.runtime.heap.objects.write(id).unwrap();
         let ObjectData::Error(data) = &mut object.data else {
             unreachable!()
         };
@@ -216,7 +216,7 @@ fn build_stack_inner(
                     ..frame
                 });
             }
-            let ObjectData::Error(data) = &mut heap.objects.get_mut(id).unwrap().data else {
+            let ObjectData::Error(data) = &mut heap.objects.write(id).unwrap().data else {
                 unreachable!()
             };
             data.frames = saved;

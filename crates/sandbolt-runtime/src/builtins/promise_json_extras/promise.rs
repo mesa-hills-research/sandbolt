@@ -180,8 +180,7 @@ fn state_data(ctx: &ExecCtx<'_, '_>, state: Handle<'_>) -> HostObjectData {
 
 fn update_state<'a>(ctx: &'a mut ExecCtx<'_, '_>, state: Handle<'_>) -> &'a mut HostObjectData {
     let id = ctx.runtime.vm.stack[state.index()].as_object().unwrap();
-    let ObjectData::HostObject(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
-    else {
+    let ObjectData::HostObject(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     data
@@ -402,7 +401,7 @@ fn settle<'s>(
         if count > 0 {
             runtime.reserve_jobs(count)?;
         }
-        let ObjectData::Promise(data) = &mut runtime.heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Promise(data) = &mut runtime.heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         let reactions = if reject {
@@ -459,7 +458,7 @@ pub(crate) fn perform_promise_then<'s>(
     } else {
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
-            let ObjectData::Promise(data) = &mut heap.objects.get_mut(id).unwrap().data else {
+            let ObjectData::Promise(data) = &mut heap.objects.write(id).unwrap().data else {
                 unreachable!()
             };
             data.reactions.try_reserve(&heap.ledger, 1)?;
@@ -469,7 +468,7 @@ pub(crate) fn perform_promise_then<'s>(
             Ok(())
         })?;
     }
-    let ObjectData::Promise(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::Promise(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     data.is_handled = true;

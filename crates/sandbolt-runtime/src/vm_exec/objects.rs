@@ -172,7 +172,7 @@ fn set_home(ctx: &mut ExecCtx<'_, '_>, function: Value, home: ObjId) {
         return;
     };
     if let ObjectData::BytecodeFunction(data) =
-        &mut ctx.runtime.heap.objects.get_mut(function).unwrap().data
+        &mut ctx.runtime.heap.objects.write(function).unwrap().data
     {
         data.home_object = Some(home);
     }
@@ -433,7 +433,7 @@ pub(super) fn object_op(
                     };
                     if fast {
                         let null_shape = crate::realm::ensure_null_proto_shape(ctx)?;
-                        ctx.runtime.heap.objects.get_mut(id).unwrap().shape = null_shape;
+                        ctx.runtime.heap.objects.write(id).unwrap().shape = null_shape;
                         return Ok(none(1));
                     }
                 }
@@ -605,7 +605,7 @@ fn define_class<'s>(
     } else {
         false
     };
-    let object = ctx.runtime.heap.objects.get_mut(id).unwrap();
+    let object = ctx.runtime.heap.objects.write(id).unwrap();
     object.flags |= ObjectFlags::IS_CONSTRUCTOR;
     let ObjectData::BytecodeFunction(f) = &mut object.data else {
         return Err(ctx.throw_type_error("invalid class constructor"));

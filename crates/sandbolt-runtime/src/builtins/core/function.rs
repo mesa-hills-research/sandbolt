@@ -29,7 +29,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let proto_id = ctx.realm().function_proto;
     let proto = ctx.root(Value::object(proto_id))?;
     let ObjectData::NativeFunction(data) =
-        &mut ctx.runtime.heap.objects.get_mut(proto_id).unwrap().data
+        &mut ctx.runtime.heap.objects.write(proto_id).unwrap().data
     else {
         unreachable!()
     };

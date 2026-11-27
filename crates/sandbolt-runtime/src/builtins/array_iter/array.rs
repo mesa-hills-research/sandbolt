@@ -120,7 +120,7 @@ pub(crate) fn array_to_string<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<
     ctx.runtime
         .heap
         .realms
-        .get_mut(realm)
+        .write(realm)
         .unwrap()
         .array_to_string = ctx.get(function);
     Ok(function)
@@ -384,7 +384,7 @@ fn make_array<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> 
     let result_id = ctx.object_id(result)?;
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Array(data) = &mut heap.objects.get_mut(result_id).unwrap().data else {
+        let ObjectData::Array(data) = &mut heap.objects.write(result_id).unwrap().data else {
             unreachable!()
         };
         data.elements.try_reserve_exact(&heap.ledger, args.len())?;
@@ -525,8 +525,7 @@ fn fast_push_output_index<'s>(
         return Ok(false);
     }
     let pushed = {
-        let ObjectData::Array(array) =
-            &mut ctx.runtime.heap.objects.get_mut(output_id).unwrap().data
+        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.write(output_id).unwrap().data
         else {
             unreachable!()
         };
@@ -541,8 +540,7 @@ fn fast_push_output_index<'s>(
     if !pushed {
         ctx.set(val_root, value);
         ctx.allocate(|runtime| {
-            let ObjectData::Array(array) =
-                &mut runtime.heap.objects.get_mut(output_id).unwrap().data
+            let ObjectData::Array(array) = &mut runtime.heap.objects.write(output_id).unwrap().data
             else {
                 unreachable!()
             };

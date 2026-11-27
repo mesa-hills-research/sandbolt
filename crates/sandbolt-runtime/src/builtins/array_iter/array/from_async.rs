@@ -90,7 +90,7 @@ fn state_data<'a>(ctx: &'a ExecCtx<'_, '_>, id: ObjId) -> &'a FromAsyncData {
 }
 
 fn state_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>, id: ObjId) -> &'a mut FromAsyncData {
-    let ObjectData::Iterator(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::Iterator(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     let IteratorKind::FromAsync(state) = &mut data.kind else {

@@ -129,7 +129,7 @@ fn set_payload(
     make: impl Fn(&HeapLedger) -> crate::ledger::AllocResult<ObjectData>,
 ) -> JsResult<()> {
     let payload = ctx.allocate(|rt| make(&rt.heap.ledger))?;
-    ctx.runtime.heap.objects.get_mut(id).unwrap().data = payload;
+    ctx.runtime.heap.objects.write(id).unwrap().data = payload;
     Ok(())
 }
 

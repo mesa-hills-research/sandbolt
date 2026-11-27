@@ -1083,7 +1083,7 @@ impl Parser {
                 let val = self.value_raw(ctx)?;
                 let pushed = {
                     let ObjectData::Array(array) =
-                        &mut ctx.runtime.heap.objects.get_mut(arr_id).unwrap().data
+                        &mut ctx.runtime.heap.objects.write(arr_id).unwrap().data
                     else {
                         unreachable!()
                     };
@@ -1099,7 +1099,7 @@ impl Parser {
                     ctx.set(&elem_root, val);
                     ctx.allocate(|runtime| {
                         let ObjectData::Array(array) =
-                            &mut runtime.heap.objects.get_mut(arr_id).unwrap().data
+                            &mut runtime.heap.objects.write(arr_id).unwrap().data
                         else {
                             unreachable!()
                         };
@@ -1172,14 +1172,14 @@ impl Parser {
                             heap.shapes.get_weak(target).is_some()
                         })
                     {
-                        let object = ctx.runtime.heap.objects.get_mut(obj_id).unwrap();
+                        let object = ctx.runtime.heap.objects.write(obj_id).unwrap();
                         object.props.push_reserved(val);
                         object.shape = next;
                         true
                     } else if let Some((slot, flags)) = shape.find(key)
                         && flags == PropFlags::DEFAULT_DATA
                     {
-                        ctx.runtime.heap.objects.get_mut(obj_id).unwrap().props[slot] = val;
+                        ctx.runtime.heap.objects.write(obj_id).unwrap().props[slot] = val;
                         true
                     } else {
                         false

@@ -1,3 +1,12 @@
+//! Typed arenas that hold every heap cell, and the write barrier that guards them.
+//!
+//! A store that can put a GC reference into heap data, whether a property slot, an array element,
+//! a built-in's payload, a closed-over variable, a shape's prototype or a realm's intrinsic, needs
+//! a `&mut` to the cell that holds it. Slots are private to this module, and the arena hands out
+//! mutable access only after calling `Arena::write_barrier` for the cell. [`Arena::write`] opens
+//! one cell, the bulk visitors walk many, and `insert` writes a new cell's first contents. Code
+//! elsewhere has no other way to change a cell, so the compiler keeps every store on this path.
+
 use std::cell::Cell;
 use std::num::NonZeroU32;
 
@@ -81,7 +90,7 @@ impl<T: ArenaItem> Arena<T> {
 
     pub(crate) fn insert_reserved(&mut self, value: T) -> T::Id {
         self.live += 1;
-        if let Some(free) = self.free {
+        let id = if let Some(free) = self.free {
             let i = index(free);
             let slot = &mut self.slots[i];
             self.free = slot.next.take();
@@ -97,7 +106,29 @@ impl<T: ArenaItem> Arena<T> {
                 mark: Cell::new(Mark::White),
             });
             T::Id::from_parts(index, generation)
-        }
+        };
+        // The new cell's contents are its first stores.
+        self.write_barrier(id);
+        id
+    }
+
+    /// The write barrier. Every store into a cell passes through here before it happens.
+    ///
+    /// It runs for a cell before the arena hands out `&mut` access to it, so it learns which cell
+    /// is written but not what goes in. That is what an object-granular remembered set
+    /// (generational) or a backward barrier that re-scans the cell (incremental) needs. The
+    /// collector can't run while that `&mut` lives, since it needs the whole heap, so nothing
+    /// comes between the barrier and the stores it covers. A later borrow calls it again.
+    ///
+    /// Every collection marks the whole heap today, so the barrier does nothing outside tests and
+    /// compiles to nothing on the property and element paths of the fast loop. Traced data must
+    /// never sit behind interior mutability (`Cell`, `RefCell`), which would let a store skip it.
+    #[inline(always)]
+    fn write_barrier(&mut self, id: T::Id) {
+        #[cfg(test)]
+        barrier_log::record(std::any::type_name::<T>(), id.index(), id.generation());
+        #[cfg(not(test))]
+        let _ = id;
     }
 
     fn slot(&self, id: T::Id) -> Option<&Slot<T>> {
@@ -117,15 +148,16 @@ impl<T: ArenaItem> Arena<T> {
         self.slot(id)?.value.as_ref()
     }
 
-    pub fn get_mut(&mut self, id: T::Id) -> Option<&mut T> {
-        let value = self
-            .slots
-            .get_mut(id.index() as usize)
-            .filter(|slot| slot.generation == id.generation())
-            .and_then(|slot| slot.value.as_mut());
+    /// Opens a live cell for writing, after the write barrier has seen it.
+    pub fn write(&mut self, id: T::Id) -> Option<&mut T> {
+        let live = self.slot(id).is_some();
         #[cfg(feature = "gc_stress")]
-        assert!(value.is_some(), "USE-AFTER-GC: unrooted or stale handle");
-        value
+        assert!(live, "USE-AFTER-GC: unrooted or stale handle");
+        if !live {
+            return None;
+        }
+        self.write_barrier(id);
+        self.slots[id.index() as usize].value.as_mut()
     }
 
     pub fn remove(&mut self, id: T::Id) -> Option<T> {
@@ -182,9 +214,12 @@ impl<T: ArenaItem> Arena<T> {
         index: usize,
         visit: &mut impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
+        let generation = self.slots[index].generation;
+        if self.slots[index].value.is_some() {
+            self.write_barrier(T::Id::from_parts(index as u32, generation));
+        }
         let (before, rest) = self.slots.split_at_mut(index);
         let (slot, after) = rest.split_first_mut().unwrap();
-        let generation = slot.generation;
         if let Some(value) = slot.value.as_mut() {
             visit(value, &|id| {
                 let i = id.index() as usize;
@@ -303,6 +338,66 @@ impl<T: ArenaItem> Default for Arena<T> {
     }
 }
 
+/// Test builds record the write barrier's calls, so tests can show that a store reaches it.
+#[cfg(test)]
+pub(crate) mod barrier_log {
+    use std::cell::RefCell;
+
+    use super::ArenaItem;
+    use crate::value::ArenaId;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Write {
+        item: &'static str,
+        index: u32,
+        generation: u16,
+    }
+
+    thread_local! {
+        static LOG: RefCell<Option<Vec<Write>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(item: &'static str, index: u32, generation: u16) {
+        LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push(Write {
+                    item,
+                    index,
+                    generation,
+                });
+            }
+        });
+    }
+
+    /// The barrier calls made on this thread while `run` ran.
+    pub(crate) fn recording<R>(run: impl FnOnce() -> R) -> (R, Writes) {
+        let outer = LOG.with_borrow_mut(|log| log.replace(Vec::new()));
+        let result = run();
+        let writes = LOG.with_borrow_mut(|log| std::mem::replace(log, outer));
+        (result, Writes(writes.unwrap_or_default()))
+    }
+
+    pub(crate) struct Writes(Vec<Write>);
+
+    impl Writes {
+        /// Whether the barrier saw the cell `id` of the arena of `T`.
+        pub(crate) fn saw<T: ArenaItem>(&self, id: T::Id) -> bool {
+            let item = std::any::type_name::<T>();
+            self.0.iter().any(|write| {
+                write.item == item
+                    && write.index == id.index()
+                    && write.generation == id.generation()
+            })
+        }
+
+        /// How many times the barrier saw a cell of the arena of `T`.
+        pub(crate) fn count<T: ArenaItem>(&self) -> usize {
+            let item = std::any::type_name::<T>();
+            self.0.iter().filter(|write| write.item == item).count()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +406,50 @@ mod tests {
     struct Item;
     impl ArenaItem for Item {
         type Id = ObjId;
+    }
+
+    #[test]
+    fn every_mutable_access_passes_the_write_barrier() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let ((first, second), inserted) = barrier_log::recording(|| {
+            let first = arena.insert(&ledger, Item).unwrap();
+            arena.try_reserve_slot(&ledger).unwrap();
+            (first, arena.insert_reserved(Item))
+        });
+        assert!(inserted.saw::<Item>(first) && inserted.saw::<Item>(second));
+        assert_eq!(inserted.count::<Item>(), 2);
+
+        let (_, written) = barrier_log::recording(|| {
+            arena.write(second).unwrap();
+        });
+        assert!(written.saw::<Item>(second));
+        assert_eq!(written.count::<Item>(), 1);
+
+        arena.remove(first).unwrap();
+        let (_, visited) = barrier_log::recording(|| arena.for_each_live_mut(|_, _| {}));
+        assert!(visited.saw::<Item>(second));
+        assert_eq!(visited.count::<Item>(), 1);
+
+        arena.mark(second);
+        let mut head = None;
+        let (gray, _) = arena.pop_gray().unwrap();
+        arena.link_black(gray, &mut head);
+        let (_, linked) = barrier_log::recording(|| arena.for_each_linked_mut(head, |_, _| {}));
+        assert!(linked.saw::<Item>(second));
+        assert_eq!(linked.count::<Item>(), 1);
+    }
+
+    #[cfg(not(feature = "gc_stress"))]
+    #[test]
+    fn a_stale_handle_opens_nothing_and_skips_the_barrier() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let id = arena.insert(&ledger, Item).unwrap();
+        arena.remove(id).unwrap();
+        let (opened, writes) = barrier_log::recording(|| arena.write(id).is_some());
+        assert!(!opened);
+        assert_eq!(writes.count::<Item>(), 0);
     }
 
     #[test]

@@ -276,7 +276,7 @@ fn fill_dense<'s>(
     ctx.check_interrupt()?;
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Array(array) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Array(array) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         let additional = end.saturating_sub(array.elements.len());
@@ -284,8 +284,7 @@ fn fill_dense<'s>(
     })?;
     for base in (start..end).step_by(1024) {
         ctx.check_interrupt()?;
-        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
-        else {
+        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         let stop = (base + 1024).min(end);
@@ -480,7 +479,7 @@ pub(crate) fn fast_array_pop(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> Option<Val
 
 fn fast_pop(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> Option<Value> {
     let heap = &mut ctx.runtime.heap;
-    let object = heap.objects.get_mut(id).unwrap();
+    let object = heap.objects.write(id).unwrap();
     let ObjectData::Array(array) = &mut object.data else {
         return None;
     };
@@ -507,7 +506,7 @@ fn fast_pop(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> Option<Value> {
     if !plain_index_prototypes(heap, heap.object(id), Some(last)) {
         return None;
     }
-    let ObjectData::Array(array) = &mut heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::Array(array) = &mut heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     array.elements.truncate(last as usize);
@@ -546,8 +545,7 @@ pub(crate) fn fast_array_push_one(
     if grows {
         push_one_growing(ctx, id, value, length)?;
     } else {
-        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
-        else {
+        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         array.elements.push_reserved(value);
@@ -565,7 +563,7 @@ fn push_one_growing(
 ) -> JsResult<()> {
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Array(array) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Array(array) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         array.elements.push(&heap.ledger, value)?;
@@ -612,8 +610,7 @@ pub(super) fn fast_push<'s>(
     for i in 0..args.len() {
         ctx.check_interrupt()?;
         let value = ctx.get(args.get(i).unwrap());
-        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
-        else {
+        let ObjectData::Array(array) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         array.elements.push_reserved(value);
@@ -865,7 +862,7 @@ pub(super) fn flat<'s>(
         if from == len {
             frames.pop();
             let ObjectData::Array(inputs) =
-                &mut ctx.runtime.heap.objects.get_mut(sources_id).unwrap().data
+                &mut ctx.runtime.heap.objects.write(sources_id).unwrap().data
             else {
                 unreachable!()
             };
