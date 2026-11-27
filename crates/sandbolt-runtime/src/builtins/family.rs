@@ -476,6 +476,10 @@ pub(crate) fn install_natives<'s>(
 }
 
 /// Defines the global `name` for `which`, created when first read.
+///
+/// On a global that already has `name` or takes no new properties, such as a
+/// realm whose built-ins are installed again, the family is created and
+/// defined through the ordinary checks, so a non-configurable value stays.
 pub(crate) fn define_lazy_global(
     ctx: &mut ExecCtx<'_, '_>,
     name: &str,
@@ -484,7 +488,14 @@ pub(crate) fn define_lazy_global(
 ) -> JsResult<()> {
     let global = ctx.realm().global_object;
     let key = ctx.intern_str(name)?;
-    if let Some(sentinel) = Value::lazy_intrinsic(which.index, ctx.realm_id().index()) {
+    let fresh = {
+        let heap = ctx.heap();
+        let object = heap.object(global);
+        object.flags.contains(ObjectFlags::EXTENSIBLE)
+            && !matches!(object.data, ObjectData::Proxy(_))
+            && heap.shape(object.shape).find(key).is_none()
+    };
+    if fresh && let Some(sentinel) = Value::lazy_intrinsic(which.index, ctx.realm_id().index()) {
         return crate::ops::property::define_auto_native(ctx, global, key, flags, sentinel);
     }
     let object = ctx.intrinsic(which)?;

@@ -332,6 +332,31 @@ fn a_global_changed_before_first_use_is_never_created() {
 }
 
 #[test]
+fn installing_built_ins_again_keeps_a_fixed_global() {
+    for (source, check, expected) in [
+        (
+            "Object.defineProperty(globalThis, 'CallSite', {value: 42, writable: false, configurable: false})",
+            "CallSite",
+            "42",
+        ),
+        // A global that takes no new names gets none back.
+        (
+            "delete CallSite; Object.preventExtensions(globalThis)",
+            "typeof CallSite",
+            "undefined",
+        ),
+        // A replaced, configurable global is defined again, as an eager one is.
+        ("CallSite = 1", "typeof CallSite.Instant", "function"),
+    ] {
+        let mut engine = engine();
+        eval(&mut engine, source);
+        let realm = engine.default_realm();
+        engine.runtime_mut().install_builtins(realm).unwrap();
+        assert_eq!(eval(&mut engine, check), expected, "{source}");
+    }
+}
+
+#[test]
 fn an_internal_lookup_creates_the_family_after_its_global_is_gone() {
     let mut engine = engine();
     eval(&mut engine, "delete CallSite");
