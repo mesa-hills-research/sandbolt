@@ -16,6 +16,14 @@ use crate::vm::VmState;
 
 use super::*;
 
+mod plain;
+
+/// Whether `value` is a RegExp no script can tell apart from a built-in one, so
+/// its Symbol methods are the RegExp builtins.
+pub(super) fn plain_regexp(ctx: &ExecCtx<'_, '_>, value: Value) -> bool {
+    plain::plain(ctx, value).is_some()
+}
+
 const LAST_INDEX: PropKey = PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::LastIndex as u32));
 
 const FLAGS: [(u8, u16, &str); 8] = [
@@ -31,6 +39,10 @@ const FLAGS: [(u8, u16, &str); 8] = [
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let ctor = super::super::configure_ctor(ctx, ctx.realm().regexp_ctor, REGEXP, "RegExp", 2)?;
+    // Writes to %RegExp% (its species getter) then reach invalidate_array_prototypes,
+    // which turns off the native paths for plain RegExps.
+    let ctor_id = ctx.realm().regexp_ctor;
+    ctx.runtime.heap.objects.write(ctor_id).unwrap().flags |= ObjectFlags::IS_PROTOTYPE;
     global(ctx, "RegExp", ctor)?;
     methods(ctx, ctor, REGEXP.0, &[(1, "escape", 1)])?;
     let species = sym(ctx, WellKnown::Species);
@@ -123,27 +135,17 @@ pub(super) fn dispatch<'s>(
             ctx.object_id(this)?;
             let s = arg(ctx, args, 0)?;
             let s = to_string(ctx, s)?;
+            if let Some(id) = plain::plain(ctx, ctx.get(this)) {
+                return plain::test(ctx, id, s).map(Value::bool);
+            }
             Ok(Value::bool(regexp_exec(ctx, this, s)? != Value::NULL))
         }
         5 => to_text(ctx, this),
         6 => compile_method(ctx, this, args),
         7..=11 => {
-            ctx.object_id(this)?;
             let s = arg(ctx, args, 0)?;
-            let s = to_string(ctx, s)?;
-            match op {
-                7 => match_method(ctx, this, s),
-                8 => match_all(ctx, this, s),
-                9 => {
-                    let replace = arg(ctx, args, 1)?;
-                    replace_method(ctx, this, s, replace)
-                }
-                10 => search(ctx, this, s),
-                _ => {
-                    let limit = arg(ctx, args, 1)?;
-                    split(ctx, this, s, limit)
-                }
-            }
+            let extra = arg(ctx, args, 1)?;
+            symbol_dispatch(op, ctx, this, s, extra)
         }
         12 => iterator_next(ctx, this),
         13 => flags_getter(ctx, this),
@@ -467,6 +469,15 @@ fn compile<'s>(
 fn flags_getter<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
     ctx.object_id(this)?;
     let mut flags = Builder::new();
+    if let Some(id) = plain::plain(ctx, ctx.get(this)) {
+        let bits = regexp_data(ctx, id).program.compiled.flags;
+        for (flag, bit, _) in FLAGS {
+            if bits.contains(bit) {
+                flags.unit(ctx, flag.into())?;
+            }
+        }
+        return flags.value(ctx);
+    }
     for (flag, _, prop) in FLAGS {
         let value = named(ctx, this, prop)?;
         if to_boolean(ctx, value) {
@@ -686,7 +697,31 @@ fn flat_regexp_input<'a>(strings: &'a Arena<JsString>, id: StrId) -> RegExpInput
     }
 }
 
+/// `RegExp.prototype[Symbol.match]`, `[Symbol.matchAll]`, `[Symbol.replace]`,
+/// `[Symbol.search]` and `[Symbol.split]` (`op` 7 to 11) on `this`, with the
+/// string argument `s` and the replace value or limit `extra`.
+pub(super) fn symbol_dispatch<'s>(
+    op: u16,
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    s: Handle<'s>,
+    extra: Handle<'s>,
+) -> JsResult<Value> {
+    ctx.object_id(this)?;
+    let s = to_string(ctx, s)?;
+    match op {
+        7 => match_method(ctx, this, s),
+        8 => match_all(ctx, this, s),
+        9 => replace_method(ctx, this, s, extra),
+        10 => search(ctx, this, s),
+        _ => split(ctx, this, s, extra),
+    }
+}
+
 fn regexp_exec<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if plain::plain(ctx, ctx.get(re)).is_some() {
+        return builtin_exec(ctx, re, s);
+    }
     let exec = named(ctx, re, "exec")?;
     if callable(ctx, ctx.get(exec)) {
         let result = call_with(ctx, exec, re, &[s])?;
@@ -776,6 +811,34 @@ pub(crate) fn fast_regexp_exec(
     }
 }
 
+fn exec_spans_match(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input_id: StrId,
+    start: usize,
+) -> JsResult<Option<sandbolt_regexp::MatchSpans>> {
+    let (result, hit_limit) = {
+        let rt = &mut *ctx.runtime;
+        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
+        let mut host = DirectHost {
+            vm: &mut rt.vm,
+            ledger: &rt.heap.ledger,
+            hit_limit: false,
+        };
+        let result = sandbolt_regexp::exec_spans(program, input_slice, start, &mut host);
+        (result, host.hit_limit)
+    };
+    match result {
+        Err(RegExpError::OutOfMemory) if hit_limit => {
+            ctx.collect();
+            let copied = units(ctx, Value::string(input_id))?;
+            sandbolt_regexp::exec_spans(program, RegExpInput::Utf16(&copied), start, &mut Host(ctx))
+                .map_err(|e| re_error(ctx, e))
+        }
+        other => other.map_err(|e| re_error(ctx, e)),
+    }
+}
+
 fn exec_single_match(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
@@ -862,32 +925,7 @@ fn builtin_exec<'s>(
         }
         return build_single_result(ctx, input_id, m_start, m_end);
     }
-    let (result, hit_limit) = {
-        let rt = &mut *ctx.runtime;
-        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
-        let mut host = DirectHost {
-            vm: &mut rt.vm,
-            ledger: &rt.heap.ledger,
-            hit_limit: false,
-        };
-        let res =
-            sandbolt_regexp::exec_spans(&program.compiled, input_slice, start as usize, &mut host);
-        (res, host.hit_limit)
-    };
-    let result = match result {
-        Err(RegExpError::OutOfMemory) if hit_limit => {
-            ctx.collect();
-            let copied = units(ctx, ctx.get(input))?;
-            sandbolt_regexp::exec_spans(
-                &program.compiled,
-                RegExpInput::Utf16(&copied),
-                start as usize,
-                &mut Host(ctx),
-            )
-            .map_err(|e| re_error(ctx, e))?
-        }
-        other => other.map_err(|e| re_error(ctx, e))?,
-    };
+    let result = exec_spans_match(ctx, &program.compiled, input_id, start as usize)?;
     let Some(result) = result else {
         if update {
             set_last_index(ctx, this, 0.0)?;
@@ -1253,6 +1291,17 @@ fn advance_last<'s>(
 }
 
 fn match_method<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if let Some(id) = plain::plain(ctx, ctx.get(re)) {
+        if regexp_data(ctx, id)
+            .program
+            .compiled
+            .flags
+            .contains(F::GLOBAL)
+        {
+            return plain::match_all_strings(ctx, id, s);
+        }
+        return builtin_exec(ctx, re, s);
+    }
     let flags = read_flags(ctx, re)?;
     let flags = units(ctx, ctx.get(flags))?;
     if !flags.contains(&103) {
@@ -1359,6 +1408,9 @@ fn iterator_next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Va
 }
 
 fn search<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if let Some(id) = plain::plain(ctx, ctx.get(re)) {
+        return plain::search_index(ctx, id, s);
+    }
     let previous = named(ctx, re, "lastIndex")?;
     let zero = ctx.root(Value::int32(0))?;
     let key = ctx.intern_str("lastIndex")?;
@@ -1385,6 +1437,11 @@ fn split<'s>(
     s: Handle<'s>,
     limit: Handle<'s>,
 ) -> JsResult<Value> {
+    if ctx.get(limit).as_object().is_none()
+        && let Some(id) = plain::plain(ctx, ctx.get(re))
+    {
+        return plain::split(ctx, id, s, limit);
+    }
     let ctor = species(ctx, re)?;
     let flags = read_flags(ctx, re)?;
     let flag_units = units(ctx, ctx.get(flags))?;
@@ -1483,6 +1540,15 @@ fn replace_method<'s>(
     } else {
         Some(text(ctx, replace)?)
     };
+    if let Some(id) = plain::plain(ctx, ctx.get(re))
+        && !regexp_data(ctx, id)
+            .program
+            .compiled
+            .flags
+            .contains(F::NAMED_GROUPS)
+    {
+        return plain::replace(ctx, id, s, replace, replacement.as_deref());
+    }
     let flags = read_flags(ctx, re)?;
     let flags = units(ctx, ctx.get(flags))?;
     let global = flags.contains(&103);

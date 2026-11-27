@@ -2602,6 +2602,9 @@ pub fn prevent_extensions<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>) -> 
     Ok(true)
 }
 
+/// Notes a change to `object`'s own properties or prototype. A change to a prototype on a
+/// realm's Array.prototype chain, or to its %RegExp.prototype% or %RegExp% (which install
+/// marks as prototypes for this), turns off the fast paths that assume them unchanged.
 pub(crate) fn invalidate_array_prototypes(ctx: &mut ExecCtx<'_, '_>, object: ObjId) {
     if !ctx
         .heap()
@@ -2614,6 +2617,11 @@ pub(crate) fn invalidate_array_prototypes(ctx: &mut ExecCtx<'_, '_>, object: Obj
     let runtime = &mut ctx.runtime;
     let heap = &mut runtime.heap;
     for &id in runtime.realms.iter() {
+        let realm = heap.realm(id);
+        if realm.std_regexp_intact && (object == realm.regexp_proto || object == realm.regexp_ctor)
+        {
+            heap.realms.write(id).unwrap().std_regexp_intact = false;
+        }
         let realm = heap.realm(id);
         if !realm.std_array_prototype_intact {
             continue;

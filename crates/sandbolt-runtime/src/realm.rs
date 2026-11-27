@@ -126,6 +126,9 @@ macro_rules! intrinsics {
             /// `%TypedArray%.prototype.toString`, once the built-ins define it.
             pub(crate) array_to_string: Value,
             pub std_array_prototype_intact: bool,
+            /// Whether %RegExp.prototype% and %RegExp% are as the realm built them, so
+            /// the RegExp builtins may skip spec steps no script could observe.
+            pub(crate) std_regexp_intact: bool,
             pub(crate) callsite_proto: ObjId,
             pub(crate) error_stack_limit: Value,
             pub(crate) error_prepare_stack: Value,
@@ -267,6 +270,7 @@ macro_rules! intrinsics {
                 for_in_iterator_proto,
                 array_to_string: Value::UNDEFINED,
                 std_array_prototype_intact: true,
+                std_regexp_intact: true,
                 callsite_proto,
                 error_stack_limit: Value::int32(10),
                 error_prepare_stack: Value::UNDEFINED,

@@ -702,3 +702,126 @@ fn uri_encoders_and_decoders_preserve_their_distinct_sets() {
         assert_units(ctx, actual, &[0xd800]);
     });
 }
+
+fn eval_fresh(source: &str) -> String {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval_to_string(source, EvalOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn plain_regexp_paths_match_the_spec_steps() {
+    // The same call sites run first on plain RegExps, then on ones whose
+    // overrides the spec's steps would observe.
+    let common = r#"
+        const log = [];
+        const ops = {
+            replace: (r, s) => s.replace(r, '<$&>'),
+            replaceFn: (r, s) => s.replace(r, (m, ...rest) => '(' + m + ':' + rest.length + ')'),
+            split: (r, s) => s.split(r).join('|'),
+            match: (r, s) => String(s.match(r)),
+            search: (r, s) => s.search(r),
+            test: (r, s) => r.test(s),
+            symbolReplace: (r, s) => r[Symbol.replace](s, '-'),
+        };
+        function run(r, s) {
+            const out = [];
+            for (const name of Object.keys(ops)) {
+                r.lastIndex = 0;
+                out.push(name + '=' + ops[name](r, s) + '@' + r.lastIndex);
+            }
+            return out.join(' ');
+        }
+        const before = run(/b/g, 'abcb');
+    "#;
+    let plain = eval_fresh(&format!("{common} before"));
+    assert_eq!(
+        plain,
+        "replace=a<b>c<b>@0 replaceFn=a(b:2)c(b:2)@0 split=a|c|@0 match=b,b@0 search=1@0 \
+         test=true@2 symbolReplace=a-c-@0"
+    );
+    let patched_exec = eval_fresh(&format!(
+        "{common}
+        const exec = RegExp.prototype.exec;
+        RegExp.prototype.exec = function (s) {{ log.push('exec'); return exec.call(this, s); }};
+        const after = run(/b/g, 'abcb');
+        [after === before, log.length > 0].join()"
+    ));
+    assert_eq!(patched_exec, "true,true");
+    let flags = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp.prototype, 'flags', {{ get() {{ log.push('flags'); return 'y'; }} }});
+        [run(/b/g, 'abcb'), log.length].join(' ')"
+    ));
+    assert_eq!(
+        flags,
+        "replace=a<b>cb@2 replaceFn=a(b:2)cb@2 split=a|c|@0 match=b@2 search=1@0 test=true@2 \
+         symbolReplace=a-cb@2 5"
+    );
+    let global = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp.prototype, 'global', {{ get() {{ return false; }} }});
+        run(/b/g, 'abcb')"
+    ));
+    assert_eq!(
+        global,
+        "replace=a<b>cb@2 replaceFn=a(b:2)cb@2 split=a|c|@0 match=b@2 search=1@0 test=true@2 \
+         symbolReplace=a-cb@2"
+    );
+    let species = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp, Symbol.species, {{ get() {{ log.push('species'); return RegExp; }} }});
+        [run(/b/g, 'abcb') === before, log.join()].join(' ')"
+    ));
+    assert_eq!(species, "true species");
+    let own = eval_fresh(&format!(
+        "{common}
+        const r = /b/g;
+        r.exec = function () {{ log.push('own'); return null; }};
+        [run(r, 'abcb'), log.length].join(' ')"
+    ));
+    assert_eq!(
+        own,
+        "replace=abcb@0 replaceFn=abcb@0 split=a|c|@0 match=null@0 search=-1@0 test=false@0 \
+         symbolReplace=abcb@0 6"
+    );
+    let last_index = eval_fresh(
+        r#"
+        const log = [];
+        const r = /b/y;
+        r.lastIndex = { valueOf() { log.push('valueOf'); return 1; } };
+        const replaced = 'abcb'.replace(r, '-');
+        r.lastIndex = { valueOf() { log.push('valueOf'); return 3; } };
+        const tested = r.test('abcb');
+        [replaced, tested, r.lastIndex, log.join()].join(' ')
+    "#,
+    );
+    assert_eq!(last_index, "a-cb true 4 valueOf,valueOf");
+    let conversions = eval_fresh(
+        r#"
+        const log = [];
+        const exec = RegExp.prototype.exec;
+        const replacement = { toString() {
+            RegExp.prototype.exec = function (s) { log.push('exec'); return exec.call(this, s); };
+            return '-';
+        } };
+        ['abcb'.replace(/b/g, replacement), log.join()].join(' ')
+    "#,
+    );
+    assert_eq!(conversions, "a-c- exec,exec,exec");
+    let callback = eval_fresh(
+        r#"
+        const log = [];
+        const exec = RegExp.prototype.exec;
+        const out = 'abcb'.replace(/b/g, (m, i) => {
+            RegExp.prototype.exec = function () { log.push('late'); return null; };
+            return i;
+        });
+        [out, log.length, 'abcb'.replace(/b/g, '-'), log.length].join(' ')
+    "#,
+    );
+    assert_eq!(callback, "a1c3 0 abcb 1");
+}
