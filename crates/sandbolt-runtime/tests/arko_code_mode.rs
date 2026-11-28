@@ -965,7 +965,7 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
     let host = std::thread::spawn({
         let sent = sent.clone();
         move || {
-            for call in incoming {
+            for call in &incoming {
                 sent.fetch_add(1, Ordering::SeqCst);
                 let text = call.args.encode();
                 let reply = match call.tool.as_str() {
@@ -998,6 +998,8 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
                     },
                 };
                 if answer.send(reply).is_err() {
+                    // Count requests already sent, even if the run no longer needs replies.
+                    sent.fetch_add(incoming.iter().count() as u32, Ordering::SeqCst);
                     break;
                 }
             }
@@ -1299,7 +1301,8 @@ fn the_entry_points_and_tools_cant_be_replaced() {
 
 #[test]
 fn the_call_cap_counts_calls_as_they_are_made() {
-    let ran = run("for (let i = 0; i < 600; i++) tools.echo({ i }); return 'done';");
+    let ran =
+        run("tools.slow({}); for (let i = 1; i < 600; i++) tools.echo({ i }); return 'done';");
     assert_eq!(ran.done.ended, Ended::CallLimit);
     assert_eq!(ran.calls, 500);
     assert_eq!(ran.done.calls, 500);
