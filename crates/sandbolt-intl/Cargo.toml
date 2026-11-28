@@ -10,5 +10,8 @@ readme = "README.md"
 keywords = ["javascript", "ecmascript", "cldr", "locale", "internationalization"]
 categories = ["internationalization", "text-processing"]
 
+[dependencies]
+sandbolt-unicode.workspace = true
+
 [lints]
 workspace = true

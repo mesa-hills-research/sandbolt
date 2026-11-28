@@ -168,6 +168,33 @@ fn decompose_char(c: u32, compat: bool, result: &mut [u32; DECOMP_LEN_MAX]) -> u
     entry.expand(result, idx, (c - entry.start()) as usize)
 }
 
+/// Emits the recursive canonical decomposition of one code point in source order.
+pub fn canonical_decompose<E>(c: u32, mut emit: impl FnMut(u32) -> Result<(), E>) -> Result<(), E> {
+    fn visit<E>(c: u32, emit: &mut impl FnMut(u32) -> Result<(), E>) -> Result<(), E> {
+        if (HANGUL..HANGUL_END).contains(&c) {
+            let offset = c - HANGUL;
+            let trailing = offset % JAMO_TRAILING_COUNT;
+            emit(JAMO_LEADING + offset / JAMO_BLOCK)?;
+            emit(JAMO_VOWEL + (offset % JAMO_BLOCK) / JAMO_TRAILING_COUNT)?;
+            if trailing != 0 {
+                emit(JAMO_TRAILING + trailing)?;
+            }
+        } else {
+            let mut result = [0; DECOMP_LEN_MAX];
+            let len = decompose_char(c, false, &mut result);
+            if len != 0 {
+                for &item in &result[..len] {
+                    visit(item, emit)?;
+                }
+            } else {
+                emit(c)?;
+            }
+        }
+        Ok(())
+    }
+    visit(c, &mut emit)
+}
+
 /// Returns the canonical combining class of a code point.
 pub fn ccc(c: u32) -> u32 {
     let Some((mut start, pos)) = indexed_offset(c, &UNICODE_CC_INDEX) else {
