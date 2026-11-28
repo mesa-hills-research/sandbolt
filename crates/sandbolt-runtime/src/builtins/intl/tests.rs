@@ -1,0 +1,148 @@
+use crate::api::{EvalOptions, JsEngine};
+use crate::{EngineError, EngineLimits};
+
+fn eval(engine: &mut JsEngine, source: &str) -> String {
+    engine
+        .eval_to_string(source, EvalOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn intl_materializes_on_read() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let realm = engine.default_realm();
+    let pending = |engine: &mut JsEngine| {
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let key = ctx.intern_str("Intl").unwrap();
+            super::family::is_pending(ctx, ctx.realm().global_object, key)
+        })
+    };
+    assert!(pending(&mut engine));
+    assert_eq!(
+        eval(&mut engine, "Reflect.ownKeys(globalThis).includes('Intl')"),
+        "true"
+    );
+    assert!(pending(&mut engine));
+    assert_eq!(
+        eval(&mut engine, "Object.prototype.toString.call(Intl)"),
+        "[object Intl]"
+    );
+    assert!(!pending(&mut engine));
+}
+
+#[test]
+fn host_locale_changes_new_formatters_but_not_existing_ones() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let before = engine.heap_bytes();
+    engine.set_locale("ES-mx").unwrap();
+    assert!(engine.heap_bytes() > before);
+    assert_eq!(
+        eval(
+            &mut engine,
+            "const previous = new Intl.ListFormat(); previous.resolvedOptions().locale"
+        ),
+        "es-MX"
+    );
+    assert_eq!(
+        engine.set_locale("es_MX"),
+        Err(crate::LocaleError::InvalidIdentifier)
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Intl.ListFormat().resolvedOptions().locale"
+        ),
+        "es-MX"
+    );
+    engine.set_locale("fr-FR").unwrap();
+    assert_eq!(
+        eval(&mut engine, "previous.format(['pan', 'higos'])"),
+        "pan e higos"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Intl.ListFormat(['qfz']).resolvedOptions().locale"
+        ),
+        "fr-FR"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Intl.ListFormat(['qfz', 'en-GB-u-nu-latn']).resolvedOptions().locale"
+        ),
+        "en-GB"
+    );
+    engine.clear_locale();
+    assert!(engine.runtime().locale.is_none());
+}
+
+#[test]
+fn locale_retains_its_tag_across_collection_and_ignores_user_to_string() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const loc = new Intl.Locale('sr-' + 'latn' + '-RS-u-co-phonebk');
+        loc.toString = () => { throw 0; };
+        Intl.getCanonicalLocales(loc)[0]
+    "#
+        ),
+        "sr-Latn-RS-u-co-phonebk"
+    );
+    engine.collect_garbage();
+    assert_eq!(
+        eval(&mut engine, "loc.minimize().toString()"),
+        "sr-Latn-u-co-phonebk"
+    );
+}
+
+#[test]
+fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const f = new Intl.ListFormat('en-US');
+        const parts = f.formatToParts(['\ud800', '']);
+        [parts[0].type, parts[0].value.charCodeAt(0), parts[1].value,
+            parts[2].type, parts[2].value.length, f.format(['\ud800', '']).charCodeAt(0)].join('|')
+    "#
+        ),
+        "element|55296| and |element|0|55296"
+    );
+}
+
+#[test]
+fn long_locale_parsing_obeys_the_heap_limit() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let result = engine.eval_to_string(
+        "new Intl.Locale('en-x-' + 'a-'.repeat(10000) + 'a').language",
+        EvalOptions::default(),
+    );
+    assert!(
+        matches!(result, Err(EngineError::OutOfMemory)),
+        "{result:?}"
+    );
+    assert_eq!(eval(&mut engine, "new Intl.Locale('de').language"), "de");
+
+    engine.set_locale("de").unwrap();
+    let long_tag = format!("en-x-{}a", "a-".repeat(10000));
+    assert_eq!(
+        engine.set_locale(&long_tag),
+        Err(crate::LocaleError::OutOfMemory)
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Intl.ListFormat().resolvedOptions().locale"
+        ),
+        "de"
+    );
+}

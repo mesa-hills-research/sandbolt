@@ -8,7 +8,7 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, Value};
 
-mod iterable;
+pub(super) mod iterable;
 pub(super) mod ordered;
 mod set_methods;
 mod symbols;

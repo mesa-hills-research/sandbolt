@@ -8,13 +8,16 @@ use crate::symbol::WellKnown;
 use crate::value::{Abrupt, JsResult, Value};
 
 #[derive(Clone, Copy)]
-pub(super) struct IteratorRecord<'s> {
+pub(in crate::builtins) struct IteratorRecord<'s> {
     iterator: Handle<'s>,
     next: Handle<'s>,
 }
 
 impl<'s> IteratorRecord<'s> {
-    pub(super) fn from_iterable(ctx: &mut ExecCtx<'_, 's>, iterable: Handle<'s>) -> JsResult<Self> {
+    pub(in crate::builtins) fn from_iterable(
+        ctx: &mut ExecCtx<'_, 's>,
+        iterable: Handle<'s>,
+    ) -> JsResult<Self> {
         let object = convert::to_object(ctx, iterable)?;
         let key = wk(ctx, WellKnown::Iterator);
         let method = property::get_property_with_receiver(ctx, object, key, iterable)?;
@@ -34,7 +37,7 @@ impl<'s> IteratorRecord<'s> {
         Ok(Self { iterator, next })
     }
 
-    pub(super) fn with_scope<T>(
+    pub(in crate::builtins) fn with_scope<T>(
         self,
         ctx: &mut ExecCtx<'_, 's>,
         visit: impl for<'a> FnOnce(&mut ExecCtx<'_, 'a>, IteratorRecord<'a>) -> JsResult<T>,
@@ -48,7 +51,10 @@ impl<'s> IteratorRecord<'s> {
         })
     }
 
-    pub(super) fn step(self, ctx: &mut ExecCtx<'_, 's>) -> JsResult<Option<Handle<'s>>> {
+    pub(in crate::builtins) fn step(
+        self,
+        ctx: &mut ExecCtx<'_, 's>,
+    ) -> JsResult<Option<Handle<'s>>> {
         let result = call::call(ctx, self.next, self.iterator, Args::empty())?;
         let result = ctx.root(result)?;
         ctx.object_id(result)?;
@@ -72,7 +78,7 @@ impl<'s> IteratorRecord<'s> {
         Ok(())
     }
 
-    pub(super) fn close_on_throw<T>(
+    pub(in crate::builtins) fn close_on_throw<T>(
         self,
         ctx: &mut ExecCtx<'_, 's>,
         result: JsResult<T>,
@@ -138,7 +144,7 @@ pub(super) fn nullish(value: Value) -> bool {
     matches!(value, Value::NULL | Value::UNDEFINED)
 }
 
-pub(super) fn array_push<'s>(
+pub(in crate::builtins) fn array_push<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     array: Handle<'s>,
     index: u32,

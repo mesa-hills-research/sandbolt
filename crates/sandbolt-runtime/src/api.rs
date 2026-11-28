@@ -158,6 +158,18 @@ impl JsEngine {
         })
     }
 
+    /// Sets the default locale for new Intl objects in every realm.
+    #[cfg(feature = "intl")]
+    pub fn set_locale(&mut self, locale: &str) -> Result<(), crate::LocaleError> {
+        crate::builtins::intl::set_locale(&mut self.runtime, locale)
+    }
+
+    /// Restores the platform's default locale.
+    #[cfg(feature = "intl")]
+    pub fn clear_locale(&mut self) {
+        self.runtime.locale = None;
+    }
+
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }

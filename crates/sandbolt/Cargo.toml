@@ -10,6 +10,9 @@ readme = "../../README.md"
 keywords = ["javascript", "ecmascript", "quickjs", "sandbox", "interpreter"]
 categories = ["compilers", "development-tools", "parser-implementations"]
 
+[features]
+intl = ["sandbolt-runtime/intl"]
+
 [dependencies]
 sandbolt-runtime.workspace = true
 

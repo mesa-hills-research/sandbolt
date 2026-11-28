@@ -21,3 +21,8 @@ Unicode Character Database, Unicode License v3
   libunicode-table.h, generated from the Unicode data files
   Copyright (c) 1991-2026 Unicode, Inc.
   (its license text is in crates/sandbolt-unicode/LICENSE-UNICODE)
+
+Unicode Common Locale Data Repository 49, Unicode License v3
+  crates/sandbolt-intl
+  Copyright (c) 1991-2026 Unicode, Inc.
+  License text in crates/sandbolt-intl/LICENSE-UNICODE.

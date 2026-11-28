@@ -13,9 +13,11 @@ categories = ["compilers", "development-tools"]
 [features]
 default = []
 gc_stress = []
+intl = ["dep:sandbolt-intl"]
 
 [dependencies]
 sandbolt-unicode.workspace = true
+sandbolt-intl = { workspace = true, optional = true }
 sandbolt-dtoa.workspace = true
 sandbolt-bigint.workspace = true
 sandbolt-regexp.workspace = true
