@@ -658,6 +658,29 @@ fn time_ranges_spanning_local_dates_show_both_dates() {
 
 #[cfg(test)]
 #[test]
+fn date_range_uses_the_standard_join_for_a_shared_date() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'UTC', day:'numeric', month:'long', year:'numeric', hour:'2-digit', minute:'2-digit'
+        });
+        const start = 1285599629000;
+        [f.format(start), f.formatRange(start, start + 7 * 3600000)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "27. September 2010 um 15:00|27. September 2010, 15:00–22:00 Uhr"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn date_range_marks_literals_outside_endpoint_spans_as_shared() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
@@ -673,7 +696,10 @@ fn date_range_marks_literals_outside_endpoint_spans_as_shared() {
             EvalOptions::default(),
         )
         .unwrap();
-    assert_eq!(actual, "startRange:15|startRange::|startRange:00|shared:–|endRange:22|endRange::|endRange:00|shared: Uhr");
+    assert_eq!(
+        actual,
+        "startRange:15|startRange::|startRange:00|shared:–|endRange:22|endRange::|endRange:00|shared: Uhr"
+    );
 }
 
 fn format_range<'s, const PARTS: bool>(

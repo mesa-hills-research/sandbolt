@@ -1086,7 +1086,14 @@ impl Format {
                         .interval_parts(p, repeated, self.time, start, end, reverse, &mut emit);
                 }
             } else if start.same_day(end) {
-                for op in self.join.ops() {
+                // A shared date and a clock interval use the standard join,
+                // not the atTime pattern for a single clock reading.
+                let join = Pattern(
+                    self.locale
+                        .value("#join/interval")
+                        .expect("CLDR date interval join"),
+                );
+                for op in join.ops() {
                     match op {
                         Op::Field(b'0', _) => {
                             if let Some((p, reverse, repeated)) = clock {

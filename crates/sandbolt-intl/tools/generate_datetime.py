@@ -248,6 +248,8 @@ class Dates:
                        self.find(locale, stem + path("dateTimeFormat[@type='standard']/pattern")))
             at_time = self.find(locale, stem + path("dateTimeFormat[@type='atTime']/pattern"))
             out[f"#join/{style}"] = compile_pattern(at_time or default)
+            if style == "medium":
+                out["#join/interval"] = compile_pattern(default)
         for key in self.under(locale, date_time + path("availableFormats")):
             attrs = dict(key[-1][1])
             skeleton = attrs["id"]
