@@ -1,3 +1,4 @@
+mod display_names;
 mod list;
 mod locale;
 mod segment;
@@ -20,6 +21,8 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
+pub(crate) use self::display_names::DisplayNamesData;
+pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
 pub(crate) use self::list::ListFormatData;
 pub(super) use self::list::{LIST_FORMAT, LIST_STATICS};
 pub(super) use self::locale::LOCALE;
@@ -52,7 +55,8 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &LIST_FORMAT,
         &LIST_STATICS,
     )?;
-    segment::create(ctx, namespace)
+    segment::create(ctx, namespace)?;
+    display_names::create(ctx, namespace)
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {

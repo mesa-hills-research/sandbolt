@@ -11,3 +11,5 @@ List formatting uses the modern coverage locales and their CLDR children. The lo
 Generate the `Intl.Segmenter` tables with `python3 -I tools/generate_segmenter.py UCD.zip cldr-common-49.zip`. Use the [Unicode 17.0.0 archive](https://www.unicode.org/Public/17.0.0/ucd/UCD.zip). The generator checks both archives and packs the Unicode boundary tests alongside the property data. Use `--check` to compare the output with the checked-in files.
 
 Segmentation follows the default Unicode grapheme, word and sentence rules. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
+
+Generate the `Intl.DisplayNames` tables with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. Use `--check` to compare the output with the checked-in files. The tables store local names and follow CLDR parent locales for inherited names.

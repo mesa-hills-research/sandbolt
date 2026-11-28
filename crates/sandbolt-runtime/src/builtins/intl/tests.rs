@@ -116,6 +116,25 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+fn display_names_resolve_codes_styles_and_inherited_names() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const dn = (locale, type, options) => new Intl.DisplayNames(locale, {type, ...options});
+            [dn('fr-CA', 'currency').of('usd'), dn('fr', 'region').of('us'),
+             dn('fr', 'script').of('lATn'), dn('en', 'calendar').of('GREGORY'),
+             dn('en', 'dateTimeField', {style:'short'}).of('timeZoneName'),
+             dn('en', 'language', {style:'short'}).of('en-GB'),
+             dn('en', 'language', {languageDisplay:'standard'}).of('en-GB'),
+             dn('en', 'region', {fallback:'none'}).of('qq') === undefined,
+             dn('en', 'currency').of('qrz')].join('|')"#,
+        ),
+        "dollar des États-Unis|États-Unis|latin|Gregorian Calendar|zone|UK English|English (United Kingdom)|true|QRZ"
+    );
+}
+
+#[test]
 fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

@@ -3,7 +3,7 @@ use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 use crate::arena::ArenaItem;
 #[cfg(feature = "intl")]
 use crate::builtins::intl::{
-    ListFormatData, LocaleData, SegmentIteratorData, SegmenterData, SegmentsData,
+    DisplayNamesData, ListFormatData, LocaleData, SegmentIteratorData, SegmenterData, SegmentsData,
 };
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
@@ -414,6 +414,8 @@ object_data!(
     Segments(SegmentsData),
     #[cfg(feature = "intl")]
     SegmentIterator(SegmentIteratorData),
+    #[cfg(feature = "intl")]
+    DisplayNames(DisplayNamesData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),

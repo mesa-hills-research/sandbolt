@@ -247,6 +247,18 @@ impl fmt::Display for LanguageId {
 }
 
 impl Locale {
+    pub(crate) fn parse_base(tag: &str) -> Result<Self, LocaleError> {
+        let mut base = LanguageId::parse(tag)?;
+        base.canonicalize();
+        Ok(Self {
+            base,
+            attributes: BTreeSet::new(),
+            keywords: BTreeMap::new(),
+            extensions: BTreeMap::new(),
+            private: None,
+        })
+    }
+
     pub fn parse(tag: &str) -> Result<Self, LocaleError> {
         let lower = tag.to_ascii_lowercase();
         let parts: Vec<_> = lower.split('-').collect();
@@ -324,7 +336,7 @@ impl Locale {
     pub fn region(&self) -> Option<&str> {
         self.base.region.as_deref()
     }
-    pub fn variants(&self) -> impl Iterator<Item = &str> {
+    pub fn variants(&self) -> impl Iterator<Item = &str> + Clone {
         self.base.variants.iter().map(String::as_str)
     }
     pub fn base_name(&self) -> String {
