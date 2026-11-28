@@ -11,7 +11,9 @@ use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, UnitBuffer};
 use crate::symbol::SymbolDescription;
 use crate::value::*;
-use crate::vm::{BytecodeFunc, Job, MiniOp};
+use crate::vm::Job;
+#[cfg(any(test, feature = "internal"))]
+use crate::vm::{BytecodeFunc, MiniOp};
 
 type Brand<'s> = PhantomData<fn(&'s ()) -> &'s ()>;
 
@@ -47,14 +49,7 @@ impl crate::vm::VmState {
     }
 }
 
-/// An index into the operand stack. It cannot leave the scope that made it.
-///
-/// ```compile_fail
-/// use sandbolt_runtime::{EngineLimits, Runtime, Value};
-/// let mut vm = Runtime::new(EngineLimits::default()).unwrap();
-/// let root = vm.with_scope(vm.default_realm(), |ctx| ctx.root(Value::UNDEFINED).unwrap());
-/// # let _ = root;
-/// ```
+/// A rooted JavaScript value. It cannot leave the scope that made it.
 #[derive(Clone, Copy, Debug)]
 pub struct Handle<'s> {
     index: u32,
@@ -133,6 +128,7 @@ pub struct Persistent {
     not_sync: PhantomData<Cell<()>>,
 }
 impl Persistent {
+    #[cfg(any(test, feature = "internal"))]
     pub(crate) fn id(&self) -> PersistentId {
         self.id
     }
@@ -140,6 +136,7 @@ impl Persistent {
         self.heap == heap.id
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub(crate) fn release_now(&mut self) {
         self.release(None);
     }
@@ -157,7 +154,7 @@ impl Drop for Persistent {
     }
 }
 
-pub struct RootScope<'rt> {
+pub(crate) struct RootScope<'rt> {
     runtime: &'rt mut Runtime,
     base: usize,
     frames: usize,
@@ -371,6 +368,7 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn collect(&mut self) {
         self.runtime.collect();
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn clear_kept_objects(&mut self) {
         self.runtime.clear_kept_objects();
     }
@@ -873,6 +871,7 @@ impl<'s> ExecCtx<'_, 's> {
         })
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn new_bytecode(
         &mut self,
         ops: &[MiniOp],

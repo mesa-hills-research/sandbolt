@@ -82,9 +82,11 @@ impl<T: ArenaItem> Arena<T> {
             tail_generations: TrackedVec::new(),
         }
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn len(&self) -> usize {
         self.live
     }
+    #[cfg(feature = "internal")]
     pub fn is_empty(&self) -> bool {
         self.live == 0
     }

@@ -9,35 +9,40 @@
 //!   unified coroutines, catchable OOM, and uncatchable host `Interrupted`.
 
 #![deny(unsafe_code)]
+// Runtime items that tools use are reachable only through the internal feature.
+#![cfg_attr(not(feature = "internal"), allow(unreachable_pub))]
 
-pub mod api;
-pub mod arena;
-pub mod atom;
-pub mod builtins;
+mod api;
+mod arena;
+mod atom;
+mod builtins;
 pub mod embed;
-pub mod gc;
-pub mod heap;
-pub mod host;
+mod gc;
+mod heap;
+mod host;
 #[cfg(feature = "internal")]
 #[doc(hidden)]
 pub mod internal;
-pub mod ledger;
-pub mod object;
-pub mod ops;
+mod ledger;
+mod object;
+mod ops;
 mod payloads;
-pub mod realm;
-pub mod root;
-pub mod shape;
-pub mod string;
-pub mod symbol;
-pub mod value;
-pub mod vm;
+mod realm;
+mod root;
+mod shape;
+mod string;
+mod symbol;
+mod value;
+mod vm;
 
 #[cfg(feature = "_intl")]
 pub use builtins::intl::LocaleError;
-pub use realm::{NativeFnId, Runtime};
-pub use root::{Args, ExecCtx, Handle, MutRoot, Persistent};
-pub use value::{Abrupt, JsResult, Value, ValueKind};
+use realm::{NativeFnId, Runtime};
+#[cfg(test)]
+use root::{Args, ExecCtx, Handle, Persistent};
+use value::Abrupt;
+#[cfg(test)]
+use value::{JsResult, Value, ValueKind};
 
 #[cfg(test)]
 mod tests;

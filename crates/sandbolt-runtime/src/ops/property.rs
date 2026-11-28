@@ -146,7 +146,7 @@ fn alloc_auto_native_name(
         KeyKind::Symbol(token) => {
             let sym_id = heap
                 .symbol_registry
-                .from_token(token)
+                .lookup_token(token)
                 .expect("missing symbol");
             match heap.symbols.get(sym_id).unwrap().description {
                 SymbolDescription::None => {
@@ -836,7 +836,7 @@ pub(crate) fn key_text(heap: &Heap, key: PropKey) -> String {
             .map(str::to_owned)
             .unwrap_or_else(|| utf16_lossy(heap, heap.atoms.dynamic_string(atom).unwrap())),
         KeyKind::Symbol(token) => {
-            symbol_text(heap, heap.symbol_registry.from_token(token).unwrap())
+            symbol_text(heap, heap.symbol_registry.lookup_token(token).unwrap())
         }
     }
 }
@@ -2641,7 +2641,7 @@ fn is_private(heap: &Heap, key: PropKey) -> bool {
     match key.decode() {
         KeyKind::Symbol(token) => heap
             .symbol_registry
-            .from_token(token)
+            .lookup_token(token)
             .and_then(|id| heap.symbols.get(id))
             .is_some_and(|symbol| symbol.is_private),
         KeyKind::String(atom) => atom == Atom::PRIVATE_BRAND,

@@ -10,7 +10,8 @@ macro_rules! modules {
 }
 
 modules!(
-    api, builtins, gc, heap, host, ledger, object, ops, realm, shape, string, symbol, value, vm,
+    api, arena, atom, builtins, gc, heap, host, ledger, object, ops, realm, root, shape, string,
+    symbol, value, vm,
 );
 
 pub use crate::realm::{NativeFnId, Runtime};

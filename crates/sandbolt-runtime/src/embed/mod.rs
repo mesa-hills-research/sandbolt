@@ -6,7 +6,7 @@ mod scope;
 pub use engine::{EvalOptions, JsEngine};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "_intl")]
 pub use crate::LocaleError;
 pub use crate::api::{
     HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, ModuleRequest, PrintCallback,

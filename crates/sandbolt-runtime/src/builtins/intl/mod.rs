@@ -470,9 +470,13 @@ fn scratch(ctx: &mut ExecCtx<'_, '_>, len: usize) -> JsResult<Charge> {
     Charge::new(ctx, scratch_bytes(len))
 }
 
+/// A default locale could not be set for the engine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LocaleError {
+    /// The identifier is not a well-formed locale tag.
     InvalidIdentifier,
+    /// There is not enough room in the engine's heap for the locale.
     OutOfMemory,
 }
 

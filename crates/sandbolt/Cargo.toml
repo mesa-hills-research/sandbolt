@@ -24,5 +24,8 @@ _intl = ["sandbolt-runtime/_intl"]
 [dependencies]
 sandbolt-runtime.workspace = true
 
+[dev-dependencies]
+sandbolt-runtime = { workspace = true, features = ["internal"] }
+
 [lints]
 workspace = true

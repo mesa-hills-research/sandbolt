@@ -294,6 +294,7 @@ struct Account {
 pub struct HeapLedger(Arc<Account>);
 
 impl HeapLedger {
+    #[cfg(any(test, feature = "internal"))]
     pub fn new(limit: usize, reserve: usize) -> AllocResult<Self> {
         Self::new_inner(limit, reserve, false)
     }
@@ -413,6 +414,7 @@ impl HeapLedger {
             Counts::Shared(shared) => shared.used.load(Relaxed),
         }
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn peak_bytes(&self) -> usize {
         match &self.0.counts {
             Counts::Dedicated(local) => self.read_local(local, |counts| counts.peak.get()),
@@ -426,6 +428,7 @@ impl HeapLedger {
         self.0.reserve
     }
     /// Fails the charge after `successful_charges` more succeed, once.
+    #[cfg(any(test, feature = "internal"))]
     pub fn fail_after(&self, successful_charges: Option<usize>) {
         let countdown = successful_charges.map_or(DISARMED, |n| n.min(DISARMED - 1));
         match &self.0.counts {

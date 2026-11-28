@@ -34,8 +34,7 @@ These are `sandbolt-runtime`'s release `bench` example sizes on Linux x86-64 wit
 ## Example
 
 ```rust
-use sandbolt::api::{EvalOptions, JsEngine};
-use sandbolt::{EngineError, EngineLimits};
+use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = JsEngine::new(EngineLimits {
@@ -62,7 +61,7 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Use `set_interrupt_handler` to stop scripts with an uncatchable `EngineError::Interrupted`, and `install_host_bridge` or `set_print_callback` to expose host functions. No filesystem, network or OS globals are installed by default.
+Use `JsEngine::scope` to install Rust functions and objects. To stop a script from another thread, use `JsEngine::interrupt_handle`. A stop returns `EngineError::Interrupted` and cannot be caught in JavaScript. No filesystem, network or OS globals are installed by default. See the [embedding API documentation](https://docs.rs/sandbolt) for a complete example.
 
 ## Benchmarks and footprint
 

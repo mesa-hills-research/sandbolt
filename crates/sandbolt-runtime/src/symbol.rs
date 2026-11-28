@@ -102,7 +102,7 @@ impl SymbolRegistry {
         self.well_known[symbol as usize].unwrap()
     }
 
-    pub fn from_token(&self, token: u32) -> Option<SymId> {
+    pub fn lookup_token(&self, token: u32) -> Option<SymId> {
         let index = self
             .keys
             .binary_search_by_key(&token, |entry| entry.0)

@@ -310,10 +310,12 @@ fn construct_native<'s>(
     }
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub fn detach_array_buffer(ctx: &mut ExecCtx<'_, '_>, obj: ObjId) -> JsResult<()> {
     buffer::detach(ctx, obj)
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub fn create_shared_array_buffer_from_arc<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     backing: Arc<SharedBufferBacking>,

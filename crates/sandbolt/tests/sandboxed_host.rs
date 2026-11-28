@@ -1,7 +1,6 @@
-//! Arko `code_mode` acceptance test suite.
+//! Acceptance tests for a sandboxed host using the public embedding API.
 //!
-//! Mirrors Arko's `src/code_mode/{engine,host,prelude.js,engine_tests}` directly
-//! against the Sandbolt embedding API, with no external dependencies.
+//! This mirrors how [Arko](https://github.com/mesa-hills-research/arko) embeds Sandbolt.
 
 #![deny(unsafe_code)]
 
@@ -11,7 +10,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, Frame, JsEngine};
+use sandbolt::{EngineError, EngineLimits, EvalOptions, Frame, JsEngine};
+use sandbolt_runtime::internal::SANDBOX_PRELUDE;
 
 const MB: u64 = 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * MB;
@@ -26,8 +26,6 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 
 const PRELUDE_FILE: &str = "prelude.js";
 const CODE_FILE: &str = "code.js";
-
-const PRELUDE: &str = include_str!("../fixtures/sandbox-prelude.js");
 
 // --- Minimal zero-dependency JSON parser & serializer for the prelude protocol ---
 
@@ -342,7 +340,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-// --- Arko host loop & protocol types ---
+// --- Host loop and protocol types ---
 
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -565,7 +563,7 @@ fn drive(
     calls: &Mutex<Echo>,
 ) -> Ended {
     let names = Json::Array(start.tools.iter().cloned().map(Json::Str).collect()).encode();
-    let setup = eval_strict(engine, PRELUDE_FILE, PRELUDE)
+    let setup = eval_strict(engine, PRELUDE_FILE, SANDBOX_PRELUDE)
         .and_then(|()| engine.call_global("__setup", &names));
     if let Err(error) = setup {
         return Ended::Failed {
@@ -615,7 +613,7 @@ fn drive(
         drop(current);
         let Some(answer) = calls.lock().unwrap().answers.recv().ok() else {
             return Ended::Failed {
-                message: "Arko stopped answering.".into(),
+                message: "The host stopped answering.".into(),
             };
         };
         state.lock().unwrap().outstanding -= 1;
@@ -681,7 +679,7 @@ fn hear(
                 .waiting(|| calls.lock().unwrap().calls.send(Call { id, tool, args }))
                 .is_err()
             {
-                return "Arko stopped taking calls.".into();
+                return "The host stopped taking calls.".into();
             }
             state.outstanding += 1;
         }
@@ -846,7 +844,7 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
     });
     let began = Instant::now();
     let done = std::thread::Builder::new()
-        .name("arko-code".into())
+        .name("sandbox-host".into())
         .stack_size(THREAD_STACK_BYTES)
         .spawn(move || run_host(&start, Echo { calls, answers }, stop))
         .unwrap()
@@ -876,9 +874,8 @@ fn returned(ran: &Ran) -> String {
     }
 }
 
-#[cfg(feature = "gc_stress")]
 #[test]
-fn code_mode_survives_collection_across_host_turns() {
+fn pending_calls_survive_collection_across_host_turns() {
     for fail in [false, true] {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -891,7 +888,7 @@ fn code_mode_survives_collection_across_host_turns() {
                 }
             }))
             .unwrap();
-        eval_strict(&mut engine, PRELUDE_FILE, PRELUDE).unwrap();
+        eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
         engine.call_global("__setup", r#"["timer"]"#).unwrap();
         engine.collect_garbage();
         eval_strict(

@@ -312,7 +312,7 @@ fn name_matches_key(heap: &crate::heap::Heap, key: PropKey, name: &str) -> bool 
             }
         }
         KeyKind::Symbol(token) => {
-            let Some(sym_id) = heap.symbol_registry.from_token(token) else {
+            let Some(sym_id) = heap.symbol_registry.lookup_token(token) else {
                 return false;
             };
             match heap.symbols.get(sym_id).unwrap().description {

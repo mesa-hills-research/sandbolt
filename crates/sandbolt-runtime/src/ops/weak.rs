@@ -4,6 +4,7 @@ use crate::object::*;
 use crate::root::{ExecCtx, Handle};
 use crate::value::*;
 
+#[cfg(any(test, feature = "internal"))]
 pub fn new_weak_map<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
     weak_map_with_target(ctx, None)
 }
@@ -106,6 +107,7 @@ fn weak_map_lookup_raw(
         .map(|entry| entry.1))
 }
 
+#[cfg(feature = "internal")]
 pub fn new_weak_set<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
     weak_set_with_target(ctx, None)
 }
@@ -185,6 +187,7 @@ pub(crate) fn fast_weak_map_delete(
     Ok(key.is_some_and(|key| map.entries.remove(key)))
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub fn new_weak_ref<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>) -> JsResult<Handle<'s>> {
     weak_ref_with_target(ctx, None, target)
 }
@@ -240,6 +243,7 @@ fn weak_key(ctx: &mut ExecCtx<'_, '_>, key: Value) -> JsResult<WeakKey> {
         .ok_or_else(|| ctx.throw_type_error("weak key must be an object or an unregistered symbol"))
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub fn new_finalization_registry<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     callback: Handle<'s>,

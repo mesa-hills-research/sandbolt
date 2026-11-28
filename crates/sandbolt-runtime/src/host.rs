@@ -14,11 +14,9 @@
 //! another thread:
 //!
 //! ```
-//! use sandbolt_runtime::api::{EvalOptions, JsEngine};
-//! use sandbolt_runtime::gc::{Trace, Tracer};
-//! use sandbolt_runtime::host::{HostData, Stored};
-//! use sandbolt_runtime::ops::call;
-//! use sandbolt_runtime::{EngineError, EngineLimits, Value};
+//! use sandbolt_runtime::embed::{
+//!     EngineError, EngineLimits, EvalOptions, HostData, JsEngine, Stored, Tracer,
+//! };
 //!
 //! struct Counter {
 //!     on_tick: Stored, // a JS callback, alive while the counter is
@@ -40,12 +38,10 @@
 //!             counter.ticks += 1;
 //!             let (on_tick, ticks) = (counter.on_tick, counter.ticks);
 //!             let on_tick = ctx.load(on_tick)?;
-//!             let ticks = ctx.root(Value::int32(ticks))?;
-//!             let args = ctx.args(&[ticks])?;
-//!             let result = call::call(ctx, on_tick, call.this, args)?;
-//!             ctx.root(result)
+//!             let ticks = ctx.number(f64::from(ticks))?;
+//!             ctx.call(on_tick, call.this, &[ticks])
 //!         })?;
-//!         ctx.define(proto, "tick", tick)?;
+//!         ctx.define_method(proto, "tick", tick)?;
 //!         let counter = ctx.new_constructor("Counter", 1, proto, |ctx, call| {
 //!             if call.new_target.is_none() {
 //!                 return Err(ctx.throw_type_error("Counter needs new"));
@@ -151,16 +147,15 @@ pub trait HostData: Send + 'static {
     }
 }
 
-/// A JS value kept in host data, made by [`ExecCtx::store`] and read back
-/// by [`ExecCtx::load`], which throws if the value has died or belongs to
-/// another engine.
+/// A JavaScript value kept in host data. Make it with [`Scope::store`] and
+/// read it with [`Scope::load`], which throws if the value has died or
+/// belongs to another engine.
 ///
 /// It is `Send`, as host data must be, but not `Sync`, so a host function's
 /// closure, which must be `Sync`, can't capture one:
 ///
 /// ```compile_fail
-/// use sandbolt_runtime::api::JsEngine;
-/// use sandbolt_runtime::{EngineLimits, Value};
+/// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
 ///
 /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
 /// engine.scope(|ctx| {
@@ -168,7 +163,7 @@ pub trait HostData: Send + 'static {
 ///     let stored = ctx.store(object);
 ///     ctx.new_function("f", 0, move |ctx, _| {
 ///         let _copy = stored;
-///         ctx.root(Value::UNDEFINED)
+///         ctx.undefined()
 ///     })?;
 ///     Ok(())
 /// });
@@ -583,6 +578,7 @@ impl<'s> ExecCtx<'_, 's> {
 
     /// A function as [`ExecCtx::new_function`] makes, with `data` on it.
     /// The closure reaches the data through `ctx.host_data(call.callee)`.
+    #[cfg(feature = "internal")]
     pub fn new_function_with_data<T: HostData>(
         &mut self,
         name: &str,
@@ -602,6 +598,7 @@ impl<'s> ExecCtx<'_, 's> {
     ///
     /// Called with `new`, `f` gets `this` as `undefined` and must return an
     /// object, or the call throws a TypeError.
+    #[cfg(feature = "internal")]
     pub fn new_constructor(
         &mut self,
         name: &str,

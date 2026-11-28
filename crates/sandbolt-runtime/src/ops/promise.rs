@@ -1,7 +1,10 @@
 use crate::ledger::TrackedBox;
-use crate::object::{ObjectData, ObjectFlags, PromiseData, Reaction};
+#[cfg(any(test, feature = "internal"))]
+use crate::object::Reaction;
+use crate::object::{ObjectData, ObjectFlags, PromiseData};
 use crate::root::{ExecCtx, Handle};
 use crate::value::JsResult;
+#[cfg(any(test, feature = "internal"))]
 use crate::vm::Job;
 
 pub fn new_promise<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
@@ -15,6 +18,7 @@ pub fn new_promise<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
 }
 
 /// Schedule `callback` when `promise` is fulfilled. The callback's result is discarded.
+#[cfg(any(test, feature = "internal"))]
 pub fn react_to_fulfillment<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     promise: Handle<'s>,
@@ -56,6 +60,7 @@ pub fn react_to_fulfillment<'s>(
 }
 
 /// Fulfill a pending promise without running its reactions on the current stack.
+#[cfg(any(test, feature = "internal"))]
 pub fn fulfill<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     promise: Handle<'s>,

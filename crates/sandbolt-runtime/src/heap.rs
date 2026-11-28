@@ -161,10 +161,12 @@ impl HeapBudget {
         }
     }
 
+    #[cfg(feature = "internal")]
     pub fn gc_threshold(&self) -> usize {
         self.gc_threshold.get()
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn set_gc_threshold(&self, bytes: usize) {
         self.gc_threshold.set(bytes);
     }
@@ -257,6 +259,7 @@ impl Drop for Heap {
 }
 
 impl Heap {
+    #[cfg(any(test, feature = "internal"))]
     pub fn new(limit: usize) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limit, (limit / 32).min(4096))?;
         Self::with_ledger(ledger)
@@ -487,7 +490,7 @@ impl Heap {
         match key.decode() {
             KeyKind::Index(_) => None,
             KeyKind::String(atom) => self.atoms.dynamic_string(atom).map(Value::string),
-            KeyKind::Symbol(token) => self.symbol_registry.from_token(token).map(Value::symbol),
+            KeyKind::Symbol(token) => self.symbol_registry.lookup_token(token).map(Value::symbol),
         }
     }
 }

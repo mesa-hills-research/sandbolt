@@ -13,6 +13,7 @@ mod function;
 pub(super) use function::ordinary_has_instance;
 pub(crate) use function::{LegacyFunctionProperties, THROW_TYPE_ERROR};
 mod object;
+#[cfg(feature = "internal")]
 pub use object::object_to_string;
 pub(crate) const OBJECT_CTOR: NativeFnId = NativeFnId(CORE_BASE);
 pub(super) mod proxy;

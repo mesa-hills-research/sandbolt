@@ -5,7 +5,7 @@ use crate::host::HostData;
 use crate::{EngineError, EngineLimits};
 
 use super::{JsResult, Scope};
-#[cfg(feature = "intl")]
+#[cfg(feature = "_intl")]
 use crate::LocaleError;
 use crate::api::{
     HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
@@ -165,13 +165,13 @@ impl JsEngine {
     }
 
     /// Sets the locale used by new Intl objects. An invalid tag leaves the previous setting in place.
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), LocaleError> {
         self.0.set_locale(locale)
     }
 
     /// Restores the platform's default locale.
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     pub fn clear_locale(&mut self) {
         self.0.clear_locale();
     }

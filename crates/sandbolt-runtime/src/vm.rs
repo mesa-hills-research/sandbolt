@@ -23,6 +23,8 @@ pub const REENTRY_COST: usize = 1024;
 pub const MAX_REENTRY_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
+// The diagnostic bytecode is read by the VM but only constructed by tools and tests.
+#[cfg_attr(not(feature = "internal"), allow(dead_code))]
 pub enum MiniOp {
     Push(Value),
     Constant(u16),
@@ -771,12 +773,15 @@ impl VmState {
         None
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn stack_len(&self) -> usize {
         self.stack.len()
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn reentry_depth(&self) -> usize {
         self.reentry_depth
     }
