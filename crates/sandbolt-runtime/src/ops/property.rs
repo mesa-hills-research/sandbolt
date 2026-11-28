@@ -205,11 +205,9 @@ fn materialize_auto_native(
         ctx.root(Value::object(obj_id))?;
         root_key(ctx, key)?;
         let realm_id = ctx
-            .runtime
+            .heap()
             .realms
-            .iter()
-            .copied()
-            .find(|id| id.index() == realm_index)
+            .live_id(realm_index)
             .expect("missing auto-native realm");
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
@@ -286,11 +284,9 @@ fn materialize_accessor_fn(
         ctx.root(Value::accessor(acc_id))?;
         root_key(ctx, key)?;
         let realm_id = ctx
-            .runtime
+            .heap()
             .realms
-            .iter()
-            .copied()
-            .find(|id| id.index() == realm_index)
+            .live_id(realm_index)
             .expect("missing auto-native realm");
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;

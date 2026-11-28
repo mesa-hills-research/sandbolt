@@ -201,6 +201,14 @@ impl Value {
     pub(crate) const fn is_auto_native(self) -> bool {
         (self.0 & AUTO_NATIVE_MASK) == AUTO_NATIVE_PREFIX
     }
+    pub(crate) const fn auto_native_realm(self) -> Option<u32> {
+        if self.is_auto_native() {
+            Some(((self.0 >> 24) as u32) & AUTO_NATIVE_MAX_REALM)
+        } else {
+            None
+        }
+    }
+
     #[inline]
     pub(crate) const fn as_auto_native(self) -> Option<(u16, u8, u32)> {
         if !self.is_auto_native() || self.0 & LAZY_INTRINSIC_BIT != 0 {

@@ -1,4 +1,4 @@
-use sandbolt_bytecode::{BuiltinAtom, Opcode, ScopeLink, UnitAtom, VarDef, VarKind};
+use sandbolt_bytecode::{BuiltinAtom, Opcode, ProgramImage, ScopeLink, UnitAtom, VarDef, VarKind};
 use sandbolt_syntax::{ParseGoal, ParseOptions, PrivateNameKind, SourceText};
 
 use crate::api::{EvalOptions, parse_options};
@@ -29,6 +29,14 @@ pub(crate) fn execute_indirect<'s>(
     let ValueKind::String(string) = value.decode() else {
         return Ok(value);
     };
+    let (source, image) = compile_indirect(ctx, string)?;
+    execute_indirect_image(ctx, &source, &image)
+}
+
+pub(crate) fn compile_indirect(
+    ctx: &mut ExecCtx<'_, '_>,
+    string: StrId,
+) -> JsResult<(SourceText, ProgramImage)> {
     let parse = ParseOptions {
         goal: ParseGoal::DirectEval {
             allow_new_target: false,
@@ -43,7 +51,15 @@ pub(crate) fn execute_indirect<'s>(
     }
     let source = SourceText::from_utf16("<input>", ctx.heap().string_units(string).collect());
     let image = crate::api::compile_text(ctx, &source, parse)?;
-    let functions = load::load_functions(ctx, &image, Some(&source), load::Origin::Compiler)?;
+    Ok((source, image))
+}
+
+pub(crate) fn execute_indirect_image(
+    ctx: &mut ExecCtx<'_, '_>,
+    source: &SourceText,
+    image: &ProgramImage,
+) -> JsResult<Value> {
+    let functions = load::load_functions(ctx, image, Some(source), load::Origin::Compiler)?;
     let code = functions[image.entry_function as usize];
     let compiled = ctx
         .runtime

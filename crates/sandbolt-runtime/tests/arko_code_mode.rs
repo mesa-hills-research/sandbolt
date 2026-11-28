@@ -1230,8 +1230,8 @@ fn the_global_object_holds_only_the_allowed_names() {
          BigUint64Array Boolean DOMException DataView Date DisposableStack Error EvalError \
          FinalizationRegistry Float16Array Float32Array Float64Array Function Infinity \
          Int16Array Int32Array Int8Array InternalError Iterator JSON Map Math NaN Number Object \
-         Promise Proxy RangeError ReferenceError Reflect RegExp Set SharedArrayBuffer String \
-         SuppressedError Symbol SyntaxError Temporal TypeError URIError Uint16Array Uint32Array \
+         Promise Proxy RangeError ReferenceError Reflect RegExp Set ShadowRealm SharedArrayBuffer \
+         String SuppressedError Symbol SyntaxError Temporal TypeError URIError Uint16Array Uint32Array \
          Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet __rethrow __run __settle atob btoa \
          console decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval \
          globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask tools \
@@ -1241,6 +1241,14 @@ fn the_global_object_holds_only_the_allowed_names() {
         "return [typeof require, typeof fetch, typeof std, typeof os, typeof process, typeof setTimeout, typeof print, typeof WebAssembly, typeof __host, typeof __setup].join(' ');",
     ));
     assert_eq!(probes, "undefined ".repeat(10).trim_end());
+}
+
+#[test]
+fn a_shadow_realm_has_its_own_global_object() {
+    let ran = run(
+        "return new ShadowRealm().evaluate('[typeof __host, typeof __run, typeof tools].join(\" \")');",
+    );
+    assert_eq!(returned(&ran), "undefined undefined undefined");
 }
 
 #[test]

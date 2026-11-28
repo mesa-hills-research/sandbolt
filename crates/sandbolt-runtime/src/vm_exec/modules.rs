@@ -75,6 +75,30 @@ fn cached(ctx: &ExecCtx<'_, '_>, name: PropKey, attributes: u8) -> Option<ModId>
     })
 }
 
+fn module_checkpoint(ctx: &ExecCtx<'_, '_>) -> usize {
+    let realm = Some(ctx.realm_id());
+    ctx.runtime
+        .modules
+        .iter()
+        .filter(|&&id| record(ctx, id).realm == realm)
+        .count()
+}
+
+fn rollback_modules(ctx: &mut ExecCtx<'_, '_>, mut saved: usize) {
+    let realm = Some(ctx.realm_id());
+    let heap = &ctx.runtime.heap;
+    ctx.runtime.modules.retain(|&id| {
+        if heap.modules.get(id).unwrap().realm != realm {
+            return true;
+        }
+        if saved == 0 {
+            return false;
+        }
+        saved -= 1;
+        true
+    });
+}
+
 fn register_image(
     ctx: &mut ExecCtx<'_, '_>,
     image: &ProgramImage,
@@ -83,7 +107,7 @@ fn register_image(
     origin: load::Origin,
 ) -> JsResult<ModId> {
     let functions = load::load_functions(ctx, image, source, origin)?;
-    let saved_modules = ctx.runtime.modules.len();
+    let saved_modules = module_checkpoint(ctx);
     let result = (|| {
         let mut primary = None;
         for module in &image.modules {
@@ -206,7 +230,7 @@ fn register_image(
         primary.ok_or_else(|| ctx.throw_error(ErrorKind::Syntax, "module entry record is missing"))
     })();
     if result.is_err() {
-        ctx.runtime.modules.truncate(saved_modules);
+        rollback_modules(ctx, saved_modules);
     }
     result
 }
@@ -424,7 +448,7 @@ fn resolve_request(
         ResolvedModule::Source { .. } | ResolvedModule::SourceObject { .. } => unreachable!(),
     };
     ctx.root(value)?;
-    let saved_modules = ctx.runtime.modules.len();
+    let saved_modules = module_checkpoint(ctx);
     let result = (|| {
         let id = register(ctx, key, request.attributes, None, false)?;
         let binding = new_cell(ctx, value)?;
@@ -443,7 +467,7 @@ fn resolve_request(
         Ok(id)
     })();
     if result.is_err() {
-        ctx.runtime.modules.truncate(saved_modules);
+        rollback_modules(ctx, saved_modules);
     }
     result
 }
@@ -1353,6 +1377,31 @@ pub(super) fn dynamic_import<'s>(
     Ok(ctx.get(capability.promise))
 }
 
+pub(crate) fn import_namespace<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    referrer: &str,
+    specifier: Handle<'s>,
+) -> JsResult<(Value, Value)> {
+    let name = ctx.intern(specifier)?;
+    let id = resolve_request(
+        ctx,
+        referrer,
+        ModuleRequest {
+            name,
+            attributes: NO_ATTRIBUTES,
+            phase: ImportPhase::Evaluation,
+        },
+    )?;
+    evaluate_namespace(ctx, id)
+}
+
+fn evaluate_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<(Value, Value)> {
+    link(ctx, id)?;
+    let evaluation = evaluate(ctx, id)?;
+    let namespace = Value::object(record(ctx, id).namespace.unwrap());
+    Ok((evaluation, namespace))
+}
+
 pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let resolve = args.get(3).unwrap();
     let reject = args.get(4).unwrap();
@@ -1384,11 +1433,7 @@ pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsRe
                 let cell = module_source(ctx, id)?;
                 (Value::UNDEFINED, super::bindings::read_ref(ctx, cell))
             }
-            ImportPhase::Evaluation => {
-                link(ctx, id)?;
-                let result = evaluate(ctx, id)?;
-                (result, Value::object(record(ctx, id).namespace.unwrap()))
-            }
+            ImportPhase::Evaluation => evaluate_namespace(ctx, id)?,
             ImportPhase::Defer => {
                 link(ctx, id)?;
                 let object = Value::object(namespace(ctx, id, true)?);

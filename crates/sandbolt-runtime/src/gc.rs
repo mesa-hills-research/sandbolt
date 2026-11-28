@@ -99,13 +99,18 @@ impl Trace for Value {
             ValueKind::VarRef(id) => id.trace(tracer),
             ValueKind::Accessor(id) => id.trace(tracer),
             ValueKind::BindingKey(key, _) => key.trace(tracer),
+            ValueKind::Empty => {
+                if let Some(index) = self.auto_native_realm() {
+                    // A lazy slot keeps the realm that will materialize its value alive.
+                    tracer.heap.realms.live_id(index).unwrap().trace(tracer);
+                }
+            }
             ValueKind::Float64(_)
             | ValueKind::Int32(_)
             | ValueKind::Bool(_)
             | ValueKind::Null
             | ValueKind::Undefined
             | ValueKind::Uninitialized
-            | ValueKind::Empty
             | ValueKind::ShortBigInt(_)
             | ValueKind::CatchOffset(_) => {}
         }
@@ -140,7 +145,6 @@ impl Runtime {
             self.vm.exception.trace(&tracer);
             self.vm.stack_capture.trace(&tracer);
             self.realms.trace(&tracer);
-            self.modules.trace(&tracer);
             self.active_coroutines.trace(&tracer);
             self.job_queue.trace(&tracer);
             self.async_waits.trace(&tracer);
@@ -184,6 +188,19 @@ impl Runtime {
                         (objects, $($arena:ident),+ $(,)?) => { $( advanced |= drain(&heap.$arena, &tracer); )+ };
                     }
                     heap_arenas!(drain_all);
+                    for &id in self.modules.iter() {
+                        if !heap.modules.is_marked(id)
+                            && heap
+                                .modules
+                                .get(id)
+                                .unwrap()
+                                .realm
+                                .is_none_or(|realm| heap.realms.is_marked(realm))
+                        {
+                            id.trace(&tracer);
+                            advanced = true;
+                        }
+                    }
                     if !advanced {
                         break;
                     }
@@ -206,6 +223,8 @@ impl Runtime {
             }
         }
 
+        // The module cache keeps records for a live realm but doesn't root the realm itself.
+        self.modules.retain(|id| heap.modules.is_marked(*id));
         heap.atoms.prune(&heap.strings);
         heap.symbol_registry.prune(&heap.symbols);
         heap.prune_empty_shapes();

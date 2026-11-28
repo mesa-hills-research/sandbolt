@@ -9,10 +9,11 @@ use std::time::Instant;
 
 use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
 use sandbolt_runtime::object::{JsObject, ObjectData};
+use sandbolt_runtime::ops::call::construct;
 use sandbolt_runtime::ops::property::get_property;
 use sandbolt_runtime::shape::Shape;
 use sandbolt_runtime::string::JsString;
-use sandbolt_runtime::{Abrupt, EngineLimits, Value};
+use sandbolt_runtime::{Abrupt, Args, EngineLimits, Value};
 
 const ARKO_PRELUDE: &str = include_str!("../tests/arko_code_mode.rs");
 
@@ -211,6 +212,38 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     println!(
         "  strings detail: total={}, buf_bytes={str_bytes} B, wide={str_wide}, len<=1:{str_le1}, 2..=16:{str_le16}, 17..=30:{str_le30}, >30:{str_gt30}",
         heap.strings.len()
+    );
+}
+
+fn bench_shadow_realm() {
+    let mut nanos = Vec::with_capacity(50);
+    let mut bytes = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        let (elapsed, retained) = engine.runtime_mut().with_scope(realm, |ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+            let key = ctx.intern_str("ShadowRealm").unwrap();
+            let constructor = get_property(ctx, global, key).unwrap();
+            let constructor = ctx.root(constructor).unwrap();
+            ctx.collect();
+            let before = ctx.heap().ledger.used_bytes();
+            let start = Instant::now();
+            let instance = construct(ctx, constructor, Args::empty(), constructor).unwrap();
+            let elapsed = start.elapsed().as_nanos();
+            let _instance = ctx.root(instance).unwrap();
+            ctx.collect();
+            (elapsed, ctx.heap().ledger.used_bytes() - before)
+        });
+        nanos.push(elapsed);
+        bytes.push(retained);
+    }
+    nanos.sort_unstable();
+    bytes.sort_unstable();
+    println!(
+        "ShadowRealm construction (n=50): p50={} B, {:.3} ms",
+        bytes[25],
+        nanos[25] as f64 / 1e6
     );
 }
 
@@ -434,7 +467,10 @@ fn bench_microbench(path: &str, filter: &[String]) {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("memory") => bench_startup_and_memory(),
+        Some("memory") => {
+            bench_startup_and_memory();
+            bench_shadow_realm();
+        }
         Some("gc") => bench_gc_and_uri(args.get(1).map(String::as_str)),
         Some("microbench") => {
             let path = args

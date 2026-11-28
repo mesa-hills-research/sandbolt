@@ -175,6 +175,12 @@ impl<T: ArenaItem> Arena<T> {
         self.slot(id)?.value.as_ref()
     }
 
+    pub(crate) fn live_id(&self, index: u32) -> Option<T::Id> {
+        let slot = self.slots.get(index as usize)?;
+        slot.value.as_ref()?;
+        Some(T::Id::from_parts(index, slot.generation))
+    }
+
     /// Opens a live cell for writing, after the write barrier has seen it.
     pub fn write(&mut self, id: T::Id) -> Option<&mut T> {
         let value = self

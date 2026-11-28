@@ -81,7 +81,7 @@ impl Trace for PropKey {
 }
 
 pub const FIRST_DYNAMIC_ATOM: u32 = BUILTIN_ATOMS.len() as u32 + 1;
-pub(crate) const FIRST_SYMBOL_ATOM: u32 = 227;
+pub(crate) const FIRST_SYMBOL_ATOM: u32 = 228;
 const BUILTIN_LOOKUP_SIZE: usize = 512;
 const BUILTIN_LOOKUP: [u16; BUILTIN_LOOKUP_SIZE] = builtin_lookup();
 const FNV_OFFSET: u32 = 2166136261;
@@ -363,7 +363,7 @@ pub fn parse_index(mut units: impl Iterator<Item = u16>) -> Option<u32> {
 }
 
 // Ordered as in QuickJS-ng's quickjs-atom.h.
-pub const BUILTIN_ATOMS: [&str; 242] = [
+pub const BUILTIN_ATOMS: [&str; 243] = [
     "null",
     "false",
     "true",
@@ -590,6 +590,7 @@ pub const BUILTIN_ATOMS: [&str; 242] = [
     "AsyncDisposableStack",
     "SuppressedError",
     "Temporal",
+    "ShadowRealm",
     "<brand>",
     "Symbol.toPrimitive",
     "Symbol.iterator",
@@ -643,10 +644,14 @@ mod tests {
         }
         assert_eq!(AtomTable::builtin(Atom::PRIVATE_BRAND), Some("<brand>"));
         assert_eq!(
-            AtomTable::builtin(Atom(FIRST_SYMBOL_ATOM - 1)),
+            AtomTable::builtin(Atom(FIRST_SYMBOL_ATOM - 2)),
             Some("Temporal")
         );
-        assert_eq!(FIRST_DYNAMIC_ATOM, 243);
+        assert_eq!(
+            AtomTable::builtin(Atom(FIRST_SYMBOL_ATOM - 1)),
+            Some("ShadowRealm")
+        );
+        assert_eq!(FIRST_DYNAMIC_ATOM, 244);
         assert_eq!(parse_index("4294967294".encode_utf16()), Some(u32::MAX - 1));
         assert_eq!(parse_index("4294967295".encode_utf16()), None);
         assert_eq!(parse_index("00".encode_utf16()), None);
