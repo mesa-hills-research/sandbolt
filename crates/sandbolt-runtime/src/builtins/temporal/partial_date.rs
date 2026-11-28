@@ -3,21 +3,76 @@ use super::iso::Date;
 use super::month_day::REFERENCE_YEAR;
 use super::*;
 
-pub(super) fn canonical<const YEAR_MONTH: bool>(date: Date) -> Date {
+pub(super) fn canonical<const YEAR_MONTH: bool>(
+    ctx: &mut ExecCtx<'_, '_>,
+    date: Date,
+) -> JsResult<Date> {
     if YEAR_MONTH {
-        Date { day: 1, ..date }
-    } else {
-        Date {
-            year: REFERENCE_YEAR,
-            ..date
+        return Ok(date.first_of_month());
+    }
+    #[cfg(feature = "intl")]
+    if date.calendar != Calendar::Iso {
+        let cal = date.calendar;
+        let f = cal.fields(date.days());
+        return reference_date(ctx, cal, f.month_code, i64::from(f.day), false);
+    }
+    let _ = ctx;
+    Ok(Date {
+        year: REFERENCE_YEAR,
+        ..date
+    })
+}
+
+#[cfg(feature = "intl")]
+fn reference_date(
+    ctx: &mut ExecCtx<'_, '_>,
+    cal: Calendar,
+    code: sandbolt_intl::calendar::MonthCode,
+    day: i64,
+    constrain: bool,
+) -> JsResult<Date> {
+    let limit = Date::new(i64::from(REFERENCE_YEAR), 12, 31, false)
+        .unwrap()
+        .days();
+    let year = cal.fields(limit).year;
+    let mut best = None;
+    for y in (year - 400..=year).rev() {
+        ctx.check_interrupt()?;
+        let Some(month) = cal.resolve_month(y, None, Some(code), false) else {
+            continue;
+        };
+        let Some(epoch) = cal.date(y, month, day, constrain) else {
+            continue;
+        };
+        if epoch > limit {
+            continue;
+        }
+        let actual = cal.fields(epoch).day;
+        if i64::from(actual) == day {
+            best = Some((actual, epoch));
+            break;
+        }
+        if best.is_none_or(|(found, _)| actual > found) {
+            best = Some((actual, epoch));
         }
     }
+    best.and_then(|(_, epoch)| Date::from_days(epoch))
+        .map(|d| d.with_calendar(cal))
+        .ok_or_else(|| range(ctx))
 }
 
 fn checked<const YEAR_MONTH: bool>(ctx: &mut ExecCtx<'_, '_>, date: Date) -> JsResult<Date> {
     let valid = if YEAR_MONTH {
-        let first = Date { day: 1, ..date }.days();
-        let last = first + i64::from(iso::month_days(date.year, date.month)) - 1;
+        let first = date.first_of_month().days();
+        #[cfg(feature = "intl")]
+        let length = if date.calendar == Calendar::Iso {
+            iso::month_days(date.year, date.month)
+        } else {
+            date.calendar.fields(date.days()).days_in_month
+        };
+        #[cfg(not(feature = "intl"))]
+        let length = iso::month_days(date.year, date.month);
+        let last = first + i64::from(length) - 1;
         first <= iso::DATE_MAX && last >= iso::DATE_MIN
     } else {
         date.in_range()
@@ -73,7 +128,7 @@ pub(super) fn construct<'s, const YEAR_MONTH: bool>(
     let target = civil::new_target(ctx)?;
     let first = integer_arg(ctx, args, 0)?;
     let second = integer_arg(ctx, args, 1)?;
-    civil::ctor_calendar(ctx, args.get(2))?;
+    let cal = civil::ctor_calendar(ctx, args.get(2))?;
     let reference = if let Some(reference) = args.get(3).filter(|&v| ctx.get(v) != Value::UNDEFINED)
     {
         integer(ctx, reference)?
@@ -87,7 +142,9 @@ pub(super) fn construct<'s, const YEAR_MONTH: bool>(
     } else {
         (reference, first, second)
     };
-    let date = Date::new(year, month, day, false).ok_or_else(|| range(ctx))?;
+    let date = Date::new(year, month, day, false)
+        .ok_or_else(|| range(ctx))?
+        .with_calendar(cal);
     make::<YEAR_MONTH>(ctx, Some(target), date)
 }
 
@@ -103,10 +160,12 @@ pub(super) fn get_field<'s, const YEAR_MONTH: bool, const FIELD: u8>(
 fn read_fields<'s, const YEAR_MONTH: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     item: Handle<'s>,
+    cal: Calendar,
 ) -> JsResult<Fields> {
     Fields::read_names(
         ctx,
         item,
+        cal,
         if YEAR_MONTH {
             Fields::YEAR_MONTH
         } else {
@@ -123,7 +182,7 @@ fn resolve_fields<const YEAR_MONTH: bool>(
 ) -> JsResult<Date> {
     if YEAR_MONTH {
         fields.day = Some(1);
-    } else {
+    } else if fields.calendar == Calendar::Iso {
         // Only the leap-year cycle matters when regulating the day.
         fields.year = Some(
             fields
@@ -131,8 +190,25 @@ fn resolve_fields<const YEAR_MONTH: bool>(
                 .map_or(f64::from(REFERENCE_YEAR), |year| year % 400.0),
         );
     }
+    #[cfg(feature = "intl")]
+    if !YEAR_MONTH && fields.calendar != Calendar::Iso && base.is_none() {
+        let day = fields
+            .day
+            .ok_or_else(|| ctx.throw_type_error("Missing Temporal day"))?;
+        let cal = fields.calendar;
+        if fields.calendar_year(ctx)?.is_none() {
+            let code = fields
+                .code(ctx)
+                .ok_or_else(|| ctx.throw_type_error("Specify monthCode or a calendar year"))?;
+            if fields.month.is_some() {
+                return Err(ctx.throw_type_error("An ordinal month needs a calendar year"));
+            }
+            return reference_date(ctx, cal, code, day, constrain);
+        }
+    }
     let date = fields.date(ctx, constrain, base)?;
-    checked::<YEAR_MONTH>(ctx, canonical::<YEAR_MONTH>(date))
+    let date = canonical::<YEAR_MONTH>(ctx, date)?;
+    checked::<YEAR_MONTH>(ctx, date)
 }
 
 pub(super) fn extract<'s, const YEAR_MONTH: bool>(
@@ -145,8 +221,8 @@ pub(super) fn extract<'s, const YEAR_MONTH: bool>(
         return Ok(date);
     }
     if ctx.get(item).as_object().is_some() {
-        calendar_from_fields(ctx, item)?;
-        let fields = read_fields::<YEAR_MONTH>(ctx, item)?;
+        let cal = calendar_from_fields(ctx, item)?;
+        let fields = read_fields::<YEAR_MONTH>(ctx, item, cal)?;
         let constrain = overflow(ctx, opts)?;
         return resolve_fields::<YEAR_MONTH>(ctx, fields, constrain, None);
     }
@@ -160,15 +236,17 @@ pub(super) fn extract<'s, const YEAR_MONTH: bool>(
     };
     let parsed =
         parse::read(ctx, id, |input| parse::iso(goal, input))?.ok_or_else(|| range(ctx))?;
-    if parsed.offset == Some(parse::Offset::Z)
-        || parsed
-            .calendar
-            .is_some_and(|span| !calendar_is_iso(ctx, id, span))
-    {
+    let cal = annotation_calendar(ctx, id, parsed.calendar)?;
+    if parsed.offset == Some(parse::Offset::Z) || parsed.partial && cal != Calendar::Iso {
+        return Err(range(ctx));
+    }
+    let date = parsed.date.unwrap().with_calendar(cal);
+    if !YEAR_MONTH && cal != Calendar::Iso && !date.in_range() {
         return Err(range(ctx));
     }
     overflow(ctx, opts)?;
-    checked::<YEAR_MONTH>(ctx, canonical::<YEAR_MONTH>(parsed.date.unwrap()))
+    let date = canonical::<YEAR_MONTH>(ctx, date)?;
+    checked::<YEAR_MONTH>(ctx, date)
 }
 
 pub(super) fn from<'s, const YEAR_MONTH: bool>(
@@ -189,7 +267,7 @@ pub(super) fn with<'s, const YEAR_MONTH: bool>(
     let date = receiver::<YEAR_MONTH>(ctx, this)?;
     let item = arg(ctx, args, 0)?;
     civil::reject_calendar_or_zone(ctx, item)?;
-    let fields = read_fields::<YEAR_MONTH>(ctx, item)?;
+    let fields = read_fields::<YEAR_MONTH>(ctx, item, date.calendar)?;
     if fields.is_empty() {
         return Err(ctx.throw_type_error("No partial Temporal fields"));
     }
@@ -220,7 +298,7 @@ pub(super) fn to_plain_date<'s, const YEAR_MONTH: bool>(
         return Err(ctx.throw_type_error("Expected Temporal date fields"));
     }
     let names: &[&str] = if YEAR_MONTH { &["day"] } else { &["year"] };
-    let fields = Fields::read_names(ctx, item, names)?;
+    let fields = Fields::read_names(ctx, item, date.calendar, names)?;
     if fields.is_empty() {
         return Err(ctx.throw_type_error("Missing Temporal date field"));
     }
@@ -235,22 +313,11 @@ pub(super) fn to_string<'s, const YEAR_MONTH: bool, const OPTIONS: bool>(
 ) -> JsResult<Value> {
     let date = receiver::<YEAR_MONTH>(ctx, this)?;
     let opts = options(ctx, if OPTIONS { args.get(0) } else { None })?;
-    let suffix = string_option(
-        ctx,
-        opts,
-        "calendarName",
-        &[
-            ("auto", ""),
-            ("never", ""),
-            ("always", "[u-ca=iso8601]"),
-            ("critical", "[!u-ca=iso8601]"),
-        ],
-    )?
-    .unwrap_or("");
+    let cal = CalendarName::read(ctx, opts)?;
     let mut text = Text::new();
-    if !suffix.is_empty() {
+    if date.calendar != Calendar::Iso || cal.show(date.calendar) {
         civil::format_date(&mut text, date);
-        text.push(format_args!("{suffix}"));
+        cal.write(&mut text, date.calendar);
     } else if YEAR_MONTH {
         civil::format_year(&mut text, date.year);
         text.push(format_args!("-{:02}", date.month));

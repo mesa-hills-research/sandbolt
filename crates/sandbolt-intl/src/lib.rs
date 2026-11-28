@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod calendar;
 pub mod display_names;
 mod display_names_locales;
 mod locale;

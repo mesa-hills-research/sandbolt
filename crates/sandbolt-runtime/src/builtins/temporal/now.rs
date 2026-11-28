@@ -61,9 +61,14 @@ fn local<'s, const KIND: u8>(
     };
     let ns = epoch::check(ctx, now())?;
     if KIND == 1 {
-        return make_zoned(ctx, None, ns, zone);
+        return make_zoned(ctx, None, ns, zone, Calendar::Iso);
     }
-    let local = Zoned { ns, zone }.local();
+    let local = Zoned {
+        ns,
+        zone,
+        calendar: Calendar::Iso,
+    }
+    .local();
     match KIND {
         0 => civil::make_date_time(ctx, None, local),
         2 => civil::make_date(ctx, None, local.date),

@@ -26,6 +26,7 @@ impl Trace for ZonedDateTimeData {
 pub(super) struct Zoned {
     pub ns: i128,
     pub zone: TimeZone,
+    pub calendar: Calendar,
 }
 
 impl Zoned {
@@ -34,7 +35,9 @@ impl Zoned {
     }
 
     fn local_at(&self, ns: i128) -> DateTime {
-        DateTime::from_nanos(ns + self.zone.offset(ns)).unwrap()
+        let mut local = DateTime::from_nanos(ns + self.zone.offset(ns)).unwrap();
+        local.date = local.date.with_calendar(self.calendar);
+        local
     }
 
     pub(super) fn add(
@@ -88,7 +91,7 @@ pub(in crate::builtins) static ZONED: [Native; 49] = [
     Native::getter("calendarId", date::<0>),
     Native::getter("timeZoneId", time_zone_id),
     Native::getter("era", date::<1>),
-    Native::getter("eraYear", date::<1>),
+    Native::getter("eraYear", date::<15>),
     Native::getter("year", date::<2>),
     Native::getter("month", date::<3>),
     Native::getter("monthCode", date::<4>),
@@ -157,11 +160,12 @@ pub(super) fn make_zoned(
     target: Option<ObjId>,
     ns: i128,
     zone: TimeZone,
+    calendar: Calendar,
 ) -> JsResult<Value> {
     let ns = epoch::check(ctx, ns)?;
     let name = ctx.intern_str(zone.id().as_str())?;
     let data = ZonedDateTimeData {
-        zoned: Zoned { ns, zone },
+        zoned: Zoned { ns, zone, calendar },
         name,
     };
     make(
@@ -181,10 +185,8 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
     let ns = epoch::from_bigint(ctx, epoch)?;
     let item = arg(ctx, args, 1)?;
     let zone = zone::identifier(ctx, item)?;
-    if let Some(cal) = args.get(2).filter(|&cal| ctx.get(cal) != Value::UNDEFINED) {
-        calendar(ctx, cal, false)?;
-    }
-    make_zoned(ctx, Some(target), ns, zone)
+    let cal = civil::ctor_calendar(ctx, args.get(2))?;
+    make_zoned(ctx, Some(target), ns, zone, cal)
 }
 
 fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<ZonedDateTimeData> {
@@ -232,7 +234,7 @@ fn nanoseconds<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> 
 }
 
 fn offset<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
-    let Zoned { ns, zone } = receiver(ctx, this)?.zoned;
+    let Zoned { ns, zone, .. } = receiver(ctx, this)?.zoned;
     let mut text = Text::new();
     write_offset(&mut text, zone.offset(ns)).unwrap();
     text.finish(ctx)
@@ -243,7 +245,7 @@ fn offset_nanoseconds<'s>(
     this: Handle<'s>,
     _: Args<'s>,
 ) -> JsResult<Value> {
-    let Zoned { ns, zone } = receiver(ctx, this)?.zoned;
+    let Zoned { ns, zone, .. } = receiver(ctx, this)?.zoned;
     Ok(Value::number(zone.offset(ns) as f64))
 }
 
@@ -387,10 +389,10 @@ fn read_bag<'s>(
     bag: Handle<'s>,
     allow_missing_zone: bool,
 ) -> JsResult<ZonedFields> {
-    calendar_from_fields(ctx, bag)?;
+    let cal = calendar_from_fields(ctx, bag)?;
     let mut given = None;
     let mut zone = None;
-    let fields = Fields::read_with::<2>(ctx, bag, |ctx, name| {
+    let fields = Fields::read_with::<2>(ctx, bag, cal, |ctx, name| {
         match name {
             "second" => given = bag_offset(ctx, bag)?,
             "year" => {
@@ -422,15 +424,10 @@ fn fields_to_local(
 }
 
 fn parsed(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<parse::Parsed> {
-    let parsed = parse::read(ctx, id, |i| parse::iso(parse::Goal::DateTime, i))?
+    let mut parsed = parse::read(ctx, id, |i| parse::iso(parse::Goal::DateTime, i))?
         .ok_or_else(|| range(ctx))?;
-    if parsed
-        .calendar
-        .as_ref()
-        .is_some_and(|span| !calendar_is_iso(ctx, id, span.clone()))
-    {
-        return Err(range(ctx));
-    }
+    let cal = annotation_calendar(ctx, id, parsed.calendar.take())?;
+    parsed.date = parsed.date.map(|date| date.with_calendar(cal));
     Ok(parsed)
 }
 
@@ -483,7 +480,11 @@ pub(super) fn relative<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsRes
     };
     if let Some(zone) = zone {
         let ns = interpret(ctx, &zone, wall, offset, resolution)?;
-        return Ok(Relative::Zoned(Zoned { ns, zone }));
+        return Ok(Relative::Zoned(Zoned {
+            ns,
+            zone,
+            calendar: wall.date.calendar,
+        }));
     }
     if !wall.date.in_range() {
         return Err(range(ctx));
@@ -515,7 +516,11 @@ fn extract<'s>(
             read_options(ctx, opts, Resolution::new(OffsetOption::Reject))?;
         let wall = fields_to_local(ctx, &fields, constrain, None)?;
         let ns = interpret(ctx, &zone, wall, offset, resolution)?;
-        return Ok(Zoned { ns, zone });
+        return Ok(Zoned {
+            ns,
+            zone,
+            calendar: wall.date.calendar,
+        });
     }
     let id = string_id(ctx.get(item)).ok_or_else(|| {
         ctx.throw_type_error("Expected a ZonedDateTime, property bag or ISO string")
@@ -534,13 +539,17 @@ fn extract<'s>(
         time: parsed.time.unwrap_or_default(),
     };
     let ns = interpret(ctx, &zone, wall, parsed.offset, resolution)?;
-    Ok(Zoned { ns, zone })
+    Ok(Zoned {
+        ns,
+        zone,
+        calendar: wall.date.calendar,
+    })
 }
 
 fn from<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     let item = arg(ctx, args, 0)?;
-    let Zoned { ns, zone } = extract(ctx, item, args.get(1))?;
-    make_zoned(ctx, None, ns, zone)
+    let Zoned { ns, zone, calendar } = extract(ctx, item, args.get(1))?;
+    make_zoned(ctx, None, ns, zone, calendar)
 }
 
 fn compare<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
@@ -555,7 +564,9 @@ fn equals<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> Js
     let a = receiver(ctx, this)?.zoned;
     let b = arg(ctx, args, 0)?;
     let b = extract(ctx, b, None)?;
-    Ok(Value::bool(a.ns == b.ns && a.zone.same(&b.zone)))
+    Ok(Value::bool(
+        a.ns == b.ns && a.calendar == b.calendar && a.zone.same(&b.zone),
+    ))
 }
 
 fn with<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
@@ -563,7 +574,7 @@ fn with<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsRe
     let bag = arg(ctx, args, 0)?;
     civil::reject_calendar_or_zone(ctx, bag)?;
     let mut given = None;
-    let fields = Fields::read_with::<2>(ctx, bag, |ctx, name| {
+    let fields = Fields::read_with::<2>(ctx, bag, base.calendar, |ctx, name| {
         if name == "second" {
             given = bag_offset(ctx, bag)?;
         }
@@ -580,7 +591,7 @@ fn with<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsRe
         has_seconds: true,
     }));
     let ns = interpret(ctx, &base.zone, wall, given, resolution)?;
-    make_zoned(ctx, None, ns, base.zone)
+    make_zoned(ctx, None, ns, base.zone, base.calendar)
 }
 
 fn with_plain_time<'s>(
@@ -605,14 +616,14 @@ fn with_plain_time<'s>(
     } else {
         base.start(ctx, date)?
     };
-    make_zoned(ctx, None, ns, base.zone)
+    make_zoned(ctx, None, ns, base.zone, base.calendar)
 }
 
 fn with_zone<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     let base = receiver(ctx, this)?.zoned;
     let item = arg(ctx, args, 0)?;
     let zone = zone::from_value(ctx, item)?;
-    make_zoned(ctx, None, base.ns, zone)
+    make_zoned(ctx, None, base.ns, zone, base.calendar)
 }
 
 fn with_calendar<'s>(
@@ -622,8 +633,8 @@ fn with_calendar<'s>(
 ) -> JsResult<Value> {
     let base = receiver(ctx, this)?.zoned;
     let item = arg(ctx, args, 0)?;
-    calendar(ctx, item, true)?;
-    make_zoned(ctx, None, base.ns, base.zone)
+    let cal = calendar(ctx, item, true)?;
+    make_zoned(ctx, None, base.ns, base.zone, cal)
 }
 
 fn add<'s, const SUBTRACT: bool>(
@@ -641,7 +652,7 @@ fn add<'s, const SUBTRACT: bool>(
     };
     let constrain = overflow(ctx, args.get(1))?;
     let ns = base.add(ctx, duration, constrain)?;
-    make_zoned(ctx, None, ns, base.zone)
+    make_zoned(ctx, None, ns, base.zone, base.calendar)
 }
 
 fn difference<'s, const SINCE: bool>(
@@ -652,6 +663,9 @@ fn difference<'s, const SINCE: bool>(
     let from = receiver(ctx, this)?.zoned;
     let item = arg(ctx, args, 0)?;
     let to = extract(ctx, item, None)?;
+    if from.calendar != to.calendar {
+        return Err(ctx.throw_range_error("Temporal calendars must match"));
+    }
     let opts = options(ctx, args.get(1))?;
     let largest = unit_option(ctx, opts, "largestUnit", true)?;
     let inc = increment(ctx, opts)?;
@@ -707,7 +721,7 @@ fn round_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) 
             Resolution::new(OffsetOption::Prefer),
         )?
     };
-    make_zoned(ctx, None, ns, base.zone)
+    make_zoned(ctx, None, ns, base.zone, base.calendar)
 }
 
 fn to_string<'s, const OPTIONS: bool>(
@@ -717,18 +731,7 @@ fn to_string<'s, const OPTIONS: bool>(
 ) -> JsResult<Value> {
     let base = receiver(ctx, this)?.zoned;
     let opts = options(ctx, if OPTIONS { args.get(0) } else { None })?;
-    let cal = string_option(
-        ctx,
-        opts,
-        "calendarName",
-        &[
-            ("auto", ""),
-            ("always", "[u-ca=iso8601]"),
-            ("never", ""),
-            ("critical", "[!u-ca=iso8601]"),
-        ],
-    )?
-    .unwrap_or("");
+    let cal = CalendarName::read(ctx, opts)?;
     let digits = fractional_digits(ctx, opts)?;
     let offset =
         string_option(ctx, opts, "offset", &[("auto", true), ("never", false)])?.unwrap_or(true);
@@ -755,14 +758,14 @@ fn to_string<'s, const OPTIONS: bool>(
     if let Some(flag) = zone {
         text.push(format_args!("[{flag}{}]", base.zone.id().as_str()));
     }
-    text.push(format_args!("{cal}"));
+    cal.write(&mut text, base.calendar);
     text.finish(ctx)
 }
 
 fn start_of_day<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
     let base = receiver(ctx, this)?.zoned;
     let ns = base.start(ctx, base.local().date)?;
-    make_zoned(ctx, None, ns, base.zone)
+    make_zoned(ctx, None, ns, base.zone, base.calendar)
 }
 
 fn transition<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
@@ -794,7 +797,7 @@ fn transition<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -
         .transition(base.ns, next, &mut || zone::poll(ctx))
         .map_err(|error| zone::zone_error(ctx, error))?;
     match result.filter(|ns| (-EPOCH_LIMIT..=EPOCH_LIMIT).contains(ns)) {
-        Some(ns) => make_zoned(ctx, None, ns, base.zone),
+        Some(ns) => make_zoned(ctx, None, ns, base.zone, base.calendar),
         None => Ok(Value::NULL),
     }
 }
@@ -888,7 +891,8 @@ fn unrounded(
     for correction in adjust..=limit {
         ctx.check_interrupt()?;
         let date = Date::from_days(finish.date.days() - direction as i64 * correction)
-            .ok_or_else(|| range(ctx))?;
+            .ok_or_else(|| range(ctx))?
+            .with_calendar(from.calendar);
         let wall = DateTime {
             date,
             time: start.time,

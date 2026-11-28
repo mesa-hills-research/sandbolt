@@ -226,7 +226,7 @@ fn to_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> 
     let ns = receiver(ctx, this)?;
     let item = arg(ctx, args, 0)?;
     let zone = zone::from_value(ctx, item)?;
-    zoned::make_zoned(ctx, None, ns, zone)
+    zoned::make_zoned(ctx, None, ns, zone, Calendar::Iso)
 }
 
 fn to_string<'s, const OPTIONS: bool>(

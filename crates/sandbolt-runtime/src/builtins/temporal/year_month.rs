@@ -7,7 +7,7 @@ pub(in crate::builtins) static YEAR_MONTH: [Native; 22] = [
     Native::constructor("PlainYearMonth", 2, partial_date::construct::<true>),
     Native::getter("calendarId", partial_date::get_field::<true, 0>),
     Native::getter("era", partial_date::get_field::<true, 1>),
-    Native::getter("eraYear", partial_date::get_field::<true, 1>),
+    Native::getter("eraYear", partial_date::get_field::<true, 15>),
     Native::getter("year", partial_date::get_field::<true, 2>),
     Native::getter("month", partial_date::get_field::<true, 3>),
     Native::getter("monthCode", partial_date::get_field::<true, 4>),
@@ -50,11 +50,11 @@ fn compare<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsRe
     let one = extract::<true>(ctx, one, None)?;
     let two = arg(ctx, args, 1)?;
     let two = extract::<true>(ctx, two, None)?;
-    Ok(order(one.cmp(&two)))
+    Ok(order(one.days().cmp(&two.days())))
 }
 
 fn first_of_month(ctx: &mut ExecCtx<'_, '_>, date: Date) -> JsResult<Date> {
-    let date = Date { day: 1, ..date };
+    let date = date.first_of_month();
     if date.in_range() {
         Ok(date)
     } else {
@@ -82,7 +82,7 @@ fn add<'s, const SUBTRACT: bool>(
         .add(years, months, 0, 0, constrain)
         .filter(|date| date.in_range())
         .ok_or_else(|| range(ctx))?;
-    make::<true>(ctx, None, date)
+    make::<true>(ctx, None, date.first_of_month())
 }
 
 fn difference<'s, const SINCE: bool>(
@@ -93,6 +93,9 @@ fn difference<'s, const SINCE: bool>(
     let from = receiver::<true>(ctx, this)?;
     let other = arg(ctx, args, 0)?;
     let to = extract::<true>(ctx, other, None)?;
+    if from.calendar != to.calendar {
+        return Err(ctx.throw_range_error("Temporal calendars must match"));
+    }
     let opts = options(ctx, args.get(1))?;
     let largest = unit_option(ctx, opts, "largestUnit", true)?.unwrap_or(Unit::Year);
     let increment = increment(ctx, opts)?;

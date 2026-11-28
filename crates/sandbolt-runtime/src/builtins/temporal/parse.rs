@@ -20,6 +20,7 @@ pub(super) struct Parsed {
     pub offset: Option<Offset>,
     pub zone: Option<Range<usize>>,
     pub calendar: Option<Range<usize>>,
+    pub partial: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,7 @@ pub(super) fn iso(goal: Goal, input: impl Iterator<Item = u8>) -> Option<Parsed>
         &mut cursor,
         Parsed {
             date: Some(date),
+            partial: true,
             ..Parsed::default()
         },
     )

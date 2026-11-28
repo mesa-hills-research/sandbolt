@@ -8,7 +8,7 @@ pub(in crate::builtins) static DATE: [Native; 32] = [
     Native::constructor("PlainDate", 3, construct_date),
     Native::getter("calendarId", date_get::<0, false>),
     Native::getter("era", date_get::<1, false>),
-    Native::getter("eraYear", date_get::<1, false>),
+    Native::getter("eraYear", date_get::<15, false>),
     Native::getter("year", date_get::<2, false>),
     Native::getter("month", date_get::<3, false>),
     Native::getter("monthCode", date_get::<4, false>),
@@ -64,7 +64,7 @@ pub(in crate::builtins) static DATE_TIME: [Native; 41] = [
     Native::constructor("PlainDateTime", 3, construct_date_time),
     Native::getter("calendarId", date_get::<0, true>),
     Native::getter("era", date_get::<1, true>),
-    Native::getter("eraYear", date_get::<1, true>),
+    Native::getter("eraYear", date_get::<15, true>),
     Native::getter("year", date_get::<2, true>),
     Native::getter("month", date_get::<3, true>),
     Native::getter("monthCode", date_get::<4, true>),
@@ -200,8 +200,10 @@ fn construct_date<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) 
     let year = integer_arg(ctx, args, 0)?;
     let month = integer_arg(ctx, args, 1)?;
     let day = integer_arg(ctx, args, 2)?;
-    ctor_calendar(ctx, args.get(3))?;
-    let date = Date::new(year, month, day, false).ok_or_else(|| range(ctx))?;
+    let cal = ctor_calendar(ctx, args.get(3))?;
+    let date = Date::new(year, month, day, false)
+        .ok_or_else(|| range(ctx))?
+        .with_calendar(cal);
     make_date(ctx, Some(target), date)
 }
 
@@ -221,8 +223,10 @@ fn construct_date_time<'s>(
     let month = integer_arg(ctx, args, 1)?;
     let day = integer_arg(ctx, args, 2)?;
     let time = ctor_time(ctx, args, 3)?;
-    ctor_calendar(ctx, args.get(9))?;
-    let date = Date::new(year, month, day, false).ok_or_else(|| range(ctx))?;
+    let cal = ctor_calendar(ctx, args.get(9))?;
+    let date = Date::new(year, month, day, false)
+        .ok_or_else(|| range(ctx))?
+        .with_calendar(cal);
     let time = Time::new(time, false).ok_or_else(|| range(ctx))?;
     make_date_time(ctx, Some(target), DateTime { date, time })
 }
@@ -235,11 +239,12 @@ pub(super) fn new_target(ctx: &mut ExecCtx<'_, '_>) -> JsResult<ObjId> {
 pub(super) fn ctor_calendar<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     value: Option<Handle<'s>>,
-) -> JsResult<()> {
+) -> JsResult<Calendar> {
     if let Some(value) = value.filter(|&v| ctx.get(v) != Value::UNDEFINED) {
-        calendar(ctx, value, false)?;
+        calendar(ctx, value, false)
+    } else {
+        Ok(Calendar::Iso)
     }
-    Ok(())
 }
 
 fn ctor_time<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, start: usize) -> JsResult<[i64; 6]> {
@@ -275,6 +280,13 @@ impl Civil {
             Self::Date(d) => d,
             Self::DateTime(dt) => dt.date,
             _ => unreachable!(),
+        }
+    }
+    fn calendar(self) -> Calendar {
+        match self {
+            Self::Date(d) => d.calendar,
+            Self::DateTime(dt) => dt.date.calendar,
+            Self::Time(_) => Calendar::Iso,
         }
     }
     fn time(self) -> Time {
@@ -320,13 +332,46 @@ pub(super) fn date_field<const FIELD: u8>(
     ctx: &mut ExecCtx<'_, '_>,
     date: Date,
 ) -> JsResult<Value> {
+    if FIELD == 0 {
+        let s = ctx.new_string(date.calendar.id())?;
+        return Ok(ctx.get(s));
+    }
+    #[cfg(feature = "intl")]
+    if date.calendar != Calendar::Iso {
+        let f = date.calendar.fields(date.days());
+        let n = match FIELD {
+            1 => {
+                let Some(era) = f.era else {
+                    return Ok(Value::UNDEFINED);
+                };
+                let s = ctx.new_string(era)?;
+                return Ok(ctx.get(s));
+            }
+            15 => return Ok(f.era_year.map_or(Value::UNDEFINED, Value::int32)),
+            2 => f.year,
+            3 => i32::from(f.month),
+            4 => {
+                let mut text = Text::new();
+                let leap = if f.month_code.leap { "L" } else { "" };
+                text.push(format_args!("M{:02}{leap}", f.month_code.number));
+                return text.finish(ctx);
+            }
+            5 => i32::from(f.day),
+            6 => date.weekday() as i32,
+            7 => i32::from(f.day_of_year),
+            8 | 9 => return Ok(Value::UNDEFINED),
+            10 => 7,
+            11 => i32::from(f.days_in_month),
+            12 => i32::from(f.days_in_year),
+            13 => i32::from(f.months_in_year),
+            14 => return Ok(Value::bool(f.in_leap_year)),
+            _ => unreachable!(),
+        };
+        return Ok(Value::int32(n));
+    }
     let leap = iso::leap(date.year);
     let n = match FIELD {
-        0 => {
-            let s = ctx.new_string("iso8601")?;
-            return Ok(ctx.get(s));
-        }
-        1 => return Ok(Value::UNDEFINED),
+        1 | 15 => return Ok(Value::UNDEFINED),
         2 => i64::from(date.year),
         3 => i64::from(date.month),
         4 => {
@@ -365,9 +410,14 @@ fn time_get<'s, const FIELD: usize, const DATETIME: bool>(
 
 #[derive(Default)]
 pub(super) struct Fields {
+    pub(super) calendar: Calendar,
     pub(super) year: Option<f64>,
-    month: Option<i64>,
-    month_code: Option<StrId>,
+    pub(super) month: Option<i64>,
+    pub(super) month_code: Option<StrId>,
+    #[cfg(feature = "intl")]
+    pub(super) era: Option<StrId>,
+    #[cfg(feature = "intl")]
+    pub(super) era_year: Option<i64>,
     pub(super) day: Option<i64>,
     time: [Option<i64>; 6],
 }
@@ -376,21 +426,27 @@ impl Fields {
     pub(super) const DATE: &[&str] = &["day", "month", "monthCode", "year"];
     pub(super) const YEAR_MONTH: &[&str] = &["month", "monthCode", "year"];
 
-    fn read<'s, const KIND: u8>(ctx: &mut ExecCtx<'_, 's>, bag: Handle<'s>) -> JsResult<Self> {
-        Self::read_with::<KIND>(ctx, bag, |_, _| Ok(()))
+    fn read<'s, const KIND: u8>(
+        ctx: &mut ExecCtx<'_, 's>,
+        bag: Handle<'s>,
+        cal: Calendar,
+    ) -> JsResult<Self> {
+        Self::read_with::<KIND>(ctx, bag, cal, |_, _| Ok(()))
     }
 
     pub(super) fn read_names<'s>(
         ctx: &mut ExecCtx<'_, 's>,
         bag: Handle<'s>,
+        cal: Calendar,
         names: &[&str],
     ) -> JsResult<Self> {
-        Self::read_names_with(ctx, bag, names, |_, _| Ok(()))
+        Self::read_names_with(ctx, bag, cal, names, |_, _| Ok(()))
     }
 
     pub(super) fn read_with<'s, const KIND: u8>(
         ctx: &mut ExecCtx<'_, 's>,
         bag: Handle<'s>,
+        cal: Calendar,
         before: impl FnMut(&mut ExecCtx<'_, 's>, &str) -> JsResult<()>,
     ) -> JsResult<Self> {
         let names = match KIND {
@@ -416,28 +472,48 @@ impl Fields {
                 "year",
             ],
         };
-        Self::read_names_with(ctx, bag, names, before)
+        Self::read_names_with(ctx, bag, cal, names, before)
     }
 
     fn read_names_with<'s>(
         ctx: &mut ExecCtx<'_, 's>,
         bag: Handle<'s>,
+        cal: Calendar,
         names: &[&str],
         mut before: impl FnMut(&mut ExecCtx<'_, 's>, &str) -> JsResult<()>,
     ) -> JsResult<Self> {
-        let mut result = Self::default();
-        for &name in names {
+        let mut result = Self {
+            calendar: cal,
+            ..Self::default()
+        };
+        let eras = if cal.has_eras() && names.contains(&"year") {
+            &["era", "eraYear"][..]
+        } else {
+            &[]
+        };
+        let era_at = names.partition_point(|name| *name < "era");
+        for name in names[..era_at]
+            .iter()
+            .chain(eras)
+            .chain(&names[era_at..])
+            .copied()
+        {
             before(ctx, name)?;
             let value = get(ctx, bag, name)?;
             if ctx.get(value) == Value::UNDEFINED {
                 continue;
             }
-            if name == "monthCode" {
+            if name == "monthCode" || name == "era" {
                 let raw = convert::to_primitive(ctx, value, convert::PreferredType::String)?;
                 let Some(code) = string_id(raw) else {
-                    return Err(ctx.throw_type_error("monthCode must be a string"));
+                    return Err(ctx.throw_type_error("Expected a string for a Temporal field"));
                 };
                 ctx.root(raw)?;
+                #[cfg(feature = "intl")]
+                if name == "era" {
+                    result.era = Some(code);
+                    continue;
+                }
                 validate_month_code_syntax(ctx, code)?;
                 result.month_code = Some(code);
                 continue;
@@ -449,6 +525,8 @@ impl Fields {
             let n = integer(ctx, value)?;
             match name {
                 "day" | "month" if n < 1 => return Err(range(ctx)),
+                #[cfg(feature = "intl")]
+                "eraYear" => result.era_year = Some(n),
                 "day" => result.day = Some(n),
                 "month" => result.month = Some(n),
                 "hour" => result.time[0] = Some(n),
@@ -464,6 +542,10 @@ impl Fields {
     }
 
     pub(super) fn is_empty(&self) -> bool {
+        #[cfg(feature = "intl")]
+        if self.era.is_some() || self.era_year.is_some() {
+            return false;
+        }
         self.year.is_none()
             && self.month.is_none()
             && self.month_code.is_none()
@@ -479,6 +561,10 @@ impl Fields {
     ) -> JsResult<Date> {
         let missing =
             |ctx: &mut ExecCtx<'_, '_>| ctx.throw_type_error("Missing Temporal date field");
+        #[cfg(feature = "intl")]
+        if self.calendar != Calendar::Iso {
+            return self.calendar_date(ctx, constrain, base);
+        }
         let year = self
             .year
             .map(|year| year as i64)
@@ -505,6 +591,85 @@ impl Fields {
             .or(base.map(|date| i64::from(date.month)))
             .ok_or_else(|| missing(ctx))?;
         Date::new(year, month, day, constrain).ok_or_else(|| range(ctx))
+    }
+
+    #[cfg(feature = "intl")]
+    pub(super) fn calendar_year(&self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<Option<i32>> {
+        let year = self.year.map(|y| y as i64);
+        let resolved = match (self.era, self.era_year) {
+            (Some(era), Some(era_year)) => {
+                let mut bytes = [0; 32];
+                let len = ctx.heap().string(era).len() as usize;
+                let text = bytes.get_mut(..len).and_then(|out| {
+                    for (dst, src) in out.iter_mut().zip(ctx.heap().string_units(era)) {
+                        *dst = u8::try_from(src).ok()?;
+                    }
+                    std::str::from_utf8(out).ok()
+                });
+                let y = text
+                    .and_then(|s| self.calendar.year_from_era(s, era_year))
+                    .ok_or_else(|| range(ctx))?;
+                if year.is_some_and(|v| v != y) {
+                    return Err(range(ctx));
+                }
+                Some(y)
+            }
+            (None, None) => year,
+            _ => return Err(ctx.throw_type_error("Specify both era and eraYear")),
+        };
+        resolved
+            .map(|year| i32::try_from(year).map_err(|_| range(ctx)))
+            .transpose()
+    }
+
+    #[cfg(feature = "intl")]
+    pub(super) fn code(&self, ctx: &ExecCtx<'_, '_>) -> Option<sandbolt_intl::calendar::MonthCode> {
+        let mut units = ctx.heap().string_units(self.month_code?).skip(1);
+        let digit = |unit| (unit - u16::from(b'0')) as u8;
+        Some(sandbolt_intl::calendar::MonthCode {
+            number: digit(units.next().unwrap()) * 10 + digit(units.next().unwrap()),
+            leap: units.next().is_some(),
+        })
+    }
+
+    #[cfg(feature = "intl")]
+    fn calendar_date(
+        &self,
+        ctx: &mut ExecCtx<'_, '_>,
+        constrain: bool,
+        base: Option<Date>,
+    ) -> JsResult<Date> {
+        let missing =
+            |ctx: &mut ExecCtx<'_, '_>| ctx.throw_type_error("Missing Temporal date field");
+        let cal = self.calendar;
+        let base = base.map(|date| cal.fields(date.days()));
+        let code = self.code(ctx).or_else(|| {
+            self.month
+                .is_none()
+                .then(|| base.map(|f| f.month_code))
+                .flatten()
+        });
+        let day = self
+            .day
+            .or(base.map(|f| i64::from(f.day)))
+            .ok_or_else(|| missing(ctx))?;
+        if self.month.is_none() && code.is_none() {
+            return Err(missing(ctx));
+        }
+        let year = self
+            .calendar_year(ctx)?
+            .or(base.map(|f| f.year))
+            .ok_or_else(|| missing(ctx))?;
+        if !cal.year_intersects(year, iso::DATE_MIN, iso::DATE_MAX) {
+            return Err(range(ctx));
+        }
+        let epoch = cal
+            .resolve_month(year, self.month, code, constrain)
+            .and_then(|month| cal.date(year, month, day, constrain))
+            .ok_or_else(|| range(ctx))?;
+        Ok(Date::from_days(epoch)
+            .ok_or_else(|| range(ctx))?
+            .with_calendar(cal))
     }
 
     pub(super) fn time(
@@ -561,10 +726,12 @@ fn extract<'s, const KIND: u8>(
         return Ok(value);
     }
     if ctx.get(item).as_object().is_some() {
-        if KIND != 1 {
-            calendar_from_fields(ctx, item)?;
-        }
-        let fields = Fields::read::<KIND>(ctx, item)?;
+        let cal = if KIND != 1 {
+            calendar_from_fields(ctx, item)?
+        } else {
+            Calendar::Iso
+        };
+        let fields = Fields::read::<KIND>(ctx, item, cal)?;
         if KIND == 1 && fields.is_empty() {
             return Err(ctx.throw_type_error("No Temporal time fields"));
         }
@@ -591,19 +758,17 @@ fn extract<'s, const KIND: u8>(
     if parsed.offset == Some(parse::Offset::Z) {
         return Err(range(ctx));
     }
-    if KIND != 1
-        && parsed
-            .calendar
-            .is_some_and(|span| !calendar_is_iso(ctx, id, span))
-    {
-        return Err(range(ctx));
-    }
+    let cal = if KIND != 1 {
+        annotation_calendar(ctx, id, parsed.calendar)?
+    } else {
+        Calendar::Iso
+    };
     overflow(ctx, opts)?;
     Ok(match KIND {
-        0 => Civil::Date(parsed.date.unwrap()),
+        0 => Civil::Date(parsed.date.unwrap().with_calendar(cal)),
         1 => Civil::Time(parsed.time.unwrap()),
         _ => Civil::DateTime(DateTime {
-            date: parsed.date.unwrap(),
+            date: parsed.date.unwrap().with_calendar(cal),
             time: parsed.time.unwrap_or_default(),
         }),
     })
@@ -641,7 +806,7 @@ fn compare<'s, const KIND: u8>(
     let one = extract::<KIND>(ctx, one, None)?;
     let one = checked(ctx, one)?;
     let two = extract::<KIND>(ctx, two, None)?;
-    Ok(order(one.cmp(&checked(ctx, two)?)))
+    Ok(order(one.nanos().cmp(&checked(ctx, two)?.nanos())))
 }
 
 fn equals<'s, const KIND: u8>(
@@ -693,7 +858,7 @@ fn with<'s, const KIND: u8>(
     let value = receiver::<KIND>(ctx, this)?;
     let bag = arg(ctx, args, 0)?;
     reject_calendar_or_zone(ctx, bag)?;
-    let fields = Fields::read::<KIND>(ctx, bag)?;
+    let fields = Fields::read::<KIND>(ctx, bag, value.calendar())?;
     if fields.is_empty() {
         return Err(ctx.throw_type_error("No partial Temporal fields"));
     }
@@ -720,8 +885,16 @@ fn with_calendar<'s, const DATETIME: bool>(
         receiver::<0>(ctx, this)?
     };
     let cal = arg(ctx, args, 0)?;
-    calendar(ctx, cal, true)?;
-    value.make(ctx)
+    let cal = calendar(ctx, cal, true)?;
+    match value {
+        Civil::Date(date) => Civil::Date(date.with_calendar(cal)),
+        Civil::DateTime(dt) => Civil::DateTime(DateTime {
+            date: dt.date.with_calendar(cal),
+            ..dt
+        }),
+        Civil::Time(_) => unreachable!(),
+    }
+    .make(ctx)
 }
 
 fn optional_time<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Time> {
@@ -765,7 +938,7 @@ fn date_to_zoned<'s>(
         time: time.unwrap_or_default(),
     };
     let ns = zoned::resolve_wall(ctx, &tz, local, Compatible, time.is_none())?;
-    zoned::make_zoned(ctx, None, ns, tz)
+    zoned::make_zoned(ctx, None, ns, tz, local.date.calendar)
 }
 
 fn date_time_to_zoned<'s>(
@@ -781,7 +954,7 @@ fn date_time_to_zoned<'s>(
     let opts = options(ctx, args.get(1))?;
     let disambiguation = zone::disambiguation(ctx, opts)?;
     let ns = zoned::resolve_wall(ctx, &tz, local, disambiguation, false)?;
-    zoned::make_zoned(ctx, None, ns, tz)
+    zoned::make_zoned(ctx, None, ns, tz, local.date.calendar)
 }
 
 fn to_date_time<'s>(
@@ -825,7 +998,8 @@ fn to_partial_date<'s, const DATETIME: bool, const YEAR_MONTH: bool>(
         receiver::<0>(ctx, this)?
     }
     .date();
-    partial_date::make::<YEAR_MONTH>(ctx, None, partial_date::canonical::<YEAR_MONTH>(date))
+    let date = partial_date::canonical::<YEAR_MONTH>(ctx, date)?;
+    partial_date::make::<YEAR_MONTH>(ctx, None, date)
 }
 
 fn add<'s, const KIND: u8, const SUBTRACT: bool>(
@@ -888,6 +1062,9 @@ fn difference<'s, const KIND: u8, const SINCE: bool>(
     let item = arg(ctx, args, 0)?;
     let to = extract::<KIND>(ctx, item, None)?;
     let to = checked(ctx, to)?;
+    if from.calendar() != to.calendar() {
+        return Err(ctx.throw_range_error("Temporal calendars must match"));
+    }
     let opts = options(ctx, args.get(1))?;
     let largest = unit_option(ctx, opts, "largestUnit", true)?;
     let increment = increment(ctx, opts)?;
@@ -906,8 +1083,14 @@ fn difference<'s, const KIND: u8, const SINCE: bool>(
         return Err(range(ctx));
     }
     let result = if largest < Unit::Day {
-        let start = DateTime::from_nanos(from.nanos()).unwrap();
-        let end = DateTime::from_nanos(to.nanos()).unwrap();
+        let start = DateTime {
+            date: from.date(),
+            time: from.time(),
+        };
+        let end = DateTime {
+            date: to.date(),
+            time: to.time(),
+        };
         duration::date_difference(
             ctx,
             start,
@@ -964,7 +1147,8 @@ fn round_result(ctx: &mut ExecCtx<'_, '_>, value: Civil, rounded: i128) -> JsRes
     Ok(match value {
         Civil::DateTime(dt) => {
             let date = Date::from_days(dt.date.days() + rounded.div_euclid(DAY) as i64)
-                .ok_or_else(|| range(ctx))?;
+                .ok_or_else(|| range(ctx))?
+                .with_calendar(dt.date.calendar);
             checked(ctx, Civil::DateTime(DateTime { date, time }))?
         }
         Civil::Time(_) => Civil::Time(time),
@@ -979,21 +1163,10 @@ fn to_string<'s, const KIND: u8, const OPTIONS: bool>(
 ) -> JsResult<Value> {
     let value = receiver::<KIND>(ctx, this)?;
     let opts = options(ctx, if OPTIONS { args.get(0) } else { None })?;
-    let suffix = if KIND != 1 {
-        string_option(
-            ctx,
-            opts,
-            "calendarName",
-            &[
-                ("auto", ""),
-                ("never", ""),
-                ("always", "[u-ca=iso8601]"),
-                ("critical", "[!u-ca=iso8601]"),
-            ],
-        )?
-        .unwrap_or("")
+    let cal = if KIND != 1 {
+        CalendarName::read(ctx, opts)?
     } else {
-        ""
+        CalendarName::Never
     };
     let mut text = Text::new();
     if KIND == 0 {
@@ -1014,12 +1187,14 @@ fn to_string<'s, const KIND: u8, const OPTIONS: bool>(
         }
         format_time(&mut text, value.time(), precision);
     }
-    text.push(format_args!("{suffix}"));
+    cal.write(&mut text, value.calendar());
     text.finish(ctx)
 }
 
 pub(super) fn format_date(text: &mut Text, date: Date) {
-    let Date { year, month, day } = date;
+    let Date {
+        year, month, day, ..
+    } = date;
     format_year(text, year);
     text.push(format_args!("-{month:02}-{day:02}"));
 }
