@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::string::UnitBuffer;
+use std::ops::RangeInclusive;
 
 const UNMATCHED: usize = usize::MAX;
 const COPY_POLL_CHUNK: usize = 1 << 16;
@@ -63,20 +64,46 @@ fn advance_flat(ctx: &ExecCtx<'_, '_>, input: StrId, index: usize, unicode: bool
     }
 }
 
-/// Runs `program` on `input` from `start`, as the builtin exec does but trying
-/// start positions up to `last` only, and adds the span of the match (and of
-/// its captures, with `captures`) to `out`.
-fn find(
+/// Runs the matcher when the caller only needs capture zero.
+fn exec_span(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
     input: StrId,
     start: usize,
     last: usize,
+    legacy: legacy::Update,
+) -> JsResult<Option<(usize, usize)>> {
+    if program.capture_count > 1 && legacy == legacy::Update::Record {
+        let Some(spans) = exec_spans_match(ctx, program, input, start, last)? else {
+            return Ok(None);
+        };
+        let spans = spans.as_slice();
+        if spans[0].is_some() {
+            legacy.spans(ctx, input, spans);
+        }
+        return Ok(spans[0]);
+    }
+    let found = exec_single_match(ctx, program, input, start, last)?;
+    if let Some((start, end)) = found {
+        legacy.single(ctx, input, start, end);
+    }
+    Ok(found)
+}
+
+/// Runs `program` within `bounds` and adds the match to `out`.
+/// With `captures`, it also adds every capture to `out`.
+fn find(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    bounds: RangeInclusive<usize>,
     captures: bool,
+    legacy: legacy::Update,
     out: &mut TrackedVec<usize>,
 ) -> JsResult<Option<(usize, usize)>> {
+    let (start, last) = bounds.into_inner();
     if !captures {
-        let Some((s, e)) = exec_single_match(ctx, program, input, start, last)? else {
+        let Some((s, e)) = exec_span(ctx, program, input, start, last, legacy)? else {
             return Ok(None);
         };
         ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, 2))?;
@@ -93,6 +120,9 @@ fn find(
         let (s, e) = span.unwrap_or((UNMATCHED, UNMATCHED));
         out.push_reserved(s);
         out.push_reserved(e);
+    }
+    if spans[0].is_some() {
+        legacy.spans(ctx, input, spans);
     }
     Ok(spans[0])
 }
@@ -133,6 +163,7 @@ fn collect(
         2
     };
     let mut spans = TrackedVec::new();
+    let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
     let mut index = if global {
         store_last_index(ctx, id, 0);
         0
@@ -146,7 +177,15 @@ fn collect(
         let found = if index > len {
             None
         } else {
-            find(ctx, program, input, index, usize::MAX, captures, &mut spans)?
+            find(
+                ctx,
+                program,
+                input,
+                index..=usize::MAX,
+                captures,
+                legacy,
+                &mut spans,
+            )?
         };
         let Some((start, end)) = found else {
             if update {
@@ -400,12 +439,28 @@ fn search(
     let captures = program.capture_count > 1;
     let last = len - 1;
     if !program.flags.contains(F::STICKY) {
-        return find(ctx, program, input, from, last, captures, out);
+        return find(
+            ctx,
+            program,
+            input,
+            from..=last,
+            captures,
+            legacy::Update::Record,
+            out,
+        );
     }
     let unicode = program.flags.contains(F::UNICODE | F::UNICODE_SETS);
     let mut at = from;
     while at < len {
-        if let Some(found) = find(ctx, program, input, at, at, captures, out)? {
+        if let Some(found) = find(
+            ctx,
+            program,
+            input,
+            at..=at,
+            captures,
+            legacy::Update::Record,
+            out,
+        )? {
             return Ok(Some(found));
         }
         ctx.check_interrupt()?;
@@ -442,7 +497,17 @@ pub(super) fn split<'s>(
     let mut spans = TrackedVec::new();
     if size == 0 {
         let captures = compiled.capture_count > 1;
-        if find(ctx, compiled, input, 0, 0, captures, &mut spans)?.is_none() {
+        if find(
+            ctx,
+            compiled,
+            input,
+            0..=0,
+            captures,
+            legacy::Update::Record,
+            &mut spans,
+        )?
+        .is_none()
+        {
             push_element(ctx, array, ctx.get(s))?;
         }
         return Ok(ctx.get(result));
@@ -511,7 +576,8 @@ pub(super) fn search_index<'s>(
         store_last_index(ctx, id, 0);
     }
     ctx.check_interrupt()?;
-    let found = exec_single_match(ctx, &program.compiled, input, 0, usize::MAX)?;
+    let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
+    let found = exec_span(ctx, &program.compiled, input, 0, usize::MAX, legacy)?;
     ctx.runtime.heap.objects.write(id).unwrap().props[0] = previous;
     Ok(match found {
         Some((start, _)) => Value::int32(start as i32),
@@ -530,7 +596,15 @@ pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> J
         return Ok(false);
     }
     ctx.check_interrupt()?;
-    let found = exec_single_match(ctx, &program.compiled, input, start as usize, usize::MAX)?;
+    let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
+    let found = exec_span(
+        ctx,
+        &program.compiled,
+        input,
+        start as usize,
+        usize::MAX,
+        legacy,
+    )?;
     if update {
         store_last_index(ctx, id, found.map_or(0, |(_, end)| end));
     }

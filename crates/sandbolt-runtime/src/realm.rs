@@ -3,6 +3,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
 use crate::atom::{Atom, PropKey};
+use crate::builtins::string_re::LegacyRegExpState;
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
@@ -141,6 +142,7 @@ macro_rules! intrinsics {
             pub(crate) ctor_shape: ShapeId,
             pub(crate) regexp_shape: Option<ShapeId>,
             pub(crate) regexp_result_shape: Option<ShapeId>,
+            pub(crate) legacy_regexp: LegacyRegExpState,
             pub(crate) null_proto_shape: Option<ShapeId>,
             uri_error: Option<(ShapeId, StrId)>,
             /// The objects of built-in families created on first use, indexed by
@@ -176,6 +178,7 @@ macro_rules! intrinsics {
                 self.ctor_shape.trace(tracer);
                 self.regexp_shape.trace(tracer);
                 self.regexp_result_shape.trace(tracer);
+                self.legacy_regexp.trace(tracer);
                 self.null_proto_shape.trace(tracer);
                 if let Some((shape, message)) = self.uri_error {
                     shape.trace(tracer);
@@ -279,6 +282,7 @@ macro_rules! intrinsics {
                 oom_error, stack_error,
                 native_fn_shape, ctor_proto_shape, ctor_shape,
                 regexp_shape: None, regexp_result_shape: None, null_proto_shape: None,
+                legacy_regexp: LegacyRegExpState::new(),
                 uri_error: None,
                 lazy: TrackedVec::new(),
             });

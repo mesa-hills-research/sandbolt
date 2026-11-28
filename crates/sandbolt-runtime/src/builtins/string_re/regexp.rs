@@ -16,7 +16,10 @@ use crate::vm::VmState;
 
 use super::*;
 
+mod legacy;
 mod plain;
+
+pub(crate) use legacy::LegacyRegExpState;
 
 /// Whether `value` is a RegExp no script can tell apart from a built-in one, so
 /// its Symbol methods are the RegExp builtins.
@@ -45,6 +48,7 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     ctx.runtime.heap.objects.write(ctor_id).unwrap().flags |= ObjectFlags::IS_PROTOTYPE;
     global(ctx, "RegExp", ctor)?;
     methods(ctx, ctor, REGEXP.0, &[(1, "escape", 1)])?;
+    legacy::install(ctx, ctor)?;
     let species = sym(ctx, WellKnown::Species);
     super::super::install_accessor(
         ctx,
@@ -164,6 +168,7 @@ pub(super) fn dispatch<'s>(
                     .contains(FLAGS[(op - 15) as usize].1),
             ))
         }
+        legacy::FIRST..=legacy::LAST => legacy::access(op, ctx, this, args),
         _ => Err(ctx.throw_type_error("unknown RegExp builtin")),
     }
 }
@@ -234,7 +239,7 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value>
         }
     }
     let (pattern, flags, program) = if let Some(data) = internal(ctx, ctx.get(pattern)) {
-        let source = data.source;
+        let source = data.program.source;
         let program = no_flags.then(|| data.program.clone());
         (ctx.root(source)?, flags, program)
     } else if pattern_is_re {
@@ -248,10 +253,13 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value>
     } else {
         (pattern, flags, None)
     };
+    let target = target.unwrap_or(intrinsic);
+    let mut object_flags = ObjectFlags::EXTENSIBLE;
+    object_flags.set(ObjectFlags::REGEXP_LEGACY, target == intrinsic);
     let obj = ctx.ordinary_create_from_constructor(
-        target.unwrap_or(intrinsic),
+        target,
         |r| r.regexp_proto,
-        ObjectFlags::EXTENSIBLE,
+        object_flags,
         |_| Ok(ObjectData::Ordinary),
     )?;
     initialize(ctx, obj, pattern, flags, program)?;
@@ -270,7 +278,7 @@ pub(crate) fn create<'s>(
     };
     let program = compile(ctx, source, flags)?;
     let shape = crate::realm::ensure_regexp_shape(ctx)?;
-    let source = ctx.get(source);
+    let realm = ctx.realm_id();
     let obj = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
         let props = PropSlots::one(Value::int32(0));
@@ -279,10 +287,10 @@ pub(crate) fn create<'s>(
             JsObject {
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE,
+                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                 data: ObjectData::RegExp(RegExpData {
-                    source,
                     program: Rc::clone(&program),
+                    realm,
                 }),
             },
         )
@@ -306,14 +314,11 @@ fn initialize<'s>(
         Some(program) => program,
         None => compile(ctx, source, flags)?,
     };
-    let source = ctx.get(source);
     let id = ctx.object_id(obj)?;
+    let realm = ctx.realm_id();
     let object = ctx.runtime.heap.objects.write(id).unwrap();
     let existing = matches!(object.data, ObjectData::RegExp(_));
-    object.data = ObjectData::RegExp(RegExpData {
-        source,
-        program: program.clone(),
-    });
+    object.data = ObjectData::RegExp(RegExpData { program, realm });
     if existing {
         set_last_index(ctx, obj, 0.0)
     } else {
@@ -328,14 +333,17 @@ fn compile_method<'s>(
     this: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
-    branded(ctx, this)?;
+    let id = branded(ctx, this)?;
+    if legacy::Update::for_receiver(ctx, ctx.heap().object(id)) != legacy::Update::Record {
+        return Err(ctx.throw_type_error("expected a direct RegExp from this realm"));
+    }
     let pattern = arg(ctx, args, 0)?;
     let flags = arg(ctx, args, 1)?;
     let (pattern, program) = if let Some(data) = internal(ctx, ctx.get(pattern)) {
         if ctx.get(flags) != Value::UNDEFINED {
             return Err(ctx.throw_type_error("flags must be undefined with a RegExp pattern"));
         }
-        let (source, program) = (data.source, data.program.clone());
+        let (source, program) = (data.program.source, data.program.clone());
         (ctx.root(source)?, Some(program))
     } else {
         (pattern, None)
@@ -411,7 +419,8 @@ fn compile<'s>(
         }
     }
     let flags = F(mask);
-    let source = units(ctx, ctx.get(source))?;
+    let original_source = ctx.get(source);
+    let source = units(ctx, original_source)?;
     let mut bytes = TrackedVec::new();
     let unicode = flags.contains(F::UNICODE | F::UNICODE_SETS);
     let mut i = 0;
@@ -452,6 +461,7 @@ fn compile<'s>(
     let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|rt| rt.heap.ledger.charge_bytes(bytes))?;
     Ok(Rc::new(RegExpProgram {
+        source: original_source,
         compiled,
         literal_source,
         ledger: ctx.heap().ledger.clone(),
@@ -500,7 +510,7 @@ fn source_getter<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Va
     }
     let id = branded(ctx, this)?;
     let re = regexp_data(ctx, id);
-    let source = re.source;
+    let source = re.program.source;
     let sets = re.program.compiled.flags.contains(F::UNICODE_SETS);
     let input = units(ctx, source)?;
     if input.is_empty() {
@@ -761,7 +771,12 @@ pub(crate) fn fast_regexp_exec(
         _ => return Ok(None),
     };
     let program = Rc::clone(&data.program);
-    let source = data.source;
+    let source = data.program.source;
+    let legacy = if literal {
+        legacy::Update::Record
+    } else {
+        legacy::Update::for_receiver(ctx, object)
+    };
     // A fresh receiver starts at zero. Only an existing receiver can expose
     // the new lastIndex after the call.
     let update = !literal && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
@@ -777,19 +792,23 @@ pub(crate) fn fast_regexp_exec(
             ctx.runtime.heap.objects.write(id).unwrap().props[0] =
                 index_value(result.map_or(0, |(_, end)| end));
         }
-        return match result {
-            Some((start, _)) if program.literal_source => alloc_result_array(
+        let Some((start, end)) = result else {
+            return Ok(Some(Value::NULL));
+        };
+        let array = if program.literal_source {
+            Value::object(alloc_result_array(
                 ctx,
                 1,
                 Some(source),
                 start,
                 Value::string(input),
                 Value::UNDEFINED,
-            )
-            .map(|id| Some(Value::object(id))),
-            Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
-            None => Ok(Some(Value::NULL)),
+            )?)
+        } else {
+            build_single_result(ctx, input, start, end)?
         };
+        legacy.single(ctx, input, start, end);
+        return Ok(Some(array));
     }
     // Bytecode loaded from an image could match without capture 0.
     let result = exec_spans_match(ctx, &program.compiled, input, start, usize::MAX)?
@@ -811,7 +830,10 @@ pub(crate) fn fast_regexp_exec(
     } else {
         None
     };
-    build_spans_result(ctx, input, spans.as_slice()).map(Some)
+    let spans = spans.as_slice();
+    let array = build_spans_result(ctx, input, spans)?;
+    legacy.spans(ctx, input, spans);
+    Ok(Some(array))
 }
 
 /// A `lastIndex` value: an int32 when it fits, as the fast paths read it.
@@ -924,6 +946,7 @@ fn builtin_exec<'s>(
         to_length(ctx, index)?
     };
     let program = regexp_data(ctx, id).program.clone();
+    let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
     let update = program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > u64::from(ctx.heap().string(input_id).len()) {
@@ -947,7 +970,9 @@ fn builtin_exec<'s>(
         if update {
             set_last_index(ctx, this, m_end as f64)?;
         }
-        return build_single_result(ctx, input_id, m_start, m_end);
+        let array = build_single_result(ctx, input_id, m_start, m_end)?;
+        legacy.single(ctx, input_id, m_start, m_end);
+        return Ok(array);
     }
     let result = exec_spans_match(ctx, &program.compiled, input_id, start as usize, usize::MAX)?;
     let Some(result) = result else {
@@ -967,7 +992,9 @@ fn builtin_exec<'s>(
     if update {
         set_last_index(ctx, this, end as f64)?;
     }
-    build_result(ctx, &program.compiled, spans, input, start)
+    let array = build_result(ctx, &program.compiled, spans, input, start)?;
+    legacy.spans(ctx, input_id, spans);
+    Ok(array)
 }
 
 fn groups<'s>(
