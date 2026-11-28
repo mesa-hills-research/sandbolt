@@ -3,6 +3,7 @@ mod duration;
 mod list;
 mod number;
 mod plural;
+mod relative;
 mod source;
 
 use super::runner::{Release, Suite};
@@ -10,6 +11,7 @@ use super::runner::{Release, Suite};
 pub(super) fn register(suite: &mut Suite) {
     duration::register(suite);
     list::register(suite);
+    relative::register(suite);
     suite.add(Release::Cldr49, "format/format.txt", date::formats);
     suite.add(
         Release::Cldr49,
