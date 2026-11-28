@@ -436,7 +436,7 @@ fn evaluate(
         Ok(()) => {
             let is_async = test.metadata.flag("async");
             if is_async || test.module || test.config.local {
-                if let Err(error) = jobs(engine, test.name, test_line) {
+                if let Err(error) = test_jobs(engine, session, test.name, test_line, is_async) {
                     return error;
                 }
                 if is_async && let Err(message) = session.async_result() {
@@ -474,6 +474,26 @@ fn eval(engine: &mut JsEngine, source: &str, options: EvalOptions, _: u32) -> Re
     engine
         .eval(source, options)
         .map_err(|error| stopped(&error))
+}
+
+fn test_jobs(
+    engine: &mut JsEngine,
+    session: &Session,
+    name: &str,
+    line: u32,
+    is_async: bool,
+) -> Result<(), Outcome> {
+    #[cfg(not(feature = "integrated-runtime"))]
+    let _ = (session, is_async);
+    jobs(engine, name, line)?;
+    #[cfg(feature = "integrated-runtime")]
+    if is_async {
+        while engine.runtime_mut().has_pending_async_waits() && session.async_open() {
+            thread::sleep(std::time::Duration::from_millis(1));
+            jobs(engine, name, line)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "integrated-runtime")]

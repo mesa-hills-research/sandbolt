@@ -143,6 +143,7 @@ impl Runtime {
             self.modules.trace(&tracer);
             self.active_coroutines.trace(&tracer);
             self.job_queue.trace(&tracer);
+            self.async_waits.trace(&tracer);
             heap.symbol_registry.trace(&tracer);
             for (_, record) in heap.persistent_roots.iter() {
                 record.trace(&tracer);

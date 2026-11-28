@@ -112,6 +112,12 @@ impl Session {
         printed.failure = None;
     }
 
+    #[cfg(feature = "integrated-runtime")]
+    pub(crate) fn async_open(&self) -> bool {
+        let printed = self.host.printed.borrow();
+        printed.completions == 0 && printed.failure.is_none() && !self.host.budget.expired()
+    }
+
     pub(crate) fn async_result(&self) -> Result<(), Option<String>> {
         let printed = self.host.printed.borrow();
         if printed.completions == 1 && printed.failure.is_none() {

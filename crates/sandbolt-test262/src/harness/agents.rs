@@ -100,8 +100,9 @@ fn worker_run(host: Host, source: &str, cancelled: Arc<AtomicBool>) -> Result<Ve
     let mut engine =
         JsEngine::new(Default::default()).map_err(|error| format!("agent: {error:?}"))?;
     engine.set_can_block(true);
+    let cancelled_for_interrupt = cancelled.clone();
     engine.set_interrupt_handler(Some(Box::new(move || {
-        budget.expired() || cancelled.load(Ordering::Relaxed)
+        budget.expired() || cancelled_for_interrupt.load(Ordering::Relaxed)
     })));
     session
         .install(&mut engine)
@@ -122,15 +123,30 @@ fn worker_run(host: Host, source: &str, cancelled: Arc<AtomicBool>) -> Result<Ve
         engine
             .run_jobs()
             .map_err(|error| format!("agent job: {error:?}"))?;
+        let pending = engine.runtime_mut().has_pending_async_waits();
+        let remaining = session.host.budget.remaining();
+        if remaining.is_zero() || cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let poll_after = std::time::Duration::from_millis(1).min(remaining);
         let Some((realm, callback)) = worker.callback.take() else {
+            if pending {
+                thread::sleep(poll_after);
+                continue;
+            }
             break;
         };
-        let Ok(message) = worker
-            .messages
-            .recv_timeout(session.host.budget.remaining())
-        else {
-            engine.runtime_mut().release_persistent(callback);
-            break;
+        let delay = if pending { poll_after } else { remaining };
+        let message = match worker.messages.recv_timeout(delay) {
+            Ok(message) => message,
+            Err(mpsc::RecvTimeoutError::Timeout) if pending => {
+                worker.callback.replace(Some((realm, callback)));
+                continue;
+            }
+            Err(_) => {
+                engine.runtime_mut().release_persistent(callback);
+                break;
+            }
         };
         let _ = message.received.send(());
         let runtime = engine.runtime_mut();
