@@ -2,9 +2,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
-use sandbolt_runtime::ledger::HeapLedger;
-use sandbolt_runtime::{EngineError, EngineLimits};
+use sandbolt_runtime::internal::api::{
+    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+};
+use sandbolt_runtime::internal::ledger::HeapLedger;
+use sandbolt_runtime::internal::{EngineError, EngineLimits};
 
 struct FixtureLoader;
 

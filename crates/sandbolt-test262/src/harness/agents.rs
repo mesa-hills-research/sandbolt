@@ -3,15 +3,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use sandbolt_runtime::api::EvalOptions;
-use sandbolt_runtime::builtins::typed_atomics::create_shared_array_buffer_from_arc;
-use sandbolt_runtime::object::{ObjectData, SharedBufferBacking};
-use sandbolt_runtime::ops::{
+use sandbolt_runtime::internal::api::EvalOptions;
+use sandbolt_runtime::internal::builtins::typed_atomics::create_shared_array_buffer_from_arc;
+use sandbolt_runtime::internal::object::{ObjectData, SharedBufferBacking};
+use sandbolt_runtime::internal::ops::{
     call::{call, is_callable},
     convert::to_int32,
 };
-use sandbolt_runtime::value::RealmId;
-use sandbolt_runtime::{Abrupt, Persistent};
+use sandbolt_runtime::internal::value::RealmId;
+use sandbolt_runtime::internal::{Abrupt, Persistent};
 
 use super::*;
 

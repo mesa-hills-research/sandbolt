@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sandbolt_runtime::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+use sandbolt_runtime::internal::api::{ModuleLoader, ModuleRequest, ResolvedModule};
 
 use crate::config::normalize;
 

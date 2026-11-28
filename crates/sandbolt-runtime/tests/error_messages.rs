@@ -1,5 +1,4 @@
-use sandbolt_runtime::api::{EvalOptions, JsEngine};
-use sandbolt_runtime::{EngineError, EngineLimits};
+use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
 
 fn eval_error(source: &str) -> String {
     let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");

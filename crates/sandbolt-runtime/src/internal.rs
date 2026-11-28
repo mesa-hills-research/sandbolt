@@ -1,0 +1,19 @@
+//! Runtime access for the conformance harness and diagnostic tools. These
+//! interfaces are not part of the embedding API.
+
+macro_rules! modules {
+    ($($name:ident),+ $(,)?) => {$(
+        pub mod $name {
+            pub use crate::$name::*;
+        }
+    )+};
+}
+
+modules!(
+    api, builtins, gc, heap, host, ledger, object, ops, realm, shape, string, symbol, value, vm,
+);
+
+pub use crate::realm::{NativeFnId, Runtime};
+pub use crate::root::{Args, ExecCtx, Handle, Persistent};
+pub use crate::value::{Abrupt, JsResult, Value, ValueKind};
+pub use crate::{EngineError, EngineLimits, Frame};

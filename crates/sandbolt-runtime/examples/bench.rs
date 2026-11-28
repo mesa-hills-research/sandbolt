@@ -7,13 +7,15 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
-use sandbolt_runtime::object::{JsObject, ObjectData};
-use sandbolt_runtime::ops::call::construct;
-use sandbolt_runtime::ops::property::get_property;
-use sandbolt_runtime::shape::Shape;
-use sandbolt_runtime::string::JsString;
-use sandbolt_runtime::{Abrupt, Args, EngineLimits, Value};
+use sandbolt_runtime::internal::api::{
+    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+};
+use sandbolt_runtime::internal::object::{JsObject, ObjectData};
+use sandbolt_runtime::internal::ops::call::construct;
+use sandbolt_runtime::internal::ops::property::get_property;
+use sandbolt_runtime::internal::shape::Shape;
+use sandbolt_runtime::internal::string::JsString;
+use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, Value};
 
 const ARKO_PRELUDE: &str = include_str!("../tests/arko_code_mode.rs");
 
@@ -102,27 +104,43 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     arena_line!(
         "symbols",
         heap.symbols,
-        sandbolt_runtime::symbol::SymbolData
+        sandbolt_runtime::internal::symbol::SymbolData
     );
-    arena_line!("bigints", heap.bigints, sandbolt_runtime::heap::BigIntData);
+    arena_line!(
+        "bigints",
+        heap.bigints,
+        sandbolt_runtime::internal::heap::BigIntData
+    );
     arena_line!(
         "bytecode",
         heap.bytecode,
-        sandbolt_runtime::vm::BytecodeFunc
+        sandbolt_runtime::internal::vm::BytecodeFunc
     );
-    arena_line!("modules", heap.modules, sandbolt_runtime::vm::ModuleRecord);
-    arena_line!("var_refs", heap.var_refs, sandbolt_runtime::vm::VarRef);
+    arena_line!(
+        "modules",
+        heap.modules,
+        sandbolt_runtime::internal::vm::ModuleRecord
+    );
+    arena_line!(
+        "var_refs",
+        heap.var_refs,
+        sandbolt_runtime::internal::vm::VarRef
+    );
     arena_line!(
         "accessors",
         heap.accessors,
-        sandbolt_runtime::object::Accessor
+        sandbolt_runtime::internal::object::Accessor
     );
     arena_line!(
         "coroutines",
         heap.coroutines,
-        sandbolt_runtime::vm::CoroutineState
+        sandbolt_runtime::internal::vm::CoroutineState
     );
-    arena_line!("realms", heap.realms, sandbolt_runtime::realm::Realm);
+    arena_line!(
+        "realms",
+        heap.realms,
+        sandbolt_runtime::internal::realm::Realm
+    );
 
     let mut variant_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut obj_props_cap_bytes = 0usize;
@@ -144,7 +162,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
         };
         *variant_counts.entry(tag).or_default() += 1;
         obj_props_cap_bytes +=
-            obj.props.heap_capacity() * size_of::<sandbolt_runtime::value::Value>();
+            obj.props.heap_capacity() * size_of::<sandbolt_runtime::internal::value::Value>();
         obj_props_len_total += obj.props.len();
         if !obj.props.is_empty() {
             obj_props_nonempty += 1;
@@ -162,7 +180,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     let mut shape_dict = 0usize;
     for (_, shape) in heap.shapes.iter() {
         shape_props_bytes +=
-            shape.props.capacity() * size_of::<sandbolt_runtime::shape::ShapeProp>();
+            shape.props.capacity() * size_of::<sandbolt_runtime::internal::shape::ShapeProp>();
         shape_props_total += shape.props.len();
         if shape.props.is_empty() {
             shape_empty += 1;

@@ -18,6 +18,9 @@ pub mod embed;
 pub mod gc;
 pub mod heap;
 pub mod host;
+#[cfg(feature = "internal")]
+#[doc(hidden)]
+pub mod internal;
 pub mod ledger;
 pub mod object;
 pub mod ops;

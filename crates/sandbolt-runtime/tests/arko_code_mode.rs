@@ -1,7 +1,7 @@
 //! Arko `code_mode` acceptance test suite.
 //!
 //! Mirrors Arko's `src/code_mode/{engine,host,prelude.js,engine_tests}` directly
-//! against `sandbolt_runtime::api::JsEngine` with zero external crate dependencies.
+//! against the Sandbolt embedding API, with no external dependencies.
 
 #![deny(unsafe_code)]
 
@@ -11,8 +11,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine};
-use sandbolt_runtime::{EngineError, EngineLimits, Frame};
+use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, Frame, JsEngine};
 
 const MB: u64 = 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * MB;
@@ -647,12 +646,7 @@ fn line_in(frames: &[Frame], file: &str) -> Option<u32> {
 fn eval_strict(engine: &mut JsEngine, file: &str, source: &str) -> Result<(), EngineError> {
     engine.eval(
         source,
-        EvalOptions {
-            filename: file.into(),
-            strict: true,
-            module: false,
-            annex_b: true,
-        },
+        EvalOptions::default().with_filename(file).with_strict(true),
     )
 }
 

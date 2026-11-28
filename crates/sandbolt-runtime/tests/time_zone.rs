@@ -1,5 +1,5 @@
-use sandbolt_runtime::EngineLimits;
-use sandbolt_runtime::api::{EvalOptions, JsEngine, TimeZoneError};
+use sandbolt_runtime::internal::EngineLimits;
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine, TimeZoneError};
 
 fn eval(engine: &mut JsEngine, js: &str) -> f64 {
     engine

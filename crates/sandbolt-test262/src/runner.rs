@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::thread;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine};
-use sandbolt_runtime::{EngineError, EngineLimits};
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
+use sandbolt_runtime::internal::{EngineError, EngineLimits};
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
 use crate::config::{Config, Mode, Options, read};
@@ -513,8 +513,12 @@ fn jobs(engine: &mut JsEngine, _: &str, _: u32) -> Result<(), Outcome> {
 }
 
 #[cfg(feature = "integrated-runtime")]
-fn observation(failure: sandbolt_runtime::api::EvalFailure, name: &str, line: u32) -> Outcome {
-    use sandbolt_runtime::api::EvalPhase;
+fn observation(
+    failure: sandbolt_runtime::internal::api::EvalFailure,
+    name: &str,
+    line: u32,
+) -> Outcome {
+    use sandbolt_runtime::internal::api::EvalPhase;
     let error_name = failure
         .error_kind
         .map(|kind| kind.name().to_owned())

@@ -8,13 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
-use sandbolt_runtime::gc::{Trace, Tracer};
-use sandbolt_runtime::host::{HostData, Stored};
-use sandbolt_runtime::ledger::HeapCharge;
-use sandbolt_runtime::ledger::HeapLedger;
-use sandbolt_runtime::ops::property::get_property;
-use sandbolt_runtime::{
+use sandbolt_runtime::internal::api::{
+    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+};
+use sandbolt_runtime::internal::gc::{Trace, Tracer};
+use sandbolt_runtime::internal::host::{HostData, Stored};
+use sandbolt_runtime::internal::ledger::HeapCharge;
+use sandbolt_runtime::internal::ledger::HeapLedger;
+use sandbolt_runtime::internal::ops::property::get_property;
+use sandbolt_runtime::internal::{
     Abrupt, Args, EngineError, EngineLimits, ExecCtx, JsResult, Persistent, Value,
 };
 
@@ -167,7 +169,7 @@ fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
 
 #[test]
 fn the_callback_adapters_install_ordinary_host_functions() {
-    use sandbolt_runtime::object::ObjectData;
+    use sandbolt_runtime::internal::object::ObjectData;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_print_callback(Box::new(|_| {}));
@@ -251,7 +253,7 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "after"), "nothing");
 
-    struct Refusing(sandbolt_runtime::api::InterruptHandle);
+    struct Refusing(sandbolt_runtime::internal::api::InterruptHandle);
     impl ModuleLoader for Refusing {
         fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
             self.0.interrupt();
@@ -527,7 +529,7 @@ fn a_host_function_throws_and_reenters_itself_through_js() {
         let apply = ctx.new_function("apply", 2, |ctx, call| {
             let callee = call.args.get(0).unwrap();
             let args = Args::empty();
-            let result = sandbolt_runtime::ops::call::call(ctx, callee, call.this, args)?;
+            let result = sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, args)?;
             ctx.root(result)
         })?;
         ctx.define_global("apply", apply)?;
@@ -600,7 +602,7 @@ fn a_panicking_host_function_reaches_the_host_and_leaves_the_engine_usable() {
             let key = ctx.intern_str("boom")?;
             let boom = get_property(ctx, global, key)?;
             let boom = ctx.root(boom)?;
-            sandbolt_runtime::ops::call::call(ctx, boom, global, Args::empty())?;
+            sandbolt_runtime::internal::ops::call::call(ctx, boom, global, Args::empty())?;
             Ok(())
         })
     }))
@@ -616,7 +618,8 @@ fn a_host_function_that_swallows_an_interrupt_still_ends_the_script() {
     define(&mut engine, move |ctx| {
         let swallow = ctx.new_function("swallow", 1, |ctx, call| {
             let callee = call.args.get(0).unwrap();
-            let result = sandbolt_runtime::ops::call::call(ctx, callee, call.this, Args::empty());
+            let result =
+                sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, Args::empty());
             assert_eq!(result, Err(Abrupt::Interrupted));
             ctx.root(Value::UNDEFINED)
         })?;
@@ -747,7 +750,7 @@ fn define_counter(engine: &mut JsEngine, drops: &Drops) {
                 let on_tick = ctx.load(on_tick)?;
                 let ticks = ctx.root(Value::int32(ticks))?;
                 let args = ctx.args(&[ticks])?;
-                sandbolt_runtime::ops::call::call(ctx, on_tick, call.this, args)?;
+                sandbolt_runtime::internal::ops::call::call(ctx, on_tick, call.this, args)?;
             }
             ctx.root(Value::int32(ticks))
         })?;
@@ -1040,7 +1043,8 @@ fn touchy_held_by_host(
             let mut held = Vec::new();
             for _ in 0..count {
                 let args = ctx.args(&[panic_in_drop])?;
-                let object = sandbolt_runtime::ops::call::call(ctx, touchy, global, args)?;
+                let object =
+                    sandbolt_runtime::internal::ops::call::call(ctx, touchy, global, args)?;
                 let object = ctx.root(object)?;
                 held.push(ctx.persist(object)?);
             }
@@ -1262,7 +1266,8 @@ fn a_host_function_returning_normally_drops_a_throw_it_caught() {
     define(&mut engine, |ctx| {
         let ignore = ctx.new_function("ignore", 1, |ctx, call| {
             let callee = call.args.get(0).unwrap();
-            let _ = sandbolt_runtime::ops::call::call(ctx, callee, call.this, Args::empty());
+            let _ =
+                sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, Args::empty());
             let _ = ctx.new_string(&"a".repeat(3 * 1024 * 1024));
             ctx.root(Value::UNDEFINED)
         })?;
@@ -1337,7 +1342,12 @@ fn engine_state_is_shared_by_host_functions_and_traced_as_a_root() {
             for index in 0..count {
                 let callback = ctx.state::<Registry>().unwrap().callbacks[index];
                 let callback = ctx.load(callback)?;
-                sandbolt_runtime::ops::call::call(ctx, callback, call.this, Args::empty())?;
+                sandbolt_runtime::internal::ops::call::call(
+                    ctx,
+                    callback,
+                    call.this,
+                    Args::empty(),
+                )?;
             }
             ctx.root(Value::UNDEFINED)
         })?;
