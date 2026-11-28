@@ -232,11 +232,20 @@ fn collect(
     // No script runs while these matches are collected. Store the final index
     // on exit, including when a scan or allocation stops the loop early.
     let mut last = global.then_some(0);
+    let only_whole_match = global && program.capture_count == 1;
+    let mut last_match = None;
     let result = (|| {
         loop {
             ctx.check_interrupt()?;
             let found = if index > len {
                 None
+            } else if only_whole_match {
+                let found = exec_single_match(ctx, program, input, index, usize::MAX)?;
+                if let Some((start, end)) = found {
+                    last_match = found;
+                    spans.extend(ctx, 2, [start, end])?;
+                }
+                found
             } else {
                 find(
                     ctx,
@@ -267,6 +276,9 @@ fn collect(
     })();
     if let Some(last) = last {
         store_last_index(ctx, id, last);
+    }
+    if let Some((start, end)) = last_match {
+        legacy.single(ctx, input, start, end);
     }
     result?;
     Ok(Matches { spans, width })
@@ -704,6 +716,10 @@ mod tests {
                 Err(Abrupt::Interrupted)
             );
             assert_eq!(last_index(ctx, id), 3);
+            let ctor = ctx.root(Value::object(ctx.realm().regexp_ctor)).unwrap();
+            let left = named(ctx, ctor, "leftContext").unwrap();
+            let left = string_id(ctx.get(left));
+            assert!(ctx.heap().string_units(left).eq("ab".encode_utf16()));
         });
     }
 }
