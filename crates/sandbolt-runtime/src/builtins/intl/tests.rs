@@ -345,6 +345,29 @@ fn array_locale_string_passes_two_arguments_and_the_primitive_receiver() {
 }
 
 #[test]
+fn locale_lists_supported_sort_collations() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("de").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            "['de-AT', 'es-US', 'si', 'und-DE', 'qfz-DE', 'en-u-co-phonebk']
+               .map(tag => new Intl.Locale(tag).getCollations().join(',')).join('|')",
+        ),
+        "emoji,eor,phonebk|emoji,eor,trad|dict,emoji,eor|emoji,eor|emoji,eor|phonebk"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "['de-AT', 'es-US', 'si'].every(tag =>
+               new Intl.Locale(tag).getCollations().every(collation =>
+                 new Intl.Collator(tag, {collation}).resolvedOptions().collation === collation))",
+        ),
+        "true"
+    );
+}
+
+#[test]
 fn collator_caches_its_compare_and_traces_both_directions() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("sv").unwrap();

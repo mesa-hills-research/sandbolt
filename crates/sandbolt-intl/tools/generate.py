@@ -213,15 +213,6 @@ class Cldr:
                 f"({literal(tag(k))}, {v})" for k, v in sorted(regions.items()))))
         output.append(pairs("SCRIPT_DIRECTIONS", {k.lower(): v.lower()
                       for k, _, _, _, _, _, v, *_ in self.properties("scriptMetadata.txt") if v in ("YES", "NO")}))
-        collations = defaultdict(set)
-        for name in self.archive.namelist():
-            if name.startswith("common/collation/") and name.endswith(".xml"):
-                locale = tag(Path(name).stem)
-                for collation in self.xml(name.removeprefix("common/")).findall("collations/collation"):
-                    kind = collation.attrib["type"]
-                    if kind not in ("standard", "search", "default") and not kind.startswith("private-"):
-                        collations[locale].add(type_aliases.get("co-" + kind, kind))
-        output.append(self.regional_arrays("COLLATIONS", {k: sorted(v) for k, v in collations.items()}))
         zones = defaultdict(set)
         for _, zone in self.types("bcp47/timezone.xml"):
             if zone.get("deprecated") != "true" and zone.get("alias") and zone["name"][:2] != "zz":
