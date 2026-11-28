@@ -252,6 +252,22 @@ fn display_names_resolve_codes_styles_and_inherited_names() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn eastern_armenian_uppercases_ech_yiwn_with_vew() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        ['և'.toUpperCase(), 'և'.toLocaleUpperCase('hy-AM'),
+         'և'.toLocaleUpperCase('hyw'), 'և'.toLocaleLowerCase('hy-AM')].join('|')
+    "#
+        ),
+        "ԵՒ|ԵՎ|ԵՒ|և"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn greek_sentence_segmentation_recognizes_both_question_marks() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

@@ -1079,6 +1079,7 @@ fn local_case(
         _ => {}
     }
     Ok(match (locale, lower, cp) {
+        (CaseLocale::EasternArmenian, false, 0x0587) => Some(&[0x0535, 0x054e]),
         (CaseLocale::Turkic, false, 0x69) => Some(&[0x130]),
         (CaseLocale::Turkic, true, 0x130) => Some(&[0x69]),
         (CaseLocale::Turkic, true, 0x49) if above()? != Some(0x307) => Some(&[0x131]),
