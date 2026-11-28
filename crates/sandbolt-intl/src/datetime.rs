@@ -177,6 +177,31 @@ impl DateLocale {
             .unwrap_or(if date.hour < 12 { "am" } else { "pm" })
     }
 
+    fn intervals(
+        self,
+        calendar: Calendar,
+        difference: u8,
+    ) -> impl Iterator<Item = (&'static str, Pattern, bool)> {
+        self.ancestors().flat_map(move |locale| {
+            let rows = locale.rows();
+            let mut prefix = Text::<32>::default();
+            write!(prefix, "{}r/", calendar_prefix(calendar)).unwrap();
+            let start = rows.partition_point(|row| key(row) < prefix.as_str());
+            rows[start..]
+                .iter()
+                .map_while(move |row| {
+                    let name = key(row).strip_prefix(prefix.as_str())?;
+                    let (skeleton, field) = name.rsplit_once('/').unwrap();
+                    Some((skeleton, field.as_bytes(), Pattern(value(row))))
+                })
+                .filter_map(move |(skeleton, field, pattern)| match field {
+                    [field] if *field == difference => Some((skeleton, pattern, false)),
+                    [field, b'!'] if *field == difference => Some((skeleton, pattern, true)),
+                    _ => None,
+                })
+        })
+    }
+
     fn interval(
         self,
         calendar: Calendar,
@@ -590,6 +615,26 @@ fn score(
     ))
 }
 
+// CLDR range skeletons may use a different width from the single-date pattern.
+// A text width can change without changing the layout or adding a field.
+fn interval_distance(origin: &str, candidate: &str) -> Option<usize> {
+    let mut candidate = candidate.as_bytes().chunk_by(|a, b| a == b);
+    let mut cost = 0;
+    for a in origin.as_bytes().chunk_by(|a, b| a == b) {
+        let b = candidate.next()?;
+        if a[0] != b[0] {
+            return None;
+        }
+        if a.len() != b.len() {
+            if !matches!(a[0], b'M' | b'L' | b'E') || a.len().min(b.len()) < 3 {
+                return None;
+            }
+            cost += a.len().abs_diff(b.len());
+        }
+    }
+    candidate.next().is_none().then_some(cost)
+}
+
 fn choose<E>(
     locale: DateLocale,
     calendar: Calendar,
@@ -955,26 +1000,38 @@ impl Format {
             if difference == b'h' && !self.cycle.twelve() {
                 difference = b'H';
             }
+            let usable = |p: Pattern, reverse| {
+                let mut fields = 0;
+                let mut repeated = 0;
+                for op in p.ops() {
+                    if let Op::Field(letter, _) = op
+                        && let Some(f) = Field::of(letter)
+                    {
+                        repeated |= fields & f.bit();
+                        fields |= f.bit();
+                    }
+                }
+                let has_all = layout.pattern.ops().all(|op| match op {
+                    Op::Field(letter, _) => {
+                        Field::of(letter).is_some_and(|f| fields & f.bit() != 0)
+                    }
+                    _ => true,
+                });
+                (has_all && changed & !repeated == 0).then_some((p, reverse, repeated))
+            };
             self.locale
                 .interval(calendar, layout.skeleton, difference)
-                .and_then(|(p, reverse)| {
-                    let mut fields = 0;
-                    let mut repeated = 0;
-                    for op in p.ops() {
-                        if let Op::Field(letter, _) = op
-                            && let Some(f) = Field::of(letter)
-                        {
-                            repeated |= fields & f.bit();
-                            fields |= f.bit();
-                        }
-                    }
-                    let has_all = layout.pattern.ops().all(|op| match op {
-                        Op::Field(letter, _) => {
-                            Field::of(letter).is_some_and(|f| fields & f.bit() != 0)
-                        }
-                        _ => true,
-                    });
-                    (has_all && changed & !repeated == 0).then_some((p, reverse, repeated))
+                .and_then(|(p, reverse)| usable(p, reverse))
+                .or_else(|| {
+                    self.locale
+                        .intervals(calendar, difference)
+                        .filter_map(|(skeleton, pattern, reverse)| {
+                            let cost = interval_distance(layout.skeleton, skeleton)?;
+                            let range = usable(pattern, reverse)?;
+                            Some((cost, range))
+                        })
+                        .min_by_key(|(cost, _)| *cost)
+                        .map(|(_, range)| range)
                 })
         };
         if date_changed
@@ -1571,6 +1628,43 @@ mod tests {
         );
         assert_eq!(metazone("Asia/Calcutta", 0), metazone("Asia/Kolkata", 0));
         assert_eq!(metazone("Africa/Bissau", 0), None);
+    }
+
+    #[test]
+    fn interval_uses_the_matching_skeleton_at_a_different_text_width() {
+        let mut request = Components::default();
+        request.set(Field::Year, Width::Numeric);
+        request.set(Field::Month, Width::Long);
+        request.set(Field::Day, Width::Numeric);
+        let format = Format::new(
+            FormatOptions {
+                locale: DateLocale::lookup(&Locale::parse("fr").unwrap()).unwrap(),
+                calendar: Calendar::Gregorian,
+                digits: NumberingSystem::lookup("latn").unwrap(),
+                decimal: ",",
+                cycle: HourCycle::H23,
+                request,
+                date_style: None,
+                time_style: None,
+                basic: false,
+            },
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap();
+        let start = DateFields {
+            month: 9,
+            day: 17,
+            ..example()
+        };
+        let end = DateFields { day: 23, ..start };
+        let mut text = String::new();
+        format
+            .range(start, end, |_, value, _| {
+                text.push_str(value);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap();
+        assert_eq!(text, "17–23 septembre 2024");
     }
 
     #[test]
