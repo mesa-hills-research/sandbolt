@@ -319,23 +319,29 @@ class Dates:
             }))
         records.append(("#zones", self.zones()))
         packed = PackedStrings()
+        string_ids = {}
+        references = bytearray()
+
+        def string_id(text):
+            if text not in string_ids:
+                string_ids[text] = len(string_ids)
+                references.extend(struct.pack("<I", packed.reference(text)))
+            return string_ids[text]
+
         index = bytearray()
         lists = {}
         lists_bytes = bytearray()
         for locale, data in sorted(records):
-            packed.add(locale)
-            index.extend(packed.rows)
-            packed.rows.clear()
+            index.extend(struct.pack("<I", packed.reference(locale)))
             entries = tuple(sorted(data.items()))
             if entries not in lists:
                 start = len(lists_bytes)
                 for key, value in entries:
-                    packed.add(key, value)
-                lists_bytes.extend(packed.rows)
-                packed.rows.clear()
+                    lists_bytes.extend(struct.pack("<HH", string_id(key), string_id(value)))
                 lists[entries] = (start, len(lists_bytes))
             index.extend(struct.pack("<II", *lists[entries]))
-        return struct.pack("<II", len(index), len(lists_bytes)) + index + lists_bytes + packed.pool
+        header = struct.pack("<III", len(index), len(lists_bytes), len(references))
+        return header + index + lists_bytes + references + packed.pool
 
 
 def main():

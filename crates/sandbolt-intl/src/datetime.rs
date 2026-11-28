@@ -9,12 +9,36 @@ use crate::packed::{read_u32, text};
 
 const DATA: &[u8] = include_bytes!("../data/datetime.bin");
 
-fn tables() -> (&'static [[u8; 12]], &'static [u8], &'static [u8]) {
-    let index_len = read_u32(&DATA[..4]) as usize;
-    let rows_len = read_u32(&DATA[4..8]) as usize;
-    let (index, tail) = DATA[8..].split_at(index_len);
-    let (rows, pool) = tail.split_at(rows_len);
-    (index.as_chunks().0, rows, pool)
+const fn length(i: usize) -> usize {
+    u32::from_le_bytes([DATA[i], DATA[i + 1], DATA[i + 2], DATA[i + 3]]) as usize
+}
+
+const INDEX_END: usize = 12 + length(0);
+const ROW_END: usize = INDEX_END + length(4);
+const REF_END: usize = ROW_END + length(8);
+
+fn locales() -> &'static [[u8; 12]] {
+    DATA[12..INDEX_END].as_chunks().0
+}
+
+fn locale_name(row: &[u8; 12]) -> &'static str {
+    text(&DATA[REF_END..], &row[..4])
+}
+
+fn indexed_text(id: [u8; 2]) -> &'static str {
+    let references = DATA[ROW_END..REF_END].as_chunks::<4>().0;
+    text(
+        &DATA[REF_END..],
+        &references[usize::from(u16::from_le_bytes(id))],
+    )
+}
+
+fn key(&[a, b, ..]: &[u8; 4]) -> &'static str {
+    indexed_text([a, b])
+}
+
+fn value(&[.., a, b]: &[u8; 4]) -> &'static str {
+    indexed_text([a, b])
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,9 +46,8 @@ pub struct DateLocale(u16);
 
 impl DateLocale {
     fn find(name: &str) -> Option<Self> {
-        let (index, _, pool) = tables();
-        let row = index
-            .binary_search_by(|r| text(pool, &r[..4]).cmp(name))
+        let row = locales()
+            .binary_search_by(|r| locale_name(r).cmp(name))
             .ok()?;
         Some(Self(u16::try_from(row).expect("date locale index")))
     }
@@ -40,24 +63,20 @@ impl DateLocale {
     }
 
     pub fn name(self) -> &'static str {
-        let (index, _, pool) = tables();
-        text(pool, &index[usize::from(self.0)][..4])
+        locale_name(&locales()[usize::from(self.0)])
     }
 
-    fn rows(self) -> (&'static [[u8; 8]], &'static [u8]) {
-        let (index, rows, pool) = tables();
-        let row = &index[usize::from(self.0)];
+    fn rows(self) -> &'static [[u8; 4]] {
+        let row = &locales()[usize::from(self.0)];
         let start = read_u32(&row[4..8]) as usize;
         let end = read_u32(&row[8..]) as usize;
-        (rows[start..end].as_chunks().0, pool)
+        DATA[INDEX_END..ROW_END][start..end].as_chunks().0
     }
 
-    fn local_value(self, key: &str) -> Option<&'static str> {
-        let (rows, pool) = self.rows();
-        let i = rows
-            .binary_search_by(|r| text(pool, &r[..4]).cmp(key))
-            .ok()?;
-        Some(text(pool, &rows[i][4..]))
+    fn local_value(self, name: &str) -> Option<&'static str> {
+        let rows = self.rows();
+        let i = rows.binary_search_by(|r| key(r).cmp(name)).ok()?;
+        Some(value(&rows[i]))
     }
 
     fn ancestors(self) -> impl Iterator<Item = Self> {
@@ -72,16 +91,13 @@ impl DateLocale {
 
     fn patterns(self, calendar: Calendar) -> impl Iterator<Item = (&'static str, Pattern)> {
         self.ancestors().flat_map(move |l| {
-            let (rows, pool) = l.rows();
+            let rows = l.rows();
             let mut prefix = Text::<32>::default();
             write!(prefix, "{}p/", calendar_prefix(calendar)).unwrap();
-            let start = rows.partition_point(|r| text(pool, &r[..4]) < prefix.as_str());
-            rows[start..]
-                .iter()
-                .map(move |r| (text(pool, &r[..4]), text(pool, &r[4..])))
-                .map_while(move |(key, value)| {
-                    Some((key.strip_prefix(prefix.as_str())?, Pattern(value)))
-                })
+            let start = rows.partition_point(|r| key(r) < prefix.as_str());
+            rows[start..].iter().map_while(move |row| {
+                Some((key(row).strip_prefix(prefix.as_str())?, Pattern(value(row))))
+            })
         })
     }
 
@@ -1446,10 +1462,20 @@ mod tests {
     }
 
     #[test]
+    fn date_rows_have_sorted_keys_and_valid_strings() {
+        for (i, _) in locales().iter().enumerate() {
+            let rows = DateLocale(u16::try_from(i).unwrap()).rows();
+            assert!(rows.is_sorted_by_key(key));
+            for row in rows {
+                value(row);
+            }
+        }
+    }
+
+    #[test]
     fn formats_styles_for_every_covered_locale() {
-        let (index, _, pool) = tables();
-        for row in index {
-            let name = text(pool, &row[..4]);
+        for row in locales() {
+            let name = locale_name(row);
             if name.starts_with('#') || name == "root" {
                 continue;
             }
