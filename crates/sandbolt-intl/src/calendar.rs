@@ -1,10 +1,12 @@
 //! Calendar fields and arithmetic on days since 1970-01-01.
 
 mod alexandrian;
+mod solar;
 
 /// Calendar identifiers supported by Temporal.
 pub const SUPPORTED_CALENDARS: &[&str] = &[
-    "buddhist", "coptic", "ethioaa", "ethiopic", "gregory", "iso8601", "japanese", "roc",
+    "buddhist", "coptic", "ethioaa", "ethiopic", "gregory", "indian", "iso8601", "japanese",
+    "persian", "roc",
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -14,9 +16,11 @@ pub enum Calendar {
     Ethioaa,
     Ethiopic,
     Gregorian,
+    Indian,
     #[default]
     Iso,
     Japanese,
+    Persian,
     Roc,
 }
 
@@ -69,8 +73,10 @@ impl Calendar {
             Self::Ethioaa,
             Self::Ethiopic,
             Self::Gregorian,
+            Self::Indian,
             Self::Iso,
             Self::Japanese,
+            Self::Persian,
             Self::Roc,
         ]
         .into_iter()
@@ -84,8 +90,10 @@ impl Calendar {
             Self::Ethioaa => "ethioaa",
             Self::Ethiopic => "ethiopic",
             Self::Gregorian => "gregory",
+            Self::Indian => "indian",
             Self::Iso => "iso8601",
             Self::Japanese => "japanese",
+            Self::Persian => "persian",
             Self::Roc => "roc",
         }
     }
@@ -100,6 +108,8 @@ impl Calendar {
             | (Self::Buddhist, "be")
             | (Self::Coptic | Self::Ethiopic, "am")
             | (Self::Ethioaa, "aa")
+            | (Self::Indian, "shaka")
+            | (Self::Persian, "ap")
             | (Self::Roc, "roc") => Some(era_year),
             (Self::Gregorian | Self::Japanese, "bce" | "bc") | (Self::Roc, "broc") => {
                 1_i64.checked_sub(era_year)
@@ -118,6 +128,8 @@ impl Calendar {
             Self::Iso => return (None, None),
             Self::Buddhist => ("be", year),
             Self::Coptic => ("am", year),
+            Self::Indian => ("shaka", year),
+            Self::Persian => ("ap", year),
             Self::Ethioaa => ("aa", year),
             Self::Ethiopic if year > 0 => ("am", year),
             Self::Ethiopic => ("aa", year + 5500),
@@ -146,6 +158,8 @@ impl Calendar {
             Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
                 alexandrian::fields(day, self != Self::Coptic, self == Self::Ethioaa)
             }
+            Self::Indian => self.fields_in_year(solar::indian_year_at(day), day),
+            Self::Persian => self.fields_in_year(solar::persian_year_at(day), day),
             _ => {
                 let (iso_year, month, date) = gregorian_fields(day);
                 ((iso_year + self.year_offset()) as i32, month, date)
@@ -167,6 +181,20 @@ impl Calendar {
             months_in_year: self.months_in_year(year),
             in_leap_year: days_in_year == 366,
         }
+    }
+
+    fn fields_in_year(self, year: i32, day: i64) -> (i32, u8, u8) {
+        let mut first = 1;
+        let mut last = self.months_in_year(year);
+        while first < last {
+            let mid = first + (last - first).div_ceil(2);
+            if self.month_start(year, mid) <= day {
+                first = mid;
+            } else {
+                last = mid - 1;
+            }
+        }
+        (year, first, (day - self.month_start(year, first) + 1) as u8)
     }
 
     pub fn resolve_month(
@@ -280,6 +308,8 @@ impl Calendar {
             Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
                 alexandrian::month_start(year, month, self != Self::Coptic, self == Self::Ethioaa)
             }
+            Self::Indian => solar::indian_month_start(year, month),
+            Self::Persian => solar::persian_month_start(year, month),
             _ => gregorian_day(i64::from(year) - self.year_offset(), i64::from(month), 1),
         }
     }
