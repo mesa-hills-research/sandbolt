@@ -1104,6 +1104,11 @@ impl Format {
                 b'a' if flexible_period => b'B',
                 letter => letter,
             };
+            // An unrequested era may be implicit in the single date but
+            // absent from the calendar's interval for dates in the same era.
+            let optional_era = calendar != Calendar::Gregorian
+                && self.request.get(Field::Era).is_none()
+                && start.era == end.era;
             let usable = |p: Pattern, reverse| {
                 let mut fields = 0;
                 let mut repeated = 0;
@@ -1116,16 +1121,22 @@ impl Format {
                     }
                 }
                 let has_all = layout.pattern.ops().all(|op| match op {
-                    Op::Field(letter, _) => {
-                        Field::of(letter).is_some_and(|f| fields & f.bit() != 0)
-                    }
+                    Op::Field(letter, _) => Field::of(letter)
+                        .is_some_and(|f| fields & f.bit() != 0 || f == Field::Era && optional_era),
                     _ => true,
                 });
                 (has_all && changed & !repeated == 0).then_some((p, reverse, repeated))
             };
-            self.locale
-                .interval(calendar, layout.skeleton, difference)
-                .and_then(|(p, reverse)| usable(p, reverse))
+            let exact = |skeleton| {
+                self.locale
+                    .interval(calendar, skeleton, difference)
+                    .and_then(|(p, reverse)| usable(p, reverse))
+            };
+            let bare = layout.skeleton.trim_start_matches('G');
+            (optional_era && bare != layout.skeleton)
+                .then(|| exact(bare))
+                .flatten()
+                .or_else(|| exact(layout.skeleton))
                 .or_else(|| {
                     self.locale
                         .intervals(calendar, difference)

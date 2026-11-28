@@ -833,6 +833,26 @@ fn date_range_uses_flexible_day_period_interval_patterns() {
     assert_eq!(actual, "上午10時 – 下午1時");
 }
 
+#[cfg(test)]
+#[test]
+fn unrequested_era_can_be_omitted_by_a_calendar_interval() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const implicit = new Intl.DateTimeFormat('th', {timeZone:'UTC', year:'numeric'});
+        const explicit = new Intl.DateTimeFormat('th', {timeZone:'UTC', year:'numeric', era:'short'});
+        const start = Date.UTC(2007,9,10), end = Date.UTC(2008,9,10);
+        [implicit.format(start), implicit.formatRange(start,end),
+         explicit.formatRangeToParts(start,end).some(p => p.type==='era')].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "พ.ศ. 2550|2550–2551|true");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
