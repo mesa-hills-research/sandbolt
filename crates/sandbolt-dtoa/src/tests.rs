@@ -97,6 +97,24 @@ fn shortest_decimal_uses_ecmascript_thresholds() {
 }
 
 #[test]
+fn shortest_uses_the_wider_side_of_the_rounding_interval() {
+    let decimal = DtoaOptions::default();
+    assert_eq!(
+        dtoa(2.0_f64.powi(-24), 10, 0, decimal),
+        "5.960464477539063e-8"
+    );
+    assert_eq!(
+        dtoa(2.0_f64.powi(-1017), 10, 0, decimal),
+        "7.120236347223045e-307"
+    );
+    let ternary = opts(DtoaFormat::Free, DtoaExp::Disabled);
+    assert_eq!(
+        dtoa(0.5, 3, 0, ternary),
+        "0.1111111111111111111111111111111112"
+    );
+}
+
+#[test]
 fn shortest_rounds_a_midpoint_to_even_but_explicit_precision_rounds_away() {
     let value = DECIMAL_MIDPOINT;
     for (format, exp, digits, expected) in [
@@ -482,14 +500,27 @@ fn number_precisions_match_quickjs() {
     );
     let output = String::from_utf8(output.stdout).unwrap();
     let mut expected = output.split_ascii_whitespace();
+    let mut shorter_formats = 0;
     for &bits in &cases {
         let n = f64::from_bits(bits);
         let mut compare = |format, exp, digits| {
-            assert_eq!(
-                dtoa(n, 10, digits, opts(format, exp)),
-                expected.next().unwrap(),
-                "{bits:016x} {format:?} {exp:?} {digits}"
-            );
+            let actual = dtoa(n, 10, digits, opts(format, exp));
+            let expected = expected.next().unwrap();
+            let significant = |text: &str| {
+                let mantissa = text.split_once('e').map_or(text, |(head, _)| head);
+                mantissa.replace(['-', '.'], "").trim_matches('0').len()
+            };
+            let shorter = actual != expected
+                && format == DtoaFormat::Free
+                && n.is_normal()
+                && bits & FRACTION_MASK == 0
+                && significant(&actual) < significant(expected)
+                && actual.parse::<f64>().unwrap().to_bits() == bits;
+            if shorter {
+                shorter_formats += 1;
+            } else {
+                assert_eq!(actual, expected, "{bits:016x} {format:?} {exp:?} {digits}");
+            }
         };
         compare(DtoaFormat::Free, DtoaExp::Auto, 0);
         compare(DtoaFormat::Free, DtoaExp::Enabled, 0);
@@ -504,7 +535,10 @@ fn number_precisions_match_quickjs() {
         }
     }
     assert_eq!(expected.next(), None);
-    println!("{} decimal strings, 0 mismatches", cases.len() * 65);
+    println!(
+        "{} decimal strings, {shorter_formats} shorter round trips, 0 mismatches",
+        cases.len() * 65
+    );
 }
 
 #[test]

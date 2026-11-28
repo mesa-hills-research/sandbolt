@@ -97,7 +97,7 @@ fn max_len(d: f64, radix: Radix, n_digits: i32, opts: DtoaOptions) -> usize {
     n.max(9) as usize
 }
 
-/// Formats an IEEE 754 double using QuickJS's number conversion rules.
+/// Formats an IEEE 754 double.
 ///
 /// `radix` is 2 through 36. `Fixed` takes 1 through [`DTOA_MAX_DIGITS`]
 /// significant digits, `Frac` takes 0 through [`DTOA_MAX_DIGITS`] fractional
@@ -401,17 +401,29 @@ fn shortest(
             }
             point += 1;
         };
-        while scaled % base == 0 {
-            scaled /= base;
-            digits -= 1;
-        }
-
         if let Some((last, last_digits, last_point)) = best {
             value.set(scaled);
             if radix.scale_to_float(value, point - digits) != (mantissa, exponent) {
-                value.set(last);
-                return (last_digits, last_point);
+                // Above the smallest normal, a power of two owns a wider
+                // interval on the high side. Check the next candidate there.
+                let higher_fits = mantissa == FRACTION_BIT && exponent > -1021 && {
+                    value.set(scaled + 1);
+                    radix.scale_to_float(value, point - digits) == (mantissa, exponent)
+                };
+                if !higher_fits {
+                    value.set(last);
+                    return (last_digits, last_point);
+                }
+                scaled += 1;
+                if scaled == limit {
+                    scaled /= base;
+                    point += 1;
+                }
             }
+        }
+        while scaled % base == 0 {
+            scaled /= base;
+            digits -= 1;
         }
         if digits == 1 {
             value.set(scaled);
