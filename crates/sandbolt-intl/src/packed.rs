@@ -5,7 +5,7 @@ const LISTS: &[u8] = include_bytes!("../data/lists.bin");
 
 // The header holds the length of the fixed-width rows. A string reference
 // holds a byte offset in the pool and its length in the high byte.
-fn table<const N: usize>(blob: &'static [u8]) -> (&'static [[u8; N]], &'static [u8]) {
+pub(crate) fn table<const N: usize>(blob: &'static [u8]) -> (&'static [[u8; N]], &'static [u8]) {
     let length = read_u32(&blob[..4]) as usize;
     let (rows, pool) = blob[4..].split_at(length);
     let (rows, rest) = rows.as_chunks::<N>();

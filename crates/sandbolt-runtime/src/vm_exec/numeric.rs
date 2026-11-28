@@ -141,7 +141,7 @@ fn store(heap: &mut Heap, host: &mut Host<'_>, bigint: &BigInt) -> Result<Value,
     store_bigint(heap, bigint).map_err(|e| host.map_alloc(e))
 }
 
-pub(super) fn parse_bigint(ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<Value> {
+pub(crate) fn parse_bigint(ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<Value> {
     with_host(ctx, |heap, host| {
         let value = BigInt::from_str_js(text, host)?;
         store(heap, host, &value)

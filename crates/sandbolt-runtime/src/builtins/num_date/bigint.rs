@@ -78,6 +78,11 @@ pub(super) fn dispatch<'s>(
     if id == ValueOf.id() {
         return Ok(value);
     }
+    #[cfg(feature = "intl")]
+    if id == ToLocaleString.id() {
+        ctx.root(value)?;
+        return crate::builtins::intl::number::locale_string(ctx, value, args);
+    }
     let radix = if id == ToString.id() {
         radix(ctx, args.get(0))?
     } else {

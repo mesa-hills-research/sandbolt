@@ -8,6 +8,91 @@ fn eval(engine: &mut JsEngine, source: &str) -> String {
 }
 
 #[test]
+fn number_formats_exact_inputs_and_retains_bound_receiver() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const fmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 20 });
+        const bound = fmt.format;
+        [bound === fmt.format, bound('987654321987654321.0000000000000001'), bound(0x10000000000000001n),
+         new Intl.NumberFormat('en', {maximumFractionDigits: 2}).format(1.005)].join('|')
+    "#
+        ),
+        "true|9,87,65,43,21,98,76,54,321.0000000000000001|1,84,46,74,40,73,70,95,51,617|1.01"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const cached = new Intl.NumberFormat('ar-u-nu-arab').format;
+        Intl = null;
+        [cached(93), (1234567n).toLocaleString('de-DE')].join('|')
+    "#
+        ),
+        "٩٣|1.234.567"
+    );
+}
+
+#[test]
+fn number_range_converts_left_before_reading_right() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const format = new Intl.NumberFormat('en');
+        const end = { valueOf() { throw Error('right'); } };
+        try { format.formatRange(Symbol(), end) } catch (err) { err.name }
+    "#
+        ),
+        "TypeError"
+    );
+}
+
+#[test]
+fn intl_legacy_symbol_is_traced_per_realm() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let a = engine.default_realm();
+    let (key, b) = engine.runtime_mut().with_scope(a, |ctx| {
+        (
+            super::legacy_symbol(ctx).unwrap(),
+            ctx.create_realm_with_builtins().unwrap(),
+        )
+    });
+    engine.collect_garbage();
+    let second = engine
+        .runtime_mut()
+        .with_scope(b, |ctx| super::legacy_symbol(ctx).unwrap());
+    assert_ne!(key, second);
+    assert_eq!(
+        key,
+        engine
+            .runtime_mut()
+            .with_scope(a, |ctx| super::legacy_symbol(ctx).unwrap())
+    );
+}
+
+#[test]
+fn number_format_checks_interrupts_in_long_inputs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        "const format = new Intl.NumberFormat('en').format; const input = '5'.repeat(20_000);",
+    );
+    engine.set_interrupt_handler(Some(Box::new(|| true)));
+    assert_eq!(
+        engine
+            .eval_to_string("format(input)", EvalOptions::default())
+            .unwrap_err(),
+        EngineError::Interrupted
+    );
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "format('1.25')"), "1.25");
+}
+
+#[test]
 fn intl_materializes_on_read() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let realm = engine.default_realm();

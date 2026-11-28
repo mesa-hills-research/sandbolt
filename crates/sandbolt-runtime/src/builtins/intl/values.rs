@@ -1,6 +1,7 @@
 use sandbolt_intl::calendar::SUPPORTED_CALENDARS;
 use sandbolt_intl::collation::SUPPORTED_COLLATIONS;
 use sandbolt_intl::display_names::currency_codes;
+use sandbolt_intl::number::{SUPPORTED_NUMBERING_SYSTEMS, SUPPORTED_UNITS};
 
 use crate::builtins::time_zone::primary_identifiers;
 
@@ -27,6 +28,10 @@ pub(super) fn supported_values<'s>(
         string_array(ctx, currency_codes())?
     } else if is_key("collation") {
         string_array(ctx, SUPPORTED_COLLATIONS.iter().copied())?
+    } else if is_key("numberingSystem") {
+        string_array(ctx, SUPPORTED_NUMBERING_SYSTEMS.iter().copied())?
+    } else if is_key("unit") {
+        string_array(ctx, SUPPORTED_UNITS.iter().copied())?
     } else if is_key("timeZone") {
         // The zone database is ordered for case-insensitive lookup.
         let mut names = TrackedVec::new();
