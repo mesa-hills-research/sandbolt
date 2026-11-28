@@ -444,13 +444,6 @@ pub(crate) static LANGUAGE_ALIASES: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(crate) static LANGUAGE_RULES: &[crate::locale::LanguageRule] = &[
-    ("und", "", "", &["hepburn", "heploc"], "und-alalc97"),
-    ("aa", "", "", &["saaho"], "ssy"),
-    ("art", "", "", &["lojban"], "jbo"),
-    ("cel", "", "", &["gaulish"], "xtg"),
-    ("hy", "", "", &["arevmda"], "hyw"),
-    ("no", "", "", &["bokmal"], "nb"),
-    ("no", "", "", &["nynorsk"], "nn"),
     ("sgn", "", "br", &[], "bzs"),
     ("sgn", "", "co", &[], "csn"),
     ("sgn", "", "de", &[], "gsg"),
@@ -470,18 +463,29 @@ pub(crate) static LANGUAGE_RULES: &[crate::locale::LanguageRule] = &[
     ("sgn", "", "se", &[], "swl"),
     ("sgn", "", "us", &[], "ase"),
     ("sgn", "", "za", &[], "sfs"),
+    ("aa", "", "", &["saaho"], "ssy"),
+    ("art", "", "", &["lojban"], "jbo"),
+    ("cel", "", "", &["gaulish"], "xtg"),
+    ("hy", "", "", &["arevmda"], "hyw"),
+    ("no", "", "", &["bokmal"], "nb"),
+    ("no", "", "", &["nynorsk"], "nn"),
     ("zh", "", "", &["guoyu"], "zh"),
     ("zh", "", "", &["hakka"], "hak"),
     ("zh", "", "", &["xiang"], "hsn"),
-    ("und", "", "", &["aaland"], "und-ax"),
-    ("und", "", "", &["arevela"], "und"),
-    ("und", "", "", &["arevmda"], "und"),
-    ("und", "", "", &["bokmal"], "und"),
-    ("und", "", "", &["hakka"], "und"),
-    ("und", "", "", &["lojban"], "und"),
-    ("und", "", "", &["nynorsk"], "und"),
-    ("und", "", "", &["saaho"], "und"),
-    ("und", "", "", &["xiang"], "und"),
+    ("und", "", "", &["hepburn", "heploc"], "und-alalc97"),
+];
+
+#[rustfmt::skip]
+pub(crate) static LEGACY_VARIANT_ALIASES: &[(&str, &str)] = &[
+    ("aaland", "und-ax"),
+    ("arevela", "und"),
+    ("arevmda", "und"),
+    ("bokmal", "und"),
+    ("hakka", "und"),
+    ("lojban", "und"),
+    ("nynorsk", "und"),
+    ("saaho", "und"),
+    ("xiang", "und"),
 ];
 
 #[rustfmt::skip]

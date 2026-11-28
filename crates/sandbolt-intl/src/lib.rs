@@ -363,6 +363,18 @@ mod tests {
     }
 
     #[test]
+    fn canonicalization_rechecks_compound_aliases_after_subtag_replacement() {
+        for (tag, want) in [
+            ("hye-arevmda", "hyw"),
+            ("aar-Adlm-AC-fonipa-saaho", "ssy-Adlm-AC-fonipa"),
+            ("sgn-Latn-276-fonipa", "gsg-Latn-fonipa"),
+            ("cmn-guoyu-hakka-xiang", "hak"),
+        ] {
+            assert_eq!(Locale::parse(tag).unwrap().to_string(), want, "{tag}");
+        }
+    }
+
+    #[test]
     fn maximizes_and_minimizes_without_losing_extensions() {
         let mut locale = Locale::parse("und-419-u-kn-x-abc").unwrap();
         locale.maximize();

@@ -104,73 +104,110 @@ impl LanguageId {
     }
 
     fn canonicalize(&mut self) {
-        while let Some(&(lang, script, region, variants, replacement)) = tables::LANGUAGE_RULES
-            .iter()
-            .find(|&&(lang, script, region, variants, _)| {
-                (lang == self.language || lang == "und")
-                    && (script.is_empty()
-                        || self
-                            .script
-                            .as_deref()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(script)))
-                    && (region.is_empty()
-                        || self
-                            .region
-                            .as_deref()
-                            .is_some_and(|r| r.eq_ignore_ascii_case(region)))
-                    && variants.iter().all(|v| self.variants.contains(*v))
-            })
-        {
-            let next = Self::parse(replacement).expect("CLDR language alias");
-            if lang != "und" || next.language != "und" {
-                self.language = next.language;
+        loop {
+            if let Some(&(lang, script, region, variants, replacement)) = tables::LANGUAGE_RULES
+                .iter()
+                .find(|&&(lang, script, region, variants, _)| {
+                    (lang == self.language || lang == "und")
+                        && (script.is_empty()
+                            || self
+                                .script
+                                .as_deref()
+                                .is_some_and(|s| s.eq_ignore_ascii_case(script)))
+                        && (region.is_empty()
+                            || self
+                                .region
+                                .as_deref()
+                                .is_some_and(|r| r.eq_ignore_ascii_case(region)))
+                        && variants.iter().all(|v| self.variants.contains(*v))
+                })
+            {
+                self.replace_language_alias(
+                    lang != "und",
+                    !script.is_empty(),
+                    !region.is_empty(),
+                    variants,
+                    replacement,
+                );
+                continue;
             }
-            if !script.is_empty() || self.script.is_none() {
-                self.script = next.script;
+            if let Some(replacement) = lookup(tables::LANGUAGE_ALIASES, &self.language) {
+                self.replace_language_alias(true, false, false, &[], replacement);
+                continue;
             }
-            if !region.is_empty() || self.region.is_none() {
-                self.region = next.region;
+            if let Some(script) = &mut self.script
+                && let Some(replacement) =
+                    lookup(tables::SCRIPT_ALIASES, &script.to_ascii_lowercase())
+            {
+                *script = title_case(replacement);
+                continue;
             }
+            if let Some(aliases) = self
+                .region
+                .as_ref()
+                .and_then(|region| lookup(tables::TERRITORY_ALIASES, &region.to_ascii_lowercase()))
+            {
+                let replacement = if let Some((first, _)) = aliases.split_once(' ') {
+                    let likely = Self {
+                        region: None,
+                        ..self.clone()
+                    }
+                    .maximal();
+                    let preferred = likely.region.unwrap_or_default();
+                    aliases
+                        .split(' ')
+                        .find(|r| r.eq_ignore_ascii_case(&preferred))
+                        .unwrap_or(first)
+                } else {
+                    aliases
+                };
+                self.region = Some(replacement.to_ascii_uppercase());
+                continue;
+            }
+            let replaced = self.variants.iter().find_map(|variant| {
+                lookup(tables::LEGACY_VARIANT_ALIASES, variant)
+                    .map(|replacement| (variant.clone(), replacement, true))
+                    .or_else(|| {
+                        lookup(tables::VARIANT_ALIASES, variant)
+                            .map(|replacement| (variant.clone(), replacement, false))
+                    })
+            });
+            let Some((variant, replacement, language_rule)) = replaced else {
+                break;
+            };
+            if language_rule {
+                self.replace_language_alias(false, false, false, &[&variant], replacement);
+            } else {
+                self.variants.remove(&variant);
+                self.variants.insert(replacement.to_owned());
+            }
+        }
+    }
+
+    fn replace_language_alias(
+        &mut self,
+        language: bool,
+        script: bool,
+        region: bool,
+        variants: &[&str],
+        replacement: &str,
+    ) {
+        let next = Self::parse(replacement).expect("CLDR language alias");
+        if language || self.language == "und" {
+            self.language = next.language;
+        }
+        if script || self.script.is_none() {
+            self.script = next.script;
+        }
+        if region || self.region.is_none() {
+            self.region = next.region;
+        }
+        if !variants.is_empty() || self.variants.is_empty() {
             for variant in variants {
                 self.variants.remove(*variant);
             }
             self.variants.extend(next.variants);
         }
-        while let Some(replacement) = lookup(tables::LANGUAGE_ALIASES, &self.language) {
-            self.apply_language_alias(Self::parse(replacement).expect("CLDR language alias"));
-        }
-        if let Some(script) = &mut self.script
-            && let Some(replacement) = lookup(tables::SCRIPT_ALIASES, &script.to_ascii_lowercase())
-        {
-            *script = title_case(replacement);
-        }
-        if let Some(region) = &self.region {
-            let key = region.to_ascii_lowercase();
-            if let Some(aliases) = lookup(tables::TERRITORY_ALIASES, &key) {
-                let likely = Self {
-                    region: None,
-                    ..self.clone()
-                }
-                .maximal();
-                let preferred = likely.region.unwrap_or_default().to_ascii_lowercase();
-                let replacement = aliases
-                    .split(' ')
-                    .find(|&r| r == preferred)
-                    .unwrap_or_else(|| aliases.split(' ').next().unwrap());
-                self.region = Some(replacement.to_ascii_uppercase());
-            }
-        }
-        self.variants = std::mem::take(&mut self.variants)
-            .into_iter()
-            .map(|v| lookup(tables::VARIANT_ALIASES, &v).map_or(v, str::to_owned))
-            .collect();
-    }
-
-    fn apply_language_alias(&mut self, next: Self) {
-        self.language = next.language;
-        self.script = self.script.take().or(next.script);
-        self.region = self.region.take().or(next.region);
-        self.variants.extend(next.variants);
     }
 
     fn maximal(&self) -> Self {
