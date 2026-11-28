@@ -2,6 +2,11 @@ use sandbolt_unicode::{
     CaseConv, UnicodeNormalization, case_conv, is_case_ignorable, is_cased, normalize,
 };
 
+#[cfg(feature = "intl")]
+use sandbolt_unicode::{canonical_combining_class, is_soft_dotted};
+
+#[cfg(feature = "intl")]
+use crate::builtins::intl::{CaseLocale, case_locale};
 use crate::ledger::TrackedBox;
 use crate::object::{ObjectData, ObjectFlags, StringIteratorData, StringObjectData};
 use crate::ops::convert::{space, to_integer_or_infinity, to_length, to_number, to_uint32};
@@ -218,7 +223,20 @@ pub(super) fn dispatch<'s>(
             return repeat(ctx, s, a);
         }
         24 | 27 | 38 => return slice(op, ctx, s, args.get(0), args.get(1)),
-        28..=30 | 32 => return case(ctx, s, matches!(op, 28 | 30)),
+        #[cfg(feature = "intl")]
+        28 | 29 => {
+            let locale = case_locale(ctx, args.get(0))?;
+            return case(ctx, s, op == 28, locale);
+        }
+        28..=30 | 32 => {
+            return case(
+                ctx,
+                s,
+                matches!(op, 28 | 30),
+                #[cfg(feature = "intl")]
+                CaseLocale::Default,
+            );
+        }
         34..=36 => return trim(op, ctx, s),
         _ => (),
     }
@@ -935,9 +953,21 @@ fn well_formed<'s>(
     }
 }
 
-fn case<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, lower: bool) -> JsResult<Value> {
+fn case<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    s: Handle<'s>,
+    lower: bool,
+    #[cfg(feature = "intl")] locale: CaseLocale,
+) -> JsResult<Value> {
     let id = string_id(ctx.get(s));
-    if ctx.runtime.vm.interrupt_handler.is_none() && !ctx.heap().string(id).is_wide() {
+    #[cfg(feature = "intl")]
+    let can_use_ascii = locale != CaseLocale::Turkic;
+    #[cfg(not(feature = "intl"))]
+    let can_use_ascii = true;
+    if can_use_ascii
+        && ctx.runtime.vm.interrupt_handler.is_none()
+        && !ctx.heap().string(id).is_wide()
+    {
         ctx.flatten_string(s)?;
         let string = ctx.heap().string(id);
         if string.is_ascii() {
@@ -974,6 +1004,8 @@ fn case<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, lower: bool) -> JsResult<V
         CaseConv::Upper
     };
     let mut prev_cased = false;
+    #[cfg(feature = "intl")]
+    let mut after_base = false;
     let mut i = 0;
     while i < input.len() {
         if i & 2047 < 2 {
@@ -981,7 +1013,19 @@ fn case<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, lower: bool) -> JsResult<V
         }
         let (cp, next) = code_point(&input, i);
         i = next;
-        if lower && cp == 0x03a3 && prev_cased {
+        #[cfg(feature = "intl")]
+        let special = if locale != CaseLocale::Default {
+            local_case(ctx, &input, i, cp, conv, locale, &mut after_base)?
+        } else {
+            None
+        };
+        #[cfg(not(feature = "intl"))]
+        let special: Option<&[u32]> = None;
+        if let Some(mapping) = special {
+            for &cp in mapping {
+                out.code_point(ctx, cp)?;
+            }
+        } else if lower && cp == 0x03a3 && prev_cased {
             let mut j = i;
             let mut followed = false;
             while j < input.len() {
@@ -1007,6 +1051,69 @@ fn case<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, lower: bool) -> JsResult<V
         }
     }
     out.value(ctx)
+}
+
+#[cfg(feature = "intl")]
+fn local_case(
+    ctx: &mut ExecCtx<'_, '_>,
+    input: &[u16],
+    next: usize,
+    cp: u32,
+    conv: CaseConv,
+    locale: CaseLocale,
+    after_base: &mut bool,
+) -> JsResult<Option<&'static [u32]>> {
+    // SpecialCasing contexts inspect the original text. An intervening class
+    // 0 or 230 ends After_I and After_Soft_Dotted.
+    let mut above = || first_above(ctx, input, next);
+    let lower = conv == CaseConv::Lower;
+    let after = *after_base;
+    match (locale, lower) {
+        (CaseLocale::Turkic, true) if cp == 0x49 => *after_base = true,
+        (CaseLocale::Lithuanian, false) if is_soft_dotted(cp) => *after_base = true,
+        (CaseLocale::Turkic, true) | (CaseLocale::Lithuanian, false)
+            if matches!(canonical_combining_class(cp), 0 | 230) =>
+        {
+            *after_base = false;
+        }
+        _ => {}
+    }
+    Ok(match (locale, lower, cp) {
+        (CaseLocale::Turkic, false, 0x69) => Some(&[0x130]),
+        (CaseLocale::Turkic, true, 0x130) => Some(&[0x69]),
+        (CaseLocale::Turkic, true, 0x49) if above()? != Some(0x307) => Some(&[0x131]),
+        (CaseLocale::Turkic, true, 0x307) | (CaseLocale::Lithuanian, false, 0x307) if after => {
+            Some(&[])
+        }
+        (CaseLocale::Lithuanian, true, 0xcc) => Some(&[0x69, 0x307, 0x300]),
+        (CaseLocale::Lithuanian, true, 0xcd) => Some(&[0x69, 0x307, 0x301]),
+        (CaseLocale::Lithuanian, true, 0x128) => Some(&[0x69, 0x307, 0x303]),
+        (CaseLocale::Lithuanian, true, 0x49 | 0x4a | 0x12e) if above()?.is_some() => {
+            Some(match cp {
+                0x49 => &[0x69, 0x307],
+                0x4a => &[0x6a, 0x307],
+                _ => &[0x12f, 0x307],
+            })
+        }
+        _ => None,
+    })
+}
+
+#[cfg(feature = "intl")]
+fn first_above(ctx: &mut ExecCtx<'_, '_>, input: &[u16], start: usize) -> JsResult<Option<u32>> {
+    let mut i = start;
+    while i < input.len() {
+        if (i - start) & 2047 < 2 {
+            ctx.check_interrupt()?;
+        }
+        let (cp, next) = code_point(input, i);
+        match canonical_combining_class(cp) {
+            0 => break,
+            230 => return Ok(Some(cp)),
+            _ => i = next,
+        }
+    }
+    Ok(None)
 }
 
 fn points(ctx: &mut ExecCtx<'_, '_>, input: &[u16]) -> JsResult<TrackedVec<u32>> {

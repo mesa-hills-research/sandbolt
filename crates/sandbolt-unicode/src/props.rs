@@ -93,6 +93,18 @@ pub(crate) fn in_table(c: u32, table: &[u8], index: &[u8]) -> bool {
     false
 }
 
+/// Tests the Unicode `Soft_Dotted` property.
+pub fn is_soft_dotted(c: u32) -> bool {
+    let mut end = 0;
+    for (i, len) in BinaryRuns::new(&tables::UNICODE_PROP_SOFT_DOTTED_TABLE).enumerate() {
+        end += len;
+        if c < end {
+            return i & 1 != 0;
+        }
+    }
+    false
+}
+
 pub fn is_case_ignorable(c: u32) -> bool {
     in_table(
         c,

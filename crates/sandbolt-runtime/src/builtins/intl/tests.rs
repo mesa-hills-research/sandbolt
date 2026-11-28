@@ -116,6 +116,28 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+fn case_mapping_uses_the_first_locale_and_keeps_utf16() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("tr-CY").unwrap();
+    assert_eq!(eval(&mut engine, "'i'.toLocaleUpperCase()"), "İ");
+    assert_eq!(
+        eval(&mut engine, "'i'.toLocaleUpperCase(['qfz', 'tr'])"),
+        "I"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"Intl = null;
+            ["I\u0323\u0307Σ".toLocaleLowerCase('az-Latn'),
+             "i\u0323\u0307".toLocaleUpperCase('lt'),
+             "I\u0301\u0307".toLocaleLowerCase('tr'),
+             "\ud800I".toLocaleLowerCase('tr').charCodeAt(0)].join('|')"#,
+        ),
+        "i\u{323}ς|I\u{323}|ı\u{301}\u{307}|55296"
+    );
+}
+
+#[test]
 fn long_locale_parsing_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,

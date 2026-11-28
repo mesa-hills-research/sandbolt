@@ -2715,11 +2715,6 @@ test/intl402/Segmenter/prototype/toStringTag/toStringTag.js
 test/intl402/String/prototype/localeCompare/default-options-object-prototype.js
 test/intl402/String/prototype/localeCompare/returns-same-results-as-Collator.js
 test/intl402/String/prototype/localeCompare/throws-same-exceptions-as-Collator.js
-test/intl402/String/prototype/toLocaleLowerCase/special_casing_Azeri.js
-test/intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js
-test/intl402/String/prototype/toLocaleLowerCase/special_casing_Turkish.js
-test/intl402/String/prototype/toLocaleLowerCase/validates-all-locale-identifiers.js
-test/intl402/String/prototype/toLocaleUpperCase/
 test/intl402/constructors-taint-Object-prototype-2.js
 test/intl402/constructors-taint-Object-prototype.js
 test/intl402/default-locale-is-canonicalized.js

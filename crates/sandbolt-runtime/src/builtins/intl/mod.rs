@@ -425,6 +425,39 @@ fn canonical_locales<'s>(
     Ok(ctx.get(array))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CaseLocale {
+    #[default]
+    Default,
+    Turkic,
+    Lithuanian,
+}
+
+pub(super) fn case_locale<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    arg: Option<Handle<'s>>,
+) -> JsResult<CaseLocale> {
+    fn from_language(language: &str) -> CaseLocale {
+        match language {
+            "tr" | "az" => CaseLocale::Turkic,
+            "lt" => CaseLocale::Lithuanian,
+            _ => CaseLocale::Default,
+        }
+    }
+
+    let names = locale_list(ctx, arg)?;
+    if let Some(name) = names.first() {
+        return Ok(from_language(name.split('-').next().unwrap()));
+    }
+    Ok(if let Some(host) = &ctx.runtime.locale {
+        from_language(host.0.language())
+    } else {
+        platform_locale().map_or(CaseLocale::Default, |locale| {
+            from_language(locale.language())
+        })
+    })
+}
+
 fn platform_locale() -> Option<Locale> {
     #[cfg(not(windows))]
     for key in ["LC_ALL", "LANG"] {
