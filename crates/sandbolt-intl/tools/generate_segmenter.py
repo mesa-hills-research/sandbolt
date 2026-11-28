@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import struct
 from zipfile import ZipFile
@@ -123,9 +124,17 @@ def main():
         if hashlib.file_digest(stream, "sha256").hexdigest() != common["SHA256"]:
             parser.error("CLDR SHA-256 mismatch")
     with ZipFile(args.cldr) as archive:
-        locales = {common["tag"](name): name.replace("_", "-")
-                   for name in common["Cldr"](archive).locales}
-    files["src/segment/data.rs"] += ("\n" + common["pairs"]("LOCALES", locales)).encode()
+        cldr = common["Cldr"](archive)
+        locales = {common["tag"](name): name.replace("_", "-") for name in cldr.locales}
+        greek = cldr.xml("segments/el.xml").find(
+            "segmentations/segmentation[@type='SentenceBreak']/variables/variable[@id='$STerm']")
+        added = re.fullmatch(r"\[\[\$STerm\] \[(\\u[0-9A-Fa-f]{4}(?: \\u[0-9A-Fa-f]{4})*)\]\]", greek.text)
+        assert added is not None, greek.text
+        greek_terminals = ", ".join("0x" + cp[2:].lower() for cp in added[1].split())
+    files["src/segment/data.rs"] += (
+        "\n" + common["pairs"]("LOCALES", locales)
+        + f"\npub(super) const GREEK_TERMINALS: &[u32] = &[{greek_terminals}];\n"
+    ).encode()
     root = tools.parent
     for name, content in files.items():
         path = root / name

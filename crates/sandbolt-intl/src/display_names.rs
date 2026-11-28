@@ -176,33 +176,43 @@ impl DisplayLocale {
         let mut base = None;
         if dialect && (script.is_some() || region.is_some()) {
             let mut key = language.to_owned();
-            for part in script.into_iter().chain(region) {
-                key.push('-');
-                key.push_str(part);
-            }
-            base = self.styled(b'l', &key, style);
-            if base.is_some() {
-                script = None;
-                region = None;
+            let partial_script = script.filter(|_| region.is_some());
+            let partial_region = region.filter(|_| script.is_some());
+            for (s, r) in [
+                (script, region),
+                (partial_script, None),
+                (None, partial_region),
+            ] {
+                if s.is_none() && r.is_none() {
+                    continue;
+                }
+                key.truncate(language.len());
+                for part in s.into_iter().chain(r) {
+                    key.push('-');
+                    key.push_str(part);
+                }
+                base = self.styled(b'l', &key, style);
+                if base.is_some() {
+                    if s.is_some() {
+                        script = None;
+                    }
+                    if r.is_some() {
+                        region = None;
+                    }
+                    break;
+                }
             }
         }
         let base = base.or_else(|| self.styled(b'l', language, style));
+        let Some(base) = base.or(fallback.then_some(language)) else {
+            return Ok(false);
+        };
         let mut qualifiers = script
             .into_iter()
             .map(|s| (b's', s))
             .chain(region.into_iter().map(|s| (b'r', s)))
-            .chain(locale.variants().map(|s| (b'v', s)));
-        let Some((kind, code)) = qualifiers.next() else {
-            if let Some(name) = base.or(fallback.then_some(language)) {
-                append(name)?;
-                return Ok(true);
-            }
-            return Ok(false);
-        };
-        let qualifiers = std::iter::once((kind, code)).chain(qualifiers);
-        let Some(base) = base.or(fallback.then_some(language)) else {
-            return Ok(false);
-        };
+            .chain(locale.variants().map(|s| (b'v', s)))
+            .peekable();
         let localize = |(kind, code)| self.styled(kind, code, style).or(fallback.then_some(code));
         if !fallback && qualifiers.clone().any(|part| localize(part).is_none()) {
             return Ok(false);
@@ -213,16 +223,19 @@ impl DisplayLocale {
         let (open, close) = pattern[3..]
             .split_once("{1}")
             .expect("locale display pattern");
-        let separator = self
-            .record(b'p', b'0', "separator")
-            .expect("locale separator");
-        let joiner = &separator[3..separator.len() - 3];
         let parentheses = if open.contains('（') {
             ('（', '）', "［", "］")
         } else {
             ('(', ')', "[", "]")
         };
         write_nested(base, parentheses, &mut append)?;
+        if qualifiers.peek().is_none() {
+            return Ok(true);
+        }
+        let separator = self
+            .record(b'p', b'0', "separator")
+            .expect("locale separator");
+        let joiner = &separator[3..separator.len() - 3];
         append(open)?;
         for (i, part) in qualifiers.enumerate() {
             if i != 0 {
@@ -303,6 +316,46 @@ pub fn canonical_code(kind: NameType, code: &mut str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialect_names_can_absorb_only_one_qualifier() {
+        let af = DisplayLocale::lookup(&Locale::parse("af").unwrap()).unwrap();
+        let mut name = String::new();
+        let found = af
+            .write_language_name(
+                &Locale::parse("nl-Latn-BE").unwrap(),
+                NameStyle::Long,
+                true,
+                true,
+                |part| {
+                    name.push_str(part);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap();
+        assert!(found);
+        assert_eq!(name, "Vlaams (Latyn)");
+    }
+
+    #[test]
+    fn display_names_replace_brackets_in_a_complete_dialect_name() {
+        let af = DisplayLocale::lookup(&Locale::parse("af").unwrap()).unwrap();
+        let mut name = String::new();
+        assert!(
+            af.write_language_name(
+                &Locale::parse("hi-Latn").unwrap(),
+                NameStyle::Long,
+                true,
+                true,
+                |part| {
+                    name.push_str(part);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(name, "Hindi [Latynse alfabet]");
+    }
 
     #[test]
     fn sparse_names_override_dense_parent_names() {

@@ -736,3 +736,5 @@ pub(crate) static LOCALES: &[(&str, &str)] = &[
     ("zu", "zu"),
     ("zu-za", "zu-ZA"),
 ];
+
+pub(super) const GREEK_TERMINALS: &[u32] = &[0x003b, 0x037e];

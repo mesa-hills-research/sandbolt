@@ -2,6 +2,21 @@
 
 Parses and resolves locale identifiers and supplies CLDR data for Sandbolt. Applications use the default `sandbolt` build or pick the `intl-*` features they need rather than depending on this crate directly.
 
+## ICU conformance
+
+From the workspace root, fetch ICU 78.3 and 79.1 and run the opt-in tests:
+
+```sh
+crates/sandbolt-intl/tools/fetch-icu.sh
+cargo test -p sandbolt --test icu_conformance -- --ignored --nocapture
+```
+
+The fetch script uses `$XDG_CACHE_HOME/sandbolt/icu` (or `~/.cache/sandbolt/icu`). To use another external cache, pass its path to the script and set `SANDBOLT_ICU_CACHE` to the same path for the test. On Unix, set `TZDIR` to a nonexistent directory to use Sandbolt's bundled time-zone rules for the transition cases.
+
+Use `SANDBOLT_ICU_FILTER` to select groups by name and `SANDBOLT_ICU_REPORT` to save all unexpected results to a file. The check fails on an unlisted difference or if an entry in [the expected differences list](../sandbolt/tests/icu_conformance/expected-differences.tsv) no longer matches.
+
+The fixture selection and adapter mappings draw on [Ekuma's 0BSD ICU adapters](https://github.com/hajimehoshi/ekuma/tree/v0.2.0/internal/icutest).
+
 ## Regenerating the data
 
 Download [`cldr-common-49.zip`](https://www.unicode.org/Public/cldr/49/cldr-common-49.zip) and pass it to `python3 -I tools/generate.py`. The generator checks the pinned SHA-256 before reading the archive. Add `--check` to compare the output with the checked-in tables. The tables use the Unicode License v3 in `LICENSE-UNICODE`.
@@ -12,7 +27,7 @@ List, number and date formatting use the modern coverage locales and their CLDR 
 
 Generate the `Intl.Segmenter` tables with `python3 -I tools/generate_segmenter.py UCD.zip cldr-common-49.zip`. Use the [Unicode 17.0.0 archive](https://www.unicode.org/Public/17.0.0/ucd/UCD.zip). The generator checks both archives and packs the Unicode boundary tests alongside the property data. Use `--check` to compare the output with the checked-in files.
 
-Segmentation follows the default Unicode grapheme, word and sentence rules. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
+Segmentation follows Unicode grapheme, word and sentence rules. Greek uses CLDR sentence breaks at both forms of its question mark. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
 
 Generate the `Intl.DisplayNames` tables and the currency names shared with `Intl.NumberFormat` with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. The tables store local names and follow CLDR parent locales for inherited names.
 
