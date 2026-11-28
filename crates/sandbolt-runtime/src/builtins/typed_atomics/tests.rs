@@ -7,6 +7,63 @@ use crate::value::ValueKind;
 use crate::vm::MiniOp;
 use crate::{Abrupt, EngineLimits, Runtime};
 
+#[test]
+fn async_waits_deliver_only_on_the_owning_engine() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_can_block(false);
+    engine.run_jobs().unwrap();
+    engine
+        .eval(
+            "var shared = new SharedArrayBuffer(4); var results = [];
+        for (let i = 0; i < 32; i++) {
+            let wait = Atomics.waitAsync(new Int32Array(shared), 0, 0);
+            if (!wait.async) throw 'expected promise';
+            wait.value.then(value => results.push(i + value));
+        }",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let backing = {
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let shared = global(ctx, "shared");
+            let id = ctx.object_id(shared).unwrap();
+            buffer::shared(ctx.heap(), id).unwrap().clone()
+        })
+    };
+    engine
+        .eval("shared = null;", EvalOptions::default())
+        .unwrap();
+    engine.collect_garbage();
+    engine.run_jobs().unwrap();
+    assert!(engine.runtime().has_pending_async_waits());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let backing = &backing;
+            scope.spawn(move || {
+                for _ in 0..8 {
+                    assert_eq!(backing.notify(0, 1), 1);
+                }
+            });
+        }
+    });
+    let read = |engine: &mut JsEngine| {
+        engine
+            .eval_to_string("results.join(',')", EvalOptions::default())
+            .unwrap()
+    };
+    assert_eq!(read(&mut engine), "");
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+    assert_eq!(backing.notify(0, 1), 0);
+    let expected = (0..32)
+        .map(|i| format!("{i}ok"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(read(&mut engine), expected);
+}
+
 fn runtime() -> Runtime {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.install_builtins(runtime.default_realm()).unwrap();

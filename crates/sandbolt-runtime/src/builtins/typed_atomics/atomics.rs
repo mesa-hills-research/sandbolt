@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use super::*;
-use crate::object::WaitResult;
+use crate::builtins::promise_json_extras::new_promise_capability;
+use crate::object::{SharedBufferBacking, WaitResult};
+use crate::realm::PendingAsyncWait;
 
 const ADD: u16 = 0;
 const AND: u16 = 1;
@@ -16,6 +18,7 @@ const STORE: u16 = 9;
 const SUB: u16 = 10;
 const WAIT: u16 = 11;
 const XOR: u16 = 12;
+const WAIT_ASYNC: u16 = 13;
 
 pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let atomics = family::new_namespace(ctx, family::ATOMICS)?;
@@ -38,6 +41,7 @@ pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
             ("sub", 3),
             ("wait", 4),
             ("xor", 3),
+            ("waitAsync", 4),
         ],
     )
 }
@@ -64,10 +68,11 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     }
     let obj = ctx.object_id(first)?;
     let (view, initial_len) = typed::validate(ctx, obj)?;
-    if !matches!(op, LOAD | WAIT | NOTIFY) {
+    let waiting = matches!(op, WAIT | WAIT_ASYNC);
+    if !waiting && !matches!(op, LOAD | NOTIFY) {
         buffer::require_mutable(ctx, view.buffer)?;
     }
-    let waitable = matches!(op, WAIT | NOTIFY);
+    let waitable = waiting || op == NOTIFY;
     use TypedArrayKind::*;
     if (waitable && !matches!(view.kind, Int32 | BigInt64))
         || matches!(view.kind, Uint8Clamped | Float16 | Float32 | Float64)
@@ -75,8 +80,12 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         return Err(ctx.throw_type_error("Expected an integer TypedArray"));
     }
     let shared = buffer::shared(ctx.heap(), view.buffer).cloned();
-    if op == WAIT && shared.is_none() {
-        return Err(ctx.throw_type_error("Atomics.wait requires a SharedArrayBuffer"));
+    if waiting && shared.is_none() {
+        return Err(ctx.throw_type_error(if op == WAIT_ASYNC {
+            "Atomics.waitAsync requires a SharedArrayBuffer"
+        } else {
+            "Atomics.wait requires a SharedArrayBuffer"
+        }));
     }
     let index = item(ctx, args, 1)?;
     let index = index_arg(ctx, index)?;
@@ -114,7 +123,7 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
             elements::encode(ctx, view.kind, value)?
         }
     };
-    if op == WAIT {
+    if waiting {
         let timeout = item(ctx, args, 3)?;
         let timeout = convert::to_number(ctx, timeout)?;
         let timeout = if timeout.is_nan() {
@@ -122,22 +131,20 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         } else {
             Duration::try_from_secs_f64(timeout.max(0.0) / 1000.0).ok()
         };
-        if !ctx.can_block() {
+        if op == WAIT && !ctx.can_block() {
             return Err(ctx.throw_type_error("This agent cannot block"));
         }
+        let backing = shared.unwrap();
+        if op == WAIT_ASYNC {
+            return wait_async(ctx, view, &backing, offset, bits, timeout);
+        }
         let ledger = ctx.heap().ledger.clone();
-        let status = shared
-            .unwrap()
+        let status = backing
             .wait(&ledger, offset, size, bits, timeout, || {
                 ctx.check_interrupt().is_err()
             })
             .map_err(|_| ctx.throw_oom())?;
-        let result = match status {
-            WaitResult::Ok => "ok",
-            WaitResult::NotEqual => "not-equal",
-            WaitResult::TimedOut => "timed-out",
-            WaitResult::Interrupted => return Err(crate::Abrupt::Interrupted),
-        };
+        let result = status.text().ok_or(crate::Abrupt::Interrupted)?;
         return ctx.new_string(result).map(|s| ctx.get(s));
     }
     let replacement = if op == COMPARE {
@@ -177,4 +184,55 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     } else {
         elements::decode(ctx, view.kind, old)
     }
+}
+
+fn wait_async<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    view: TypedArrayData,
+    backing: &Arc<SharedBufferBacking>,
+    offset: usize,
+    bits: u64,
+    timeout: Option<Duration>,
+) -> JsResult<Value> {
+    let wait = ctx.allocate(|rt| {
+        backing.wait_async(&rt.heap.ledger, offset, view.kind.size(), bits, timeout)
+    })?;
+    let (asynchronous, value, pending) = match wait {
+        Ok(wait) => {
+            let constructor = ctx.intrinsic(family::PROMISE_CTOR)?;
+            let constructor = ctx.root(Value::object(constructor))?;
+            let capability = new_promise_capability(ctx, constructor)?;
+            let pending = PendingAsyncWait {
+                wait,
+                realm: ctx.realm_id(),
+                buffer: view.buffer,
+                resolve: ctx.get(capability.resolve),
+            };
+            (true, capability.promise, Some(pending))
+        }
+        Err(status @ (WaitResult::NotEqual | WaitResult::TimedOut)) => {
+            (false, ctx.new_string(status.text().unwrap())?, None)
+        }
+        Err(_) => unreachable!(),
+    };
+    let result = ctx.new_object()?;
+    put(
+        ctx,
+        result,
+        "async",
+        Value::bool(asynchronous),
+        PropFlags::DEFAULT_DATA,
+    )?;
+    put(
+        ctx,
+        result,
+        "value",
+        ctx.get(value),
+        PropFlags::DEFAULT_DATA,
+    )?;
+    if let Some(pending) = pending {
+        ctx.allocate(|rt| rt.async_waits.try_reserve(&rt.heap.ledger, 1))?;
+        ctx.runtime.async_waits.push_reserved(pending);
+    }
+    Ok(ctx.get(result))
 }

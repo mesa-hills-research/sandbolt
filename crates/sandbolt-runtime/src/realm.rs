@@ -7,7 +7,8 @@ use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::{
-    ArrayData, ErrorData, ErrorKind, NativeFunctionData, ObjectData, ObjectFlags, PropSlots,
+    ArrayData, AsyncWait, ErrorData, ErrorKind, NativeFunctionData, ObjectData, ObjectFlags,
+    PropSlots,
 };
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::{PropFlags, Shape, ShapeProp};
@@ -727,10 +728,26 @@ pub(crate) fn bootstrap_error_message(
     Ok(object)
 }
 
+pub(crate) struct PendingAsyncWait {
+    pub(crate) wait: AsyncWait,
+    pub(crate) realm: RealmId,
+    pub(crate) buffer: ObjId,
+    pub(crate) resolve: Value,
+}
+
+impl Trace for PendingAsyncWait {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.realm.trace(tracer);
+        self.buffer.trace(tracer);
+        self.resolve.trace(tracer);
+    }
+}
+
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub vm: VmState,
     pub(crate) job_queue: TrackedVec<Job>,
+    pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
     pub(crate) active_coroutines: TrackedVec<CoroId>,
@@ -774,6 +791,7 @@ impl Runtime {
             heap: Heap::with_ledger(ledger)?,
             vm: VmState::new(limits),
             job_queue: TrackedVec::new(),
+            async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),
             active_coroutines: TrackedVec::new(),
@@ -945,7 +963,34 @@ impl Runtime {
         self.job_queue.try_reserve(&self.heap.ledger, pending)
     }
 
+    /// Whether an `Atomics.waitAsync` result still needs to be queued for delivery.
+    pub fn has_pending_async_waits(&self) -> bool {
+        !self.async_waits.is_empty()
+    }
+
+    fn queue_ready_async_waits(&mut self) -> JsResult<()> {
+        let mut i = 0;
+        while i < self.async_waits.len() {
+            let pending = &self.async_waits[i];
+            if let Some(status) = pending.wait.status() {
+                let resolve = pending.resolve;
+                self.with_scope(pending.realm, |ctx| {
+                    let resolve = ctx.root(resolve)?;
+                    let status = ctx.new_string(status.text().unwrap())?;
+                    ctx.enqueue_job(resolve, status)
+                })?;
+                self.async_waits.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
     pub fn run_one_job(&mut self) -> JsResult<bool> {
+        if self.has_pending_async_waits() {
+            self.queue_ready_async_waits()?;
+        }
         let Some(job) = self.job_queue.first().copied() else {
             return Ok(false);
         };

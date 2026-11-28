@@ -14,7 +14,8 @@ pub fn is_callable(heap: &Heap, id: ObjId) -> bool {
     match &heap.object(id).data {
         ObjectData::BytecodeFunction(_)
         | ObjectData::NativeFunction(_)
-        | ObjectData::BoundFunction(_) => true,
+        | ObjectData::BoundFunction(_)
+        | ObjectData::WrappedFunction(_) => true,
         ObjectData::Proxy(data) => data.callable,
         _ => false,
     }
@@ -44,6 +45,7 @@ fn lookup_function_realm(heap: &Heap, mut id: ObjId) -> Result<Option<RealmId>, 
         match &heap.object(id).data {
             ObjectData::NativeFunction(f) => return Ok(Some(f.realm)),
             ObjectData::BytecodeFunction(f) => return Ok(Some(f.realm)),
+            ObjectData::WrappedFunction(f) => return Ok(Some(f.realm)),
             ObjectData::BoundFunction(f) => id = f.target,
             ObjectData::Proxy(p) => id = p.target.ok_or(())?,
             _ => return Ok(None),
@@ -379,12 +381,15 @@ fn enter_call(
                 }
                 ctx.check_interrupt()?;
             }
-            ObjectData::BytecodeFunction(_) | ObjectData::NativeFunction(_) => break,
+            ObjectData::BytecodeFunction(_)
+            | ObjectData::NativeFunction(_)
+            | ObjectData::WrappedFunction(_) => break,
             _ => return Err(ctx.throw_type_error("not a function")),
         }
     }
     let (realm, code, preallocate) = match &ctx.heap().object(callee).data {
         ObjectData::NativeFunction(f) => (f.realm, None, !crate::builtins::is_builtin(f.function)),
+        ObjectData::WrappedFunction(f) => (f.realm, None, false),
         ObjectData::BytecodeFunction(f) => {
             if f.is_class_constructor && new_target.is_none() {
                 let realm = f.realm;
@@ -630,10 +635,22 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
 }
 
 fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
-    let ObjectData::NativeFunction(data) = &ctx.heap().object(frame.callee).data else {
-        unreachable!()
+    let id = match &ctx.heap().object(frame.callee).data {
+        ObjectData::NativeFunction(data) => data.function,
+        ObjectData::WrappedFunction(data) => {
+            let target = data.target;
+            let base = frame.base as usize;
+            return RootScope::new(ctx.runtime, frame.realm).run(|ctx| {
+                crate::builtins::shadow_realm::call_wrapped(
+                    ctx,
+                    target,
+                    Handle::at(base + 1),
+                    Args::new(base + 2, frame.arg_count as usize),
+                )
+            });
+        }
+        _ => unreachable!(),
     };
-    let id = data.function;
     if crate::builtins::is_builtin(id) {
         return builtin(ctx, id, frame);
     }

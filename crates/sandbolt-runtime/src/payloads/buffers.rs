@@ -98,6 +98,61 @@ struct Waiter {
     id: u64,
     offset: usize,
     notified: bool,
+    async_deadline: Option<Instant>,
+}
+
+pub(crate) struct AsyncWait {
+    backing: Arc<SharedBufferBacking>,
+    id: u64,
+    _charge: BackingCharge,
+}
+
+impl AsyncWait {
+    pub(crate) fn status(&self) -> Option<WaitResult> {
+        let state = self.backing.state.lock().unwrap();
+        let waiter = state.waiters.iter().find(|w| w.id == self.id).unwrap();
+        if waiter.notified {
+            Some(WaitResult::Ok)
+        } else if waiter
+            .async_deadline
+            .is_some_and(|end| Instant::now() >= end)
+        {
+            Some(WaitResult::TimedOut)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for AsyncWait {
+    fn drop(&mut self) {
+        self.backing.state.lock().unwrap().remove(self.id);
+    }
+}
+
+impl SharedState {
+    fn push(&mut self, offset: usize, async_deadline: Option<Instant>) -> u64 {
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1);
+        self.waiters.push_back(Waiter {
+            id,
+            offset,
+            notified: false,
+            async_deadline,
+        });
+        id
+    }
+
+    fn remove(&mut self, id: u64) {
+        let index = self.waiters.iter().position(|w| w.id == id).unwrap();
+        let mut tail = self.waiters.split_off(index);
+        tail.pop_front();
+        self.waiters.append(&mut tail);
+    }
+}
+
+fn charge_waiter(ledger: &HeapLedger) -> AllocResult<BackingCharge> {
+    BackingCharge::new(ledger, size_of::<Waiter>() + 2 * size_of::<usize>())
 }
 
 pub(crate) enum WaitResult {
@@ -105,6 +160,17 @@ pub(crate) enum WaitResult {
     NotEqual,
     TimedOut,
     Interrupted,
+}
+
+impl WaitResult {
+    pub(crate) fn text(self) -> Option<&'static str> {
+        match self {
+            Self::Ok => Some("ok"),
+            Self::NotEqual => Some("not-equal"),
+            Self::TimedOut => Some("timed-out"),
+            Self::Interrupted => None,
+        }
+    }
 }
 
 impl SharedBufferBacking {
@@ -177,12 +243,18 @@ impl SharedBufferBacking {
 
     pub(crate) fn notify(&self, offset: usize, count: usize) -> usize {
         let mut state = self.state.lock().unwrap();
+        let mut now = None;
         let mut n = 0;
         for waiter in &mut state.waiters {
             if n == count {
                 break;
             }
-            if waiter.offset == offset && !waiter.notified {
+            if waiter.offset == offset
+                && !waiter.notified
+                && waiter
+                    .async_deadline
+                    .is_none_or(|end| *now.get_or_insert_with(Instant::now) < end)
+            {
                 waiter.notified = true;
                 n += 1;
             }
@@ -191,6 +263,31 @@ impl SharedBufferBacking {
             self.changed.notify_all();
         }
         n
+    }
+
+    pub(crate) fn wait_async(
+        self: &Arc<Self>,
+        ledger: &HeapLedger,
+        offset: usize,
+        size: usize,
+        expected: u64,
+        timeout: Option<Duration>,
+    ) -> AllocResult<Result<AsyncWait, WaitResult>> {
+        let mut state = self.state.lock().unwrap();
+        if self.word_locked(offset, size) != expected {
+            return Ok(Err(WaitResult::NotEqual));
+        }
+        if timeout == Some(Duration::ZERO) {
+            return Ok(Err(WaitResult::TimedOut));
+        }
+        let charge = charge_waiter(ledger)?;
+        let deadline = timeout.and_then(|delay| Instant::now().checked_add(delay));
+        let id = state.push(offset, deadline);
+        Ok(Ok(AsyncWait {
+            backing: self.clone(),
+            id,
+            _charge: charge,
+        }))
     }
 
     pub(crate) fn wait(
@@ -210,14 +307,8 @@ impl SharedBufferBacking {
         if timeout == Some(Duration::ZERO) {
             return Ok(WaitResult::TimedOut);
         }
-        let id = state.next_id;
-        state.next_id = id.wrapping_add(1);
-        let _charge = BackingCharge::new(ledger, size_of::<Waiter>() + 2 * size_of::<usize>())?;
-        state.waiters.push_back(Waiter {
-            id,
-            offset,
-            notified: false,
-        });
+        let _charge = charge_waiter(ledger)?;
+        let id = state.push(offset, None);
         let result = loop {
             if state.waiters.iter().any(|w| w.id == id && w.notified) {
                 break WaitResult::Ok;
@@ -236,10 +327,7 @@ impl SharedBufferBacking {
                 break WaitResult::Interrupted;
             }
         };
-        let index = state.waiters.iter().position(|w| w.id == id).unwrap();
-        let mut tail = state.waiters.split_off(index);
-        tail.pop_front();
-        state.waiters.append(&mut tail);
+        state.remove(id);
         Ok(result)
     }
 }

@@ -21,6 +21,7 @@ pub(crate) mod family;
 pub(crate) mod module_source;
 pub mod num_date;
 pub mod promise_json_extras;
+pub(crate) mod shadow_realm;
 pub mod string_re;
 pub(crate) mod temporal;
 pub(crate) use num_date::date::zone as time_zone;
@@ -85,6 +86,7 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
             let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
             family::define_lazy_global(ctx, "Temporal", family::TEMPORAL, flags)?;
         }
+        shadow_realm::install(ctx)?;
         #[cfg(test)]
         if ctx.runtime.test_families {
             let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;

@@ -47,6 +47,28 @@ impl Trace for BoundFunctionData {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct WrappedFunctionData {
+    pub(crate) target: ObjId,
+    pub(crate) realm: RealmId,
+}
+
+impl Trace for WrappedFunctionData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.target.trace(tracer);
+        self.realm.trace(tracer);
+    }
+}
+
+#[derive(Debug)]
+pub struct ShadowRealmData(pub(crate) RealmId);
+
+impl Trace for ShadowRealmData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.0.trace(tracer);
+    }
+}
+
 payloads!(
     ArgumentsData { elements: TrackedVec<Value> },
     MappedArgumentsData { parameters: TrackedVec<Option<VarRefId>> },

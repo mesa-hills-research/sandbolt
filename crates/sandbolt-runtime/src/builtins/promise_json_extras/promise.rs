@@ -3,6 +3,7 @@ use crate::ledger::TrackedBox;
 use crate::object::{ErrorData, ErrorKind, PromiseData, Reaction};
 use crate::ops::call::{construct, function_realm};
 use crate::ops::convert::to_boolean;
+use crate::ops::property::{get_own_property_attributes, own_property_keys};
 use crate::value::{Abrupt, ObjId, RealmId};
 use crate::vm::Job;
 
@@ -33,6 +34,8 @@ const ALL_ELEMENT: NativeFnId = NativeFnId(BASE + 23);
 const SETTLED_FULFILLED: NativeFnId = NativeFnId(BASE + 24);
 const SETTLED_REJECTED: NativeFnId = NativeFnId(BASE + 25);
 const ANY_ELEMENT: NativeFnId = NativeFnId(BASE + 26);
+const ALL_KEYED: NativeFnId = NativeFnId(BASE + 27);
+const ALL_SETTLED_KEYED: NativeFnId = NativeFnId(BASE + 28);
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     family::define_lazy_global(ctx, "Promise", family::PROMISE_CTOR, mutable())
@@ -65,6 +68,8 @@ pub(crate) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         ("any", ANY, 1),
         ("try", TRY, 1),
         ("withResolvers", WITH_RESOLVERS, 0),
+        ("allKeyed", ALL_KEYED, 1),
+        ("allSettledKeyed", ALL_SETTLED_KEYED, 1),
     ] {
         define_method(ctx, ctor, name, id, length)?;
     }
@@ -91,6 +96,7 @@ pub(super) fn dispatch<'s>(
         THEN | CATCH | FINALLY => method(ctx, id, this, args),
         RESOLVE | REJECT | TRY | WITH_RESOLVERS => static_method(ctx, id, this, args),
         ALL | ALL_SETTLED | RACE | ANY => combine(ctx, id, this, args),
+        ALL_KEYED | ALL_SETTLED_KEYED => combine_keyed(ctx, id, this, args),
         SPECIES | RETURN_VALUE => Ok(ctx.get(this)),
         THROW_REASON => Err(ctx.throw(this)),
         CAPABILITY_EXECUTOR => capability_executor(ctx, this, args),
@@ -734,10 +740,7 @@ fn combine<'s>(
 ) -> JsResult<Value> {
     let capability = new_promise_capability(ctx, constructor)?;
     let result = (|| {
-        let resolve = get_named(ctx, constructor, "resolve")?;
-        if !callable(ctx, ctx.get(resolve)) {
-            return Err(ctx.throw_type_error("Promise.resolve is not callable"));
-        }
+        let resolve = get_promise_resolve(ctx, constructor)?;
         let iterable = arg(ctx, args, 0)?;
         let iterator_fn = get(ctx, iterable, well_known(ctx, WellKnown::Iterator))?;
         let iterator = call(ctx, iterator_fn, iterable, Args::empty())?;
@@ -791,7 +794,8 @@ fn combine<'s>(
                     let promise = ctx.root(promise)?;
                     let (fulfill, reject) = if let Some(state) = state {
                         let state = ctx.root(state)?;
-                        make_element_callbacks(ctx, id, state, index, fulfill, reject)?
+                        let key = index_key(ctx, index)?;
+                        make_element_callbacks(ctx, id, state, key, fulfill, reject)?
                     } else {
                         (fulfill, reject)
                     };
@@ -812,6 +816,77 @@ fn combine<'s>(
             finish_element(ctx, id, state)?;
         }
         Ok(())
+    })();
+    if let Err(error) = result {
+        reject_abrupt(ctx, capability.reject, error)?;
+    }
+    Ok(ctx.get(capability.promise))
+}
+
+fn get_promise_resolve<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    constructor: Handle<'s>,
+) -> JsResult<Handle<'s>> {
+    let resolve = get_named(ctx, constructor, "resolve")?;
+    if !callable(ctx, ctx.get(resolve)) {
+        return Err(ctx.throw_type_error("Promise.resolve is not callable"));
+    }
+    Ok(resolve)
+}
+
+fn combine_keyed<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: NativeFnId,
+    constructor: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    let capability = new_promise_capability(ctx, constructor)?;
+    let result = (|| {
+        let resolve = get_promise_resolve(ctx, constructor)?;
+        let input = arg(ctx, args, 0)?;
+        let keys = own_property_keys(ctx, input)?;
+        let values = ctx.new_object_with_proto(None)?;
+        let state = host(
+            ctx,
+            HostObjectData::AggregateState {
+                values: ctx.get(values),
+                settle: ctx.get(capability.resolve),
+                remaining: 1,
+            },
+        )?;
+        let [input, resolve, constructor, state, fulfill, reject] = [
+            input,
+            resolve,
+            constructor,
+            state,
+            capability.resolve,
+            capability.reject,
+        ]
+        .map(|handle| ctx.get(handle));
+        for &key in keys.iter() {
+            ctx.with_scope(|ctx| {
+                ctx.check_interrupt()?;
+                let input = ctx.root(input)?;
+                if !get_own_property_attributes(ctx, input, key)?.is_some_and(|a| a.enumerable) {
+                    return Ok(());
+                }
+                let value = get(ctx, input, key)?;
+                let resolve = ctx.root(resolve)?;
+                let constructor = ctx.root(constructor)?;
+                let promise = call_with(ctx, resolve, constructor, &[value])?;
+                let promise = ctx.root(promise)?;
+                let state = ctx.root(state)?;
+                let fulfill = ctx.root(fulfill)?;
+                let reject = ctx.root(reject)?;
+                let (fulfill, reject) =
+                    make_element_callbacks(ctx, id, state, key, fulfill, reject)?;
+                let then = get_named(ctx, promise, "then")?;
+                call_with(ctx, then, promise, &[fulfill, reject])?;
+                Ok(())
+            })?;
+        }
+        let state = ctx.root(state)?;
+        finish_element(ctx, id, state)
     })();
     if let Err(error) = result {
         reject_abrupt(ctx, capability.reject, error)?;
@@ -842,7 +917,7 @@ fn make_element_callbacks<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     id: NativeFnId,
     state: Handle<'s>,
-    index: u64,
+    key: PropKey,
     fulfill: Handle<'s>,
     reject: Handle<'s>,
 ) -> JsResult<(Handle<'s>, Handle<'s>)> {
@@ -850,14 +925,13 @@ fn make_element_callbacks<'s>(
         unreachable!()
     };
     let values = ctx.root(values)?;
-    let key = index_key(ctx, index)?;
     let undefined = ctx.root(Value::UNDEFINED)?;
     super::super::define_data(ctx, values, key, undefined, DATA)?;
     let element = host(
         ctx,
         HostObjectData::AggregateElement {
             state: ctx.get(state),
-            index,
+            key,
             called: false,
         },
     )?;
@@ -866,8 +940,8 @@ fn make_element_callbacks<'s>(
     };
     *remaining += 1;
     Ok(match id {
-        ALL => (closure(ctx, ALL_ELEMENT, element, 1)?, reject),
-        ALL_SETTLED => (
+        ALL | ALL_KEYED => (closure(ctx, ALL_ELEMENT, element, 1)?, reject),
+        ALL_SETTLED | ALL_SETTLED_KEYED => (
             closure(ctx, SETTLED_FULFILLED, element, 1)?,
             closure(ctx, SETTLED_REJECTED, element, 1)?,
         ),
@@ -882,19 +956,14 @@ fn combine_element<'s>(
     element: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
-    let HostObjectData::AggregateElement {
-        state,
-        index,
-        called,
-    } = update_state(ctx, element)
-    else {
+    let HostObjectData::AggregateElement { state, key, called } = update_state(ctx, element) else {
         unreachable!()
     };
     if *called {
         return Ok(Value::UNDEFINED);
     }
     *called = true;
-    let (state, index) = (*state, *index);
+    let (state, key) = (*state, *key);
     let state = ctx.root(state)?;
     let HostObjectData::AggregateState { values, .. } = state_data(ctx, state) else {
         unreachable!()
@@ -913,7 +982,6 @@ fn combine_element<'s>(
         data(ctx, entry, name, value, DATA)?;
         value = entry;
     }
-    let key = index_key(ctx, index)?;
     super::super::define_data(ctx, values, key, value, DATA)?;
     finish_element(ctx, id, state)?;
     Ok(Value::UNDEFINED)

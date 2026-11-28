@@ -242,6 +242,8 @@ families! {
     ];
     AbstractModuleSource: super::module_source::create => [MODULE_SOURCE_CTOR, MODULE_SOURCE_PROTO]
         natives [super::module_source::NATIVES];
+    ShadowRealm: super::shadow_realm::create => [SHADOW_REALM_CTOR, SHADOW_REALM_PROTO]
+        natives [super::shadow_realm::METHODS, super::shadow_realm::JOBS];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
@@ -596,11 +598,9 @@ pub(crate) fn materialize(
     realm_index: u32,
 ) -> JsResult<ObjId> {
     let realm = ctx
-        .runtime
+        .heap()
         .realms
-        .iter()
-        .copied()
-        .find(|id| id.index() == realm_index)
+        .live_id(realm_index)
         .expect("missing lazy intrinsic realm");
     let family = FAMILIES
         .iter()
