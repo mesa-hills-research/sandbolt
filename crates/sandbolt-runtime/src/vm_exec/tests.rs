@@ -101,17 +101,22 @@ fn prepares_stack_with_native_and_constructor_sites() {
 }
 
 #[test]
-fn forwarded_calls_keep_native_frames_without_rust_reentry() {
+fn forwarding_frames_disappear_after_argument_reads() {
     assert_eq!(
         run(r#"
         Error.prepareStackTrace = (_, frames) => frames;
         function capture() { return new Error().stack; }
-        let results = [capture.call(null), capture.apply(null, []),
-                       Reflect.apply(capture, null, []), Reflect.construct(capture, [])];
-        results.map(frames => [frames[0].isConstructor(), frames[1].getFunctionName(),
-                               frames[1].isNative(), frames[2].getFunctionName() === null].join(':')).join('|');
+        let before;
+        const args = { get length() { before = new Error().stack; return 0; } };
+        const forwarded = [capture.call(null), capture.apply(null, []), Reflect.apply(capture, null, args)];
+        const construct = Reflect.construct(capture, []);
+        [forwarded.every(frames => frames.length === 2 && !frames[0].isConstructor()
+                         && frames[1].getFunctionName() === null),
+         before[1].getFunctionName(), before[1].isNative(),
+         construct[0].isConstructor(), construct[1].getFunctionName(), construct[1].isNative(),
+         construct[2].getFunctionName() === null].join('|');
         "#),
-        "false:call:true:true|false:apply:true:true|false:apply:true:true|true:construct:true:true"
+        "true|apply|true|true|construct|true|true"
     );
 }
 

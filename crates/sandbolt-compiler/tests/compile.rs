@@ -617,6 +617,11 @@ fn strict_calls_in_tail_position_are_marked() {
             "'use strict'; class C { m() { return this.#p(); } #p() { return super.m(); } }",
             2,
         ),
+        ("class C { constructor() { return g(); } }", 1),
+        (
+            "class B extends A { constructor() { super(); return g(...args); } }",
+            1,
+        ),
         // Not in tail position, or not a call that may be one.
         ("function f() { return g(); }", 0),
         ("function f() { return g(...a); }", 0),
@@ -654,12 +659,6 @@ fn strict_calls_in_tail_position_are_marked() {
         ("function* f() { 'use strict'; return g(); }", 0),
         ("async function* f() { 'use strict'; return g(); }", 0),
         ("'use strict'; var f = async () => g();", 0),
-        // A class constructor's frame supplies `this` once the call returns.
-        ("'use strict'; class C { constructor() { return g(); } }", 0),
-        (
-            "'use strict'; class B extends A { constructor() { super(); return g(); } }",
-            0,
-        ),
         (
             "'use strict'; class B extends A { constructor() { return super(); } }",
             0,
