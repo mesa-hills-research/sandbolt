@@ -348,6 +348,74 @@ fn collator_scratch_respects_the_heap_limit() {
 }
 
 #[test]
+fn date_format_function_keeps_its_receiver_alive() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const bound = (() => {
+            const formatter = new Intl.DateTimeFormat('en-US-u-nu-arab', {
+                timeZone: '+05:30', year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset',
+            });
+            if (formatter.format !== formatter.format) throw 'changed function';
+            return formatter.format;
+        })();
+        Object.getOwnPropertyNames(bound).join('|')
+    "#
+        ),
+        "length|name"
+    );
+    engine.collect_garbage();
+    assert_eq!(
+        eval(&mut engine, "bound.call(null, 0)"),
+        "٠١/٠١/١٩٧٠, ٠٥:٣٠ GMT+٠٥:٣٠"
+    );
+}
+
+#[test]
+fn date_locale_methods_use_the_host_locale_and_time_zone_without_reading_intl() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("en-US").unwrap();
+    engine.set_time_zone("+02:00").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const calendar = Intl.DateTimeFormat;
+        Object.defineProperty(globalThis, 'Intl', { get() { throw 'read Intl'; } });
+        const options = { timeStyle: 'short', hourCycle: 'h23' };
+        const d = new Date(0);
+        [d.toLocaleDateString(), d.toLocaleTimeString([], options),
+         new calendar([], options).format(d)].join('|')
+    "#
+        ),
+        "1/1/1970|02:00|02:00"
+    );
+}
+
+#[test]
+fn date_ranges_share_fields_and_use_the_zone_offset_at_each_instant() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC',
+            year: 'numeric', month: 'short', day: 'numeric' });
+        const clock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'long' });
+        [date.formatRangeToParts(Date.UTC(2024, 0, 1), Date.UTC(2024, 0, 3))
+            .filter(p => p.type !== 'literal').map(p => p.value + ':' + p.source).join(' '),
+         clock.format(Date.UTC(2024, 0, 1, 15)), clock.format(Date.UTC(2024, 6, 1, 15))].join('|')
+    "#
+        ),
+        "Jan:shared 1:startRange 3:endRange 2024:shared|10:00 Eastern Standard Time|11:00 Eastern Daylight Time"
+    );
+}
+
+#[test]
 fn long_locale_parsing_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,

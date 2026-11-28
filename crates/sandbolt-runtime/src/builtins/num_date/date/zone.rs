@@ -24,6 +24,10 @@ const MAX_FILE: usize = 1 << 20;
 #[derive(Default)]
 struct Zone {
     transitions: TrackedVec<(i64, i32)>,
+    #[cfg(feature = "intl")]
+    daylight: TrackedVec<bool>,
+    #[cfg(feature = "intl")]
+    initial_daylight: bool,
     initial: i32,
     future: Option<Rule>,
 }
@@ -87,6 +91,14 @@ impl Zone {
         transitions
             .try_reserve_exact(ledger, indices.len())
             .map_err(|_| HeapLimit)?;
+        #[cfg(feature = "intl")]
+        let mut daylight = {
+            let mut flags = TrackedVec::new();
+            flags
+                .try_reserve_exact(ledger, indices.len())
+                .map_err(|_| HeapLimit)?;
+            flags
+        };
         for (i, (chunk, &index)) in times.chunks_exact(width).zip(indices).enumerate() {
             if i % 256 == 0 {
                 poll()?;
@@ -99,7 +111,10 @@ impl Zone {
             if transitions.last().is_some_and(|&(last, _)| last >= at) {
                 return Err(Unavailable);
             }
-            transitions.push_reserved((at, offset(usize::from(index)).ok_or(Unavailable)?));
+            let index = usize::from(index);
+            transitions.push_reserved((at, offset(index).ok_or(Unavailable)?));
+            #[cfg(feature = "intl")]
+            daylight.push_reserved(*types.get(index * 6 + 4).ok_or(Unavailable)? != 0);
         }
         let future = (width == 8)
             .then(|| {
@@ -112,9 +127,25 @@ impl Zone {
             .flatten();
         Ok(Self {
             transitions,
+            #[cfg(feature = "intl")]
+            daylight,
+            #[cfg(feature = "intl")]
+            initial_daylight: *types.get(4).ok_or(Unavailable)? != 0,
             initial,
             future,
         })
+    }
+
+    #[cfg(feature = "intl")]
+    fn is_daylight(&self, utc: i64) -> bool {
+        if let Some(rule) = &self.future
+            && self.transitions.last().is_none_or(|&(at, _)| utc > at)
+        {
+            return rule.offset(utc) != rule.standard;
+        }
+        let i = self.transitions.partition_point(|&(at, _)| at <= utc);
+        i.checked_sub(1)
+            .map_or(self.initial_daylight, |index| self.daylight[index])
     }
 
     fn offset(&self, utc: i64) -> i32 {

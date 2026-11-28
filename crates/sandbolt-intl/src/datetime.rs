@@ -1,0 +1,1314 @@
+//! Date and time patterns, names and localized decimal digits.
+
+use std::fmt::{self, Write};
+
+use crate::Locale;
+use crate::packed::{read_u32, text};
+
+const DATA: &[u8] = include_bytes!("../data/datetime.bin");
+
+fn tables() -> (&'static [[u8; 12]], &'static [u8], &'static [u8]) {
+    let index_len = read_u32(&DATA[..4]) as usize;
+    let rows_len = read_u32(&DATA[4..8]) as usize;
+    let (index, tail) = DATA[8..].split_at(index_len);
+    let (rows, pool) = tail.split_at(rows_len);
+    (index.as_chunks().0, rows, pool)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DateLocale(u16);
+
+impl DateLocale {
+    fn find(name: &str) -> Option<Self> {
+        let (index, _, pool) = tables();
+        let row = index
+            .binary_search_by(|r| text(pool, &r[..4]).cmp(name))
+            .ok()?;
+        Some(Self(u16::try_from(row).expect("date locale index")))
+    }
+
+    pub fn lookup(locale: &Locale) -> Option<Self> {
+        crate::loop_lookup(&locale.base_name().to_ascii_lowercase(), |key| {
+            Self::find(key).filter(|l| l.local_value("#parent-only").is_none())
+        })
+    }
+
+    pub fn fallback() -> Self {
+        Self::find("en-us").expect("English date patterns")
+    }
+
+    pub fn name(self) -> &'static str {
+        let (index, _, pool) = tables();
+        text(pool, &index[usize::from(self.0)][..4])
+    }
+
+    fn rows(self) -> (&'static [[u8; 8]], &'static [u8]) {
+        let (index, rows, pool) = tables();
+        let row = &index[usize::from(self.0)];
+        let start = read_u32(&row[4..8]) as usize;
+        let end = read_u32(&row[8..]) as usize;
+        (rows[start..end].as_chunks().0, pool)
+    }
+
+    fn local_value(self, key: &str) -> Option<&'static str> {
+        let (rows, pool) = self.rows();
+        let i = rows
+            .binary_search_by(|r| text(pool, &r[..4]).cmp(key))
+            .ok()?;
+        Some(text(pool, &rows[i][4..]))
+    }
+
+    fn ancestors(self) -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(self), |l| {
+            l.local_value("#parent").and_then(Self::find)
+        })
+    }
+
+    fn value(self, key: &str) -> Option<&'static str> {
+        self.ancestors().find_map(|l| l.local_value(key))
+    }
+
+    fn patterns(self) -> impl Iterator<Item = (&'static str, Pattern)> {
+        self.ancestors().flat_map(|l| {
+            let (rows, pool) = l.rows();
+            let start = rows.partition_point(|r| text(pool, &r[..4]) < "p/");
+            rows[start..]
+                .iter()
+                .map(move |r| (text(pool, &r[..4]), text(pool, &r[4..])))
+                .map_while(|(key, value)| Some((key.strip_prefix("p/")?, Pattern(value))))
+        })
+    }
+
+    fn style(self, kind: &str, style: Style) -> Pattern {
+        let mut key = Text::<24>::default();
+        write!(key, "#{kind}/{}", style.name()).unwrap();
+        Pattern(self.value(key.as_str()).expect("CLDR date style"))
+    }
+
+    fn name_for(self, field: u8, width: u8, key: impl fmt::Display) -> Option<&'static str> {
+        let mut buf = Text::<32>::default();
+        write!(buf, "n/{}/{width}/{key}", char::from(field)).unwrap();
+        self.value(buf.as_str())
+    }
+
+    fn period(self, date: DateFields) -> &'static str {
+        let minute = date.hour * 60 + date.minute;
+        let english = self.name().split('-').next() == Some("en");
+        self.value("#periods")
+            .unwrap_or("")
+            .split_ascii_whitespace()
+            .find_map(|rule| {
+                let mut parts = rule.split('/');
+                let label = parts.next().unwrap();
+                // English uses the morning period at 00:00, including when it stands alone.
+                if english && label == "midnight" {
+                    return None;
+                }
+                let start: u32 = parts.next().unwrap().parse().unwrap();
+                let end: u32 = parts.next().unwrap().parse().unwrap();
+                let matches = if start == end {
+                    minute == start && date.second == 0 && date.millis == 0
+                } else if start < end {
+                    (start..end).contains(&minute)
+                } else {
+                    minute >= start || minute < end
+                };
+                matches.then_some(label)
+            })
+            .unwrap_or(if date.hour < 12 { "am" } else { "pm" })
+    }
+
+    fn decimal(self, digits: NumberingSystem) -> &'static str {
+        let mut key = Text::<16>::default();
+        write!(key, "d/{}", digits.name()).unwrap();
+        self.value(key.as_str())
+            .or_else(|| DateLocale::find("root").unwrap().value(key.as_str()))
+            .or_else(|| self.value("d/latn"))
+            .unwrap_or(".")
+    }
+
+    fn interval(self, skeleton: &str, difference: u8) -> Option<(Pattern, bool)> {
+        let mut key = Text::<48>::default();
+        write!(key, "r/{skeleton}/{}", char::from(difference)).unwrap();
+        if let Some(value) = self.value(key.as_str()) {
+            return Some((Pattern(value), false));
+        }
+        key.write_char('!').unwrap();
+        self.value(key.as_str()).map(|p| (Pattern(p), true))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NumberingSystem(&'static str, &'static str);
+
+impl NumberingSystem {
+    pub fn lookup(name: &str) -> Option<Self> {
+        let table = DateLocale::find("#digits").unwrap();
+        let (rows, pool) = table.rows();
+        let i = rows
+            .binary_search_by(|r| text(pool, &r[..4]).cmp(name))
+            .ok()?;
+        Some(Self(text(pool, &rows[i][..4]), text(pool, &rows[i][4..])))
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+
+    fn write_unsigned(self, mut value: u64, width: u8, out: &mut impl Write) -> fmt::Result {
+        let mut digits = [0; 20];
+        let mut len = 0;
+        while len < usize::from(width) || value != 0 || len == 0 {
+            digits[len] = (value % 10) as usize;
+            value /= 10;
+            len += 1;
+        }
+        let mut map = ['0'; 10];
+        for (c, digit) in map.iter_mut().zip(self.1.chars()) {
+            *c = digit;
+        }
+        for &digit in digits[..len].iter().rev() {
+            out.write_char(map[digit])?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HourCycle {
+    H11,
+    H12,
+    H23,
+    H24,
+}
+
+impl HourCycle {
+    pub const OPTIONS: [(&'static str, Self); 4] = [
+        ("h11", Self::H11),
+        ("h12", Self::H12),
+        ("h23", Self::H23),
+        ("h24", Self::H24),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::OPTIONS[self as usize].0
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .iter()
+            .find_map(|&(name, cycle)| (text == name).then_some(cycle))
+    }
+
+    pub fn twelve(self) -> bool {
+        matches!(self, Self::H11 | Self::H12)
+    }
+
+    fn hour(self, hour: u32) -> u32 {
+        match self {
+            Self::H11 => hour % 12,
+            Self::H12 => (hour + 11) % 12 + 1,
+            Self::H23 => hour,
+            Self::H24 => (hour + 23) % 24 + 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Style {
+    Full,
+    Long,
+    Medium,
+    Short,
+}
+
+impl Style {
+    pub const OPTIONS: [(&'static str, Self); 4] = [
+        ("full", Self::Full),
+        ("long", Self::Long),
+        ("medium", Self::Medium),
+        ("short", Self::Short),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::OPTIONS[self as usize].0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Width {
+    Numeric,
+    TwoDigit,
+    Narrow,
+    Short,
+    Long,
+    ShortOffset,
+    LongOffset,
+    ShortGeneric,
+    LongGeneric,
+}
+
+impl Width {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Numeric => "numeric",
+            Self::TwoDigit => "2-digit",
+            Self::Short => "short",
+            Self::Long => "long",
+            Self::Narrow => "narrow",
+            Self::ShortOffset => "shortOffset",
+            Self::LongOffset => "longOffset",
+            Self::ShortGeneric => "shortGeneric",
+            Self::LongGeneric => "longGeneric",
+        }
+    }
+
+    fn textual(self) -> u8 {
+        match self {
+            Self::Long => 4,
+            Self::Narrow => 5,
+            _ => 3,
+        }
+    }
+
+    fn number(self) -> u8 {
+        if self == Self::TwoDigit { 2 } else { 1 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Field {
+    Weekday,
+    Era,
+    Year,
+    Month,
+    Day,
+    DayPeriod,
+    Hour,
+    Minute,
+    Second,
+    Fraction,
+    Zone,
+}
+
+impl Field {
+    pub const ALL: [Self; 11] = [
+        Self::Weekday,
+        Self::Era,
+        Self::Year,
+        Self::Month,
+        Self::Day,
+        Self::DayPeriod,
+        Self::Hour,
+        Self::Minute,
+        Self::Second,
+        Self::Fraction,
+        Self::Zone,
+    ];
+    const DATE: [Self; 5] = [Self::Weekday, Self::Era, Self::Year, Self::Month, Self::Day];
+    const TIME: [Self; 6] = [
+        Self::DayPeriod,
+        Self::Hour,
+        Self::Minute,
+        Self::Second,
+        Self::Fraction,
+        Self::Zone,
+    ];
+    const DIFFERENCE: [(Self, u8); 10] = [
+        (Self::Era, b'G'),
+        (Self::Year, b'y'),
+        (Self::Month, b'M'),
+        (Self::Day, b'd'),
+        (Self::Weekday, b'd'),
+        (Self::DayPeriod, b'a'),
+        (Self::Hour, b'h'),
+        (Self::Minute, b'm'),
+        (Self::Second, b's'),
+        (Self::Fraction, b'S'),
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Weekday => "weekday",
+            Self::Era => "era",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+            Self::DayPeriod => "dayPeriod",
+            Self::Hour => "hour",
+            Self::Minute => "minute",
+            Self::Second => "second",
+            Self::Fraction => "fractionalSecondDigits",
+            Self::Zone => "timeZoneName",
+        }
+    }
+
+    fn of(letter: u8) -> Option<Self> {
+        Some(match letter {
+            b'E' | b'e' | b'c' => Self::Weekday,
+            b'G' => Self::Era,
+            b'y' | b'r' | b'U' => Self::Year,
+            b'M' | b'L' => Self::Month,
+            b'd' => Self::Day,
+            b'a' | b'b' | b'B' => Self::DayPeriod,
+            b'H' | b'k' | b'h' | b'K' => Self::Hour,
+            b'm' => Self::Minute,
+            b's' => Self::Second,
+            b'S' => Self::Fraction,
+            b'v' | b'z' | b'O' | b'V' | b'X' | b'x' => Self::Zone,
+            _ => return None,
+        })
+    }
+
+    fn bit(self) -> u16 {
+        1 << self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Components {
+    pub widths: [Option<Width>; 11],
+    pub fraction: u8,
+}
+
+impl Components {
+    pub fn get(self, field: Field) -> Option<Width> {
+        self.widths[field as usize]
+    }
+
+    pub fn set(&mut self, field: Field, width: Width) {
+        self.widths[field as usize] = Some(width);
+    }
+
+    pub fn has(self, fields: &[Field]) -> bool {
+        fields.iter().any(|&f| self.get(f).is_some())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pattern(&'static str);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Op {
+    Literal(&'static str),
+    Field(u8, u8),
+}
+
+impl Pattern {
+    fn ops(self) -> impl Iterator<Item = Op> {
+        let mut tail = self.0;
+        std::iter::from_fn(move || {
+            if tail.is_empty() {
+                None
+            } else if tail.starts_with('\0') {
+                let bytes = tail.as_bytes();
+                let op = Op::Field(bytes[1], bytes[2] - 32);
+                tail = &tail[3..];
+                Some(op)
+            } else {
+                let (literal, rest) = tail.split_at(tail.find('\0').unwrap_or(tail.len()));
+                tail = rest;
+                Some(Op::Literal(literal))
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    pattern: Pattern,
+    skeleton: &'static str,
+    additions: u16,
+    adjusted: bool,
+}
+
+impl Layout {
+    const EMPTY: Self = Self {
+        pattern: Pattern(""),
+        skeleton: "",
+        additions: 0,
+        adjusted: true,
+    };
+
+    fn style(pattern: Pattern) -> Self {
+        Self {
+            pattern,
+            adjusted: false,
+            ..Self::EMPTY
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.pattern.0.is_empty() && self.additions == 0
+    }
+}
+
+fn requested_letter(field: Field, cycle: HourCycle, width: Width) -> (u8, u8) {
+    match field {
+        Field::Weekday => (b'E', width.textual()),
+        Field::Era => (b'G', width.textual()),
+        Field::Year => (b'y', width.number()),
+        Field::Month => (
+            b'M',
+            if matches!(width, Width::Numeric | Width::TwoDigit) {
+                width.number()
+            } else {
+                width.textual()
+            },
+        ),
+        Field::Day => (b'd', width.number()),
+        Field::DayPeriod => (b'B', width.textual()),
+        Field::Hour => (if cycle.twelve() { b'h' } else { b'H' }, width.number()),
+        Field::Minute => (b'm', width.number()),
+        Field::Second => (b's', width.number()),
+        Field::Fraction => (b'S', 1),
+        Field::Zone => match width {
+            Width::Long => (b'z', 4),
+            Width::LongOffset => (b'O', 4),
+            Width::LongGeneric => (b'v', 4),
+            Width::ShortOffset => (b'O', 1),
+            Width::ShortGeneric => (b'v', 1),
+            _ => (b'z', 1),
+        },
+    }
+}
+
+fn score(
+    skeleton: &str,
+    request: Components,
+    cycle: HourCycle,
+    wanted: u16,
+    basic: bool,
+) -> Option<(i32, u16)> {
+    let mut found = 0;
+    let mut cost = 0;
+    let mut bytes = skeleton.bytes().peekable();
+    while let Some(letter) = bytes.next() {
+        let mut width = 1;
+        while bytes.next_if_eq(&letter).is_some() {
+            width += 1;
+        }
+        let field = Field::of(letter)?;
+        if letter == b'a' && cycle.twelve() && request.get(Field::Hour).is_some() {
+            continue;
+        }
+        if field == Field::Hour && cycle.twelve() != matches!(letter, b'h' | b'K') {
+            return None;
+        }
+        if field == Field::DayPeriod
+            && matches!(letter, b'a' | b'b')
+            && request.get(field).is_some()
+        {
+            return None;
+        }
+        if wanted & field.bit() == 0 || found & field.bit() != 0 {
+            return None;
+        }
+        found |= field.bit();
+        let style = request.get(field).unwrap();
+        let (requested, length) = requested_letter(field, cycle, style);
+        if field == Field::Zone && requested != letter {
+            cost += 10;
+        }
+        if field == Field::Month && (width <= 2) != (length <= 2) {
+            cost += 20;
+        }
+        let distance = i32::from(length) - width;
+        cost += if basic {
+            match distance.clamp(-2, 2) {
+                -2 => 6,
+                -1 => 3,
+                1 => 6,
+                2 => 8,
+                _ => 0,
+            }
+        } else {
+            distance.abs()
+        };
+    }
+    (found != 0).then_some((
+        cost + 120 * (wanted & !found).count_ones() as i32,
+        wanted & !found,
+    ))
+}
+
+fn choose<E>(
+    locale: DateLocale,
+    request: Components,
+    cycle: HourCycle,
+    fields: &[Field],
+    basic: bool,
+    poll: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Layout, E> {
+    let mut wanted = 0;
+    for &field in fields {
+        if request.get(field).is_some() {
+            wanted |= field.bit();
+        }
+    }
+    if wanted == 0 {
+        return Ok(Layout::EMPTY);
+    }
+    let mut best = None;
+    for (skeleton, pattern) in locale.patterns() {
+        poll()?;
+        if let Some((cost, additions)) = score(skeleton, request, cycle, wanted, basic)
+            && best.is_none_or(|(lowest, _)| cost < lowest)
+        {
+            best = Some((
+                cost,
+                Layout {
+                    pattern,
+                    skeleton,
+                    additions,
+                    adjusted: true,
+                },
+            ));
+        }
+    }
+    Ok(best.map_or(
+        Layout {
+            additions: wanted,
+            ..Layout::EMPTY
+        },
+        |(_, layout)| layout,
+    ))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Format {
+    pub locale: DateLocale,
+    pub digits: NumberingSystem,
+    pub cycle: HourCycle,
+    request: Components,
+    date: Layout,
+    time: Layout,
+    join: Pattern,
+}
+
+impl Format {
+    pub fn new<E>(
+        config: FormatOptions,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let FormatOptions {
+            locale,
+            digits,
+            cycle,
+            request,
+            date_style,
+            time_style,
+            basic,
+        } = config;
+        let date = if let Some(style) = date_style {
+            Layout::style(locale.style("date", style))
+        } else {
+            choose(locale, request, cycle, &Field::DATE, basic, &mut poll)?
+        };
+        let time = if let Some(style) = time_style {
+            let pattern = locale.style("time", style);
+            let twelve = pattern
+                .ops()
+                .any(|op| matches!(op, Op::Field(b'h' | b'K', _)));
+            if cycle.twelve() == twelve {
+                Layout::style(pattern)
+            } else {
+                let mut request = Components::default();
+                request.set(Field::Hour, Width::Numeric);
+                request.set(Field::Minute, Width::TwoDigit);
+                if style != Style::Short {
+                    request.set(Field::Second, Width::TwoDigit);
+                }
+                let mut layout = choose(locale, request, cycle, &Field::TIME, basic, &mut poll)?;
+                if matches!(style, Style::Full | Style::Long) {
+                    layout.additions |= Field::Zone.bit();
+                }
+                layout
+            }
+        } else {
+            choose(locale, request, cycle, &Field::TIME, basic, &mut poll)?
+        };
+        let mut request = request;
+        if let Some(style @ (Style::Full | Style::Long)) = time_style {
+            request.set(
+                Field::Zone,
+                if style == Style::Full {
+                    Width::Long
+                } else {
+                    Width::Short
+                },
+            );
+        }
+        let join_style = date_style.unwrap_or(match request.get(Field::Month) {
+            Some(Width::Long) if request.get(Field::Day).is_some() => {
+                if request.get(Field::Weekday).is_some() {
+                    Style::Full
+                } else {
+                    Style::Long
+                }
+            }
+            _ => Style::Medium,
+        });
+        Ok(Self {
+            locale,
+            digits,
+            cycle,
+            request,
+            date,
+            time,
+            join: locale.style("join", join_style),
+        })
+    }
+
+    fn adjust(self, op: Op, layout: Layout) -> Op {
+        let Op::Field(mut letter, mut width) = op else {
+            return op;
+        };
+        if !layout.adjusted {
+            return op;
+        }
+        let Some(field) = Field::of(letter) else {
+            return op;
+        };
+        if let Some(request) = self.request.get(field) {
+            let (target, length) = requested_letter(field, self.cycle, request);
+            match field {
+                Field::Weekday => width = length,
+                Field::Era if letter == b'G' => width = length,
+                Field::Year if letter == b'y' => width = length,
+                Field::Month if width >= 3 && length >= 3 => width = length,
+                Field::Month | Field::Day | Field::Hour | Field::Minute | Field::Second
+                    if length == 2 =>
+                {
+                    width = 2
+                }
+                Field::Zone => {
+                    letter = target;
+                    width = length;
+                }
+                Field::DayPeriod if letter == b'B' => width = length,
+                Field::Fraction => width = self.request.fraction,
+                _ => {}
+            }
+        }
+        Op::Field(letter, width)
+    }
+
+    fn layout<E>(self, layout: Layout, mut emit: impl FnMut(Op) -> Result<(), E>) -> Result<(), E> {
+        let mut empty = true;
+        let mut remaining = layout.additions;
+        for op in layout.pattern.ops() {
+            let op = self.adjust(op, layout);
+            emit(op)?;
+            empty = false;
+            if matches!(op, Op::Field(b's', _)) && remaining & Field::Fraction.bit() != 0 {
+                emit(Op::Literal(self.locale.decimal(self.digits)))?;
+                emit(Op::Field(b'S', self.request.fraction))?;
+                remaining &= !Field::Fraction.bit();
+            }
+        }
+        for field in Field::ALL {
+            if remaining & field.bit() != 0 {
+                if !empty {
+                    emit(Op::Literal(" "))?;
+                }
+                let (letter, width) =
+                    requested_letter(field, self.cycle, self.request.get(field).unwrap());
+                emit(Op::Field(
+                    letter,
+                    if field == Field::Fraction {
+                        self.request.fraction
+                    } else {
+                        width
+                    },
+                ))?;
+                empty = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn ops<E>(self, mut emit: impl FnMut(Op) -> Result<(), E>) -> Result<(), E> {
+        if self.time.is_empty() {
+            self.layout(self.date, emit)
+        } else if self.date.is_empty() {
+            self.layout(self.time, emit)
+        } else {
+            for op in self.join.ops() {
+                match op {
+                    Op::Field(b'0', _) => self.layout(self.time, &mut emit)?,
+                    Op::Field(b'1', _) => self.layout(self.date, &mut emit)?,
+                    _ => emit(op)?,
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub fn resolved(self) -> Components {
+        let mut result = Components::default();
+        self.ops(|op| {
+            if let Op::Field(letter, width) = op
+                && let Some(field) = Field::of(letter)
+            {
+                let style = match field {
+                    Field::Fraction => {
+                        result.fraction = width;
+                        Width::Numeric
+                    }
+                    Field::DayPeriod if letter == b'a' || self.request.get(field).is_none() => {
+                        return Ok(());
+                    }
+                    Field::Zone => match (letter, width >= 4) {
+                        (b'O', false) => Width::ShortOffset,
+                        (b'O', true) => Width::LongOffset,
+                        (b'v' | b'V', false) => Width::ShortGeneric,
+                        (b'v' | b'V', true) => Width::LongGeneric,
+                        (_, false) => Width::Short,
+                        (_, true) => Width::Long,
+                    },
+                    Field::Weekday | Field::Era | Field::DayPeriod => text_width(width),
+                    Field::Month if width >= 3 => text_width(width),
+                    _ if width == 2 => Width::TwoDigit,
+                    _ => Width::Numeric,
+                };
+                result.set(field, style);
+            }
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap();
+        result
+    }
+
+    pub fn parts<E>(
+        self,
+        date: DateFields,
+        mut emit: impl FnMut(&'static str, &str, Source) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.ops(|op| self.part(op, date, Source::Shared, &mut emit))
+    }
+
+    pub fn range<E>(
+        self,
+        start: DateFields,
+        end: DateFields,
+        mut emit: impl FnMut(&'static str, &str, Source) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut changed = 0;
+        self.ops(|op| {
+            if let Op::Field(letter, _) = op
+                && let Some(field) = Field::of(letter)
+            {
+                let mut text = Text::<384>::default();
+                self.part(op, start, Source::Shared, &mut |_, value, _| {
+                    text.write_str(value)
+                })
+                .unwrap();
+                self.part(op, end, Source::Shared, &mut |_, value, _| {
+                    if value != text.as_str() {
+                        changed |= field.bit();
+                    }
+                    Ok::<(), std::convert::Infallible>(())
+                })
+                .unwrap();
+            }
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap();
+        if changed == 0 {
+            return self.parts(start, emit);
+        }
+        let date_changed = changed
+            & (Field::Weekday.bit()
+                | Field::Era.bit()
+                | Field::Year.bit()
+                | Field::Month.bit()
+                | Field::Day.bit())
+            != 0;
+        let difference = Field::DIFFERENCE
+            .iter()
+            .find_map(|(f, letter)| (changed & f.bit() != 0).then_some(*letter));
+        let candidate = |layout: Layout| {
+            if layout.additions != 0 || layout.skeleton.is_empty() {
+                return None;
+            }
+            let mut difference = difference?;
+            if difference == b'h' && !self.cycle.twelve() {
+                difference = b'H';
+            }
+            self.locale
+                .interval(layout.skeleton, difference)
+                .and_then(|(p, reverse)| {
+                    let mut fields = 0;
+                    let mut repeated = 0;
+                    for op in p.ops() {
+                        if let Op::Field(letter, _) = op
+                            && let Some(f) = Field::of(letter)
+                        {
+                            repeated |= fields & f.bit();
+                            fields |= f.bit();
+                        }
+                    }
+                    let has_all = layout.pattern.ops().all(|op| match op {
+                        Op::Field(letter, _) => {
+                            Field::of(letter).is_some_and(|f| fields & f.bit() != 0)
+                        }
+                        _ => true,
+                    });
+                    (has_all && changed & !repeated == 0).then_some((p, reverse, repeated))
+                })
+        };
+        if date_changed
+            && self.time.is_empty()
+            && let Some((p, reverse, repeated)) = candidate(self.date)
+        {
+            return self.interval_parts(p, repeated, self.date, start, end, reverse, &mut emit);
+        }
+        if !date_changed && let Some((p, reverse, repeated)) = candidate(self.time) {
+            if self.date.is_empty() {
+                return self.interval_parts(p, repeated, self.time, start, end, reverse, &mut emit);
+            }
+            for op in self.join.ops() {
+                match op {
+                    Op::Field(b'0', _) => {
+                        self.interval_parts(p, repeated, self.time, start, end, reverse, &mut emit)?
+                    }
+                    Op::Field(b'1', _) => self.layout(self.date, |op| {
+                        self.part(op, start, Source::Shared, &mut emit)
+                    })?,
+                    _ => self.part(op, start, Source::Shared, &mut emit)?,
+                }
+            }
+            return Ok(());
+        }
+        let range = Pattern(self.locale.value("#range").expect("CLDR range fallback"));
+        for op in range.ops() {
+            match op {
+                Op::Field(b'0', _) => {
+                    self.ops(|op| self.part(op, start, Source::Start, &mut emit))?
+                }
+                Op::Field(b'1', _) => self.ops(|op| self.part(op, end, Source::End, &mut emit))?,
+                _ => self.part(op, start, Source::Shared, &mut emit)?,
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn interval_parts<E>(
+        self,
+        pattern: Pattern,
+        repeated: u16,
+        layout: Layout,
+        start: DateFields,
+        end: DateFields,
+        reverse: bool,
+        emit: &mut impl FnMut(&'static str, &str, Source) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let (first, second) = if reverse {
+            (Source::End, Source::Start)
+        } else {
+            (Source::Start, Source::End)
+        };
+        let mut seen = 0;
+        let mut previous = Source::Shared;
+        let mut literal = None;
+        for op in pattern.ops() {
+            if let Op::Field(letter, _) = op
+                && let Some(field) = Field::of(letter)
+            {
+                let source = if repeated & field.bit() == 0 {
+                    Source::Shared
+                } else if seen & field.bit() == 0 {
+                    first
+                } else {
+                    second
+                };
+                seen |= field.bit();
+                if let Some(text) = literal.take() {
+                    emit(
+                        "literal",
+                        text,
+                        if previous == source {
+                            source
+                        } else {
+                            Source::Shared
+                        },
+                    )?;
+                }
+                let date = if source == Source::End { end } else { start };
+                self.part(self.adjust(op, layout), date, source, emit)?;
+                previous = source;
+            } else if let Op::Literal(text) = op {
+                literal = Some(text);
+            }
+        }
+        if let Some(text) = literal {
+            emit("literal", text, previous)?;
+        }
+        Ok(())
+    }
+
+    fn part<E>(
+        self,
+        op: Op,
+        date: DateFields,
+        source: Source,
+        emit: &mut impl FnMut(&'static str, &str, Source) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Op::Field(letter, width) = op else {
+            let Op::Literal(text) = op else {
+                unreachable!()
+            };
+            return emit("literal", text, source);
+        };
+        let Some(field) = Field::of(letter) else {
+            return Ok(());
+        };
+        let mut buf = Text::<384>::default();
+        let text = match letter {
+            b'G' => self
+                .locale
+                .name_for(b'G', text_width(width).textual(), date.era)
+                .unwrap_or(""),
+            b'E' | b'c' | b'e' => self
+                .locale
+                .name_for(
+                    if letter == b'c' { b'c' } else { b'E' },
+                    text_width(width).textual(),
+                    date.weekday,
+                )
+                .unwrap_or(""),
+            b'M' | b'L' if width >= 3 => self
+                .locale
+                .name_for(letter, width.min(5), date.month)
+                .unwrap_or(""),
+            b'a' | b'b' | b'B' => {
+                let simple = if date.hour < 12 { "am" } else { "pm" };
+                let name = if letter == b'B' {
+                    self.locale.period(date)
+                } else {
+                    simple
+                };
+                let width = text_width(width).textual();
+                self.locale
+                    .name_for(letter, width, name)
+                    .or_else(|| self.locale.name_for(b'a', width, simple))
+                    .unwrap_or("")
+            }
+            b'z' | b'v' | b'O' | b'V' | b'X' | b'x' => {
+                self.zone_name(date, letter, width, &mut buf)
+            }
+            _ => {
+                let value = match letter {
+                    b'y' if width == 2 => date.year.unsigned_abs() as i64 % 100,
+                    b'y' => date.year,
+                    b'r' | b'U' => date.year,
+                    b'M' | b'L' => i64::from(date.month),
+                    b'd' => i64::from(date.day),
+                    b'H' | b'h' | b'K' | b'k' => i64::from(self.cycle.hour(date.hour)),
+                    b'm' => i64::from(date.minute),
+                    b's' => i64::from(date.second),
+                    b'S' => i64::from(date.millis / 10u32.pow(u32::from(3 - width))),
+                    _ => unreachable!(),
+                };
+                if value < 0 {
+                    buf.write_char('-').unwrap();
+                }
+                self.digits
+                    .write_unsigned(value.unsigned_abs(), width, &mut buf)
+                    .unwrap();
+                buf.as_str()
+            }
+        };
+        emit(
+            if field == Field::Fraction {
+                "fractionalSecond"
+            } else {
+                field.name()
+            },
+            text,
+            source,
+        )
+    }
+
+    fn zone_name<'a>(
+        self,
+        date: DateFields,
+        letter: u8,
+        width: u8,
+        buf: &'a mut Text<384>,
+    ) -> &'a str {
+        let long = width >= 4;
+        let size = if long { "long" } else { "short" };
+        let variant = if letter == b'v' || letter == b'V' {
+            "generic"
+        } else if date.zone.daylight {
+            "daylight"
+        } else {
+            "standard"
+        };
+        if letter != b'O' && !date.zone.id.is_empty() {
+            let id = if date.zone.utc {
+                "Etc/UTC"
+            } else {
+                date.zone.id
+            };
+            let mut key = Text::<128>::default();
+            write!(key, "z/{id}/{size}/{variant}").unwrap();
+            if let Some(name) = self.locale.value(key.as_str()) {
+                return name;
+            }
+            if let Some(metazone) = metazone(id, date.zone.epoch_seconds) {
+                key.clear();
+                write!(key, "m/{metazone}/{size}/{variant}").unwrap();
+                if let Some(name) = self.locale.value(key.as_str()) {
+                    return name;
+                }
+            }
+        }
+        let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");
+        let (prefix, suffix) = template.split_once("{0}").unwrap();
+        buf.write_str(prefix).unwrap();
+        if date.zone.offset != 0 {
+            let min = date.zone.offset.unsigned_abs() / 60;
+            let format = self.locale.value("z/hourFormat").unwrap_or("+HH:mm;-HH:mm");
+            let (pos, neg) = format.split_once(';').unwrap();
+            let format = if date.zone.offset < 0 { neg } else { pos };
+            let start = format.find('H').unwrap();
+            let tail = format[start..].trim_start_matches('H');
+            let split = tail.find('m').unwrap();
+            buf.write_str(&format[..start]).unwrap();
+            self.digits
+                .write_unsigned(u64::from(min / 60), if long { 2 } else { 1 }, buf)
+                .unwrap();
+            if long || !min.is_multiple_of(60) {
+                buf.write_str(&tail[..split]).unwrap();
+                self.digits
+                    .write_unsigned(u64::from(min % 60), 2, buf)
+                    .unwrap();
+            }
+            buf.write_str(tail[split..].trim_start_matches('m'))
+                .unwrap();
+        }
+        buf.write_str(suffix).unwrap();
+        buf.as_str()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FormatOptions {
+    pub locale: DateLocale,
+    pub digits: NumberingSystem,
+    pub cycle: HourCycle,
+    pub request: Components,
+    pub date_style: Option<Style>,
+    pub time_style: Option<Style>,
+    pub basic: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DateFields<'a> {
+    pub era: u8,
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub millis: u32,
+    pub zone: ZoneFields<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ZoneFields<'a> {
+    pub id: &'a str,
+    pub utc: bool,
+    pub offset: i32,
+    pub daylight: bool,
+    pub epoch_seconds: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Source {
+    Shared,
+    Start,
+    End,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Start => "startRange",
+            Self::End => "endRange",
+        }
+    }
+}
+
+fn text_width(width: u8) -> Width {
+    match width {
+        4 => Width::Long,
+        5 => Width::Narrow,
+        _ => Width::Short,
+    }
+}
+
+fn metazone(id: &str, time: i64) -> Option<&'static str> {
+    let table = DateLocale::find("#zones").unwrap();
+    for i in 0.. {
+        let mut key = Text::<128>::default();
+        write!(key, "{id}/{i}").unwrap();
+        let value = table.local_value(key.as_str())?;
+        let (start, rest) = value.split_once('/').unwrap();
+        let (end, name) = rest.split_once('/').unwrap();
+        if start.parse().ok().is_none_or(|start: i64| time >= start)
+            && end.parse().ok().is_none_or(|end: i64| time < end)
+        {
+            return Some(name);
+        }
+    }
+    unreachable!()
+}
+
+struct Text<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+}
+
+impl<const N: usize> Text<N> {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap()
+    }
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl<const N: usize> Write for Text<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example() -> DateFields<'static> {
+        DateFields {
+            year: 2024,
+            era: 1,
+            month: 3,
+            day: 17,
+            weekday: 0,
+            hour: 22,
+            minute: 43,
+            second: 20,
+            millis: 875,
+            zone: ZoneFields {
+                id: "",
+                utc: false,
+                offset: -5 * 3600 - 30 * 60,
+                daylight: false,
+                epoch_seconds: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn formats_styles_for_every_covered_locale() {
+        let (index, _, pool) = tables();
+        for row in index {
+            let name = text(pool, &row[..4]);
+            if name.starts_with('#') || name == "root" {
+                continue;
+            }
+            let date_locale = DateLocale::find(name).unwrap();
+            if date_locale.local_value("#parent-only").is_some() {
+                continue;
+            }
+            let locale = Locale::parse(name).unwrap();
+            let digits = NumberingSystem::lookup(locale.numbering_system()).unwrap();
+            for (_, cycle) in HourCycle::OPTIONS {
+                for (_, style) in Style::OPTIONS {
+                    let format = Format::new(
+                        FormatOptions {
+                            locale: date_locale,
+                            digits,
+                            cycle,
+                            request: Components::default(),
+                            date_style: Some(style),
+                            time_style: Some(style),
+                            basic: false,
+                        },
+                        || Ok::<_, std::convert::Infallible>(()),
+                    )
+                    .unwrap();
+                    let mut seen = 0;
+                    format
+                        .parts(example(), |kind, text, _| {
+                            assert!(!text.is_empty(), "{name} {style:?} {kind}");
+                            if kind == "year" || kind == "hour" {
+                                seen += 1;
+                            }
+                            Ok::<_, std::convert::Infallible>(())
+                        })
+                        .unwrap();
+                    assert_eq!(seen, 2, "{name} {style:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn metazones_follow_historical_intervals_and_aliases() {
+        assert_eq!(metazone("Africa/Algiers", 0), Some("Europe_Western"));
+        assert_eq!(
+            metazone("Africa/Algiers", 1_710_700_998),
+            Some("Europe_Central")
+        );
+        assert_eq!(metazone("Asia/Calcutta", 0), metazone("Asia/Kolkata", 0));
+        assert_eq!(metazone("Africa/Bissau", 0), None);
+    }
+
+    #[test]
+    fn skeleton_selection_can_be_interrupted() {
+        let mut request = Components::default();
+        request.set(Field::Month, Width::Long);
+        let mut polls = 0;
+        let result = Format::new(
+            FormatOptions {
+                locale: DateLocale::fallback(),
+                digits: NumberingSystem::lookup("latn").unwrap(),
+                cycle: HourCycle::H12,
+                request,
+                date_style: None,
+                time_style: None,
+                basic: false,
+            },
+            || {
+                polls += 1;
+                if polls == 5 { Err("stop") } else { Ok(()) }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "stop");
+        assert_eq!(polls, 5);
+    }
+}

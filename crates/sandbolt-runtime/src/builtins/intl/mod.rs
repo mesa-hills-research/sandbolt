@@ -1,4 +1,5 @@
 mod collator;
+pub(super) mod datetime;
 mod display_names;
 mod list;
 mod locale;
@@ -25,6 +26,8 @@ use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
 pub(crate) use self::collator::CollatorData;
 pub(super) use self::collator::{COLLATOR, COLLATOR_COMPARE, COLLATOR_STATICS, locale_compare};
+pub(crate) use self::datetime::DateTimeFormatData;
+pub(super) use self::datetime::{DATE_TIME_FORMAT, DATE_TIME_INTERNAL, DATE_TIME_STATICS};
 pub(crate) use self::display_names::DisplayNamesData;
 pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
 pub(crate) use self::list::ListFormatData;
@@ -61,6 +64,15 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &LIST_FORMAT,
         &LIST_STATICS,
     )?;
+    install_class(
+        ctx,
+        namespace,
+        family::DATE_TIME_FORMAT_CTOR,
+        family::DATE_TIME_FORMAT_PROTO,
+        "Intl.DateTimeFormat",
+        &DATE_TIME_FORMAT,
+        &DATE_TIME_STATICS,
+    )?;
     segment::create(ctx, namespace)?;
     display_names::create(ctx, namespace)?;
     install_class(
@@ -72,6 +84,21 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &COLLATOR,
         &COLLATOR_STATICS,
     )
+}
+
+pub(super) fn legacy_symbol(ctx: &mut ExecCtx<'_, '_>) -> JsResult<PropKey> {
+    let id = if let Some(id) = ctx.heap().symbol_registry.intl_legacy {
+        id
+    } else {
+        let name = ctx.new_string("IntlLegacyConstructedSymbol")?;
+        let symbol = ctx.new_symbol(Some(name), false)?;
+        let ValueKind::Symbol(id) = ctx.get(symbol).decode() else {
+            unreachable!()
+        };
+        ctx.runtime.heap.symbol_registry.intl_legacy = Some(id);
+        id
+    };
+    Ok(ctx.heap().symbols.get(id).unwrap().key())
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {

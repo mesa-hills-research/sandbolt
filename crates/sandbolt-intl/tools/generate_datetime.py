@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Generate DateTimeFormat's tables from the pinned CLDR common archive."""
+
+import argparse
+from datetime import datetime, timezone
+from functools import cache
+import hashlib
+from pathlib import Path
+import re
+import struct
+import sys
+from zipfile import ZipFile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from generate import Cldr, PackedStrings, SHA256, VERSION, tag
+
+STYLES = ("full", "long", "medium", "short")
+FIELD = re.compile(r"[a-zA-Z]")
+PATH_STEP = re.compile(r"([\w-]+)(?:\[@(\w+)='([^']+)'\])?")
+
+
+def compile_pattern(pattern):
+    """Encode a field as NUL, field letter and width. Other bytes are literal."""
+    output = []
+    i, quoted = 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        i += 1
+        if c == "'":
+            if pattern[i:i + 1] == "'":
+                i += 1
+                output.append(c)
+            else:
+                quoted = not quoted
+        elif not quoted and c == "{" and pattern[i:i + 2] in ("0}", "1}"):
+            output.append("\0" + pattern[i] + "!")
+            i += 2
+        elif not quoted and FIELD.fullmatch(c):
+            start = i
+            while i < len(pattern) and pattern[i] == c:
+                i += 1
+            output.append("\0" + c + chr(33 + i - start))
+        else:
+            output.append(c)
+    if quoted:
+        raise ValueError(f"unclosed date pattern quote: {pattern!r}")
+    return "".join(output)
+
+
+def step(name, **attributes):
+    return (name, tuple(sorted(attributes.items())))
+
+
+def path(text):
+    return tuple(step(m[1], **({m[2]: m[3]} if m[2] else {}))
+                 for p in text.split("/") if (m := PATH_STEP.fullmatch(p)))
+
+
+def flatten(node, key, values, aliases):
+    if node.tag == "alias":
+        if node.get("source") != "locale":
+            raise ValueError(node.attrib)
+        parts = node.get("path").split("/")
+        back = parts.count("..")
+        aliases[key] = (key[:-back] if back else key) + path("/".join(parts[back:]))
+    elif node.get("alt") in (None, "ascii") and node.get("draft") not in ("unconfirmed", "provisional"):
+        key += (step(node.tag, **{k: v for k, v in node.attrib.items() if k != "draft"}),)
+        if len(node):
+            for child in node:
+                flatten(child, key, values, aliases)
+        elif node.text not in (None, "↑↑↑", "∅∅∅"):
+            values[key] = node.text
+
+
+class Dates:
+    def __init__(self, cldr):
+        self.cldr = cldr
+        self.periods = {}
+        for group in cldr.xml("supplemental/dayPeriods.xml").findall("dayPeriodRuleSet"):
+            if "type" in group.attrib:
+                continue
+            for rules in group:
+                data = []
+                for rule in rules:
+                    def minutes(text):
+                        h, m = map(int, text.split(":"))
+                        return str(h * 60 + m)
+                    if "at" in rule.attrib:
+                        start = end = minutes(rule.get("at"))
+                    else:
+                        start = minutes(rule.get("from") or rule.get("after"))
+                        if "after" in rule.attrib:
+                            start = str(int(start) + 1)
+                        end = minutes(rule.get("before"))
+                    data.append((rule.get("type"), start, end))
+                for locale in rules.get("locales").split():
+                    self.periods[locale] = " ".join("/".join(r) for r in data)
+
+    @cache
+    def local(self, locale):
+        values, aliases = {}, {}
+        if locale in self.cldr.main:
+            main = self.cldr.xml(f"main/{locale}.xml")
+            for root in (main.find("dates"), main.find("numbers")):
+                if root is not None:
+                    for child in root:
+                        if child.tag in ("calendars", "timeZoneNames", "symbols"):
+                            flatten(child, (), values, aliases)
+        return values, aliases
+
+    @cache
+    def ancestors(self, locale):
+        if locale == "root":
+            return (locale,)
+        return (locale, *self.ancestors(self.cldr.parent(locale)))
+
+    @cache
+    def find(self, locale, key, prefer_ascii=False):
+        for ancestor in self.ancestors(locale):
+            values, aliases = self.local(ancestor)
+            if prefer_ascii:
+                name, attrs = key[-1]
+                alternate = key[:-1] + (step(name, **dict(attrs), alt="ascii"),)
+                if alternate in values:
+                    return values[alternate]
+            if key in values:
+                return values[key]
+            for i in range(len(key), 0, -1):
+                if key[:i] in aliases:
+                    return self.find(locale, aliases[key[:i]] + key[i:], prefer_ascii)
+        return None
+
+    def under(self, locale, prefix):
+        return {key for parent in self.ancestors(locale) for key in self.local(parent)[0]
+                if key[:len(prefix)] == prefix}
+
+    def locale(self, locale, available):
+        out = {}
+        if locale != "root":
+            out["#parent"] = tag(self.cldr.parent(locale))
+        if locale not in available and locale != "root":
+            out["#parent-only"] = "1"
+        for ancestor in self.ancestors(locale):
+            if ancestor in self.periods:
+                out["#periods"] = self.periods[ancestor]
+                break
+        calendar = path("calendars/calendar[@type='gregorian']")
+        date_time = calendar + path("dateTimeFormats")
+        for style in STYLES:
+            for what in ("date", "time"):
+                value = self.find(locale, calendar + path(
+                    f"{what}Formats/{what}FormatLength[@type='{style}']/{what}Format/pattern"),
+                    prefer_ascii=True)
+                out[f"#{what}/{style}"] = compile_pattern(value)
+            stem = date_time + path(f"dateTimeFormatLength[@type='{style}']")
+            default = (self.find(locale, stem + path("dateTimeFormat/pattern")) or
+                       self.find(locale, stem + path("dateTimeFormat[@type='standard']/pattern")))
+            at_time = self.find(locale, stem + path("dateTimeFormat[@type='atTime']/pattern"))
+            out[f"#join/{style}"] = compile_pattern(at_time or default)
+        for key in self.under(locale, date_time + path("availableFormats")):
+            attrs = dict(key[-1][1])
+            skeleton = attrs["id"]
+            if "alt" not in attrs and all(c in "GyMLdEecabBhHKkmsSvzOVXx" for c in skeleton):
+                out["p/" + skeleton] = compile_pattern(self.find(locale, key, prefer_ascii=True))
+        intervals = date_time + path("intervalFormats")
+        out["#range"] = compile_pattern(self.find(locale, intervals + path("intervalFormatFallback")))
+        for key in self.under(locale, intervals):
+            if key[-1][0] != "greatestDifference" or "alt" in dict(key[-1][1]):
+                continue
+            skeleton = dict(key[-2][1])["id"]
+            difference = dict(key[-1][1])["id"]
+            value = self.find(locale, key)
+            for prefix in ("latestFirst:", "earliestFirst:"):
+                if value.startswith(prefix):
+                    value = value[len(prefix):]
+                    if prefix == "latestFirst:":
+                        difference += "!"
+                    break
+            out[f"r/{skeleton}/{difference}"] = compile_pattern(value)
+        for width, kind in (("abbreviated", "3"), ("wide", "4"), ("narrow", "5")):
+            for context, local_kind in (("format", "M"), ("stand-alone", "L")):
+                for i in range(1, 13):
+                    name = self.find(locale, calendar + path(
+                        f"months/monthContext[@type='{context}']/monthWidth[@type='{width}']/month[@type='{i}']"))
+                    out[f"n/{local_kind}/{kind}/{i}"] = name
+                for idx, day in enumerate(("sun", "mon", "tue", "wed", "thu", "fri", "sat")):
+                    name = self.find(locale, calendar + path(
+                        f"days/dayContext[@type='{context}']/dayWidth[@type='{width}']/day[@type='{day}']"))
+                    out[f"n/{'E' if local_kind == 'M' else 'c'}/{kind}/{idx}"] = name
+            for period, _, _ in (part.split("/") for part in out["#periods"].split()):
+                name = self.find(locale, calendar + path(
+                    f"dayPeriods/dayPeriodContext[@type='format']/dayPeriodWidth[@type='{width}']/dayPeriod[@type='{period}']"))
+                out[f"n/B/{kind}/{period}"] = name
+            for period in ("am", "pm"):
+                out[f"n/a/{kind}/{period}"] = self.find(locale, calendar + path(
+                    f"dayPeriods/dayPeriodContext[@type='format']/dayPeriodWidth[@type='{width}']/dayPeriod[@type='{period}']"))
+            for era in ("0", "1"):
+                section = {"3": "eraAbbr", "4": "eraNames", "5": "eraNarrow"}[kind]
+                out[f"n/G/{kind}/{era}"] = self.find(locale, calendar + path(f"eras/{section}/era[@type='{era}']"))
+        for key, value in self.local(locale)[0].items():
+            if key[0][0] == "timeZoneNames":
+                if key[1][0] in ("hourFormat", "gmtFormat", "regionFormat"):
+                    if not key[1][1]:
+                        out[f"z/{key[1][0]}"] = value
+                elif len(key) == 4 and key[1][0] in ("zone", "metazone"):
+                    group = "m" if key[1][0] == "metazone" else "z"
+                    name = dict(key[1][1])["type"]
+                    out[f"{group}/{name}/{key[2][0]}/{key[3][0]}"] = value
+            elif key[0][0] == "symbols" and key[-1] == step("decimal"):
+                out["d/" + dict(key[0][1])["numberSystem"]] = value
+        return {key: value for key, value in out.items() if value is not None}
+
+    def zones(self):
+        def timestamp(text):
+            return int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()) if text else ""
+        zones = {}
+        for zone in self.cldr.xml("supplemental/metaZones.xml").findall("metaZones/metazoneInfo/timezone"):
+            zones[zone.get("type")] = " ".join(
+                f"{timestamp(e.get('from'))}/{timestamp(e.get('to'))}/{e.get('mzone')}" for e in zone)
+        for _, item in self.cldr.types("bcp47/timezone.xml"):
+            aliases = item.get("alias", "").split()
+            target = next((name for name in aliases if name in zones), None)
+            if target:
+                for name in aliases:
+                    zones.setdefault(name, zones[target])
+        return {f"{name}/{i}": interval for name, intervals in zones.items()
+                for i, interval in enumerate(intervals.split())}
+
+    def generate(self):
+        local = set(self.cldr.locales)
+        locales = {ancestor for locale in local for ancestor in self.ancestors(locale)}
+        data = {locale: self.locale(locale, local) for locale in locales}
+        records = []
+        for locale, entries in data.items():
+            inherited = data[self.cldr.parent(locale)] if locale != "root" else {}
+            records.append((tag(locale), {
+                k: v for k, v in entries.items()
+                if k.startswith("#parent") or inherited.get(k) != v
+            }))
+        digits = {e.get("id"): e.get("digits") for e in
+                  self.cldr.xml("supplemental/numberingSystems.xml").iter("numberingSystem")
+                  if e.get("type") == "numeric"}
+        records.extend((("#digits", digits), ("#zones", self.zones())))
+        packed = PackedStrings()
+        index = bytearray()
+        lists = {}
+        lists_bytes = bytearray()
+        for locale, data in sorted(records):
+            packed.add(locale)
+            index.extend(packed.rows)
+            packed.rows.clear()
+            entries = tuple(sorted(data.items()))
+            if entries not in lists:
+                start = len(lists_bytes)
+                for key, value in entries:
+                    packed.add(key, value)
+                lists_bytes.extend(packed.rows)
+                packed.rows.clear()
+                lists[entries] = (start, len(lists_bytes))
+            index.extend(struct.pack("<II", *lists[entries]))
+        return struct.pack("<II", len(index), len(lists_bytes)) + index + lists_bytes + packed.pool
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    with args.archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != SHA256:
+        parser.error(f"CLDR {VERSION} SHA-256 mismatch: {digest}")
+    with ZipFile(args.archive) as archive:
+        content = Dates(Cldr(archive)).generate()
+    output = Path(__file__).resolve().parent.parent / "data/datetime.bin"
+    if args.check:
+        if output.read_bytes() != content:
+            parser.error(f"{output.name} differs from the generated table")
+    else:
+        output.write_bytes(content)
+
+
+if __name__ == "__main__":
+    main()

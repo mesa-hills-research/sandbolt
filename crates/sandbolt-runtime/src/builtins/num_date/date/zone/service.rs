@@ -226,6 +226,14 @@ impl TimeZone {
         }
     }
 
+    #[cfg(feature = "intl")]
+    pub(crate) fn is_daylight(&self, utc: i64) -> bool {
+        match self {
+            Self::Named(zone) => zone.rules.is_daylight(utc),
+            _ => false,
+        }
+    }
+
     pub(crate) fn offset(&self, ns: i128) -> i128 {
         i128::from(self.offset_seconds(ns.div_euclid(SECOND) as i64)) * SECOND
     }

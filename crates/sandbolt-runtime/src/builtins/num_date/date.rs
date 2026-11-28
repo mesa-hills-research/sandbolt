@@ -207,6 +207,12 @@ pub(super) fn dispatch<'s>(
             if t.is_nan() && matches!(format, Format::Iso) {
                 return Err(ctx.throw_range_error("invalid Date"));
             }
+            #[cfg(feature = "intl")]
+            if matches!(format, Format::Locale) && !t.is_nan() {
+                return crate::builtins::intl::datetime::locale_string(
+                    ctx, args, t as i64, date, time,
+                );
+            }
             format_string(ctx, t, format, date, time)
         }
         GET..SET => {
@@ -240,7 +246,7 @@ pub(super) fn dispatch<'s>(
     }
 }
 
-fn now() -> f64 {
+pub(in crate::builtins) fn now() -> f64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_millis() as f64,
         Err(error) => -(error.duration().as_millis() as f64),
@@ -311,7 +317,7 @@ fn set_time<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, time: f64) -> Value
     data.time
 }
 
-fn clip(time: f64) -> f64 {
+pub(in crate::builtins) fn clip(time: f64) -> f64 {
     if time.abs() <= 8.64e15 {
         time.trunc() + 0.0
     } else {
@@ -343,9 +349,9 @@ fn year_from_days(days: i64) -> i64 {
     year
 }
 
-struct Fields {
-    parts: [i64; 7],
-    weekday: usize,
+pub(in crate::builtins) struct Fields {
+    pub(in crate::builtins) parts: [i64; 7],
+    pub(in crate::builtins) weekday: usize,
     offset: i32,
 }
 
@@ -355,6 +361,10 @@ fn offset_seconds(ctx: &mut ExecCtx<'_, '_>, time: i64) -> JsResult<i32> {
 
 fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields> {
     let offset = if local { offset_seconds(ctx, time)? } else { 0 };
+    Ok(fields_at_offset(time, offset))
+}
+
+pub(in crate::builtins) fn fields_at_offset(time: i64, offset: i32) -> Fields {
     let t = time + i64::from(offset) * 1000;
     let days = t.div_euclid(DAY_MS);
     let time = t.rem_euclid(DAY_MS);
@@ -365,7 +375,7 @@ fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields>
         day -= month_days(year, month);
         month += 1;
     }
-    Ok(Fields {
+    Fields {
         parts: [
             year,
             month as i64,
@@ -377,7 +387,7 @@ fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields>
         ],
         weekday: (days + 4).rem_euclid(7) as usize,
         offset,
-    })
+    }
 }
 
 fn make_time(ctx: &mut ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> JsResult<f64> {
