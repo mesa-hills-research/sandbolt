@@ -5,6 +5,7 @@ mod list;
 mod locale;
 pub(in crate::builtins) mod number;
 mod plural;
+mod relative_time;
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,8 @@ pub(crate) use self::number::NumberFormatData;
 pub(super) use self::number::{NUMBER_BOUND, NUMBER_FORMAT, NUMBER_STATICS};
 pub(crate) use self::plural::PluralRulesData;
 pub(super) use self::plural::{PLURAL_RULES, PLURAL_STATICS};
+pub(crate) use self::relative_time::RelativeTimeFormatData;
+pub(super) use self::relative_time::{RELATIVE_TIME_FORMAT, RELATIVE_TIME_STATICS};
 pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
 pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
@@ -107,6 +110,15 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.PluralRules",
         &PLURAL_RULES,
         &PLURAL_STATICS,
+    )?;
+    install_class(
+        ctx,
+        namespace,
+        family::RELATIVE_TIME_CTOR,
+        family::RELATIVE_TIME_PROTO,
+        "Intl.RelativeTimeFormat",
+        &RELATIVE_TIME_FORMAT,
+        &RELATIVE_TIME_STATICS,
     )
 }
 

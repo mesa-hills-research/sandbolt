@@ -12,6 +12,7 @@ mod locale;
 pub mod number;
 mod packed;
 pub mod plural;
+pub mod relative_time;
 pub mod segment;
 mod tables;
 
