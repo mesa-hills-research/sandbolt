@@ -435,8 +435,10 @@ fn a_host_function_gets_this_and_its_arguments() {
     define(&mut engine, |ctx| {
         let add = ctx.new_function("add", 2, |ctx, call| {
             let mut sum = 0;
-            for index in 0..call.args.len() {
-                sum += ctx.get(call.args.get(index).unwrap()).as_number().unwrap() as i32;
+            for (index, arg) in call.args.iter().enumerate() {
+                let value = ctx.get(arg);
+                assert_eq!(value, ctx.get(call.args.get(index).unwrap()));
+                sum += value.as_number().unwrap() as i32;
             }
             let this = ctx.get(call.this);
             let sum = if this.as_object().is_some() {
@@ -687,10 +689,12 @@ fn a_throw_in_a_scope_becomes_an_engine_error() {
         Ok(ctx.get(value).as_number())
     });
     assert_eq!(answer, Ok(Some(42.0)));
-    let thrown = engine.scope(|ctx| -> JsResult<()> { Err(ctx.throw_type_error("from the host")) });
-    assert!(
-        matches!(thrown, Err(EngineError::Thrown { message, .. }) if message.contains("from the host"))
-    );
+    let thrown = engine
+        .scope(|ctx| -> JsResult<()> { Err(ctx.throw_type_error("from the host")) })
+        .unwrap_err();
+    assert!(matches!(thrown, EngineError::Thrown { .. }));
+    let error: &dyn std::error::Error = &thrown;
+    assert_eq!(error.to_string(), "TypeError: from the host");
     let stop = engine.interrupt_handle();
     stop.interrupt();
     assert_eq!(engine.scope(|_| Ok(())), Err(EngineError::Interrupted));

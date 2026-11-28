@@ -541,7 +541,7 @@ fn map_group_by_uses_callback_index_and_closes_on_throw() {
 fn cleanup<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     assert_eq!(ctx.get(this), Value::UNDEFINED);
     assert_eq!(
-        text(ctx, args.as_slice(ctx)[0]),
+        text(ctx, ctx.get(args.get(0).unwrap())),
         "keep".encode_utf16().collect::<Vec<_>>()
     );
     event("cleanup");

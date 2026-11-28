@@ -30,6 +30,7 @@ pub trait Trace {
 /// open cells without the write barrier, which it does to drop references, never to add them.
 pub(crate) struct Collecting(());
 
+/// Marks the JavaScript values kept in host data during collection.
 pub struct Tracer<'h> {
     heap: &'h Heap,
     /// The first panic of host data's `trace`, which abandons the marking.
@@ -46,7 +47,7 @@ impl Tracer<'_> {
         self.panic.set(Some(first));
     }
 
-    pub fn key(&self, key: PropKey) {
+    pub(crate) fn key(&self, key: PropKey) {
         if let Some(value) = self.heap.dynamic_key_value(key) {
             value.trace(self);
         } else {

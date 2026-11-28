@@ -12,7 +12,7 @@ use crate::symbol::SymbolDescription;
 use crate::value::*;
 use crate::vm::{BytecodeFunc, Job, MiniOp};
 
-type Brand<'s, T> = PhantomData<fn(&'s T) -> &'s T>;
+type Brand<'s> = PhantomData<fn(&'s Value) -> &'s Value>;
 
 // The caller reserves space for the entire string before walking the rope.
 pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) {
@@ -54,19 +54,13 @@ impl crate::vm::VmState {
 /// let root = vm.with_scope(vm.default_realm(), |ctx| ctx.root(Value::UNDEFINED).unwrap());
 /// # let _ = root;
 /// ```
-#[derive(Debug)]
-pub struct Handle<'s, T = Value> {
+#[derive(Clone, Copy, Debug)]
+pub struct Handle<'s> {
     index: u32,
-    brand: Brand<'s, T>,
-}
-impl<T> Copy for Handle<'_, T> {}
-impl<T> Clone for Handle<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    brand: Brand<'s>,
 }
 
-impl<'s, T> Handle<'s, T> {
+impl Handle<'_> {
     pub(crate) fn at(index: usize) -> Self {
         Self {
             index: u32::try_from(index).expect("root stack index"),
@@ -78,18 +72,19 @@ impl<'s, T> Handle<'s, T> {
     }
 }
 
-pub struct MutRoot<'s, T = Value>(Handle<'s, T>);
-impl<'s, T> MutRoot<'s, T> {
-    pub fn handle(&self) -> Handle<'s, T> {
+pub struct MutRoot<'s>(Handle<'s>);
+impl<'s> MutRoot<'s> {
+    pub fn handle(&self) -> Handle<'s> {
         self.0
     }
 }
 
+/// The arguments of a host call, in their original order.
 #[derive(Clone, Copy, Debug)]
 pub struct Args<'s> {
     pub(crate) start: u32,
     pub(crate) len: u32,
-    brand: Brand<'s, Value>,
+    brand: Brand<'s>,
 }
 
 impl<'s> Args<'s> {
@@ -100,6 +95,7 @@ impl<'s> Args<'s> {
             brand: PhantomData,
         }
     }
+    /// An empty argument list.
     pub const fn empty() -> Self {
         Self {
             start: 0,
@@ -107,18 +103,22 @@ impl<'s> Args<'s> {
             brand: PhantomData,
         }
     }
+    /// The number of arguments supplied by the caller.
     pub const fn len(self) -> usize {
         self.len as usize
     }
+    /// Whether the caller supplied no arguments.
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
+    /// Gets the argument at a zero-based index, if present.
     pub fn get(self, index: usize) -> Option<Handle<'s>> {
         (index < self.len()).then(|| Handle::at(self.start as usize + index))
     }
-    pub fn as_slice<'a>(self, ctx: &'a ExecCtx<'_, 's>) -> &'a [Value] {
+    /// Iterates over handles to the arguments.
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = Handle<'s>> + ExactSizeIterator {
         let start = self.start as usize;
-        &ctx.runtime.vm.stack[start..start + self.len()]
+        (start..start + self.len()).map(Handle::at)
     }
 }
 
@@ -195,7 +195,7 @@ impl Drop for RootScope<'_> {
 pub struct ExecCtx<'rt, 's> {
     pub(crate) runtime: &'rt mut Runtime,
     pub(crate) realm: RealmId,
-    brand: Brand<'s, Value>,
+    brand: Brand<'s>,
 }
 
 impl<'s> ExecCtx<'_, 's> {

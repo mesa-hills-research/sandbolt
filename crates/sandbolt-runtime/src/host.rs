@@ -179,17 +179,24 @@ pub struct Stored {
     _not_sync: PhantomData<Cell<()>>,
 }
 
-impl Trace for Stored {
-    fn trace(&self, tracer: &Tracer<'_>) {
+impl Stored {
+    /// Marks this value while its host data is being traced.
+    pub fn trace(&self, tracer: &Tracer<'_>) {
         if tracer.heap_id() == self.heap {
             self.value.trace(tracer);
         }
     }
 }
 
+impl Trace for Stored {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.trace(tracer);
+    }
+}
+
 impl std::fmt::Debug for Stored {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Stored").field(&self.value).finish()
+        f.debug_struct("Stored").finish_non_exhaustive()
     }
 }
 
@@ -384,6 +391,7 @@ pub struct HostCall<'s> {
     pub callee: Handle<'s>,
     /// `undefined` when the function is called with `new`.
     pub this: Handle<'s>,
+    /// The arguments supplied by the caller.
     pub args: Args<'s>,
     /// `Some` when the function is called with `new`.
     pub new_target: Option<Handle<'s>>,

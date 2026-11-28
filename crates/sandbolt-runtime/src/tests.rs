@@ -76,7 +76,7 @@ fn inner<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsR
     let wide = ctx.new_utf16(&[0xd800, 0xe000])?;
     assert_eq!(ctx.heap().string(string_id(ctx.get(wide))).len(), 2);
     let arg = args.get(0).unwrap();
-    assert_eq!(args.as_slice(ctx), &[ctx.get(arg)]);
+    assert!(args.iter().map(|item| ctx.get(item)).eq([ctx.get(arg)]));
     Ok(ctx.get(arg))
 }
 
