@@ -730,7 +730,7 @@ pub struct VmState {
     pub(crate) thrown_frames: Vec<crate::Frame>,
     pub(crate) host_callback: Option<crate::api::HostCallback>,
     pub(crate) print_callback: Option<crate::api::PrintCallback>,
-    pub(crate) module_loader: Option<Box<dyn crate::api::ModuleLoader>>,
+    pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,

@@ -287,7 +287,7 @@ fn reject_import<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> J
 
 #[cfg(test)]
 mod tests {
-    use crate::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+    use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 
     #[test]
     fn wrapper_keeps_its_target_alive_after_the_realm_object_dies() {
@@ -320,12 +320,10 @@ mod tests {
     struct Loader;
 
     impl ModuleLoader for Loader {
-        fn resolve(
-            &mut self,
-            referrer: &str,
-            specifier: &str,
-            attributes: Option<&str>,
-        ) -> Result<ResolvedModule, String> {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            let referrer = request.referrer();
+            let specifier = request.specifier();
+            let attributes = request.module_type();
             assert_eq!(
                 (referrer, specifier, attributes),
                 ("<ShadowRealm>", "example", None)
@@ -340,7 +338,7 @@ mod tests {
     #[test]
     fn import_value_waits_for_module_evaluation_without_assimilating_the_namespace() {
         let mut engine = JsEngine::new(Default::default()).unwrap();
-        engine.set_module_loader(Box::new(Loader));
+        engine.set_module_loader(std::sync::Arc::new(Loader));
         engine.eval("var x = 'waiting'; new ShadowRealm().importValue('example', 'x').then(v => x = v, e => x = e.name);", EvalOptions::default()).unwrap();
         engine.collect_garbage();
         engine.run_jobs().unwrap();

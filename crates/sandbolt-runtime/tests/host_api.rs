@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 use sandbolt_runtime::gc::{Trace, Tracer};
 use sandbolt_runtime::host::{HostData, Stored};
 use sandbolt_runtime::ledger::HeapCharge;
@@ -180,13 +180,13 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
 
     struct Refusing(sandbolt_runtime::api::InterruptHandle);
     impl ModuleLoader for Refusing {
-        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
             self.0.interrupt();
             Err("no modules".into())
         }
     }
     let stop = engine.interrupt_handle();
-    engine.set_module_loader(Box::new(Refusing(stop)));
+    engine.set_module_loader(Arc::new(Refusing(stop)));
     eval(
         &mut engine,
         "import('m').then(() => { after = 'then'; }, () => { after = 'catch'; })",
@@ -198,15 +198,57 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
 }
 
 #[test]
+fn two_engines_can_share_the_same_module_loader() {
+    #[derive(Default)]
+    struct Loader(AtomicUsize);
+    impl ModuleLoader for Loader {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            assert_eq!(request.referrer(), "entry.js");
+            assert_eq!(request.specifier(), "./note");
+            assert_eq!(request.module_type(), Some("text"));
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ResolvedModule::Text {
+                name: "note.txt".into(),
+                text: "hello".into(),
+            })
+        }
+    }
+    let loader = Arc::new(Loader::default());
+    let threads = [0, 1].map(|_| {
+        let loader = loader.clone();
+        std::thread::spawn(move || {
+            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+            engine.set_module_loader(loader);
+            engine
+                .eval(
+                    "import text from './note' with {type: 'text'}; globalThis.answer = text;",
+                    EvalOptions {
+                        filename: "entry.js".into(),
+                        module: true,
+                        ..EvalOptions::default()
+                    },
+                )
+                .unwrap();
+            engine.run_jobs().unwrap();
+            eval(&mut engine, "answer")
+        })
+    });
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), "hello");
+    }
+    assert_eq!(loader.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn a_panicking_module_loader_reaches_the_host_and_leaves_the_engine_usable() {
     struct Panicking;
     impl ModuleLoader for Panicking {
-        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
             panic!("loader panic")
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(Panicking));
+    engine.set_module_loader(Arc::new(Panicking));
     let options = EvalOptions {
         module: true,
         ..EvalOptions::default()

@@ -7,7 +7,7 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 use sandbolt_runtime::object::{JsObject, ObjectData};
 use sandbolt_runtime::ops::call::construct;
 use sandbolt_runtime::ops::property::get_property;
@@ -27,12 +27,8 @@ fn extract_prelude() -> &'static str {
 struct MicrobenchLoader;
 
 impl ModuleLoader for MicrobenchLoader {
-    fn resolve(
-        &mut self,
-        _: &str,
-        specifier: &str,
-        _: Option<&str>,
-    ) -> Result<ResolvedModule, String> {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let specifier = request.specifier();
         match specifier {
             "qjs:std" => Ok(ResolvedModule::Source {
                 name: "qjs:std".into(),
@@ -432,7 +428,7 @@ fn bench_gc_and_uri(test262_root: Option<&str>) {
 fn bench_microbench(path: &str, filter: &[String]) {
     let source = fs::read_to_string(path).expect("read microbench.js");
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(MicrobenchLoader));
+    engine.set_module_loader(std::sync::Arc::new(MicrobenchLoader));
     engine.set_print_callback(Box::new(|line| {
         use std::io::Write;
         println!("{line}");

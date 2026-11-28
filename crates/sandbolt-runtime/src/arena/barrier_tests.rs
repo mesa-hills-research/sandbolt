@@ -8,7 +8,7 @@
 //! would hide a later store that skipped the barrier.
 
 use crate::EngineLimits;
-use crate::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 use crate::arena::barrier_log::{Writes, recording};
 use crate::arena::{ArenaItem, Store};
 use crate::atom::PropKey;
@@ -562,12 +562,8 @@ fn coroutines_reach_the_barrier() {
 struct Modules;
 
 impl ModuleLoader for Modules {
-    fn resolve(
-        &mut self,
-        _: &str,
-        specifier: &str,
-        _: Option<&str>,
-    ) -> Result<ResolvedModule, String> {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let specifier = request.specifier();
         let source = match specifier {
             "dep" => "export let live = 0; export function set(v) { live = v }",
             _ => return Err(format!("no module {specifier}")),
@@ -582,7 +578,7 @@ impl ModuleLoader for Modules {
 #[test]
 fn modules_reach_the_barrier() {
     let mut probe = Probe::new("");
-    probe.0.set_module_loader(Box::new(Modules));
+    probe.0.set_module_loader(std::sync::Arc::new(Modules));
     let writes = probe.run_as(
         "import * as ns from 'dep'; globalThis.ns = ns; globalThis.set = ns.set",
         true,

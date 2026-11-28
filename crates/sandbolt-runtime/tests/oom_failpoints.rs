@@ -2,19 +2,16 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
+use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 use sandbolt_runtime::ledger::HeapLedger;
 use sandbolt_runtime::{EngineError, EngineLimits};
 
 struct FixtureLoader;
 
 impl ModuleLoader for FixtureLoader {
-    fn resolve(
-        &mut self,
-        _: &str,
-        specifier: &str,
-        module_type: Option<&str>,
-    ) -> Result<ResolvedModule, String> {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let specifier = request.specifier();
+        let module_type = request.module_type();
         match (specifier, module_type) {
             ("dep", None) => Ok(ResolvedModule::Source {
                 name: "dep".into(),
@@ -90,7 +87,7 @@ fn run_sweep(case: SweepCase) {
     // First verify baseline succeeds without any failpoint and discover how many
     // failpoints the operation exercises.
     let mut baseline = JsEngine::new(limits).unwrap();
-    baseline.set_module_loader(Box::new(FixtureLoader));
+    baseline.set_module_loader(std::sync::Arc::new(FixtureLoader));
     if !case.setup.is_empty() {
         baseline.eval(case.setup, base_opts.clone()).unwrap();
     }
@@ -161,7 +158,7 @@ fn run_sweep(case: SweepCase) {
     let mut fired_any = false;
     for k in 0..=4096 {
         let mut engine = JsEngine::new(limits).unwrap();
-        engine.set_module_loader(Box::new(FixtureLoader));
+        engine.set_module_loader(std::sync::Arc::new(FixtureLoader));
         if !case.setup.is_empty() {
             engine.eval(case.setup, base_opts.clone()).unwrap();
         }

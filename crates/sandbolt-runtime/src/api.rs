@@ -37,7 +37,9 @@ impl Default for EvalOptions {
     }
 }
 
+/// The contents and canonical name of a module supplied by the host.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ResolvedModule {
     Source {
         name: String,
@@ -62,13 +64,43 @@ pub enum ResolvedModule {
     },
 }
 
-pub trait ModuleLoader: Send {
-    fn resolve(
-        &mut self,
-        referrer: &str,
-        specifier: &str,
-        module_type: Option<&str>,
-    ) -> Result<ResolvedModule, String>;
+/// A module import presented to the host's loader.
+#[derive(Clone, Copy, Debug)]
+pub struct ModuleRequest<'a> {
+    referrer: &'a str,
+    specifier: &'a str,
+    module_type: Option<&'a str>,
+}
+
+impl<'a> ModuleRequest<'a> {
+    pub(crate) fn new(referrer: &'a str, specifier: &'a str, module_type: Option<&'a str>) -> Self {
+        Self {
+            referrer,
+            specifier,
+            module_type,
+        }
+    }
+
+    /// The name of the script or module that imports this module.
+    pub fn referrer(&self) -> &'a str {
+        self.referrer
+    }
+
+    /// The specifier as written in the import.
+    pub fn specifier(&self) -> &'a str {
+        self.specifier
+    }
+
+    /// The import's `type` attribute, if one was supplied.
+    pub fn module_type(&self) -> Option<&'a str> {
+        self.module_type
+    }
+}
+
+/// Resolves imports for an engine. Engines can share one loader across threads.
+pub trait ModuleLoader: Send + Sync {
+    /// Returns the module, or a message for the import's `ReferenceError`.
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String>;
 }
 
 pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
@@ -296,7 +328,7 @@ impl JsEngine {
         self.runtime.vm.print_callback = Some(callback);
     }
 
-    pub fn set_module_loader(&mut self, loader: Box<dyn ModuleLoader>) {
+    pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
         self.runtime.vm.module_loader = Some(loader);
     }
 
@@ -311,9 +343,6 @@ impl JsEngine {
     }
     pub fn print_callback_mut(&mut self) -> Option<&mut PrintCallback> {
         self.runtime.vm.print_callback.as_mut()
-    }
-    pub fn module_loader_mut(&mut self) -> Option<&mut Box<dyn ModuleLoader>> {
-        self.runtime.vm.module_loader.as_mut()
     }
     pub fn heap_bytes(&self) -> u64 {
         self.runtime.heap().ledger.used_bytes() as u64

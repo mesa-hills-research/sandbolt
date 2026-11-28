@@ -357,7 +357,7 @@ fn execute(test: &Test<'_>, strict: bool, cache: &mut Cache) -> Execution {
     let countdown = std::sync::Arc::new(harness::Countdown::default());
     harness::interrupt(&mut engine, budget.clone(), countdown.clone());
     engine.set_can_block(!test.metadata.flag("CanBlockIsFalse"));
-    engine.set_module_loader(Box::new(Fixtures::new(
+    engine.set_module_loader(std::sync::Arc::new(Fixtures::new(
         &test.config.root,
         test.path,
         test.config.local,
