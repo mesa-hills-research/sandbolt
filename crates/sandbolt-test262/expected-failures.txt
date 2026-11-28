@@ -666,14 +666,6 @@ test/annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js
 test/annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js
 test/staging/sm/statements/regress-642975.js
 
-# Atomics functions read the typed array's length after converting their arguments.
-# When the conversion detaches or shrinks the buffer, they throw a RangeError for the index. The
-# spec reads the length first, then throws a TypeError for a detached buffer, and Atomics.notify
-# returns 0 for a buffer that isn't shared.
-test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-detached.js
-test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-resize-to-zero.js
-test/staging/sm/Atomics/detached-buffers.js
-
 # Reading caller or arguments on a sloppy function gives undefined.
 # These SpiderMonkey tests expect the legacy function reflection of SpiderMonkey and V8 (the
 # calling function, the active arguments object, or null), which the spec leaves out.
