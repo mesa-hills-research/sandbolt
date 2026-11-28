@@ -743,7 +743,14 @@ impl NumberFormat {
             && !matches!(self.notation, Notation::Scientific | Notation::Engineering);
         let mut rest = count;
         let mut buffer = String::new();
-        let symbol = |currency_index, standard| {
+        let symbol = |kind, currency_index, standard| {
+            if let Style::Currency { ref code, .. } = self.style
+                && let Some(override_symbol) = self
+                    .locale
+                    .name_field(std::str::from_utf8(code).unwrap(), kind)
+            {
+                return override_symbol;
+            }
             let alternative = layout.get(currency_index);
             if currency && !alternative.is_empty() {
                 alternative
@@ -751,6 +758,7 @@ impl NumberFormat {
                 layout.get(standard)
             }
         };
+        let group_symbol = grouping.then(|| symbol("group", 3, 1));
         while rest > 0 {
             let chunk = if !grouping || rest <= primary {
                 rest
@@ -767,7 +775,7 @@ impl NumberFormat {
             sink.part("integer", &buffer)?;
             rest -= chunk;
             if rest > 0 {
-                sink.part("group", symbol(3, 1))?;
+                sink.part("group", group_symbol.unwrap())?;
             }
         }
         if value.fraction_len != 0 {
@@ -775,7 +783,7 @@ impl NumberFormat {
             for i in 1..=value.fraction_len {
                 buffer.push(self.system.digit(decimal.digit(-(i as i64))));
             }
-            sink.part("decimal", symbol(2, 0))?;
+            sink.part("decimal", symbol("decimal", 2, 0))?;
             sink.part("fraction", &buffer)?;
         }
         if matches!(self.notation, Notation::Scientific | Notation::Engineering) {

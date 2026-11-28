@@ -52,6 +52,8 @@ def currency_field(key):
         return code, "n" if alt else "s"
     if field == "displayName" and not alt:
         return code, attrs.get("count", "name")
+    if field in ("decimal", "group") and not alt:
+        return code, field
     return None
 
 

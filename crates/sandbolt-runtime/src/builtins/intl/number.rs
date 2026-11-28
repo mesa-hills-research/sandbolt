@@ -974,6 +974,25 @@ fn format_range<'s, const PARTS: bool>(
 
 #[cfg(test)]
 #[test]
+fn currency_can_have_its_own_decimal_and_grouping_symbols() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.NumberFormat('pt-PT', {style:'currency', currency:'PTE'});
+        [f.formatToParts(5000000), f.formatRangeToParts(1,5)].map(parts =>
+            parts.filter(p => p.type === 'decimal' || p.type === 'group').map(p => p.value).join('')
+        ).join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, ",,$|$$");
+}
+
+#[cfg(test)]
+#[test]
 fn number_ranges_share_whole_affixes_and_select_the_range_plural() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
