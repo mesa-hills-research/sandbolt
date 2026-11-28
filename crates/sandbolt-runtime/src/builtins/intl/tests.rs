@@ -260,6 +260,94 @@ fn array_locale_string_passes_two_arguments_and_the_primitive_receiver() {
 }
 
 #[test]
+fn collator_caches_its_compare_and_traces_both_directions() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("sv").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        let collator = new Intl.Collator();
+        const compare = collator.compare;
+        [compare === collator.compare, collator.resolvedOptions().locale, compare('z', 'ä')].join('|')
+    "#
+        ),
+        "true|sv|-1"
+    );
+    engine.set_locale("de").unwrap();
+    engine.collect_garbage();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        [compare === collator.compare, 'z'.localeCompare('ä'), collator.resolvedOptions().locale].join('|')
+    "#
+        ),
+        "true|1|sv"
+    );
+    eval(&mut engine, "collator = null");
+    engine.collect_garbage();
+    assert_eq!(eval(&mut engine, "compare('z', 'ä')"), "-1");
+    assert_eq!(eval(&mut engine, "compare('a\\ud800', 'a\\ud801')"), "-1");
+}
+
+#[test]
+fn collator_checks_for_stop_inside_a_long_comparison() {
+    use std::{cell::Cell, rc::Rc};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        r#"
+        const compare = new Intl.Collator('en', {numeric: true}).compare;
+        const a = '1'.repeat(10000);
+        const b = '2'.repeat(10000);
+        'ready'
+    "#,
+    );
+    let polls = Rc::new(Cell::new(0));
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() >= 4
+        }
+    })));
+    let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
+    assert!(
+        matches!(result, Err(EngineError::Interrupted)),
+        "{result:?}"
+    );
+    assert_eq!(polls.get(), 4);
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "compare(a, b)"), "-1");
+}
+
+#[test]
+fn collator_scratch_respects_the_heap_limit() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    eval(
+        &mut engine,
+        r#"
+        const compare = new Intl.Collator('en').compare;
+        const a = 'a'.repeat(180000);
+        const b = 'b'.repeat(180000);
+        'ready'
+    "#,
+    );
+    let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
+    assert!(
+        matches!(result, Err(EngineError::OutOfMemory)),
+        "{result:?}"
+    );
+    assert_eq!(eval(&mut engine, "compare('a', 'b')"), "-1");
+}
+
+#[test]
 fn long_locale_parsing_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,

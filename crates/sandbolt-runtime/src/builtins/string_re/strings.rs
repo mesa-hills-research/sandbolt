@@ -218,6 +218,8 @@ pub(super) fn dispatch<'s>(
             let b = arg(ctx, args, 1)?;
             return find(op, ctx, s, a, b);
         }
+        #[cfg(feature = "intl")]
+        14 => return super::super::intl::locale_compare(ctx, s, args),
         20 => {
             let a = arg(ctx, args, 0)?;
             return repeat(ctx, s, a);
@@ -246,6 +248,7 @@ pub(super) fn dispatch<'s>(
         14 | 17 | 39..=51 => {
             let a = arg(ctx, args, 0)?;
             match op {
+                #[cfg(not(feature = "intl"))]
                 14 => compare(ctx, &input, a),
                 17 => normalize_string(ctx, s, &input, a),
                 _ => html(op, ctx, &input, a),
@@ -1194,6 +1197,7 @@ fn normalize_string<'s>(
     out.value(ctx)
 }
 
+#[cfg(not(feature = "intl"))]
 fn compare<'s>(ctx: &mut ExecCtx<'_, 's>, a: &[u16], b: Handle<'s>) -> JsResult<Value> {
     let b = text(ctx, b)?;
     let (a, _charge_a) = normalized(ctx, a, UnicodeNormalization::Nfc)?;

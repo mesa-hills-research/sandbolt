@@ -257,11 +257,12 @@ families! {
     #[cfg(feature = "intl")]
     Intl: super::intl::create => [INTL, LOCALE_CTOR, LOCALE_PROTO, LIST_FORMAT_CTOR, LIST_FORMAT_PROTO,
         SEGMENTER_CTOR, SEGMENTER_PROTO, SEGMENTS_PROTO, SEGMENT_ITERATOR_PROTO,
-        DISPLAY_NAMES_CTOR, DISPLAY_NAMES_PROTO]
+        DISPLAY_NAMES_CTOR, DISPLAY_NAMES_PROTO, COLLATOR_CTOR, COLLATOR_PROTO]
         natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT,
             super::intl::LIST_STATICS, super::intl::SEGMENTER, super::intl::SEGMENTER_STATICS,
             super::intl::SEGMENTS, super::intl::SEGMENT_ITERATOR,
-            super::intl::DISPLAY_NAMES, super::intl::DISPLAY_NAME_STATICS];
+            super::intl::DISPLAY_NAMES, super::intl::DISPLAY_NAME_STATICS,
+            super::intl::COLLATOR, super::intl::COLLATOR_STATICS, super::intl::COLLATOR_COMPARE];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]

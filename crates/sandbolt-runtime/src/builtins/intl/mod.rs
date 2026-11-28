@@ -1,3 +1,4 @@
+mod collator;
 mod display_names;
 mod list;
 mod locale;
@@ -22,6 +23,8 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
+pub(crate) use self::collator::CollatorData;
+pub(super) use self::collator::{COLLATOR, COLLATOR_COMPARE, COLLATOR_STATICS, locale_compare};
 pub(crate) use self::display_names::DisplayNamesData;
 pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
 pub(crate) use self::list::ListFormatData;
@@ -59,7 +62,16 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &LIST_STATICS,
     )?;
     segment::create(ctx, namespace)?;
-    display_names::create(ctx, namespace)
+    display_names::create(ctx, namespace)?;
+    install_class(
+        ctx,
+        namespace,
+        family::COLLATOR_CTOR,
+        family::COLLATOR_PROTO,
+        "Intl.Collator",
+        &COLLATOR,
+        &COLLATOR_STATICS,
+    )
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {
