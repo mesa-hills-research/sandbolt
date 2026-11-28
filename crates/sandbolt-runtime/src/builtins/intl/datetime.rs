@@ -550,6 +550,23 @@ fn format_to_parts<'s>(
 
 #[cfg(test)]
 #[test]
+fn minutes_and_fractional_seconds_include_the_seconds_field() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('ckb-IR', {
+            timeZone:'UTC', calendar:'persian', numberingSystem:'arab', minute:'2-digit', fractionalSecondDigits:3
+        });
+        f.formatToParts(Date.UTC(2006,2,4,1,5,7,891)).map(p => p.type + ':' + p.value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "minute:٠٥|literal::|second:٠٧|literal:٫|fractionalSecond:٨٩١"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn date_skeletons_treat_one_to_three_weekday_letters_as_short() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();

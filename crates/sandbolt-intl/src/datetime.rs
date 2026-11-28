@@ -708,11 +708,18 @@ impl Format {
             digits,
             decimal,
             cycle,
-            request,
+            mut request,
             date_style,
             time_style,
             basic,
         } = config;
+        // In a clock with minutes the fraction belongs to a seconds field.
+        if request.get(Field::Minute).is_some()
+            && request.get(Field::Fraction).is_some()
+            && request.get(Field::Second).is_none()
+        {
+            request.set(Field::Second, Width::TwoDigit);
+        }
         let date = if let Some(style) = date_style {
             Layout::style(locale.style(calendar, "date", style))
         } else {
@@ -765,7 +772,6 @@ impl Format {
                 &mut poll,
             )?
         };
-        let mut request = request;
         if let Some(style @ (Style::Full | Style::Long)) = time_style {
             request.set(
                 Field::Zone,
