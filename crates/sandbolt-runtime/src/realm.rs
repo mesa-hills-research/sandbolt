@@ -115,6 +115,7 @@ macro_rules! intrinsics {
             pub function_proto: ObjId,
             pub function_ctor: ObjId,
             pub throw_type_error: ObjId,
+            pub(crate) legacy_function: Option<crate::builtins::core::LegacyFunctionProperties>,
             $( pub $proto: ObjId, pub $ctor: ObjId, )+
             pub array_iterator_proto: ObjId,
             pub string_iterator_proto: ObjId,
@@ -161,6 +162,7 @@ macro_rules! intrinsics {
                 self.function_proto.trace(tracer);
                 self.function_ctor.trace(tracer);
                 self.throw_type_error.trace(tracer);
+                self.legacy_function.trace(tracer);
                 $( self.$proto.trace(tracer); self.$ctor.trace(tracer); )+
                 self.array_iterator_proto.trace(tracer);
                 self.string_iterator_proto.trace(tracer);
@@ -267,6 +269,7 @@ macro_rules! intrinsics {
             let realm = heap.realms.insert_reserved(Realm {
                 global_object, object_proto: $object, object_ctor: function_proto, function_proto, function_ctor: function_proto,
                 throw_type_error,
+                legacy_function: None,
                 $( $proto, $ctor: function_proto, )+
                 array_iterator_proto,
                 string_iterator_proto,

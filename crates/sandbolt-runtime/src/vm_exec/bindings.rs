@@ -850,7 +850,8 @@ pub(super) fn special_object(
         return Ok(frame[selector as usize - 2]);
     }
     Ok(match selector {
-        0 | 1 => return arguments(ctx, frame, code, selector == 1),
+        0 => return arguments(ctx, frame, code, ArgumentsKind::Unmapped),
+        1 => return arguments(ctx, frame, code, ArgumentsKind::Mapped),
         2 => Value::object(frame.callee),
         3 => frame.new_target.map_or(Value::UNDEFINED, Value::object),
         4 => {
@@ -872,12 +873,20 @@ pub(super) fn special_object(
     })
 }
 
-fn arguments(
+#[derive(Clone, Copy)]
+pub(super) enum ArgumentsKind {
+    Mapped,
+    Unmapped,
+    Snapshot,
+}
+
+pub(super) fn arguments(
     ctx: &mut ExecCtx<'_, '_>,
     frame: CallFrame,
     code: BcId,
-    mapped: bool,
+    kind: ArgumentsKind,
 ) -> JsResult<Value> {
+    let mapped = matches!(kind, ArgumentsKind::Mapped);
     let count = frame.arg_count as usize;
     let start = frame.base as usize + 2;
     let mut parameters = TrackedVec::new();
@@ -928,7 +937,7 @@ fn arguments(
     let length = ctx.root(Value::number(count as f64))?;
     let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
     define_flags(ctx, object, Atom::get("length"), length, flags)?;
-    if mapped {
+    if matches!(kind, ArgumentsKind::Mapped | ArgumentsKind::Snapshot) {
         let callee = ctx.root(Value::object(frame.callee))?;
         define_flags(ctx, object, Atom::get("callee"), callee, flags)?;
     } else {

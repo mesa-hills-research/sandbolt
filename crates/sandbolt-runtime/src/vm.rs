@@ -60,6 +60,7 @@ pub(crate) struct CompiledFunc {
     pub kind: FunctionKind,
     pub(crate) needs_arguments: bool,
     pub(crate) needs_captures: bool,
+    pub(crate) is_entry: bool,
     pub strict: bool,
     pub strict_ranges: TrackedVec<(u32, u32)>,
     pub arg_count: u16,

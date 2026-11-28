@@ -1,10 +1,13 @@
 use crate::atom::Atom;
 use crate::builtins::{make_native_fn, set_fn_metadata};
+use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{BoundFunctionData, ObjectData, ObjectFlags};
+use crate::object::{Accessor, BoundFunctionData, ObjectData, ObjectFlags};
 use crate::ops::property::PropertyDescriptor;
-use crate::value::{StrId, ValueKind};
+use crate::shape::{Shape, ShapeProp};
+use crate::value::{ObjId, ShapeId, StrId, ValueKind};
+use crate::vm::exec::legacy;
 
 use super::*;
 
@@ -16,6 +19,23 @@ const TO_STRING: u16 = 0x44;
 const HAS_INSTANCE: u16 = 0x45;
 const THROW_TYPE_ERROR_OP: u16 = 0x46;
 pub(crate) const THROW_TYPE_ERROR: NativeFnId = id(THROW_TYPE_ERROR_OP);
+const GET_ARGUMENTS: u16 = 0x47;
+const GET_CALLER: u16 = 0x48;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LegacyFunctionProperties {
+    pub shape: ShapeId,
+    pub arguments: Value,
+    pub caller: Value,
+}
+
+impl Trace for LegacyFunctionProperties {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.shape.trace(tracer);
+        self.arguments.trace(tracer);
+        self.caller.trace(tracer);
+    }
+}
 
 const METHODS: &[(u16, &str, u32)] = &[
     (APPLY, "apply", 2),
@@ -51,7 +71,63 @@ pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         };
         define_or_throw(ctx, proto, Atom::get(key), desc)?;
     }
+    install_legacy_properties(ctx, proto_id)?;
     define_global(ctx, "Function", ctor)
+}
+
+fn install_legacy_properties(ctx: &mut ExecCtx<'_, '_>, proto: ObjId) -> JsResult<()> {
+    fn getter(ctx: &mut ExecCtx<'_, '_>, op: u16, name: &str) -> JsResult<Value> {
+        let get = make_native_fn(ctx, id(op), name, 0, false)?;
+        let getter = ctx.get(get);
+        let accessor = ctx.allocate(|rt| {
+            rt.heap.accessors.insert(
+                &rt.heap.ledger,
+                Accessor {
+                    getter,
+                    setter: Value::UNDEFINED,
+                },
+            )
+        })?;
+        let value = Value::accessor(accessor);
+        ctx.root(value)?;
+        Ok(value)
+    }
+    let arguments = getter(ctx, GET_ARGUMENTS, "get arguments")?;
+    let caller = getter(ctx, GET_CALLER, "get caller")?;
+    let props = [
+        ("length", PropFlags::CONFIGURABLE),
+        ("name", PropFlags::CONFIGURABLE),
+        ("arguments", PropFlags::ACCESSOR),
+        ("caller", PropFlags::ACCESSOR),
+        ("prototype", PropFlags::WRITABLE),
+    ];
+    let shape = ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let shape = Shape::build(
+            &heap.ledger,
+            Some(proto),
+            props.len(),
+            props.into_iter().map(|(name, flags)| ShapeProp {
+                key: Atom::get(name),
+                flags,
+            }),
+            0,
+            false,
+        )?;
+        heap.shapes.insert(&heap.ledger, shape)
+    })?;
+    let realm = ctx.realm_id();
+    ctx.runtime
+        .heap
+        .realms
+        .write(realm)
+        .unwrap()
+        .legacy_function = Some(LegacyFunctionProperties {
+        shape,
+        arguments,
+        caller,
+    });
+    Ok(())
 }
 
 pub(super) fn dispatch<'s>(
@@ -62,7 +138,11 @@ pub(super) fn dispatch<'s>(
 ) -> JsResult<Value> {
     match op {
         EMPTY => Ok(Value::UNDEFINED),
-        THROW_TYPE_ERROR_OP => throw_type_error(ctx, this),
+        THROW_TYPE_ERROR_OP => {
+            Err(ctx.throw_type_error("access to caller or arguments is restricted"))
+        }
+        GET_ARGUMENTS => legacy::arguments(ctx, this),
+        GET_CALLER => legacy::caller(ctx, this),
         APPLY => {
             require_callable(ctx, ctx.get(this))?;
             let receiver = arg(ctx, args, 0)?;
@@ -87,19 +167,6 @@ pub(super) fn dispatch<'s>(
         }
         _ => Err(ctx.throw_type_error("unknown Function builtin")),
     }
-}
-
-fn throw_type_error<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
-    // QuickJS exposes no caller or arguments for sloppy ordinary functions.
-    if let Some(id) = ctx.get(this).as_object()
-        && let ObjectData::BytecodeFunction(data) = &ctx.heap().object(id).data
-        && let Some(code) = &ctx.heap().bytecode.get(data.code).unwrap().compiled
-        && !code.strict
-        && code.flags.has_prototype
-    {
-        return Ok(Value::UNDEFINED);
-    }
-    Err(ctx.throw_type_error("access to caller or arguments is restricted"))
 }
 
 fn rest(args: Args<'_>) -> Args<'_> {
