@@ -1,0 +1,382 @@
+//! Locale identifiers and locale data for Sandbolt.
+
+#![deny(unsafe_code)]
+
+mod locale;
+mod tables;
+
+use std::fmt;
+
+pub use locale::Locale;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocaleError;
+
+impl fmt::Display for LocaleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid locale identifier")
+    }
+}
+
+impl std::error::Error for LocaleError {}
+
+fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
+    table
+        .binary_search_by_key(&key, |r| r.0)
+        .ok()
+        .map(|i| table[i].1)
+}
+
+fn lookup_prefix<T: Copy>(table: &[(&'static str, T)], mut key: &str) -> Option<(&'static str, T)> {
+    loop {
+        if let Ok(i) = table.binary_search_by_key(&key, |r| r.0) {
+            return Some(table[i]);
+        }
+        key = key.rsplit_once('-')?.0;
+    }
+}
+
+/// Converts the locale names used in Unix environment variables to locale tags.
+/// `None` selects the engine's English fallback.
+pub fn posix_locale(name: &str) -> Option<Locale> {
+    let (base, modifier) = name.split_once('@').unwrap_or((name, ""));
+    let base = base.split('.').next()?;
+    if base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
+        return None;
+    }
+    let mut locale = Locale::parse(&base.replace('_', "-")).ok()?;
+    match modifier {
+        "latin" => locale.set_script("Latn").ok()?,
+        "cyrillic" => locale.set_script("Cyrl").ok()?,
+        _ => {}
+    }
+    Some(locale)
+}
+
+/// A formatter's locale index and data index. The locale name has no extensions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ListLocale(u16);
+
+impl ListLocale {
+    pub fn lookup(locale: &Locale) -> Option<Self> {
+        let key = locale.base_name().to_ascii_lowercase();
+        loop_lookup(&key, |key| {
+            tables::LIST_LOCALES
+                .binary_search_by_key(&key, |r| r.0)
+                .ok()
+        })
+        .map(|i| Self(u16::try_from(i).expect("list locale index")))
+    }
+
+    pub fn fallback() -> Self {
+        Self::lookup(&Locale::parse("en-US").unwrap()).expect("en-US list patterns")
+    }
+
+    pub fn name(self) -> &'static str {
+        tables::LIST_LOCALES[usize::from(self.0)].0
+    }
+
+    pub fn pattern(self, kind: ListType, style: ListStyle, part: ListPart) -> ListPattern {
+        let (_, data) = tables::LIST_LOCALES[usize::from(self.0)];
+        let index = (kind as usize * 3 + style as usize) * 4 + part as usize;
+        tables::LIST_PATTERNS[usize::from(data)][index]
+    }
+}
+
+/// Looks for a base locale, dropping the least significant subtags in order.
+pub fn loop_lookup<T>(mut key: &str, mut find: impl FnMut(&str) -> Option<T>) -> Option<T> {
+    loop {
+        if let Some(found) = find(key) {
+            return Some(found);
+        }
+        key = key.rsplit_once('-')?.0;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListType {
+    Conjunction,
+    Disjunction,
+    Unit,
+}
+
+impl ListType {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Conjunction => "conjunction",
+            Self::Disjunction => "disjunction",
+            Self::Unit => "unit",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListStyle {
+    Long,
+    Short,
+    Narrow,
+}
+
+impl ListStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Short => "short",
+            Self::Narrow => "narrow",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListPart {
+    Pair,
+    Start,
+    Middle,
+    End,
+}
+
+/// Literals before, between and after the two arguments. The last field says
+/// whether the second argument comes first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ListPattern(
+    pub &'static str,
+    pub &'static str,
+    pub &'static str,
+    pub bool,
+);
+
+impl ListPattern {
+    pub fn for_following(self, locale: ListLocale, units: impl Iterator<Item = u16>) -> Self {
+        let name = locale.name();
+        let language = name.split('-').next().unwrap();
+        let mut units = units;
+        let mut chars = (&mut units).map(|u| u8::try_from(u).map_or(0, |u| u.to_ascii_lowercase()));
+        if language == "es" && self.1 == " y " {
+            let a = chars.next();
+            let b = chars.next();
+            let c = chars.next();
+            if a == Some(b'i')
+                || a == Some(b'h') && b == Some(b'i') && !matches!(c, Some(b'a' | b'e'))
+            {
+                return Self(self.0, " e ", self.2, self.3);
+            }
+        } else if language == "es" && self.1.ends_with(" o ") {
+            let a = chars.next();
+            let b = chars.next();
+            let c = chars.next();
+            if matches!(a, Some(b'o' | b'8'))
+                || a == Some(b'h') && b == Some(b'o')
+                || [a, b] == [Some(b'1'), Some(b'1')] && matches!(c, None | Some(b' '))
+            {
+                let join = if self.1.starts_with(',') {
+                    ", u "
+                } else {
+                    " u "
+                };
+                return Self(self.0, join, self.2, self.3);
+            }
+        } else if language == "he" && self.1.ends_with(" ו") {
+            // Hebrew joins the conjunction to a Hebrew word and hyphenates
+            // it before a word in another script.
+            if units
+                .next()
+                .is_some_and(|u| !(0x0590..=0x05ff).contains(&u) && !(0xfb1d..=0xfb4f).contains(&u))
+            {
+                return Self(
+                    self.0,
+                    if self.1.starts_with(',') {
+                        ", ו-"
+                    } else {
+                        " ו-"
+                    },
+                    self.2,
+                    self.3,
+                );
+            }
+        }
+        self
+    }
+}
+
+impl Locale {
+    pub fn calendars(&self) -> impl Iterator<Item = &str> {
+        let keyword = self.keyword("ca");
+        let defaults = if keyword.is_some() {
+            &[]
+        } else {
+            lookup(tables::CALENDARS, &self.effective_region()).unwrap_or(&["gregory"])
+        };
+        keyword.into_iter().chain(defaults.iter().copied())
+    }
+
+    pub fn hour_cycles(&self) -> impl Iterator<Item = &str> {
+        let keyword = self.keyword("hc");
+        let defaults = if keyword.is_some() {
+            &[]
+        } else {
+            let region = self.effective_region();
+            let key = format!("{}-{region}", self.language());
+            lookup(tables::HOURS, &key)
+                .or_else(|| lookup(tables::HOURS, &region))
+                .or_else(|| lookup(tables::HOURS, "001"))
+                .unwrap()
+        };
+        keyword.into_iter().chain(defaults.iter().copied())
+    }
+
+    pub fn numbering_system(&self) -> &str {
+        if let Some(value) = self.keyword("nu") {
+            return value;
+        }
+        let key = self.base_name().to_ascii_lowercase();
+        lookup_prefix(tables::NUMBERING, &key).map_or("latn", |r| r.1)
+    }
+
+    pub fn collations(&self) -> impl Iterator<Item = &str> {
+        let key = self.base_name().to_ascii_lowercase();
+        let local = lookup_prefix(tables::COLLATIONS, &key).map_or(&[][..], |r| r.1);
+        let mut values = if let Some(value) = self.keyword("co") {
+            vec![value]
+        } else {
+            [local, &["emoji", "eor"]].concat()
+        };
+        values.sort_unstable();
+        values.dedup();
+        values.into_iter()
+    }
+
+    pub fn direction(&self) -> Option<&'static str> {
+        let mut copy;
+        let script = if let Some(script) = self.script() {
+            script
+        } else {
+            copy = self.clone();
+            copy.maximize();
+            copy.script()?
+        };
+        match lookup(tables::SCRIPT_DIRECTIONS, &script.to_ascii_lowercase()) {
+            Some("yes") => Some("rtl"),
+            Some("no") => Some("ltr"),
+            _ => None,
+        }
+    }
+
+    pub fn time_zones(&self) -> Option<&'static [&'static str]> {
+        let region = self.region()?.to_ascii_lowercase();
+        lookup(tables::ZONES, &region)
+    }
+
+    pub fn week(&self) -> (u8, impl Iterator<Item = u8>) {
+        let region = self.effective_region();
+        let day = |table| {
+            lookup(table, &region)
+                .or_else(|| lookup(table, "001"))
+                .unwrap()
+        };
+        let first = self
+            .keyword("fw")
+            .and_then(|s| {
+                ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                    .iter()
+                    .position(|&v| v == s)
+                    .map(|i| i as u8 + 1)
+            })
+            .unwrap_or_else(|| day(tables::FIRSTDAY));
+        let start = day(tables::WEEKENDSTART);
+        let end = day(tables::WEEKENDEND);
+        let weekend = (1..=7).filter(move |day| {
+            if start <= end {
+                (start..=end).contains(day)
+            } else {
+                *day >= start || *day <= end
+            }
+        });
+        (first, weekend)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_language_and_extension_aliases() {
+        for (tag, expected) in [
+            ("sh-Cyrl-SU", "sr-Cyrl-RU"),
+            ("und-Armn-SU", "und-Armn-AM"),
+            ("sgn-Latn-GR", "gss-Latn"),
+            ("hy-arevela", "hy"),
+            ("ja-Latn-hepburn-heploc", "ja-Latn-alalc97"),
+            (
+                "EN-u-NU-LATN-KN-TRUE-CA-ISLAMICC",
+                "en-u-ca-islamic-civil-kn-nu-latn",
+            ),
+            (
+                "de-t-IW-m0-names-x-PRIVATE",
+                "de-t-he-m0-prprname-x-private",
+            ),
+        ] {
+            assert_eq!(Locale::parse(tag).unwrap().to_string(), expected);
+        }
+        for tag in [
+            "x-private",
+            "en-ca-CA",
+            "en-oxendict-OXENDICT",
+            "en-t-m0",
+            "en-u-77",
+            "en-u-aa-u-bb",
+        ] {
+            assert_eq!(Locale::parse(tag), Err(LocaleError), "{tag}");
+        }
+    }
+
+    #[test]
+    fn maximizes_and_minimizes_without_losing_extensions() {
+        let mut locale = Locale::parse("und-419-u-kn-x-abc").unwrap();
+        locale.maximize();
+        assert_eq!(locale.to_string(), "es-Latn-419-u-kn-x-abc");
+        locale.minimize();
+        assert_eq!(locale.to_string(), "es-419-u-kn-x-abc");
+        let mut locale = Locale::parse("abcdefgh").unwrap();
+        locale.maximize();
+        assert_eq!(locale.to_string(), "abcdefgh");
+    }
+
+    #[test]
+    fn matches_covered_locales_and_inherits_list_patterns() {
+        let locale = ListLocale::lookup(&Locale::parse("es-MX-u-kn").unwrap()).unwrap();
+        assert_eq!(locale.name(), "es-mx");
+        let pattern = locale.pattern(ListType::Conjunction, ListStyle::Long, ListPart::End);
+        assert_eq!(pattern.1, " y ");
+        assert_eq!(
+            pattern.for_following(locale, "higos".encode_utf16()).1,
+            " e "
+        );
+        assert_eq!(
+            pattern.for_following(locale, "hielo".encode_utf16()).1,
+            " y "
+        );
+        assert!(ListLocale::lookup(&Locale::parse("qfz").unwrap()).is_none());
+    }
+
+    #[test]
+    fn generated_likely_and_list_locales_round_trip() {
+        for &(from, to) in tables::LIKELY {
+            Locale::parse(from).unwrap_or_else(|_| panic!("{from}"));
+            Locale::parse(to).unwrap_or_else(|_| panic!("{to}"));
+        }
+        for &(name, index) in tables::LIST_LOCALES {
+            Locale::parse(name).unwrap_or_else(|_| panic!("{name}"));
+            assert!(usize::from(index) < tables::LIST_PATTERNS.len());
+        }
+    }
+
+    #[test]
+    fn reads_posix_locales() {
+        assert!(posix_locale("C.UTF-8").is_none());
+        assert_eq!(
+            posix_locale("sr_RS.UTF-8@latin").unwrap().to_string(),
+            "sr-Latn-RS"
+        );
+    }
+}
