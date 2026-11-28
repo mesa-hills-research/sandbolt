@@ -78,8 +78,8 @@ pub struct OpcodeInfo {
 
 macro_rules! opcodes {
     ($($op:ident, $name:literal, $size:literal, $pop:literal, $push:literal, $fmt:ident;)+) => {
-        /// QuickJS-ng v0.17.0 opcode bytes, including short forms and the
-        /// reserved zero sentinel. Unresolved compiler operations use [`crate::IrOp`].
+        /// QuickJS-ng v0.17.0 opcode bytes followed by Sandbolt extensions.
+        /// Unresolved compiler operations use [`crate::IrOp`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum Opcode {
@@ -355,8 +355,12 @@ opcodes! {
     IsNull, "is_null", 1, 1, 1, None;
     TypeofIsUndefined, "typeof_is_undefined", 1, 1, 1, None;
     TypeofIsFunction, "typeof_is_function", 1, 1, 1, None;
+
+    // Sandbolt extensions.
     ImportSource, "import_source", 1, 2, 1, None;
     ImportDefer, "import_defer", 1, 2, 1, None;
+    DecoratorStep, "decorator_step", 2, 8, 1, U8;
+    DecoratorOperation, "decorator_operation", 2, 3, 1, U8;
 }
 
 /// Number of executable opcodes, excluding [`Opcode::Invalid`].

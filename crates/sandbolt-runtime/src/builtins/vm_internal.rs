@@ -218,7 +218,11 @@ pub fn dispatch<'s>(
     this: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
+    use exec::decorators;
     match id {
+        decorators::ADD_INITIALIZER | decorators::GET | decorators::SET | decorators::HAS => {
+            decorators::callback(ctx, id, args)
+        }
         EVAL => {
             let Some(arg) = args.get(0) else {
                 return Ok(Value::UNDEFINED);

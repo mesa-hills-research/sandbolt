@@ -68,7 +68,12 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         })
         .collect::<Vec<_>>();
     assert_eq!(table.len(), 252);
-    let extensions = [Opcode::ImportSource, Opcode::ImportDefer];
+    let extensions = [
+        Opcode::ImportSource,
+        Opcode::ImportDefer,
+        Opcode::DecoratorStep,
+        Opcode::DecoratorOperation,
+    ];
     assert_eq!(&Opcode::ALL[table.len()..], extensions);
     assert_eq!(Opcode::ALL.len(), OPCODE_INFO.len());
     assert_eq!(OPCODE_COUNT, Opcode::ALL.len() - 1);
@@ -91,8 +96,8 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         }
     }
     assert_eq!(Opcode::from_u8(0), None);
-    for invalid in Opcode::ALL.len() as u8..=255 {
-        assert_eq!(Opcode::from_u8(invalid), None);
+    for invalid in Opcode::ALL.len()..=usize::from(u8::MAX) {
+        assert_eq!(Opcode::from_u8(invalid as u8), None);
     }
 }
 

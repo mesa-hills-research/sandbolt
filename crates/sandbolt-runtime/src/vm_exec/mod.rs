@@ -1,6 +1,7 @@
 mod bindings;
 mod cache;
 pub(crate) mod coroutines;
+pub(crate) mod decorators;
 pub(crate) mod eval;
 mod fast;
 mod iterators;
@@ -5004,6 +5005,9 @@ fn slow_op(
         | DefineMethodComputed | DefineClass | DefineClassComputed | CopyDataProperties
         | Append | Regexp => {
             objects::object_op(ctx, frame, code, inst, strict)?;
+        }
+        DecoratorStep | DecoratorOperation => {
+            decorators::execute(ctx, inst)?;
         }
         ForInStart | ForInNext | ForOfStart | ForAwaitOfStart | ForOfNext | IteratorClose
         | IteratorGetValueDone | IteratorNext | IteratorCall | UsingCheck | UsingDisposeInit

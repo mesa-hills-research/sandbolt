@@ -941,6 +941,9 @@ impl<'a> Validator<'a> {
     }
 
     fn class(&mut self, class: &'a Class, span: Span) -> Result {
+        for &decorator in &class.decorators {
+            self.expression(decorator)?;
+        }
         let outer = self.ctx;
         self.ctx.strict = true;
         if let Some(name) = &class.name {
@@ -993,19 +996,29 @@ impl<'a> Validator<'a> {
         for element in &class.elements {
             match element {
                 ClassElement::Field {
-                    key, initializer, ..
+                    decorators,
+                    key,
+                    initializer,
+                    ..
                 } => {
+                    for &decorator in decorators {
+                        self.expression(decorator)?;
+                    }
                     self.name(key, span)?;
                     if let Some(id) = initializer {
                         self.class_initializer(false, |v| v.expression(*id))?;
                     }
                 }
                 ClassElement::Method {
+                    decorators,
                     key,
                     function,
                     kind,
                     ..
                 } => {
+                    for &decorator in decorators {
+                        self.expression(decorator)?;
+                    }
                     self.name(key, span)?;
                     self.function(function, Some(*kind), class.extends.is_some(), false)?;
                 }

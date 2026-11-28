@@ -389,6 +389,7 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct Class {
+    pub decorators: Vec<ExprId>,
     pub name: Option<Ident>,
     pub extends: Option<ExprId>,
     pub elements: Vec<ClassElement>,
@@ -397,11 +398,14 @@ pub struct Class {
 #[derive(Debug, Clone)]
 pub enum ClassElement {
     Field {
+        decorators: Vec<ExprId>,
         key: Name,
         initializer: Option<ExprId>,
         is_static: bool,
+        is_accessor: bool,
     },
     Method {
+        decorators: Vec<ExprId>,
         key: Name,
         function: Function,
         kind: MethodKind,

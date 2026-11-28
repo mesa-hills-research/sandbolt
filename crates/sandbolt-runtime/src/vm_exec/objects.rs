@@ -460,30 +460,8 @@ pub(super) fn object_op(
                     }
                     _ => unreachable!(),
                 };
-                let kind = flags & 3;
-                set_name(
-                    ctx,
-                    h(1),
-                    key,
-                    match kind {
-                        1 => Some("get "),
-                        2 => Some("set "),
-                        _ => None,
-                    },
-                )?;
-                let id = ctx.object_id(object)?;
-                set_home(ctx, ctx.get(h(1)), id);
-                let descriptor = property::PropertyDescriptor {
-                    configurable: Some(true),
-                    enumerable: Some(flags & 4 != 0),
-                    value: (kind == 0).then(|| h(1)),
-                    writable: (kind == 0).then_some(true),
-                    get: (kind == 1).then(|| h(1)),
-                    set: (kind == 2).then(|| h(1)),
-                };
-                if !property::define_own_property(ctx, object, key, descriptor)? {
-                    return Err(ctx.throw_type_error("cannot define method"));
-                }
+                prepare_method(ctx, object, key, h(1), flags & 3)?;
+                define_method_property(ctx, object, key, h(1), flags)?;
                 none(drop)
             }
             DefineClass | DefineClassComputed => {
@@ -527,7 +505,48 @@ pub(super) fn object_op(
     Ok(())
 }
 
-fn private_key<'s>(ctx: &mut ExecCtx<'_, 's>, key: Handle<'s>) -> JsResult<PropKey> {
+#[inline]
+pub(super) fn define_method_property<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    object: Handle<'s>,
+    key: PropKey,
+    method: Handle<'s>,
+    flags: u8,
+) -> JsResult<()> {
+    let kind = flags & 3;
+    let descriptor = property::PropertyDescriptor {
+        configurable: Some(true),
+        enumerable: Some(flags & 4 != 0),
+        value: (kind == 0).then_some(method),
+        writable: (kind == 0).then_some(true),
+        get: (kind == 1).then_some(method),
+        set: (kind == 2).then_some(method),
+    };
+    if !property::define_own_property(ctx, object, key, descriptor)? {
+        return Err(ctx.throw_type_error("cannot define method"));
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_method<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    home: Handle<'s>,
+    key: PropKey,
+    method: Handle<'s>,
+    kind: u8,
+) -> JsResult<()> {
+    let prefix = match kind {
+        1 => Some("get "),
+        2 => Some("set "),
+        _ => None,
+    };
+    set_name(ctx, method, key, prefix)?;
+    let home = ctx.object_id(home)?;
+    set_home(ctx, ctx.get(method), home);
+    Ok(())
+}
+
+pub(super) fn private_key<'s>(ctx: &mut ExecCtx<'_, 's>, key: Handle<'s>) -> JsResult<PropKey> {
     let ValueKind::Symbol(id) = ctx.get(key).decode() else {
         return Err(ctx.throw_type_error("invalid private name"));
     };

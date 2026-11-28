@@ -72,11 +72,16 @@ impl Parser<'_> {
                 return Err(self.error_at(f.span, "Expected an ordinary function declaration"));
             }
             Stmt::Function(f)
-        } else if self.word("class") {
+        } else if self.word("class") || self.punct("@") {
             if !list {
                 return Err(self.error("Class declaration requires a statement list"));
             }
-            Stmt::Class(self.class(true)?)
+            let decorators = self.decorators()?;
+            if pos == Position::Root && self.opts.goal == ParseGoal::Module && self.word("export") {
+                Stmt::Export(self.export_class(decorators)?)
+            } else {
+                Stmt::Class(self.class(true, decorators)?)
+            }
         } else if let Some(decl) = self.declaration_kind(false, list)? {
             if !list && decl != DeclKind::Var {
                 return Err(self.error("Lexical declaration requires a statement list"));
@@ -262,7 +267,7 @@ impl Parser<'_> {
         self.stmt(start, Stmt::Block(body))
     }
 
-    fn paren_expression(&mut self) -> Result<ExprId> {
+    pub(super) fn paren_expression(&mut self) -> Result<ExprId> {
         self.expect("(")?;
         let result = self.expression(true)?;
         self.expect(")")?;
@@ -485,7 +490,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn class(&mut self, named: bool) -> Result<Class> {
+    pub(super) fn class(&mut self, named: bool, decorators: Vec<ExprId>) -> Result<Class> {
         self.expect_word("class")?;
         let outer = self.ctx;
         self.ctx.strict = true;
@@ -515,10 +520,14 @@ impl Parser<'_> {
             if self.eat(";")? {
                 continue;
             }
+            let element_decorators = self.decorators()?;
             let mut is_static = false;
             if self.word("static") {
                 let next = self.peek()?;
                 if next.kind == TokenKind::Punct("{") {
+                    if !element_decorators.is_empty() {
+                        return Err(self.error("Static blocks cannot be decorated"));
+                    }
                     self.next()?;
                     self.next()?;
                     let context = self.ctx;
@@ -536,44 +545,63 @@ impl Parser<'_> {
                 }
             }
             let start = self.start();
-            let (key, mut kind, is_async, is_generator) = self.method_name(true)?;
-            let element =
-                if self.punct("(") || kind != MethodKind::Method || is_async || is_generator {
-                    let function = self.method(start, is_async, is_generator, true)?;
-                    if !is_static && name_is(&key, "constructor") {
-                        if kind != MethodKind::Method || is_async || is_generator {
-                            return Err(self.error("Constructor must be an ordinary method"));
-                        }
-                        kind = MethodKind::Constructor;
+            let is_accessor = if self.word("accessor") {
+                let next = self.peek()?;
+                !next.line_before && property_name_start(&next, true)
+            } else {
+                false
+            };
+            let (key, mut kind, is_async, is_generator) = if is_accessor {
+                self.next()?;
+                (self.property_name(true)?, MethodKind::Method, false, false)
+            } else {
+                self.method_name(true)?
+            };
+            let element = if !is_accessor
+                && (self.punct("(") || kind != MethodKind::Method || is_async || is_generator)
+            {
+                let function = self.method(start, is_async, is_generator, true)?;
+                if !is_static && name_is(&key, "constructor") {
+                    if kind != MethodKind::Method || is_async || is_generator {
+                        return Err(self.error("Constructor must be an ordinary method"));
                     }
-                    ClassElement::Method {
-                        key,
-                        function,
-                        kind,
-                        is_static,
+                    if !element_decorators.is_empty() {
+                        return Err(self.error("Constructors cannot be decorated"));
                     }
+                    kind = MethodKind::Constructor;
+                }
+                ClassElement::Method {
+                    decorators: element_decorators,
+                    key,
+                    function,
+                    kind,
+                    is_static,
+                }
+            } else {
+                let initializer = if self.eat("=")? {
+                    let ctx = self.ctx;
+                    self.ctx.await_expr = false;
+                    self.ctx.yield_expr = false;
+                    let expr = self.assignment(true)?;
+                    self.ctx = ctx;
+                    Some(expr)
                 } else {
-                    let initializer = if self.eat("=")? {
-                        let ctx = self.ctx;
-                        self.ctx.await_expr = false;
-                        self.ctx.yield_expr = false;
-                        let expr = self.assignment(true)?;
-                        self.ctx = ctx;
-                        Some(expr)
-                    } else {
-                        None
-                    };
-                    self.asi()?;
-                    ClassElement::Field {
-                        key,
-                        initializer,
-                        is_static,
-                    }
+                    None
                 };
+                self.asi()?;
+                ClassElement::Field {
+                    decorators: element_decorators,
+                    key,
+                    initializer,
+                    is_static,
+                    is_accessor,
+                }
+            };
             self.push(&mut elements, element)?;
         }
         self.ctx = outer;
         Ok(Class {
+            decorators,
             name,
             extends,
             elements,

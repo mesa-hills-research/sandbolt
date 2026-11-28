@@ -73,6 +73,19 @@ impl Parser<'_> {
         Ok(matches!(binding.kind, TokenKind::Word(_)))
     }
 
+    pub(super) fn export_class(&mut self, decorators: Vec<ExprId>) -> Result<ExportDeclaration> {
+        self.expect_word("export")?;
+        let default = self.eat_word("default")?;
+        let start = self.start();
+        let class = self.class(!default, decorators)?;
+        let stmt = self.stmt(start, Stmt::Class(class))?;
+        Ok(if default {
+            ExportDeclaration::DefaultDeclaration(stmt)
+        } else {
+            ExportDeclaration::Declaration(stmt)
+        })
+    }
+
     pub(super) fn export(&mut self) -> Result<ExportDeclaration> {
         self.expect_word("export")?;
         let start = self.start();
@@ -84,8 +97,9 @@ impl Parser<'_> {
                     self.stmt(start, kind)?,
                 ));
             }
-            if self.word("class") {
-                let kind = Stmt::Class(self.class(false)?);
+            if self.word("class") || self.punct("@") {
+                let decorators = self.decorators()?;
+                let kind = Stmt::Class(self.class(false, decorators)?);
                 return Ok(ExportDeclaration::DefaultDeclaration(
                     self.stmt(start, kind)?,
                 ));
@@ -140,8 +154,9 @@ impl Parser<'_> {
         }
         let kind = if self.word("function") || self.is_async_function()? {
             Stmt::Function(self.function(true)?)
-        } else if self.word("class") {
-            Stmt::Class(self.class(true)?)
+        } else if self.word("class") || self.punct("@") {
+            let decorators = self.decorators()?;
+            Stmt::Class(self.class(true, decorators)?)
         } else if word_is_one(&self.current, &["let", "const", "var"]) {
             let decl = if self.word("var") {
                 DeclKind::Var

@@ -23,10 +23,11 @@ pub enum WellKnown {
     AsyncIterator,
     Dispose,
     AsyncDispose,
+    Metadata,
 }
 
 impl WellKnown {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; Self::Metadata as usize + 1] = [
         Self::ToPrimitive,
         Self::Iterator,
         Self::Match,
@@ -42,10 +43,15 @@ impl WellKnown {
         Self::AsyncIterator,
         Self::Dispose,
         Self::AsyncDispose,
+        Self::Metadata,
     ];
 
     pub fn description(self) -> &'static str {
-        crate::atom::BUILTIN_ATOMS[crate::atom::FIRST_SYMBOL_ATOM as usize + self as usize]
+        if self == Self::Metadata {
+            "Symbol.metadata"
+        } else {
+            crate::atom::BUILTIN_ATOMS[crate::atom::FIRST_SYMBOL_ATOM as usize + self as usize]
+        }
     }
 }
 
@@ -87,7 +93,7 @@ pub struct SymbolRegistry {
     keys: TrackedVec<(u32, SymId)>,
     issued: u32,
     registered: TrackedVec<(StrId, SymId)>,
-    well_known: [Option<SymId>; 15],
+    well_known: [Option<SymId>; WellKnown::ALL.len()],
 }
 
 impl SymbolRegistry {
