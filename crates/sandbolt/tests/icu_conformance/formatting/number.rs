@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use super::source::lines;
-use crate::runner::{Group, call, engine, function};
+use super::source::{Source, columns, from, lines, literal, literals, table};
+use crate::runner::{Group, Release, Suite, call, engine, function};
 use sandbolt::{JsEngine, Persistent};
 
 const FORMAT: &str = r#"(locale, options, input, plural) => plural
@@ -12,9 +12,46 @@ const FORMAT: &str = r#"(locale, options, input, plural) => plural
     : new Intl.NumberFormat(locale, JSON.parse(options)).format(input)"#;
 const ICU_C: &str = "icu4c/source/test/testdata/";
 const ICU_J: &str = "icu4j/main/core/src/test/resources/com/ibm/icu/dev/test/format/";
+const JAVA: &str = "icu4j/main/common_tests/src/test/java/com/ibm/icu/dev/test/";
+
+pub(super) fn register(suite: &mut Suite) {
+    suite.add(
+        Release::Cldr49,
+        "format/numberpermutationtest.txt",
+        permutations,
+    );
+    suite.add(Release::Cldr49, "format/dcfmtest.txt", decimal);
+    suite.add(
+        Release::Cldr49,
+        "format/numberformattestspecification.txt",
+        specification,
+    );
+    suite.add(Release::Cldr49, "format/NumberFormatTestCases.txt", c_cases);
+    suite.add(
+        Release::Cldr49,
+        "format/icu4j-NumberFormatTestCases.txt",
+        java_cases,
+    );
+    suite.add(Release::Cldr49, "format/unumberformattertst.c", increment);
+    suite.add(
+        Release::Cldr49,
+        "format/NumberFormatterApiTest.java",
+        precision,
+    );
+    suite.add(
+        Release::Cldr49,
+        "format/currtest.c",
+        currency_fraction_digits,
+    );
+    suite.add(
+        Release::Cldr49,
+        "format/CompactDecimalFormatTest.java",
+        compact_serbian,
+    );
+}
 
 #[derive(Default)]
-struct Options(BTreeMap<&'static str, String>);
+pub(super) struct Options(BTreeMap<&'static str, String>);
 
 impl Options {
     fn text(&mut self, key: &'static str, value: &str) {
@@ -38,7 +75,7 @@ impl Options {
         self.raw(max_key, max);
     }
 
-    fn json(&self) -> String {
+    pub(super) fn json(&self) -> String {
         let mut json = String::from("{");
         for (i, (key, value)) in self.0.iter().enumerate() {
             if i != 0 {
@@ -59,7 +96,7 @@ enum Precision {
 use Precision::{Fraction, Significant};
 
 // All scaled inputs in these fixtures have integral multiplier and terminating quotient.
-fn scale(input: &str, numerator: i128, denominator: i128) -> String {
+pub(super) fn scale(input: &str, numerator: i128, denominator: i128) -> String {
     if matches!(input, "NaN" | "Infinity" | "-Infinity") {
         return match (input, numerator < 0) {
             ("Infinity", true) => "-Infinity",
@@ -86,7 +123,7 @@ fn scale(input: &str, numerator: i128, denominator: i128) -> String {
     format!("{sign}{}e{exp}", n / denominator)
 }
 
-fn skeleton_options(skeleton: &str) -> Option<(Options, i128)> {
+pub(super) fn skeleton_options(skeleton: &str) -> Option<(Options, i128)> {
     let parts = skeleton.split_ascii_whitespace().collect::<Vec<_>>();
     let mut opts = Options::default();
     opts.text("roundingMode", "halfEven");
@@ -423,6 +460,19 @@ impl Checks {
         Self { vm, fun }
     }
 
+    fn format(
+        &mut self,
+        group: &mut Group,
+        case: impl std::fmt::Display,
+        locale: &str,
+        opts: &Options,
+        input: &str,
+        want: &str,
+    ) {
+        let actual = call(&mut self.vm, &self.fun, &[locale, &opts.json(), input, ""]);
+        group.compare(case, want, &actual);
+    }
+
     fn decimal<'a>(
         &mut self,
         group: &mut Group,
@@ -630,4 +680,188 @@ pub(super) fn c_cases(group: &mut Group) {
 }
 pub(super) fn java_cases(group: &mut Group) {
     format_cases(group, ICU_J);
+}
+
+fn increment(group: &mut Group) {
+    let data = group.fixture("icu4c/source/test/cintltst/unumberformattertst.c");
+    let src = Source::new(&data);
+    let block = src.from("void Test21674_State(void) {");
+    let settings = literals(from(block, "unumf_openForSkeletonAndLocale(")[0].text);
+    let (opts, divisor) = skeleton_options(&settings[0]).unwrap();
+    assert_eq!(divisor, 1);
+    let mut vm = engine();
+    let format = function(
+        &mut vm,
+        &format!(
+            "new Intl.NumberFormat({:?}, {}).format",
+            settings[1],
+            opts.json()
+        ),
+    );
+    for row in table(block, "TestCase cases[] =") {
+        let c = columns(row.text, 2);
+        group.compare(row.line, literal(c[1]), call(&mut vm, &format, &[c[0]]));
+    }
+}
+
+fn precision(group: &mut Group) {
+    let data = group.fixture(&format!("{JAVA}number/NumberFormatterApiTest.java"));
+    let src = Source::new(&data);
+    let mut checks = Checks::new();
+    for name in [
+        "Hide If Whole A",
+        "Hide If Whole B",
+        "Hide If Whole with Rounding Mode A (ICU-21881)",
+        "Hide If Whole with Rounding Mode B (ICU-21881)",
+        "FracSig with Trailing Zero Display",
+    ] {
+        let block = src.from(&format!("\"{name}\""));
+        let (opts, divisor) = skeleton_options(&literal(block[1].text)).unwrap();
+        assert_eq!(divisor, 1);
+        let args = from(block, "ULocale.ENGLISH,");
+        checks.format(
+            group,
+            args[2].line,
+            "en",
+            &opts,
+            args[1].text.trim_end_matches(','),
+            &literal(args[2].text),
+        );
+    }
+    let block = src.from("\"Currency Standard with Trailing Zero Display\"");
+    let (opts, divisor) = skeleton_options(&literal(block[1].text)).unwrap();
+    assert_eq!(divisor, 1);
+    let results = from(block, "ULocale.ENGLISH,");
+    let inputs = from(
+        src.from("static void assertFormatDescending("),
+        "new double[] {",
+    )[0]
+    .text;
+    let values = inputs
+        .strip_prefix("new double[] {")
+        .unwrap()
+        .strip_suffix("};")
+        .unwrap();
+    for (i, input) in values.split(',').map(str::trim).enumerate() {
+        let result = results[i + 1];
+        checks.format(
+            group,
+            result.line,
+            "en",
+            &opts,
+            input,
+            &literal(result.text),
+        );
+    }
+    let block = src.from("void testCurrencyPrecisionCacheMutation()");
+    let currency = literal(from(block, "Currency.getInstance(")[0].text);
+    for name in ["actual1", "actual2", "actual3"] {
+        let call = from(block, &format!("String {name} ="));
+        let input = from(call, ".format(");
+        let mut skeleton = format!("currency/{currency} precision-currency-standard");
+        if call[..input[0].line - call[0].line]
+            .iter()
+            .any(|row| row.text.contains("TrailingZeroDisplay.HIDE_IF_WHOLE"))
+        {
+            skeleton.push_str("/w");
+        }
+        let (opts, divisor) = skeleton_options(&skeleton).unwrap();
+        assert_eq!(divisor, 1);
+        let value = input[0]
+            .text
+            .strip_prefix(".format(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let result = from(input, "assertEquals(")[0];
+        checks.format(
+            group,
+            result.line,
+            "en-US",
+            &opts,
+            value,
+            &literals(result.text)[1],
+        );
+    }
+    let block = src.from("void roundingPriorityCoverageTest()");
+    for row in table(block, "new String[][] {") {
+        let c = columns(row.text, 5);
+        let value = literal(c[0]);
+        for (i, min_frac, min_sig, priority) in [
+            (1, 0, 1, "morePrecision"),
+            (2, 0, 1, "lessPrecision"),
+            (3, 1, 3, "morePrecision"),
+            (4, 1, 3, "lessPrecision"),
+        ] {
+            let mut opts = Options::default();
+            opts.precision(Fraction, min_frac, 1);
+            opts.precision(Significant, min_sig, 3);
+            opts.text("roundingPriority", priority);
+            opts.text("roundingMode", "halfEven");
+            opts.raw("useGrouping", false);
+            checks.format(
+                group,
+                format!("{}:{i}", row.line),
+                "en",
+                &opts,
+                &value,
+                &literal(c[i]),
+            );
+        }
+    }
+}
+
+fn currency_fraction_digits(group: &mut Group) {
+    let data = group.fixture("icu4c/source/test/cintltst/currtest.c");
+    let src = Source::new(&data);
+    let block = src.from("static void TestFractionDigitOverride(void) {");
+    let locale = literal(from(block, "unum_open(")[0].text).replace('_', "-");
+    let mut opts = Options::default();
+    opts.text("style", "currency");
+    opts.text("currency", "HUF");
+    let mut input = "";
+    let mut checks = Checks::new();
+    for row in block
+        .iter()
+        .take_while(|row| !row.text.starts_with("unum_close("))
+    {
+        if let Some(digits) = row
+            .text
+            .strip_prefix("unum_setAttribute(fmt, UNUM_FRACTION_DIGITS, ")
+        {
+            let digits = digits.strip_suffix(");").unwrap().parse().unwrap();
+            opts.precision(Fraction, digits, digits);
+        } else if row.text.starts_with("unum_formatDouble(") {
+            input = row.text.split(',').nth(1).unwrap().trim();
+        } else if let Some(args) = row.text.strip_prefix("u_unescape(") {
+            let name = args.split(',').next().unwrap();
+            let expected = from(block, &format!("const char {name}[] ="))[0];
+            checks.format(
+                group,
+                row.line,
+                &locale,
+                &opts,
+                input,
+                &literal(expected.text),
+            );
+        }
+    }
+}
+
+fn compact_serbian(group: &mut Group) {
+    let data = group.fixture(&format!("{JAVA}format/CompactDecimalFormatTest.java"));
+    let src = Source::new(&data);
+    let mut opts = Options::default();
+    opts.text("notation", "compact");
+    opts.text("compactDisplay", "long");
+    opts.raw("maximumSignificantDigits", 2);
+    let mut checks = Checks::new();
+    for row in src.table("Object[][] SerbianTestDataLongNegative =") {
+        let c = columns(row.text, 2);
+        let input = c[0].strip_suffix('f').map_or_else(
+            || c[0].to_owned(),
+            |value| f64::from(value.parse::<f32>().unwrap()).to_string(),
+        );
+        checks.format(group, row.line, "sr", &opts, &input, &literal(c[1]));
+    }
 }

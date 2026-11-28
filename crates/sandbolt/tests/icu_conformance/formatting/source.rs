@@ -250,6 +250,68 @@ pub(super) fn literal(text: &str) -> String {
     tokens.concat()
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Span<'a> {
+    pub label: &'a str,
+    pub start: usize,
+    pub end: usize,
+}
+
+// ICU field offsets and endpoint spans count UTF-16 code units. A nested
+// field such as a grouping separator takes precedence over its parent.
+pub(super) fn positioned_parts(
+    text: &[u16],
+    fields: &[Span<'_>],
+    sources: Option<&[Span<'_>]>,
+) -> String {
+    let mut bounds = vec![0, text.len()];
+    for span in fields.iter().chain(sources.into_iter().flatten()) {
+        assert!(span.start < span.end && span.end <= text.len());
+        bounds.extend([span.start, span.end]);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds
+        .windows(2)
+        .map(|pair| {
+            let (start, end) = (pair[0], pair[1]);
+            let covers = |span: &&Span<'_>| span.start <= start && end <= span.end;
+            let kind = fields
+                .iter()
+                .filter(covers)
+                .min_by_key(|s| s.end - s.start)
+                .map_or("literal", |s| s.label);
+            let value = String::from_utf16(&text[start..end]).unwrap();
+            if let Some(sources) = sources {
+                let source = sources.iter().find(covers).map_or("shared", |s| s.label);
+                format!("{source} {kind} {value}")
+            } else {
+                format!("{kind} {value}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn number_field(field: &str, units: &[u16]) -> &'static str {
+    match field {
+        "UNUM_SIGN_FIELD" if units == [u16::from(b'-')] => "minusSign",
+        "UNUM_SIGN_FIELD" if units == [u16::from(b'+')] => "plusSign",
+        "UNUM_FRACTION_FIELD" => "fraction",
+        "UNUM_CURRENCY_FIELD" => "currency",
+        "UNUM_DECIMAL_SEPARATOR_FIELD" => "decimal",
+        "UNUM_EXPONENT_SYMBOL_FIELD" => "exponentSeparator",
+        "UNUM_EXPONENT_SIGN_FIELD" => "exponentMinusSign",
+        "UNUM_EXPONENT_FIELD" => "exponentInteger",
+        "UNUM_MEASURE_UNIT_FIELD" | "DecimalFormat::kMeasureUnitField" => "unit",
+        "UNUM_INTEGER_FIELD" => "integer",
+        "UNUM_COMPACT_FIELD" => "compact",
+        "UNUM_GROUPING_SEPARATOR_FIELD" => "group",
+        "UNUM_APPROXIMATELY_SIGN_FIELD" => "approximatelySign",
+        _ => panic!("unknown ICU number field {field}"),
+    }
+}
+
 pub(super) fn resource(source: &str) -> Resource<'_> {
     fn body<'a>(
         name: &'a str,

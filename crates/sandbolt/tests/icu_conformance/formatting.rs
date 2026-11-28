@@ -2,6 +2,8 @@ mod date;
 mod duration;
 mod list;
 mod number;
+mod number_parts;
+mod number_range;
 mod plural;
 mod relative;
 mod source;
@@ -23,27 +25,9 @@ pub(super) fn register(suite: &mut Suite) {
         "format/JavaTimeFormatTest.java",
         date::java_intervals,
     );
-    suite.add(
-        Release::Cldr49,
-        "format/numberpermutationtest.txt",
-        number::permutations,
-    );
-    suite.add(Release::Cldr49, "format/dcfmtest.txt", number::decimal);
-    suite.add(
-        Release::Cldr49,
-        "format/numberformattestspecification.txt",
-        number::specification,
-    );
-    suite.add(
-        Release::Cldr49,
-        "format/NumberFormatTestCases.txt",
-        number::c_cases,
-    );
-    suite.add(
-        Release::Cldr49,
-        "format/icu4j-NumberFormatTestCases.txt",
-        number::java_cases,
-    );
+    number::register(suite);
+    number_parts::register(suite);
+    number_range::register(suite);
     suite.add(Release::Cldr49, "format/plurals.txt", plural::samples);
     suite.add(Release::Cldr49, "format/pluralRanges.txt", plural::ranges);
     suite.add(Release::Cldr49, "format/icu4j-plurals.txt", plural::phrases);
