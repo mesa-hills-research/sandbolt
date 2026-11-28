@@ -735,6 +735,7 @@ pub struct Runtime {
     pub(crate) modules: TrackedVec<ModId>,
     pub(crate) active_coroutines: TrackedVec<CoroId>,
     pub(crate) native_dispatch: &'static [NativeFn],
+    pub(crate) time_zone: Option<crate::builtins::time_zone::TimeZone>,
     /// Whether `install_builtins` also defines the families kept for tests.
     #[cfg(test)]
     pub(crate) test_families: bool,
@@ -776,6 +777,7 @@ impl Runtime {
             modules: TrackedVec::new(),
             active_coroutines: TrackedVec::new(),
             native_dispatch: &[],
+            time_zone: None,
             #[cfg(test)]
             test_families: false,
             #[cfg(test)]

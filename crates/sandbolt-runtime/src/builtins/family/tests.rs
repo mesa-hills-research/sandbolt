@@ -300,6 +300,39 @@ fn year_month_rounding_checks_the_far_end_of_an_exact_difference() {
 }
 
 #[test]
+fn date_resolves_the_instant_intrinsic_only_when_called() {
+    let mut engine = engine();
+    let realm = engine.default_realm();
+    assert_eq!(
+        eval(&mut engine, "typeof Date.prototype.toTemporalInstant"),
+        "function"
+    );
+    assert!(
+        engine
+            .runtime()
+            .heap()
+            .realm(realm)
+            .created(TEMPORAL)
+            .is_none()
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Date(-1).toTemporalInstant().epochNanoseconds.toString()"
+        ),
+        "-1000000"
+    );
+    assert!(
+        engine
+            .runtime()
+            .heap()
+            .realm(realm)
+            .created(INSTANT_PROTO)
+            .is_some()
+    );
+}
+
+#[test]
 fn listing_global_names_creates_nothing() {
     let mut engine = engine();
     let listed = eval(

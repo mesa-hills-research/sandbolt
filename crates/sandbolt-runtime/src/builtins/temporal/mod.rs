@@ -1,14 +1,18 @@
 mod civil;
 mod duration;
+mod epoch;
+mod instant;
 pub(crate) mod iso;
 mod month_day;
 mod parse;
 mod partial_date;
 mod round;
 mod year_month;
+mod zone;
 
 pub(super) use civil::{DATE, DATE_STATICS, DATE_TIME, DATE_TIME_STATICS, TIME, TIME_STATICS};
 pub(super) use duration::{DURATION, DURATION_STATICS};
+pub(super) use instant::{INSTANT, INSTANT_STATICS, make_instant};
 pub(super) use month_day::{MONTH_DAY, MONTH_DAY_STATICS};
 pub(super) use year_month::{YEAR_MONTH, YEAR_MONTH_STATICS};
 
@@ -38,6 +42,8 @@ pub struct DurationData(duration::Duration);
 pub struct PlainYearMonthData(iso::Date);
 #[derive(Clone, Copy, Debug)]
 pub struct PlainMonthDayData(iso::Date);
+#[derive(Clone, Copy, Debug)]
+pub struct InstantData(i128);
 
 macro_rules! no_references {
     ($($ty:ty),+) => {$ (
@@ -52,7 +58,8 @@ no_references!(
     PlainDateTimeData,
     DurationData,
     PlainYearMonthData,
-    PlainMonthDayData
+    PlainMonthDayData,
+    InstantData
 );
 
 pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
@@ -61,7 +68,8 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     civil::install(ctx, namespace)?;
     duration::install(ctx, namespace)?;
     year_month::install(ctx, namespace)?;
-    month_day::install(ctx, namespace)
+    month_day::install(ctx, namespace)?;
+    instant::install(ctx, namespace)
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, name: &str) -> JsResult<()> {

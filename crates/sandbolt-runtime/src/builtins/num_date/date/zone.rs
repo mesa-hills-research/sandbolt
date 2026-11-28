@@ -1,116 +1,106 @@
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
-use super::{MIN_MS, days_from_year, leap, month_days, year_from_days};
+use crate::ledger::{HeapLedger, TrackedVec};
+
+use super::{days_from_year, leap, month_days, year_from_days};
+
+mod service;
+pub use service::TimeZoneError;
+pub(crate) use service::{Disambiguation, TimeZone, ZoneId, with_default, write_offset};
 
 const DAY: i64 = 86_400;
-
-thread_local! {
-    static LOCAL_ZONE: Zone = Zone::load();
-}
-
-pub(super) fn init() {
-    LOCAL_ZONE.with(|_| {});
-}
-
-pub(super) fn offset(utc_ms: i64) -> i32 {
-    LOCAL_ZONE.with(|zone| zone.offset(utc_ms.div_euclid(1_000)) / 60)
-}
-
-pub(super) fn local_offset(wall_ms: i64) -> i32 {
-    LOCAL_ZONE.with(|zone| zone.wall_offset(wall_ms))
-}
+#[cfg(unix)]
+const MAX_FILE: usize = 1 << 20;
 
 #[derive(Default)]
 struct Zone {
-    transitions: Vec<(i64, i32)>,
+    transitions: TrackedVec<(i64, i32)>,
     initial: i32,
     future: Option<Rule>,
 }
 
 impl Zone {
-    fn load() -> Self {
-        let Some(tz) = std::env::var_os("TZ") else {
-            return Self::read(Path::new("/etc/localtime")).unwrap_or_default();
-        };
-        let Some(tz) = tz.to_str() else {
-            return Self::read(Path::new(&tz)).unwrap_or_default();
-        };
-        let tz = tz.strip_prefix(':').unwrap_or(tz);
-        if tz.is_empty() {
-            return Self::default();
+    #[cfg(unix)]
+    fn read(
+        path: &Path,
+        ledger: &HeapLedger,
+        poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
+    ) -> Result<Self, TimeZoneError> {
+        use TimeZoneError::{HeapLimit, Unavailable};
+        let metadata = path.metadata().map_err(|_| Unavailable)?;
+        if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
+            return Err(Unavailable);
         }
-        let base = std::env::var_os("TZDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/usr/share/zoneinfo".into());
-        Self::read(&base.join(tz))
-            .or_else(|| {
-                Rule::parse(tz).map(|rule| Self {
-                    future: Some(rule),
-                    ..Self::default()
-                })
-            })
-            .unwrap_or_default()
-    }
-
-    fn read(path: &Path) -> Option<Self> {
-        if !path.metadata().ok()?.is_file() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(1 << 20)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        Self::tzif(&bytes)
-    }
-
-    fn tzif(bytes: &[u8]) -> Option<Self> {
-        let mut bytes = bytes;
-        let (version, counts) = header(bytes)?;
-        let width = if version == b'\0' {
-            4
-        } else {
-            bytes = bytes.get(44 + counts.block_size(4)?..)?;
-            8
-        };
-        let (_, counts) = header(bytes)?;
-        bytes = bytes.get(44..)?;
-        let tail = bytes.get(counts.block_size(width)?..)?;
-        let n = counts.times;
-        let times = bytes.get(..n.checked_mul(width)?)?;
-        let indices = bytes.get(times.len()..times.len().checked_add(n)?)?;
-        let types = bytes
-            .get(times.len() + n..)?
-            .get(..counts.types.checked_mul(6)?)?;
-        let type_offset = |i: usize| {
-            if i >= counts.types {
-                return None;
+        let mut file = File::open(path)
+            .map_err(|_| Unavailable)?
+            .take(MAX_FILE as u64 + 1);
+        let mut bytes = TrackedVec::new();
+        bytes
+            .try_reserve_exact(ledger, metadata.len() as usize)
+            .map_err(|_| HeapLimit)?;
+        let mut chunk = [0; 4096];
+        loop {
+            poll()?;
+            let n = file.read(&mut chunk).map_err(|_| Unavailable)?;
+            if n == 0 {
+                break;
             }
-            Some(i32::from_be_bytes(
-                types.get(i * 6..i * 6 + 4)?.try_into().ok()?,
-            ))
-        };
-        let initial = type_offset(0)?;
-        let mut transitions = Vec::with_capacity(n);
-        for (chunk, index) in times.chunks_exact(width).zip(indices) {
-            let at = if width == 8 {
-                i64::from_be_bytes(chunk.try_into().ok()?)
-            } else {
-                i64::from(i32::from_be_bytes(chunk.try_into().ok()?))
-            };
-            transitions.push((at, type_offset(usize::from(*index))?));
+            if bytes.len() + n > MAX_FILE {
+                return Err(Unavailable);
+            }
+            bytes
+                .extend_from_slice(ledger, &chunk[..n])
+                .map_err(|_| HeapLimit)?;
         }
-        let future = if width == 8 {
-            std::str::from_utf8(tail)
-                .ok()
-                .and_then(|s| Rule::parse(s.trim_matches('\n')))
-        } else {
-            None
+        Self::tzif(&bytes, ledger, poll)
+    }
+
+    fn tzif(
+        bytes: &[u8],
+        ledger: &HeapLedger,
+        poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
+    ) -> Result<Self, TimeZoneError> {
+        use TimeZoneError::{HeapLimit, Unavailable};
+        let (times, indices, types, width, tail) = tzif_blocks(bytes).ok_or(Unavailable)?;
+        let offset = |i: usize| {
+            let at = i.checked_mul(6)?;
+            let offset = i32::from_be_bytes(types.get(at..at + 4)?.try_into().ok()?);
+            (offset.unsigned_abs() < (2 * DAY) as u32).then_some(offset)
         };
-        Some(Self {
+        let initial = offset(0).ok_or(Unavailable)?;
+        let mut transitions = TrackedVec::new();
+        transitions
+            .try_reserve_exact(ledger, indices.len())
+            .map_err(|_| HeapLimit)?;
+        for (i, (chunk, &index)) in times.chunks_exact(width).zip(indices).enumerate() {
+            if i % 256 == 0 {
+                poll()?;
+            }
+            let at = if width == 8 {
+                i64::from_be_bytes(chunk.try_into().unwrap())
+            } else {
+                i64::from(i32::from_be_bytes(chunk.try_into().unwrap()))
+            };
+            if transitions.last().is_some_and(|&(last, _)| last >= at) {
+                return Err(Unavailable);
+            }
+            transitions.push_reserved((at, offset(usize::from(index)).ok_or(Unavailable)?));
+        }
+        let future = (width == 8)
+            .then(|| {
+                // The POSIX footer holds two abbreviations and two transition rules.
+                if tail.len() > 1024 {
+                    return None;
+                }
+                Rule::parse(std::str::from_utf8(tail).ok()?.trim_matches('\n'))
+            })
+            .flatten();
+        Ok(Self {
             transitions,
             initial,
             future,
@@ -130,21 +120,27 @@ impl Zone {
             self.transitions[i - 1].1
         }
     }
+}
 
-    fn wall_offset(&self, wall_ms: i64) -> i32 {
-        let wall = wall_ms.div_euclid(1_000);
-        // Check both sides of a transition. The earlier instant wins in an
-        // overlap. A skipped wall time uses the offset before the jump.
-        let before = self.offset(wall - 2 * DAY) / 60;
-        let after = self.offset(wall + 2 * DAY) / 60;
-        for offset in [before.max(after), before.min(after)] {
-            let utc = (wall_ms - i64::from(offset) * MIN_MS).div_euclid(1_000);
-            if self.offset(utc) / 60 == offset {
-                return offset;
-            }
-        }
-        before
-    }
+fn tzif_blocks(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8], usize, &[u8])> {
+    let mut bytes = bytes;
+    let (version, counts) = header(bytes)?;
+    let width = if version == b'\0' {
+        4
+    } else {
+        bytes = bytes.get(44 + counts.block_size(4)?..)?;
+        8
+    };
+    let (_, counts) = header(bytes)?;
+    bytes = bytes.get(44..)?;
+    let tail = bytes.get(counts.block_size(width)?..)?;
+    let n = counts.times;
+    let times = bytes.get(..n.checked_mul(width)?)?;
+    let indices = bytes.get(times.len()..times.len().checked_add(n)?)?;
+    let types = bytes
+        .get(times.len() + n..)?
+        .get(..counts.types.checked_mul(6)?)?;
+    Some((times, indices, types, width, tail))
 }
 
 struct Counts {
@@ -219,6 +215,16 @@ enum RuleDay {
 }
 
 impl Rule {
+    fn transitions(&self, year: i64) -> [Option<i64>; 2] {
+        match &self.daylight {
+            Some(dst) if self.standard != dst.offset => [
+                Some(dst.start.utc(year, self.standard, self.standard)),
+                Some(dst.end.utc(year, self.standard, dst.offset)),
+            ],
+            _ => [None, None],
+        }
+    }
+
     fn parse(rule: &str) -> Option<Self> {
         let mut s = RuleText(rule.as_bytes());
         s.name()?;
@@ -405,10 +411,21 @@ mod tests {
         };
         assert_eq!(zone.offset(utc(2024, 3, 10, 6)), -5 * 3600);
         assert_eq!(zone.offset(utc(2024, 3, 10, 7)), -4 * 3600);
-        assert_eq!(zone.wall_offset(utc(2024, 3, 10, 2) * 1000), -300);
-        assert_eq!(zone.wall_offset(utc(2024, 3, 10, 3) * 1000), -240);
-        assert_eq!(zone.wall_offset(utc(2024, 11, 3, 1) * 1000), -240);
-        assert_eq!(zone.wall_offset(utc(2024, 11, 3, 2) * 1000), -300);
+        let ledger = HeapLedger::new(65_536, 0).unwrap();
+        let id = ZoneId::from_text("Example/City").unwrap();
+        let zone = service::Named::shared(zone, id, id, &ledger).unwrap();
+        let utc_ns = |m, d, h| i128::from(utc(2024, m, d, h)) * 1_000_000_000;
+        let local = |m, d, h, how| {
+            zone.resolve(utc_ns(m, d, h), how, false, &mut || Ok(()))
+                .unwrap()
+        };
+        use Disambiguation::*;
+        assert_eq!(local(3, 10, 2, Compatible), Some(utc_ns(3, 10, 7)));
+        assert_eq!(local(3, 10, 2, Earlier), Some(utc_ns(3, 10, 6)));
+        assert_eq!(local(3, 10, 2, Reject), None);
+        assert_eq!(local(11, 3, 1, Compatible), Some(utc_ns(11, 3, 5)));
+        assert_eq!(local(11, 3, 1, Later), Some(utc_ns(11, 3, 6)));
+        assert_eq!(local(11, 3, 1, Reject), None);
     }
 
     #[test]
@@ -435,7 +452,8 @@ mod tests {
             }
         }
         bytes.extend(b"\nEST5EDT,M3.2.0,M11.1.0\n");
-        let zone = Zone::tzif(&bytes).unwrap();
+        let ledger = HeapLedger::new(65_536, 0).unwrap();
+        let zone = Zone::tzif(&bytes, &ledger, &mut || Ok(())).unwrap();
         assert_eq!(zone.offset(-1), -14_400);
         assert_eq!(zone.offset(0), -18_000);
         assert_eq!(zone.offset(utc(2050, 1, 1, 0)), -18_000);

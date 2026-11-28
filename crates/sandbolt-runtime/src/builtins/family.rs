@@ -228,6 +228,7 @@ families! {
         DURATION, DURATION_PROTO,
         PLAIN_YEAR_MONTH, PLAIN_YEAR_MONTH_PROTO,
         PLAIN_MONTH_DAY, PLAIN_MONTH_DAY_PROTO,
+        INSTANT, INSTANT_PROTO,
     ] natives [
         super::temporal::DATE, super::temporal::DATE_STATICS,
         super::temporal::TIME, super::temporal::TIME_STATICS,
@@ -235,6 +236,7 @@ families! {
         super::temporal::DURATION, super::temporal::DURATION_STATICS,
         super::temporal::YEAR_MONTH, super::temporal::YEAR_MONTH_STATICS,
         super::temporal::MONTH_DAY, super::temporal::MONTH_DAY_STATICS,
+        super::temporal::INSTANT, super::temporal::INSTANT_STATICS,
     ];
     AbstractModuleSource: super::module_source::create => [MODULE_SOURCE_CTOR, MODULE_SOURCE_PROTO]
         natives [super::module_source::NATIVES];

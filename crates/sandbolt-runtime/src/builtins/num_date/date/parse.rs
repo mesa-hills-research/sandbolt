@@ -1,11 +1,12 @@
 use super::{MIN_MS, MONTHS, clip, make_time};
+use crate::root::ExecCtx;
 
 struct Parsed {
     fields: [i32; 7],
     offset: Option<i32>,
 }
 
-pub(super) fn parse(text: &str) -> f64 {
+pub(super) fn parse(ctx: &ExecCtx<'_, '_>, text: &str) -> f64 {
     let text = text.trim_matches(' ');
     let Some(date) = iso(text.as_bytes()).or_else(|| legacy(text.as_bytes())) else {
         return f64::NAN;
@@ -20,7 +21,7 @@ pub(super) fn parse(text: &str) -> f64 {
     {
         return f64::NAN;
     }
-    let t = make_time(date.fields.map(f64::from), date.offset.is_none());
+    let t = make_time(ctx, date.fields.map(f64::from), date.offset.is_none());
     clip(t - f64::from(date.offset.unwrap_or(0)) * MIN_MS as f64)
 }
 

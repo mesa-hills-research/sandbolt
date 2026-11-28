@@ -68,7 +68,7 @@ pub(super) fn read<T>(
 pub(super) fn iso(goal: Goal, input: impl Iterator<Item = u8>) -> Option<Parsed> {
     let mut cursor = Cursor::new(input);
     // The date, time and offset have a fixed maximum width. Annotations do not.
-    let mut first = [0; 48];
+    let mut first = [0; 13 + 1 + 18 + 19];
     while let Some(b) = cursor.peek().filter(|&b| b != b'[') {
         *first.get_mut(cursor.position)? = b;
         cursor.next();
