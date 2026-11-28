@@ -166,13 +166,23 @@ impl JsEngine {
     }
 
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
-        let ledger =
-            crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
-                .map_err(|_| EngineError::OutOfMemory)?;
-        Self::new_with_ledger(limits, ledger)
+        let ledger = crate::ledger::HeapLedger::new_local(
+            limits.heap_bytes,
+            (limits.heap_bytes / 32).min(4096),
+        )
+        .map_err(|_| EngineError::OutOfMemory)?;
+        Self::from_ledger(limits, ledger)
     }
 
     pub fn new_with_ledger(
+        limits: EngineLimits,
+        ledger: crate::ledger::HeapLedger,
+    ) -> Result<Self, EngineError> {
+        ledger.share();
+        Self::from_ledger(limits, ledger)
+    }
+
+    fn from_ledger(
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
     ) -> Result<Self, EngineError> {
@@ -263,7 +273,8 @@ impl JsEngine {
     /// Runs one call from the host. A host panic that stopped the script
     /// resumes here, after the VM has unwound, so the engine stays usable.
     fn entry<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
-        let result = run(self);
+        let ledger = self.runtime.heap.ledger.clone();
+        let result = ledger.with_local_credit(|| run(self));
         if let Some(payload) = self.runtime.vm.interrupts.take_panic() {
             std::panic::resume_unwind(payload);
         }

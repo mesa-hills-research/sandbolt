@@ -147,6 +147,7 @@ impl Runtime {
     pub fn collect(&mut self) {
         let collecting = Collecting(());
         let heap = &mut self.heap;
+        heap.ledger.flush_local_credit();
         let mut weak_maps = None;
         let mut finalizers = None;
         let mut other_weak = None;
@@ -336,6 +337,7 @@ impl Runtime {
         heap_arenas!(shrink_all);
         shrink_all!(persistent_roots);
         heap.collections += 1;
+        heap.ledger.flush_local_credit();
         let ceiling = heap.ledger.limit_bytes() - heap.ledger.reserve_bytes();
         let used = heap.ledger.used_bytes();
         let live = used.saturating_sub(slack);
