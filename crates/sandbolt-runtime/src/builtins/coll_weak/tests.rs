@@ -1144,6 +1144,7 @@ fn symbol_methods_and_well_known_descriptors() {
                 "iterator",
                 "match",
                 "matchAll",
+                "metadata",
                 "replace",
                 "search",
                 "species",

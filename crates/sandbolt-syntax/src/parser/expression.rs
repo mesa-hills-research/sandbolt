@@ -262,12 +262,16 @@ impl Parser<'_> {
 
     pub(super) fn decorators(&mut self) -> Result<Vec<ExprId>> {
         let mut decorators = Vec::new();
-        while self.eat("@")? {
+        while self.punct("@") {
+            let at = self.next()?.span;
             let start = self.start();
             let expr = if self.punct("(") {
                 let inner = self.paren_expression()?;
                 self.expr(start, Expr::Parenthesized(inner))?
             } else {
+                if !matches!(self.current.kind, TokenKind::Word(_)) {
+                    return Err(self.error_at(at, "unexpected token: '@'"));
+                }
                 let ident = self.ident()?;
                 let mut base = self.expr(start, Expr::Identifier(ident))?;
                 while self.eat(".")? {
