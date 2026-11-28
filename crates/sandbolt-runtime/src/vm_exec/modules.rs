@@ -15,7 +15,7 @@ use crate::builtins::vm_internal::{
 };
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    ArrayBufferData, ErrorKind, HostObjectData, ModuleNamespaceData, ObjectData, ObjectFlags,
+    ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
     TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
@@ -1476,9 +1476,9 @@ fn evaluate_async_dependencies(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult
     let all = new_promise_capability(ctx, constructor)?.promise;
     let promise = ctx.get(all);
     let wait = ctx.make_object(None, ObjectFlags::default(), |ledger| {
-        Ok(ObjectData::HostObject(TrackedBox::new(
+        Ok(ObjectData::Internal(TrackedBox::new(
             ledger,
-            HostObjectData::ModuleImportWait {
+            InternalData::ModuleImportWait {
                 promise,
                 remaining: dependencies.len(),
             },
@@ -1528,11 +1528,11 @@ pub(crate) fn import_dependency_job<'s>(
     args: Args<'s>,
 ) -> JsResult<Value> {
     let object = ctx.object_id(this)?;
-    let ObjectData::HostObject(state) = &mut ctx.runtime.heap.objects.write(object).unwrap().data
+    let ObjectData::Internal(state) = &mut ctx.runtime.heap.objects.write(object).unwrap().data
     else {
         unreachable!()
     };
-    let HostObjectData::ModuleImportWait { promise, remaining } = &mut **state else {
+    let InternalData::ModuleImportWait { promise, remaining } = &mut **state else {
         unreachable!()
     };
     let promise = *promise;

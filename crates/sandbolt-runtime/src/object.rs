@@ -483,6 +483,6 @@ object_data!(
     ModuleSource(ModuleSourceData),
     DomException(DomExceptionData),
     Performance(PerformanceData),
-    HostObject(HostObjectData),
+    Internal(InternalData),
     HostFunction(HostFunctionData),
 );
