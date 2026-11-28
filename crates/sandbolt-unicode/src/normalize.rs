@@ -168,7 +168,8 @@ fn decompose_char(c: u32, compat: bool, result: &mut [u32; DECOMP_LEN_MAX]) -> u
     entry.expand(result, idx, (c - entry.start()) as usize)
 }
 
-fn ccc(c: u32) -> u32 {
+/// Returns the canonical combining class of a code point.
+pub fn ccc(c: u32) -> u32 {
     let Some((mut start, pos)) = indexed_offset(c, &UNICODE_CC_INDEX) else {
         return 0;
     };

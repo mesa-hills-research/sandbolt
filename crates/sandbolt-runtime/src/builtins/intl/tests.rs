@@ -116,6 +116,123 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+fn supported_values_enumerates_names_from_their_services() {
+    use crate::builtins::time_zone::primary_identifiers;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    for name in primary_identifiers() {
+        engine
+            .set_time_zone(name)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const zones = Intl.supportedValuesOf('timeZone');
+            const currencies = Intl.supportedValuesOf({toString() { return 'currency'; }});
+            const english = new Intl.DisplayNames('en', {type:'currency', fallback:'none'});
+            [zones.includes('UTC'), zones.includes('Etc/GMT+12'), zones.includes('Etc/UTC'),
+             currencies.includes('USD'), currencies.includes('ZMK'),
+             currencies.every(code => english.of(code) !== undefined),
+             currencies !== Intl.supportedValuesOf('currency')].join('|')"#,
+        ),
+        "true|true|false|true|true|true|true"
+    );
+}
+
+#[test]
+fn display_names_resolve_codes_styles_and_inherited_names() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const dn = (locale, type, options) => new Intl.DisplayNames(locale, {type, ...options});
+            [dn('fr-CA', 'currency').of('usd'), dn('fr', 'region').of('us'),
+             dn('fr', 'script').of('lATn'), dn('en', 'calendar').of('GREGORY'),
+             dn('en', 'dateTimeField', {style:'short'}).of('timeZoneName'),
+             dn('en', 'language', {style:'short'}).of('en-GB'),
+             dn('en', 'language', {languageDisplay:'standard'}).of('en-GB'),
+             dn('en', 'region', {fallback:'none'}).of('qq') === undefined,
+             dn('en', 'currency').of('qrz')].join('|')"#,
+        ),
+        "dollar des États-Unis|États-Unis|latin|Gregorian Calendar|zone|UK English|English (United Kingdom)|true|QRZ"
+    );
+}
+
+#[test]
+fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const makeSegments = () => new Intl.Segmenter('en').segment('A' + '👩‍👩‍👧' + '\ud800' + 'Z');
+            const segments = makeSegments();
+            const a = segments[Symbol.iterator](), b = segments[Symbol.iterator]();
+            [a.next().value.segment, segments.containing(2).segment, b.next().value.index].join('|')"#,
+        ),
+        "A|👩‍👩‍👧|0"
+    );
+    engine.collect_garbage();
+    assert_eq!(
+        eval(
+            &mut engine,
+            "[a.next().value.index, a.next().value.segment.charCodeAt(0), a.next().value.index, a.next().done, b.next().value.index].join('|')",
+        ),
+        "1|55296|10|true|1"
+    );
+}
+
+#[test]
+fn segment_scans_and_lookahead_can_be_interrupted() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        r#"const word = new Intl.Segmenter('en', {granularity: 'word'});
+        const segments = word.segment('a.' + '\u0301'.repeat(100000) + 'b');
+        const iter = segments[Symbol.iterator]();
+        true"#,
+    );
+    for source in ["iter.next()", "segments.containing(50000)"] {
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            polls > 3
+        })));
+        assert_eq!(
+            engine.eval_to_string(source, EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+    }
+    engine.set_interrupt_handler(None);
+    assert_eq!(
+        eval(&mut engine, "iter.next().value.segment.length"),
+        "100003"
+    );
+}
+
+#[test]
+fn case_mapping_uses_the_first_locale_and_keeps_utf16() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("tr-CY").unwrap();
+    assert_eq!(eval(&mut engine, "'i'.toLocaleUpperCase()"), "İ");
+    assert_eq!(
+        eval(&mut engine, "'i'.toLocaleUpperCase(['qfz', 'tr'])"),
+        "I"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"Intl = null;
+            ["I\u0323\u0307Σ".toLocaleLowerCase('az-Latn'),
+             "i\u0323\u0307".toLocaleUpperCase('lt'),
+             "I\u0301\u0307".toLocaleLowerCase('tr'),
+             "\ud800I".toLocaleLowerCase('tr').charCodeAt(0)].join('|')"#,
+        ),
+        "i\u{323}ς|I\u{323}|ı\u{301}\u{307}|55296"
+    );
+}
+
+#[test]
 fn long_locale_parsing_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,

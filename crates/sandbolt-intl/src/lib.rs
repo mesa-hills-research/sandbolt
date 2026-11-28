@@ -2,8 +2,11 @@
 
 #![deny(unsafe_code)]
 
+pub mod display_names;
+mod display_names_locales;
 mod locale;
 mod packed;
+pub mod segment;
 mod tables;
 
 use std::fmt;

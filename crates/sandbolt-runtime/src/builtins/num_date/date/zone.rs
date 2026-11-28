@@ -11,6 +11,8 @@ use super::{days_from_year, leap, month_days, year_from_days};
 
 mod service;
 pub use service::TimeZoneError;
+#[cfg(feature = "intl")]
+pub(crate) use service::primary_identifiers;
 pub(crate) use service::{
     Disambiguation, TimeZone, ZoneId, default_zone, load_name, poll, write_offset, zone_error,
 };

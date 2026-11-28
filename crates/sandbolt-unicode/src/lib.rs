@@ -10,10 +10,11 @@ mod sequence;
 mod tables;
 
 pub use case::{canonicalize, case_conv, is_cased};
-pub use normalize::normalize;
+pub use normalize::{ccc as canonical_combining_class, normalize};
 pub use props::{
     is_case_ignorable, is_id_continue, is_id_start, is_js_ident_continue, is_js_ident_start,
-    is_space, is_white_space, unicode_general_category, unicode_prop, unicode_script,
+    is_soft_dotted, is_space, is_white_space, unicode_general_category, unicode_prop,
+    unicode_script,
 };
 pub use ranges::{CharRange, cr_op};
 pub use sequence::unicode_sequence_prop;

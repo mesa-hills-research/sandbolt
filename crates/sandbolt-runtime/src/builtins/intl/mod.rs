@@ -1,7 +1,10 @@
+mod display_names;
 mod list;
 mod locale;
+mod segment;
 #[cfg(test)]
 mod tests;
+mod values;
 
 use std::ops::Deref;
 
@@ -19,13 +22,19 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
+pub(crate) use self::display_names::DisplayNamesData;
+pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
 pub(crate) use self::list::ListFormatData;
 pub(super) use self::list::{LIST_FORMAT, LIST_STATICS};
 pub(super) use self::locale::LOCALE;
 pub(crate) use self::locale::LocaleData;
+pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
+pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
-pub(super) static NAMESPACE: [Native; 1] =
-    [Native::method("getCanonicalLocales", 1, canonical_locales)];
+pub(super) static NAMESPACE: [Native; 2] = [
+    Native::method("getCanonicalLocales", 1, canonical_locales),
+    Native::method("supportedValuesOf", 1, values::supported_values),
+];
 
 pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let namespace = family::new_namespace(ctx, family::INTL)?;
@@ -48,7 +57,9 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.ListFormat",
         &LIST_FORMAT,
         &LIST_STATICS,
-    )
+    )?;
+    segment::create(ctx, namespace)?;
+    display_names::create(ctx, namespace)
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {
@@ -91,6 +102,34 @@ fn install_class<'s>(
         constructor,
         PropFlags::WRITABLE | PropFlags::CONFIGURABLE,
     )
+}
+
+fn args_arg<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, i: usize) -> JsResult<Handle<'s>> {
+    args.get(i).map_or_else(|| ctx.root(Value::UNDEFINED), Ok)
+}
+
+fn supported_locales<'s, T>(
+    ctx: &mut ExecCtx<'_, 's>,
+    args: Args<'s>,
+    lookup: impl Fn(&Locale) -> Option<T>,
+) -> JsResult<Value> {
+    let names = locale_list(ctx, args.get(0))?;
+    let options = options(ctx, args.get(1), true)?;
+    matcher(ctx, options)?;
+    let result = ctx.new_array()?;
+    let output = ctx.get(result);
+    let mut index = 0;
+    for name in names.iter() {
+        if match_name(ctx, name, &lookup)?.is_some() {
+            ctx.with_scope(|ctx| {
+                let result = ctx.root(output)?;
+                let value = ctx.new_string(name)?;
+                array_push(ctx, result, index, value)
+            })?;
+            index += 1;
+        }
+    }
+    Ok(output)
 }
 
 fn new_object<'s>(
@@ -423,6 +462,39 @@ fn canonical_locales<'s>(
     let names = locale_list(ctx, args.get(0))?;
     let array = string_array(ctx, names.iter().map(|s| s.as_str()))?;
     Ok(ctx.get(array))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CaseLocale {
+    #[default]
+    Default,
+    Turkic,
+    Lithuanian,
+}
+
+pub(super) fn case_locale<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    arg: Option<Handle<'s>>,
+) -> JsResult<CaseLocale> {
+    fn from_language(language: &str) -> CaseLocale {
+        match language {
+            "tr" | "az" => CaseLocale::Turkic,
+            "lt" => CaseLocale::Lithuanian,
+            _ => CaseLocale::Default,
+        }
+    }
+
+    let names = locale_list(ctx, arg)?;
+    if let Some(name) = names.first() {
+        return Ok(from_language(name.split('-').next().unwrap()));
+    }
+    Ok(if let Some(host) = &ctx.runtime.locale {
+        from_language(host.0.language())
+    } else {
+        platform_locale().map_or(CaseLocale::Default, |locale| {
+            from_language(locale.language())
+        })
+    })
 }
 
 fn platform_locale() -> Option<Locale> {
