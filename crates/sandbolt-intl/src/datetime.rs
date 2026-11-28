@@ -614,6 +614,16 @@ fn score(
     ))
 }
 
+fn interval_slot(letter: u8) -> Option<u16> {
+    // All three year fields rank as years when choosing the greatest
+    // difference, but they occupy different slots in the emitted parts.
+    match letter {
+        b'r' => Some(1 << Field::ALL.len()),
+        b'U' => Some(1 << (Field::ALL.len() + 1)),
+        _ => Field::of(letter).map(Field::bit),
+    }
+}
+
 // CLDR range skeletons may use different widths from the single-date pattern.
 // Keep the same fields, and never match a numeric month to a month name.
 fn interval_width_distance(letter: u8, a: usize, b: usize) -> Option<usize> {
@@ -1043,6 +1053,7 @@ impl Format {
         }
         let mut used = 0;
         let mut changed = 0;
+        let mut changed_slots = 0;
         let mut smallest_clock = None;
         let mut flexible_period = false;
         self.ops(|op| {
@@ -1080,6 +1091,7 @@ impl Format {
                 };
                 if differs {
                     changed |= field.bit();
+                    changed_slots |= interval_slot(letter).unwrap();
                 }
             }
             Ok::<(), std::convert::Infallible>(())
@@ -1127,18 +1139,20 @@ impl Format {
                 let mut repeated = 0;
                 for op in p.ops() {
                     if let Op::Field(letter, _) = op
-                        && let Some(f) = Field::of(letter)
+                        && let Some(slot) = interval_slot(letter)
                     {
-                        repeated |= fields & f.bit();
-                        fields |= f.bit();
+                        repeated |= fields & slot;
+                        fields |= slot;
                     }
                 }
                 let has_all = layout.pattern.ops().all(|op| match op {
-                    Op::Field(letter, _) => Field::of(letter)
-                        .is_some_and(|f| fields & f.bit() != 0 || f == Field::Era && optional_era),
+                    Op::Field(letter, _) => {
+                        letter == b'G' && optional_era
+                            || interval_slot(letter).is_some_and(|slot| fields & slot != 0)
+                    }
                     _ => true,
                 });
-                (has_all && changed & !repeated == 0).then_some((p, reverse, repeated))
+                (has_all && changed_slots & !repeated == 0).then_some((p, reverse, repeated))
             };
             let exact = |skeleton| {
                 self.locale
@@ -1310,16 +1324,16 @@ impl Format {
         let mut literal = None;
         for op in pattern.ops() {
             if let Op::Field(letter, _) = op
-                && let Some(field) = Field::of(letter)
+                && let Some(slot) = interval_slot(letter)
             {
-                let source = if repeated & field.bit() == 0 {
+                let source = if repeated & slot == 0 {
                     Source::Shared
-                } else if seen & field.bit() == 0 {
+                } else if seen & slot == 0 {
                     first
                 } else {
                     second
                 };
-                seen |= field.bit();
+                seen |= slot;
                 if let Some(text) = literal.take() {
                     emit(
                         "literal",

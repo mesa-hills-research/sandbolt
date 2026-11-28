@@ -931,6 +931,29 @@ fn japanese_textual_era_years_use_their_cldr_numbering() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn lunisolar_ranges_track_related_year_and_year_name_independently() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        ['chinese','dangi'].map(calendar => {
+            const f = new Intl.DateTimeFormat('en-US', {calendar,timeZone:'UTC'});
+            return f.formatRangeToParts(Date.UTC(2000,0,1),Date.UTC(1900,0,1))
+                .filter(p => p.type === 'relatedYear').map(p => p.source+':'+p.value).join(',');
+        }).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "startRange:1999,endRange:1899|startRange:1999,endRange:1899"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
