@@ -19,7 +19,14 @@ pub(in crate::builtins) static INSTANT: [Native; 14] = [
     Native::method("toZonedDateTimeISO", 1, to_zoned),
     Native::method("toString", 0, to_string::<true>),
     Native::method("toJSON", 0, to_string::<false>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, to_string::<false>),
+    #[cfg(feature = "intl")]
+    Native::method(
+        "toLocaleString",
+        0,
+        locale_string::<{ LocaleKind::Instant as u8 }>,
+    ),
     Native::method("valueOf", 0, value_of),
 ];
 

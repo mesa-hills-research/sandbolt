@@ -90,7 +90,10 @@ pub(in crate::builtins) static DURATION: [Native; 24] = [
     Native::method("total", 1, total),
     Native::method("toString", 0, to_string::<true>),
     Native::method("toJSON", 0, to_string::<false>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, to_string::<false>),
+    #[cfg(feature = "intl")]
+    Native::method("toLocaleString", 0, locale_string),
     Native::method("valueOf", 0, value_of),
 ];
 
@@ -466,6 +469,16 @@ pub(super) fn ratio(num: i128, den: i128) -> f64 {
     let rem = n % d;
     let extra = rem > d - rem || rem == d - rem && q % 2 != 0;
     ((q + i128::from(extra)) as f64) * 2_f64.powi(-shift) * (num.signum() as f64)
+}
+
+#[cfg(feature = "intl")]
+fn locale_string<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    let duration = receiver(ctx, this)?;
+    crate::builtins::intl::duration::locale_string(ctx, args, duration.0)
 }
 
 fn to_string<'s, const OPTIONS: bool>(

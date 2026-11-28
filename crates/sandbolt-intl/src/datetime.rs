@@ -133,7 +133,7 @@ impl DateLocale {
                 let start: u32 = parts.next().unwrap().parse().unwrap();
                 let end: u32 = parts.next().unwrap().parse().unwrap();
                 let matches = if start == end {
-                    minute == start && date.second == 0 && date.millis == 0
+                    minute == start && date.second == 0 && date.nanosecond == 0
                 } else if start < end {
                     (start..end).contains(&minute)
                 } else {
@@ -428,6 +428,7 @@ struct Layout {
     skeleton: &'static str,
     additions: u16,
     adjusted: bool,
+    omit_zone: bool,
 }
 
 impl Layout {
@@ -436,6 +437,7 @@ impl Layout {
         skeleton: "",
         additions: 0,
         adjusted: true,
+        omit_zone: false,
     };
 
     fn style(pattern: Pattern) -> Self {
@@ -586,6 +588,7 @@ fn choose<E>(
                     skeleton,
                     additions,
                     adjusted: true,
+                    omit_zone: false,
                 },
             ));
         }
@@ -748,10 +751,36 @@ impl Format {
         Op::Field(letter, width)
     }
 
+    pub fn without_zone(mut self) -> Self {
+        self.time.omit_zone = true;
+        self.time.additions &= !Field::Zone.bit();
+        self
+    }
+
     fn layout<E>(self, layout: Layout, mut emit: impl FnMut(Op) -> Result<(), E>) -> Result<(), E> {
         let mut empty = true;
         let mut remaining = layout.additions;
-        for op in layout.pattern.ops() {
+        let mut ops = layout.pattern.ops().peekable();
+        let is_zone =
+            |op| matches!(op, Op::Field(letter, _) if Field::of(letter) == Some(Field::Zone));
+        while let Some(mut op) = ops.next() {
+            if layout.omit_zone && is_zone(op) {
+                if matches!(ops.peek(), Some(Op::Literal(_))) {
+                    ops.next();
+                }
+                continue;
+            }
+            if layout.omit_zone
+                && let Op::Literal(text) = op
+                && ops.peek().is_some_and(|&op| is_zone(op))
+            {
+                let text =
+                    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '[' | '('));
+                if text.is_empty() {
+                    continue;
+                }
+                op = Op::Literal(text);
+            }
             let op = self.adjust(op, layout);
             emit(op)?;
             empty = false;
@@ -919,43 +948,76 @@ impl Format {
         {
             return self.interval_parts(p, repeated, self.date, start, end, reverse, &mut emit);
         }
-        if !date_changed
-            && let Some((p, reverse, repeated)) = candidate(Calendar::Gregorian, self.time)
-        {
+        if !date_changed {
+            let clock = candidate(Calendar::Gregorian, self.time);
             if self.date.is_empty() {
-                return self.interval_parts(p, repeated, self.time, start, end, reverse, &mut emit);
-            }
-            for op in self.join.ops() {
-                match op {
-                    Op::Field(b'0', _) => {
-                        self.interval_parts(p, repeated, self.time, start, end, reverse, &mut emit)?
-                    }
-                    Op::Field(b'1', _) => self.layout(self.date, |op| {
-                        self.part(op, start, Source::Shared, &mut emit)
-                    })?,
-                    _ => self.part(op, start, Source::Shared, &mut emit)?,
+                if let Some((p, reverse, repeated)) = clock {
+                    return self
+                        .interval_parts(p, repeated, self.time, start, end, reverse, &mut emit);
                 }
+            } else if start.same_day(end) {
+                for op in self.join.ops() {
+                    match op {
+                        Op::Field(b'0', _) => {
+                            if let Some((p, reverse, repeated)) = clock {
+                                self.interval_parts(
+                                    p, repeated, self.time, start, end, reverse, &mut emit,
+                                )?;
+                            } else {
+                                self.fallback_range(
+                                    Calendar::Gregorian,
+                                    Some(self.time),
+                                    start,
+                                    end,
+                                    &mut emit,
+                                )?;
+                            }
+                        }
+                        Op::Field(b'1', _) => self.layout(self.date, |op| {
+                            self.part(op, start, Source::Shared, &mut emit)
+                        })?,
+                        _ => self.part(op, start, Source::Shared, &mut emit)?,
+                    }
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         let range_calendar = if date_changed {
             self.calendar
         } else {
             Calendar::Gregorian
         };
+        self.fallback_range(range_calendar, None, start, end, &mut emit)
+    }
+
+    fn fallback_range<E>(
+        self,
+        calendar: Calendar,
+        layout: Option<Layout>,
+        start: DateFields,
+        end: DateFields,
+        emit: &mut impl FnMut(&'static str, &str, Source) -> Result<(), E>,
+    ) -> Result<(), E> {
         let range = Pattern(
             self.locale
-                .calendar_value(range_calendar, "#range")
+                .calendar_value(calendar, "#range")
                 .or_else(|| self.locale.value("#range"))
-                .expect("CLDR range fallback"),
+                .expect("CLDR interval fallback"),
         );
         for op in range.ops() {
-            match op {
-                Op::Field(b'0', _) => {
-                    self.ops(|op| self.part(op, start, Source::Start, &mut emit))?
+            let (date, source) = match op {
+                Op::Field(b'0', _) => (start, Source::Start),
+                Op::Field(b'1', _) => (end, Source::End),
+                _ => {
+                    self.part(op, start, Source::Shared, emit)?;
+                    continue;
                 }
-                Op::Field(b'1', _) => self.ops(|op| self.part(op, end, Source::End, &mut emit))?,
-                _ => self.part(op, start, Source::Shared, &mut emit)?,
+            };
+            let operation = |op| self.part(op, date, source, emit);
+            if let Some(layout) = layout {
+                self.layout(layout, operation)?;
+            } else {
+                self.ops(operation)?;
             }
         }
         Ok(())
@@ -1085,7 +1147,7 @@ impl Format {
                     b'H' | b'h' | b'K' | b'k' => i64::from(self.cycle.hour(date.hour)),
                     b'm' => i64::from(date.minute),
                     b's' => i64::from(date.second),
-                    b'S' => i64::from(date.millis / 10u32.pow(u32::from(3 - width))),
+                    b'S' => i64::from(date.nanosecond / 10u32.pow(u32::from(9 - width))),
                     _ => unreachable!(),
                 };
                 if value < 0 {
@@ -1253,8 +1315,21 @@ pub struct DateFields<'a> {
     pub hour: u32,
     pub minute: u32,
     pub second: u32,
-    pub millis: u32,
+    pub nanosecond: u32,
     pub zone: ZoneFields<'a>,
+}
+
+impl DateFields<'_> {
+    fn same_day(self, other: Self) -> bool {
+        (self.era, self.year, self.month, self.month_leap, self.day)
+            == (
+                other.era,
+                other.year,
+                other.month,
+                other.month_leap,
+                other.day,
+            )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1359,7 +1434,7 @@ mod tests {
             hour: 22,
             minute: 43,
             second: 20,
-            millis: 875,
+            nanosecond: 875_000_000,
             zone: ZoneFields {
                 id: "",
                 utc: false,

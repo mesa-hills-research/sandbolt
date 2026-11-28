@@ -103,6 +103,11 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
         .new_target()
         .ok_or_else(|| ctx.throw_type_error("Intl.DurationFormat requires new"))?;
     let object = new_object(ctx, Some(target), family::DURATION_FORMAT_PROTO)?;
+    let data = read_options(ctx, args)?;
+    initialize(ctx, object, data, ObjectData::DurationFormat)
+}
+
+fn read_options<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<DurationFormatData> {
     let names = locale_list(ctx, args.get(0))?;
     let opts = options(ctx, args.get(1), false)?;
     matcher(ctx, opts)?;
@@ -191,21 +196,16 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
     let _charge = scratch(ctx, data_name.len())?;
     let list =
         ListLocale::lookup(&Locale::parse(data_name).unwrap()).unwrap_or_else(ListLocale::fallback);
-    initialize(
-        ctx,
-        object,
-        DurationFormatData {
-            format,
-            clock,
-            list,
-            locale_extension,
-            style,
-            digital,
-            units,
-            fraction_digits,
-        },
-        ObjectData::DurationFormat,
-    )
+    Ok(DurationFormatData {
+        format,
+        clock,
+        list,
+        locale_extension,
+        style,
+        digital,
+        units,
+        fraction_digits,
+    })
 }
 
 fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<DurationFormatData> {
@@ -322,6 +322,23 @@ fn format<'s, const PARTS: bool>(
         .get(0)
         .ok_or_else(|| ctx.throw_type_error("Expected a duration object"))?;
     let fields = super::super::temporal::duration_for_intl(ctx, value)?;
+    format_fields::<PARTS>(ctx, data, fields)
+}
+
+pub(in crate::builtins) fn locale_string<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    args: Args<'s>,
+    fields: [i128; 10],
+) -> JsResult<Value> {
+    let data = read_options(ctx, args)?;
+    format_fields::<false>(ctx, data, fields)
+}
+
+fn format_fields<const PARTS: bool>(
+    ctx: &mut ExecCtx<'_, '_>,
+    data: DurationFormatData,
+    fields: [i128; 10],
+) -> JsResult<Value> {
     let mut sign = Sign {
         negative: fields.iter().any(|&n| n < 0),
         first: true,

@@ -34,7 +34,14 @@ pub(in crate::builtins) static DATE: [Native; 32] = [
     Native::method("toPlainDateTime", 0, to_date_time),
     Native::method("toZonedDateTime", 1, date_to_zoned),
     Native::method("toString", 0, to_string::<0, true>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, to_string::<0, false>),
+    #[cfg(feature = "intl")]
+    Native::method(
+        "toLocaleString",
+        0,
+        locale_string::<{ LocaleKind::Date as u8 }>,
+    ),
     Native::method("toJSON", 0, to_string::<0, false>),
     Native::method("valueOf", 0, value_of),
 ];
@@ -55,7 +62,14 @@ pub(in crate::builtins) static TIME: [Native; 18] = [
     Native::method("round", 1, round_time::<false>),
     Native::method("equals", 1, equals::<1>),
     Native::method("toString", 0, to_string::<1, true>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, to_string::<1, false>),
+    #[cfg(feature = "intl")]
+    Native::method(
+        "toLocaleString",
+        0,
+        locale_string::<{ LocaleKind::Time as u8 }>,
+    ),
     Native::method("toJSON", 0, to_string::<1, false>),
     Native::method("valueOf", 0, value_of),
 ];
@@ -94,7 +108,14 @@ pub(in crate::builtins) static DATE_TIME: [Native; 41] = [
     Native::method("round", 1, round_time::<true>),
     Native::method("equals", 1, equals::<2>),
     Native::method("toString", 0, to_string::<2, true>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, to_string::<2, false>),
+    #[cfg(feature = "intl")]
+    Native::method(
+        "toLocaleString",
+        0,
+        locale_string::<{ LocaleKind::DateTime as u8 }>,
+    ),
     Native::method("toJSON", 0, to_string::<2, false>),
     Native::method("valueOf", 0, value_of),
     Native::method("toPlainDate", 0, to_date),

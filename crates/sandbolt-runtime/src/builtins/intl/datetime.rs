@@ -5,9 +5,10 @@ use sandbolt_intl::datetime::{
 };
 use sandbolt_intl::number::{NumberLocale, NumberingSystem};
 
-use crate::builtins::{core, make_native_fn, num_date::date, set_fn_metadata, time_zone};
+use crate::builtins::{core, make_native_fn, num_date::date, set_fn_metadata, temporal, time_zone};
 use crate::gc::{Trace, Tracer};
 use crate::ops::property::PropertyDescriptor;
+use temporal::{LocaleInput, LocaleKind};
 
 use super::*;
 
@@ -30,8 +31,7 @@ struct State {
     tag: StrId,
     zone: time_zone::TimeZone,
     explicit_zone: bool,
-    date_style: Option<Style>,
-    time_style: Option<Style>,
+    options: FormatOptions,
 }
 
 impl State {
@@ -62,7 +62,7 @@ pub(in crate::builtins) static DATE_TIME_INTERNAL: [Native; 1] =
 fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     let target = ctx.new_target();
     let object = new_object(ctx, target, family::DATE_TIME_FORMAT_PROTO)?;
-    let state = create(ctx, args, Required::Any, Defaults::Date)?;
+    let state = create(ctx, args, Required::Any, Defaults::Date, None)?;
     let id = ctx.object_id(object)?;
     ctx.allocate(|rt| {
         let data = TrackedBox::new(
@@ -173,6 +173,7 @@ fn create<'s>(
     args: Args<'s>,
     required: Required,
     defaults: Defaults,
+    zone_override: Option<time_zone::TimeZone>,
 ) -> JsResult<State> {
     let names = locale_list(ctx, args.get(0))?;
     let opts = options(ctx, args.get(1), true)?;
@@ -265,7 +266,12 @@ fn create<'s>(
             HourCycle::parse,
         )
     };
-    let (zone, explicit_zone) = if let Some(zone) = option_text(ctx, opts, "timeZone")? {
+    let (zone, explicit_zone) = if let Some(zone) = zone_override {
+        if option(ctx, opts, "timeZone")?.is_some() {
+            return Err(ctx.throw_type_error("A ZonedDateTime supplies its own time zone"));
+        }
+        (zone, false)
+    } else if let Some(zone) = option_text(ctx, opts, "timeZone")? {
         (
             time_zone::load_name(ctx, &zone).map_err(|error| time_zone::zone_error(ctx, error))?,
             true,
@@ -337,6 +343,7 @@ fn create<'s>(
     let styles = Style::OPTIONS.map(|(s, value)| (s, Some(value)));
     let date_style = enum_option(ctx, opts, "dateStyle", &styles, None)?;
     let time_style = enum_option(ctx, opts, "timeStyle", &styles, None)?;
+    let explicit = request;
     if date_style.is_some() || time_style.is_some() {
         if request.has(&Field::ALL)
             || date_style.is_some() && matches!(required, Required::Time)
@@ -368,20 +375,20 @@ fn create<'s>(
             }
         }
     }
-    let format = Format::new(
-        FormatOptions {
-            locale,
-            calendar,
-            digits,
-            decimal: number_locale.decimal_separator(digits),
-            cycle,
-            request,
-            date_style,
-            time_style,
-            basic,
-        },
-        || ctx.tick_interrupt(1),
-    )?;
+    let options = FormatOptions {
+        locale,
+        calendar,
+        digits,
+        decimal: number_locale.decimal_separator(digits),
+        cycle,
+        request: explicit,
+        date_style,
+        time_style,
+        basic,
+    };
+    let format = Format::new(FormatOptions { request, ..options }, || {
+        ctx.tick_interrupt(1)
+    })?;
     let tag = ctx.new_string(&tag.to_string())?;
     let ValueKind::String(tag) = ctx.get(tag).decode() else {
         unreachable!()
@@ -391,8 +398,7 @@ fn create<'s>(
         tag,
         zone,
         explicit_zone,
-        date_style,
-        time_style,
+        options,
     })
 }
 
@@ -471,10 +477,10 @@ fn resolved_options<'s>(
         let hour12 = ctx.root(Value::bool(hour_cycle.twelve()))?;
         define(ctx, result, "hour12", hour12)?;
     }
-    if state.date_style.is_some() || state.time_style.is_some() {
+    if state.options.date_style.is_some() || state.options.time_style.is_some() {
         for (key, value) in [
-            ("dateStyle", state.date_style),
-            ("timeStyle", state.time_style),
+            ("dateStyle", state.options.date_style),
+            ("timeStyle", state.options.time_style),
         ] {
             if let Some(style) = value {
                 let value = ctx.new_string(style.name())?;
@@ -496,11 +502,20 @@ fn resolved_options<'s>(
     Ok(ctx.get(result))
 }
 
-fn timestamp<'s>(ctx: &mut ExecCtx<'_, 's>, arg: Option<Handle<'s>>) -> JsResult<f64> {
+enum Formattable {
+    Number(f64),
+    Temporal(LocaleInput),
+}
+
+fn formattable<'s>(ctx: &mut ExecCtx<'_, 's>, arg: Option<Handle<'s>>) -> JsResult<Formattable> {
     if let Some(arg) = arg.filter(|&arg| ctx.get(arg) != Value::UNDEFINED) {
-        convert::to_number(ctx, arg)
+        if let Some(input) = temporal::locale_input(ctx, ctx.get(arg)) {
+            Ok(Formattable::Temporal(input))
+        } else {
+            convert::to_number(ctx, arg).map(Formattable::Number)
+        }
     } else {
-        Ok(date::now())
+        Ok(Formattable::Number(date::now()))
     }
 }
 
@@ -519,9 +534,8 @@ fn format_bound<'s>(
     args: Args<'s>,
 ) -> JsResult<Value> {
     let state = state(ctx, ctx.get(this))?;
-    let number = timestamp(ctx, args.get(0))?;
-    let time = clipped(ctx, number)?;
-    output::<false>(ctx, state, time, None)
+    let input = formattable(ctx, args.get(0))?;
+    format_inputs::<false>(ctx, &state, input, None)
 }
 
 fn format_to_parts<'s>(
@@ -530,9 +544,8 @@ fn format_to_parts<'s>(
     args: Args<'s>,
 ) -> JsResult<Value> {
     let state = state(ctx, ctx.get(this))?;
-    let number = timestamp(ctx, args.get(0))?;
-    let time = clipped(ctx, number)?;
-    output::<true>(ctx, state, time, None)
+    let input = formattable(ctx, args.get(0))?;
+    format_inputs::<true>(ctx, &state, input, None)
 }
 
 fn format_range<'s, const PARTS: bool>(
@@ -547,11 +560,9 @@ fn format_range<'s, const PARTS: bool>(
     if ctx.get(start) == Value::UNDEFINED || ctx.get(end) == Value::UNDEFINED {
         return Err(ctx.throw_type_error("Date range requires two endpoints"));
     }
-    let start = convert::to_number(ctx, start)?;
-    let end = convert::to_number(ctx, end)?;
-    let start = clipped(ctx, start)?;
-    let end = clipped(ctx, end)?;
-    output::<PARTS>(ctx, state, start, Some(end))
+    let start = formattable(ctx, Some(start))?;
+    let end = formattable(ctx, Some(end))?;
+    format_inputs::<PARTS>(ctx, &state, start, Some(end))
 }
 
 pub(in crate::builtins) fn locale_string<'s>(
@@ -566,17 +577,205 @@ pub(in crate::builtins) fn locale_string<'s>(
         (true, false) => (Required::Date, Defaults::Date),
         _ => (Required::Time, Defaults::Time),
     };
-    let state = create(ctx, args, required, defaults)?;
-    output::<false>(ctx, state, timestamp, None)
+    let state = create(ctx, args, required, defaults, None)?;
+    format_inputs::<false>(ctx, &state, Formattable::Number(timestamp as f64), None)
+}
+
+pub(in crate::builtins) fn temporal_locale_string<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    args: Args<'s>,
+    mut input: LocaleInput,
+) -> JsResult<Value> {
+    let required = match input.kind {
+        LocaleKind::Date | LocaleKind::YearMonth | LocaleKind::MonthDay => Required::Date,
+        LocaleKind::Time => Required::Time,
+        _ => Required::Any,
+    };
+    let state = create(ctx, args, required, Defaults::Date, input.zone.take())?;
+    let format = temporal_format(ctx, &state, input.kind, input.calendar)?;
+    let id = state.zone_id();
+    let date = temporal_fields(format.calendar, &state.zone, id.as_str(), &input);
+    output::<false>(ctx, format, date, None)
+}
+
+const DATE: &[Field] = &[
+    Field::Weekday,
+    Field::Era,
+    Field::Year,
+    Field::Month,
+    Field::Day,
+];
+const TIME: &[Field] = &[
+    Field::DayPeriod,
+    Field::Hour,
+    Field::Minute,
+    Field::Second,
+    Field::Fraction,
+];
+const DATE_DEFAULTS: &[Field] = &[Field::Year, Field::Month, Field::Day];
+const TIME_DEFAULTS: &[Field] = &[Field::Hour, Field::Minute, Field::Second];
+
+fn temporal_format(
+    ctx: &mut ExecCtx<'_, '_>,
+    state: &State,
+    kind: LocaleKind,
+    calendar: Option<Calendar>,
+) -> JsResult<Format> {
+    let mut options = state.options;
+    let exact = matches!(kind, LocaleKind::MonthDay | LocaleKind::YearMonth);
+    if let Some(calendar) = calendar
+        && calendar != options.calendar
+        && (exact || calendar != Calendar::Iso)
+    {
+        return Err(ctx.throw_range_error("The date and formatter use different calendars"));
+    }
+    let (date_fields, date_defaults): (&[Field], &[Field]) = match kind {
+        LocaleKind::Time => (&[], &[]),
+        LocaleKind::YearMonth => (
+            &[Field::Year, Field::Month, Field::Era],
+            &[Field::Year, Field::Month],
+        ),
+        LocaleKind::MonthDay => (&[Field::Month, Field::Day], &[Field::Month, Field::Day]),
+        _ => (DATE, DATE_DEFAULTS),
+    };
+    let (time_fields, time_defaults): (&[Field], &[Field]) = match kind {
+        LocaleKind::Date | LocaleKind::YearMonth | LocaleKind::MonthDay => (&[], &[]),
+        _ => (TIME, TIME_DEFAULTS),
+    };
+    let has_zone = matches!(kind, LocaleKind::Instant | LocaleKind::Zoned);
+    let allowed = |field: Field| {
+        date_fields.contains(&field)
+            || time_fields.contains(&field)
+            || field == Field::Zone && has_zone
+    };
+    if options.date_style.is_some() || options.time_style.is_some() {
+        options.date_style = options.date_style.filter(|_| !date_fields.is_empty());
+        options.time_style = options.time_style.filter(|_| !time_fields.is_empty());
+        if options.date_style.is_none() && options.time_style.is_none() {
+            return Err(ctx.throw_type_error("The date and formatter have no fields in common"));
+        }
+        if exact && options.date_style.is_some() {
+            let widths = state.format.resolved();
+            for &field in date_fields {
+                if let Some(width) = widths.get(field) {
+                    options.request.set(field, width);
+                }
+            }
+            options.date_style = None;
+        }
+    } else {
+        let explicit_fields =
+            options
+                .request
+                .has(&[Field::Weekday, Field::Year, Field::Month, Field::Day])
+                || options.request.has(TIME);
+        for field in Field::ALL {
+            if !allowed(field) {
+                options.request.widths[field as usize] = None;
+            }
+        }
+        if explicit_fields {
+            if !options.request.has(&Field::ALL) {
+                return Err(ctx.throw_type_error("The date and formatter have no fields in common"));
+            }
+        } else {
+            for &field in date_defaults.iter().chain(time_defaults) {
+                options.request.set(field, Width::Numeric);
+            }
+            if kind == LocaleKind::Zoned && options.request.get(Field::Zone).is_none() {
+                options.request.set(Field::Zone, Width::Short);
+            }
+        }
+    }
+    let format = Format::new(options, || ctx.tick_interrupt(1))?;
+    Ok(if has_zone {
+        format
+    } else {
+        format.without_zone()
+    })
+}
+
+fn format_inputs<const PARTS: bool>(
+    ctx: &mut ExecCtx<'_, '_>,
+    state: &State,
+    start: Formattable,
+    end: Option<Formattable>,
+) -> JsResult<Value> {
+    let id = state.zone_id();
+    let id = id.as_str();
+    match (start, end) {
+        (Formattable::Number(start), end @ (Some(Formattable::Number(_)) | None)) => {
+            let start = clipped(ctx, start)?;
+            let end = if let Some(Formattable::Number(end)) = end {
+                Some(clipped(ctx, end)?)
+            } else {
+                None
+            };
+            let calendar = state.format.calendar;
+            let make = |timestamp: i64| {
+                fields(calendar, &state.zone, id, i128::from(timestamp) * 1_000_000)
+            };
+            output::<PARTS>(ctx, state.format, make(start), end.map(make))
+        }
+        (Formattable::Temporal(start), end @ (Some(Formattable::Temporal(_)) | None)) => {
+            let end = if let Some(Formattable::Temporal(end)) = end {
+                Some(end)
+            } else {
+                None
+            };
+            if start.kind == LocaleKind::Zoned
+                || end.as_ref().is_some_and(|end| start.kind != end.kind)
+            {
+                return Err(
+                    ctx.throw_type_error("The formatter requires matching supported date types")
+                );
+            }
+            if end
+                .as_ref()
+                .is_some_and(|end| start.calendar != end.calendar)
+            {
+                return Err(
+                    ctx.throw_range_error("The date range endpoints use different calendars")
+                );
+            }
+            let format = temporal_format(ctx, state, start.kind, start.calendar)?;
+            let make = |input| temporal_fields(format.calendar, &state.zone, id, input);
+            output::<PARTS>(ctx, format, make(&start), end.as_ref().map(make))
+        }
+        _ => Err(ctx.throw_type_error("The date range endpoints have different types")),
+    }
+}
+
+fn temporal_fields<'a>(
+    calendar: Calendar,
+    zone: &'a time_zone::TimeZone,
+    zone_id: &'a str,
+    input: &LocaleInput,
+) -> DateFields<'a> {
+    if matches!(input.kind, LocaleKind::Instant | LocaleKind::Zoned) {
+        fields(calendar, zone, zone_id, input.nanos)
+    } else {
+        local_fields(
+            calendar,
+            input.nanos,
+            ZoneFields {
+                id: "",
+                utc: false,
+                offset: 0,
+                daylight: false,
+                epoch_seconds: 0,
+            },
+        )
+    }
 }
 
 fn fields<'a>(
     calendar: Calendar,
     zone: &'a time_zone::TimeZone,
     zone_id: &'a str,
-    timestamp: i64,
+    timestamp: i128,
 ) -> DateFields<'a> {
-    let epoch_seconds = timestamp.div_euclid(1000);
+    let epoch_seconds = timestamp.div_euclid(1_000_000_000) as i64;
     let offset = zone.offset_seconds(epoch_seconds);
     let zone = ZoneFields {
         id: if matches!(zone, time_zone::TimeZone::Fixed(_)) {
@@ -589,13 +788,18 @@ fn fields<'a>(
         daylight: zone.is_daylight(epoch_seconds),
         epoch_seconds,
     };
-    local_fields(calendar, timestamp + i64::from(offset) * 1000, zone)
+    local_fields(
+        calendar,
+        timestamp + i128::from(offset) * 1_000_000_000,
+        zone,
+    )
 }
 
-fn local_fields(calendar: Calendar, timestamp: i64, zone: ZoneFields<'_>) -> DateFields<'_> {
-    const DAY: i64 = 86_400_000;
-    let day = timestamp.div_euclid(DAY);
-    let time = timestamp.rem_euclid(DAY) as u32;
+fn local_fields(calendar: Calendar, timestamp: i128, zone: ZoneFields<'_>) -> DateFields<'_> {
+    const DAY: i128 = 86_400_000_000_000;
+    let day = timestamp.div_euclid(DAY) as i64;
+    let time = timestamp.rem_euclid(DAY) as u64;
+    let sec = (time / 1_000_000_000) as u32;
     let date = calendar.fields(day);
     DateFields {
         era: date.era,
@@ -605,23 +809,20 @@ fn local_fields(calendar: Calendar, timestamp: i64, zone: ZoneFields<'_>) -> Dat
         in_leap_year: date.in_leap_year,
         day: u32::from(date.day),
         weekday: (day + 4).rem_euclid(7) as u32,
-        hour: time / 3_600_000,
-        minute: time / 60_000 % 60,
-        second: time / 1_000 % 60,
-        millis: time % 1_000,
+        hour: sec / 3600,
+        minute: sec / 60 % 60,
+        second: sec % 60,
+        nanosecond: (time % 1_000_000_000) as u32,
         zone,
     }
 }
 
 fn output<const PARTS: bool>(
     ctx: &mut ExecCtx<'_, '_>,
-    state: State,
-    start: i64,
-    end: Option<i64>,
+    format: Format,
+    start: DateFields<'_>,
+    range: Option<DateFields<'_>>,
 ) -> JsResult<Value> {
-    let id = state.zone_id();
-    let start = fields(state.format.calendar, &state.zone, id.as_str(), start);
-    let range = end.map(|end| fields(state.format.calendar, &state.zone, id.as_str(), end));
     let result = if PARTS {
         let array = ctx.new_array()?;
         Some(ctx.get(array))
@@ -657,9 +858,9 @@ fn output<const PARTS: bool>(
         Ok(())
     };
     if let Some(end) = range {
-        state.format.range(start, end, &mut emit)?;
+        format.range(start, end, &mut emit)?;
     } else {
-        state.format.parts(start, &mut emit)?;
+        format.parts(start, &mut emit)?;
     }
     if let Some(array) = result {
         Ok(array)

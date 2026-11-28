@@ -501,6 +501,54 @@ fn date_formatter_uses_calendar_eras_and_month_codes() {
 }
 
 #[test]
+fn temporal_locale_methods_ignore_the_global_and_read_internal_fields() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const dt = new Intl.DateTimeFormat('en-US', {timeZone: '+05:30', timeStyle: 'short', hourCycle: 'h23'});
+        const length = new Intl.DurationFormat('en-US', { style: 'long' });
+        const plain = new Temporal.PlainDateTime(2024, 1, 1, 23, 45);
+        const instant = Temporal.Instant.from('2024-01-01T23:45:00Z');
+        const duration = new Temporal.Duration(1, 2, 0, 3);
+        const durationText = length.format(duration);
+        Object.defineProperty(Temporal.Duration.prototype, 'years', {get() { throw new Error('years'); }});
+        Object.defineProperty(globalThis, 'Intl', {get() { throw new Error('Intl'); }});
+        [dt.format(plain), dt.format(instant),
+         plain.toLocaleString('en-US', {timeZone: '+05:30', timeStyle: 'short', hourCycle: 'h23'}),
+         duration.toLocaleString('en-US', {style: 'long'}) === durationText].join('|')
+    "#
+        ),
+        "23:45|05:15|23:45|true"
+    );
+}
+
+#[test]
+fn date_option_storage_obeys_the_heap_limit() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let result = engine.eval_to_string(
+        "new Intl.DateTimeFormat('en', {calendar: 'aaa-'.repeat(8192) + 'aaa'})",
+        EvalOptions::default(),
+    );
+    assert!(
+        matches!(result, Err(EngineError::OutOfMemory)),
+        "{result:?}"
+    );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Intl.DateTimeFormat('en', {timeZone: 'UTC'}).format(0)"
+        ),
+        "1/1/1970"
+    );
+}
+
+#[test]
 fn date_formatter_keeps_explicit_zone_aliases() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("Etc/UTC").unwrap();

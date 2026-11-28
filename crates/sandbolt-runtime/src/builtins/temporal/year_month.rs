@@ -22,7 +22,14 @@ pub(in crate::builtins) static YEAR_MONTH: [Native; 22] = [
     Native::method("since", 1, difference::<true>),
     Native::method("equals", 1, partial_date::equals::<true>),
     Native::method("toString", 0, partial_date::to_string::<true, true>),
+    #[cfg(not(feature = "intl"))]
     Native::method("toLocaleString", 0, partial_date::to_string::<true, false>),
+    #[cfg(feature = "intl")]
+    Native::method(
+        "toLocaleString",
+        0,
+        locale_string::<{ LocaleKind::YearMonth as u8 }>,
+    ),
     Native::method("toJSON", 0, partial_date::to_string::<true, false>),
     Native::method("valueOf", 0, value_of),
     Native::method("toPlainDate", 1, partial_date::to_plain_date::<true>),
