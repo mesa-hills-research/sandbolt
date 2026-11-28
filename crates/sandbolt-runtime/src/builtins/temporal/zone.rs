@@ -49,7 +49,14 @@ pub(super) fn from_value<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsR
     from_string(ctx, item)
 }
 
-pub(super) fn from_string<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
+pub(super) fn identifier<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
+    let id = string_id(ctx.get(item))
+        .ok_or_else(|| ctx.throw_type_error("Expected a time zone identifier"))?;
+    let len = ctx.heap().string(id).len() as usize;
+    annotation(ctx, id, 0..len)
+}
+
+fn from_string<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
     let id = string_id(ctx.get(item))
         .ok_or_else(|| ctx.throw_type_error("Expected a time zone identifier"))?;
     let length = ctx.heap().string(id).len() as usize;
@@ -67,7 +74,7 @@ pub(super) fn from_string<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> Js
         return annotation(ctx, id, span);
     }
     match parsed.offset {
-        Some(parse::Offset::Z) => Ok(TimeZone::Utc),
+        Some(parse::Offset::Z) => Ok(TimeZone::UTC),
         Some(parse::Offset::Numeric {
             nanos,
             has_seconds: false,

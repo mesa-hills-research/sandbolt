@@ -16,6 +16,9 @@ SHA256 = {
 SOURCES = "africa antarctica asia australasia europe northamerica southamerica etcetera backward".split()
 OUTPUT = Path(__file__).resolve().parents[1] / "src/builtins/num_date/date/zone/tzdb"
 
+# Svalbard and Jan Mayen share the primary zone for SJ in zone.tab.
+TERRITORY_LINKS = {"Atlantic/Jan_Mayen": "Arctic/Longyearbyen"}
+
 
 def generate(archives: Path, scratch: Path) -> None:
     source = scratch / "source"
@@ -33,16 +36,26 @@ def generate(archives: Path, scratch: Path) -> None:
     geographic = {line.split()[2] for line in (source / "zone.tab").read_text().splitlines()
                   if line and not line.startswith("#")}
     links = {}
+    geographic_links = dict(TERRITORY_LINKS)
     for file in SOURCES:
         for line in (source / file).read_text().splitlines():
             fields = line.split()
             if fields and fields[0] == "Link":
                 links[fields[2]] = fields[1]
+                if len(fields) >= 5 and fields[3] == "#=" and fields[4] in geographic:
+                    geographic_links[fields[2]] = fields[4]
+    for line in (source / "backzone").read_text().splitlines():
+        fields = line.split()
+        if fields and fields[0] == "Link" and fields[1] in geographic:
+            geographic_links[fields[2]] = fields[1]
 
-    def primary(name):
-        while name in links and name not in geographic:
+    def target(name):
+        while name in links:
             name = links[name]
         return name
+
+    def primary(name):
+        return name if name in geographic else geographic_links.get(name, target(name))
 
     names = sorted((p.relative_to(zones).as_posix() for p in zones.rglob("*") if p.is_file()), key=str.lower)
     offsets = {}
@@ -53,13 +66,18 @@ def generate(archives: Path, scratch: Path) -> None:
         if tzif not in offsets:
             offsets[tzif] = len(data)
             data.extend(tzif)
-        rows.append(f'    ("{name}", "{primary(name)}", {offsets[tzif]}, {len(tzif)}),\n')
+        fields = (f'"{name}"', f'"{primary(name)}"', f'"{target(name)}"', str(offsets[tzif]), str(len(tzif)))
+        row = f"    ({', '.join(fields)}),\n"
+        if len(row) > 101:
+            row = "    (\n" + "".join(f"        {field},\n" for field in fields) + "    ),\n"
+        rows.append(row)
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
     (OUTPUT / "zones.bin").write_bytes(data)
     (OUTPUT / "index.rs").write_text(
         f"// Generated from IANA tzdb {RELEASE} by tools/generate_tzdb.py.\n"
-        "pub(super) static INDEX: &[(&str, &str, usize, usize)] = &[\n"
+        "pub(super) type Entry = (&'static str, &'static str, &'static str, usize, usize);\n"
+        "#[rustfmt::skip]\npub(super) static INDEX: &[Entry] = &[\n"
         + "".join(rows) + "];\n"
     )
     (OUTPUT / "LICENSE").write_bytes((source / "LICENSE").read_bytes())

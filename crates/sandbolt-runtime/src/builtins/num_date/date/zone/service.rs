@@ -101,7 +101,7 @@ pub(crate) enum Disambiguation {
 
 #[derive(Clone)]
 pub(crate) enum TimeZone {
-    Utc,
+    Utc(&'static str),
     Fixed(i32),
     Named(Rc<Named>),
 }
@@ -147,9 +147,11 @@ impl Named {
 }
 
 impl TimeZone {
+    pub(crate) const UTC: Self = Self::Utc("UTC");
+
     pub(crate) fn id(&self) -> ZoneId {
         match self {
-            Self::Utc => ZoneId::from_text("UTC").unwrap(),
+            Self::Utc(name) => ZoneId::from_text(name).unwrap(),
             Self::Fixed(seconds) => ZoneId::offset(*seconds),
             Self::Named(zone) => zone.id,
         }
@@ -162,7 +164,7 @@ impl TimeZone {
             _ => {
                 let primary = |zone: &Self| match zone {
                     Self::Named(zone) => zone.primary,
-                    _ => zone.id(),
+                    _ => Self::UTC.id(),
                 };
                 primary(self) == primary(other)
             }
@@ -180,7 +182,7 @@ impl TimeZone {
         if !valid_name(name) {
             return Err(TimeZoneError::InvalidIdentifier);
         }
-        if [
+        if let Some(&utc) = [
             "UTC",
             "Etc/UTC",
             "Etc/GMT",
@@ -201,16 +203,16 @@ impl TimeZone {
             "Etc/Zulu",
         ]
         .iter()
-        .any(|x| x.eq_ignore_ascii_case(name))
+        .find(|x| x.eq_ignore_ascii_case(name))
         {
-            return Ok(Self::Utc);
+            return Ok(Self::Utc(utc));
         }
         lookup(name, ledger, &mut poll)
     }
 
     pub(crate) fn offset_seconds(&self, utc: i64) -> i32 {
         match self {
-            Self::Utc => 0,
+            Self::Utc(_) => 0,
             Self::Fixed(seconds) => *seconds,
             Self::Named(zone) => zone.rules.offset(utc),
         }
@@ -413,7 +415,45 @@ fn lookup(
 ) -> Result<TimeZone, TimeZoneError> {
     use TimeZoneError::Unavailable;
     let root = zoneinfo().canonicalize().map_err(|_| Unavailable)?;
-    let mut path = root.clone();
+    let entry = tzdb_entry(name);
+    let (path, id) = if let Some((id, _, target, ..)) = entry {
+        let path = path_in(&root, id)
+            .or_else(|| (target != id).then(|| path_in(&root, target)).flatten())
+            .ok_or(Unavailable)?;
+        (path, ZoneId::from_text(id).unwrap())
+    } else {
+        find_system_name(&root, name, poll)?
+    };
+    let primary = if let Some((_, primary, ..)) = entry {
+        primary
+    } else {
+        path.strip_prefix(&root)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(Unavailable)?
+    };
+    Named::shared(
+        Zone::read(&path, ledger, poll)?,
+        id,
+        primary_zone(primary).ok_or(Unavailable)?,
+        ledger,
+    )
+}
+
+#[cfg(unix)]
+fn path_in(root: &Path, name: &str) -> Option<PathBuf> {
+    let path = root.join(name).canonicalize().ok()?;
+    path.starts_with(root).then_some(path)
+}
+
+#[cfg(unix)]
+fn find_system_name(
+    root: &Path,
+    name: &str,
+    poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
+) -> Result<(PathBuf, ZoneId), TimeZoneError> {
+    use TimeZoneError::Unavailable;
+    let mut path = root.to_owned();
     for part in name.split('/') {
         let next = path.join(part);
         if next.exists() {
@@ -436,29 +476,37 @@ fn lookup(
         path = found.ok_or(Unavailable)?;
     }
     let absolute = path.canonicalize().map_err(|_| Unavailable)?;
+    if !absolute.starts_with(root) {
+        return Err(Unavailable);
+    }
     let id = path
-        .strip_prefix(&root)
+        .strip_prefix(root)
         .ok()
         .and_then(Path::to_str)
         .and_then(ZoneId::from_text)
         .ok_or(Unavailable)?;
-    let primary = absolute
-        .strip_prefix(&root)
-        .ok()
-        .and_then(Path::to_str)
-        .and_then(ZoneId::from_text)
-        .ok_or(Unavailable)?;
-    let primary = if primary.as_str() == "Etc/UTC" || primary.as_str() == "Etc/GMT" {
-        ZoneId::from_text("UTC").unwrap()
-    } else {
-        primary
-    };
-    Named::shared(Zone::read(&absolute, ledger, poll)?, id, primary, ledger)
+    Ok((absolute, id))
 }
 
-#[cfg(any(not(unix), test))]
 #[path = "tzdb/index.rs"]
 mod tzdb;
+
+fn primary_zone(name: &str) -> Option<ZoneId> {
+    ZoneId::from_text(match name {
+        "Etc/UTC" | "Etc/GMT" => "UTC",
+        _ => name,
+    })
+}
+
+fn tzdb_entry(name: &str) -> Option<tzdb::Entry> {
+    fn lower(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.bytes().map(|b| b.to_ascii_lowercase())
+    }
+    let i = tzdb::INDEX
+        .binary_search_by(|&(id, ..)| lower(id).cmp(lower(name)))
+        .ok()?;
+    Some(tzdb::INDEX[i])
+}
 
 #[cfg(not(unix))]
 use embedded as lookup;
@@ -470,17 +518,11 @@ fn embedded(
     poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
 ) -> Result<TimeZone, TimeZoneError> {
     static DATA: &[u8] = include_bytes!("tzdb/zones.bin");
-    fn lower(s: &str) -> impl Iterator<Item = u8> + '_ {
-        s.bytes().map(|b| b.to_ascii_lowercase())
-    }
-    let i = tzdb::INDEX
-        .binary_search_by(|&(id, _, _, _)| lower(id).cmp(lower(name)))
-        .map_err(|_| TimeZoneError::Unavailable)?;
-    let (id, primary, start, len) = tzdb::INDEX[i];
+    let (id, primary, _, start, len) = tzdb_entry(name).ok_or(TimeZoneError::Unavailable)?;
     Named::shared(
         Zone::tzif(&DATA[start..start + len], ledger, poll)?,
         ZoneId::from_text(id).unwrap(),
-        ZoneId::from_text(primary).unwrap(),
+        primary_zone(primary).unwrap(),
         ledger,
     )
 }
@@ -510,7 +552,7 @@ fn load_platform() -> TimeZone {
         if let Some(text) = tz.to_str() {
             let text = text.strip_prefix(':').unwrap_or(text);
             if text.is_empty() {
-                return TimeZone::Utc;
+                return TimeZone::UTC;
             }
             if let Ok(zone) = TimeZone::get(text, &ledger, &mut poll) {
                 return zone;
@@ -521,7 +563,7 @@ fn load_platform() -> TimeZone {
                     future: Some(rule),
                     ..Zone::default()
                 };
-                return Named::shared(zone, id, id, &ledger).unwrap_or(TimeZone::Utc);
+                return Named::shared(zone, id, id, &ledger).unwrap_or(TimeZone::UTC);
             }
             path = zoneinfo().join(text);
         } else {
@@ -540,12 +582,12 @@ fn load_platform() -> TimeZone {
     let id = ZoneId::from_text("UTC").unwrap();
     Zone::read(&path, &ledger, &mut poll)
         .and_then(|rules| Named::shared(rules, id, id, &ledger))
-        .unwrap_or(TimeZone::Utc)
+        .unwrap_or(TimeZone::UTC)
 }
 
 #[cfg(not(unix))]
 fn load_platform() -> TimeZone {
-    TimeZone::Utc
+    TimeZone::UTC
 }
 
 #[cfg(test)]
@@ -562,7 +604,7 @@ mod tests {
         assert_eq!(left.id().as_str(), "US/Eastern");
         assert_eq!(right.offset_seconds(0), -18_000);
         assert_eq!(right.offset_seconds(2_540_246_400), -14_400);
-        for &(name, _, _, _) in tzdb::INDEX {
+        for &(name, ..) in tzdb::INDEX {
             assert!(embedded(name, &ledger, &mut poll).is_ok(), "{name}");
         }
     }

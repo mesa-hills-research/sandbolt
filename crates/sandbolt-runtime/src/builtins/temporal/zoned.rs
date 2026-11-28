@@ -3,7 +3,7 @@ use crate::builtins::time_zone::{Disambiguation, TimeZone, write_offset};
 use crate::gc::{Trace, Tracer};
 
 use super::civil::{self, Fields};
-use super::duration::{self, Duration};
+use super::duration::{self, Duration, Relative};
 use super::instant::{format_date_time, make_instant};
 use super::iso::{Date, DateTime, EPOCH_LIMIT, Time};
 use super::parse::Offset;
@@ -128,7 +128,7 @@ pub(in crate::builtins) static ZONED: [Native; 49] = [
     Native::method("toJSON", 0, to_string::<false>),
     Native::method("valueOf", 0, value_of),
     Native::method("startOfDay", 0, start_of_day),
-    Native::method("getTimeZoneTransition", 0, transition),
+    Native::method("getTimeZoneTransition", 1, transition),
     Native::method("toInstant", 0, to_instant),
     Native::method("toPlainDate", 0, to_plain::<0>),
     Native::method("toPlainTime", 0, to_plain::<1>),
@@ -180,7 +180,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
     let epoch = arg(ctx, args, 0)?;
     let ns = epoch::from_bigint(ctx, epoch)?;
     let item = arg(ctx, args, 1)?;
-    let zone = zone::from_string(ctx, item)?;
+    let zone = zone::identifier(ctx, item)?;
     if let Some(cal) = args.get(2).filter(|&cal| ctx.get(cal) != Value::UNDEFINED) {
         calendar(ctx, cal, false)?;
     }
@@ -261,15 +261,33 @@ enum OffsetOption {
     Reject,
 }
 
+struct Resolution {
+    how: Disambiguation,
+    offset: OffsetOption,
+    match_minutes: bool,
+    start_of_day: bool,
+}
+
+impl Resolution {
+    fn new(offset: OffsetOption) -> Self {
+        Self {
+            how: Disambiguation::Compatible,
+            offset,
+            match_minutes: false,
+            start_of_day: false,
+        }
+    }
+}
+
 fn read_options<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     opts: Option<Handle<'s>>,
-    default: OffsetOption,
-) -> JsResult<(Disambiguation, OffsetOption, bool)> {
+    mut resolution: Resolution,
+) -> JsResult<(Resolution, bool)> {
     use OffsetOption::*;
     let opts = options(ctx, opts)?;
-    let how = zone::disambiguation(ctx, opts)?;
-    let offset = string_option(
+    resolution.how = zone::disambiguation(ctx, opts)?;
+    resolution.offset = string_option(
         ctx,
         opts,
         "offset",
@@ -280,9 +298,9 @@ fn read_options<'s>(
             ("reject", Reject),
         ],
     )?
-    .unwrap_or(default);
+    .unwrap_or(resolution.offset);
     let constrain = overflow(ctx, opts)?;
-    Ok((how, offset, constrain))
+    Ok((resolution, constrain))
 }
 
 pub(super) fn resolve_wall(
@@ -303,11 +321,14 @@ fn interpret(
     zone: &TimeZone,
     wall: DateTime,
     given: Option<Offset>,
-    how: Disambiguation,
-    option: OffsetOption,
-    match_minutes: bool,
-    start: bool,
+    resolution: Resolution,
 ) -> JsResult<i128> {
+    let Resolution {
+        how,
+        offset: option,
+        match_minutes,
+        start_of_day,
+    } = resolution;
     if given == Some(Offset::Z) {
         return epoch::check(ctx, wall.nanos());
     }
@@ -317,6 +338,9 @@ fn interpret(
             return epoch::check(ctx, wall.nanos() - nanos);
         }
         if !matches!(option, OffsetOption::Ignore) {
+            if wall.date.days().abs() > iso::DATE_MAX {
+                return Err(range(ctx));
+            }
             let result = zone.match_offset(
                 wall.nanos(),
                 |actual| {
@@ -335,10 +359,10 @@ fn interpret(
             }
         }
     }
-    resolve_wall(ctx, zone, wall, how, start)
+    resolve_wall(ctx, zone, wall, how, start_of_day)
 }
 
-fn bag_offset<'s>(ctx: &mut ExecCtx<'_, 's>, bag: Handle<'s>) -> JsResult<Option<StrId>> {
+fn bag_offset<'s>(ctx: &mut ExecCtx<'_, 's>, bag: Handle<'s>) -> JsResult<Option<Offset>> {
     let raw = get(ctx, bag, "offset")?;
     if ctx.get(raw) == Value::UNDEFINED {
         return Ok(None);
@@ -347,20 +371,22 @@ fn bag_offset<'s>(ctx: &mut ExecCtx<'_, 's>, bag: Handle<'s>) -> JsResult<Option
     let offset =
         string_id(value).ok_or_else(|| ctx.throw_type_error("Expected a string offset"))?;
     ctx.root(value)?;
-    Ok(Some(offset))
+    parse::read(ctx, offset, |i| parse::numeric_offset(i))?
+        .map(Some)
+        .ok_or_else(|| range(ctx))
 }
 
-fn parse_offset(ctx: &mut ExecCtx<'_, '_>, offset: Option<StrId>) -> JsResult<Option<Offset>> {
-    offset
-        .map(|id| parse::read(ctx, id, |i| parse::numeric_offset(i))?.ok_or_else(|| range(ctx)))
-        .transpose()
+struct ZonedFields {
+    fields: Fields,
+    offset: Option<Offset>,
+    zone: Option<TimeZone>,
 }
 
 fn read_bag<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     bag: Handle<'s>,
     allow_missing_zone: bool,
-) -> JsResult<(Fields, Option<StrId>, Option<TimeZone>)> {
+) -> JsResult<ZonedFields> {
     let cal = get(ctx, bag, "calendar")?;
     if ctx.get(cal) != Value::UNDEFINED {
         calendar(ctx, cal, true)?;
@@ -380,7 +406,11 @@ fn read_bag<'s>(
         }
         Ok(())
     })?;
-    Ok((fields, given, zone))
+    Ok(ZonedFields {
+        fields,
+        offset: given,
+        zone,
+    })
 }
 
 fn fields_to_local(
@@ -407,6 +437,66 @@ fn parsed(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<parse::Parsed> {
     Ok(parsed)
 }
 
+pub(super) fn relative<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<Relative> {
+    match object_data(ctx, item) {
+        Some(ObjectData::ZonedDateTime(data)) => return Ok(Relative::Zoned(data.zoned.clone())),
+        Some(ObjectData::PlainDate(_) | ObjectData::PlainDateTime(_)) => {
+            let date = civil::to_iso_date(ctx, item)?;
+            return Ok(Relative::Plain(DateTime {
+                date,
+                time: Time(0),
+            }));
+        }
+        _ => {}
+    }
+    let (wall, offset, zone, resolution) = if ctx.get(item).as_object().is_some() {
+        let ZonedFields {
+            fields,
+            offset,
+            zone,
+        } = read_bag(ctx, item, true)?;
+        let wall = fields_to_local(ctx, &fields, true, None)?;
+        (wall, offset, zone, Resolution::new(OffsetOption::Reject))
+    } else {
+        let id = string_id(ctx.get(item)).ok_or_else(|| {
+            ctx.throw_type_error("Expected a relative date, property bag or ISO string")
+        })?;
+        let parsed = parsed(ctx, id)?;
+        let zone = parsed
+            .zone
+            .map(|span| zone::annotation(ctx, id, span))
+            .transpose()?;
+        if zone.is_none() && parsed.offset == Some(Offset::Z) {
+            return Err(range(ctx));
+        }
+        let wall = DateTime {
+            date: parsed.date.unwrap(),
+            time: parsed.time.unwrap_or_default(),
+        };
+        (
+            wall,
+            parsed.offset,
+            zone,
+            Resolution {
+                match_minutes: true,
+                start_of_day: parsed.time.is_none(),
+                ..Resolution::new(OffsetOption::Reject)
+            },
+        )
+    };
+    if let Some(zone) = zone {
+        let ns = interpret(ctx, &zone, wall, offset, resolution)?;
+        return Ok(Relative::Zoned(Zoned { ns, zone }));
+    }
+    if !wall.date.in_range() {
+        return Err(range(ctx));
+    }
+    Ok(Relative::Plain(DateTime {
+        time: Time(0),
+        ..wall
+    }))
+}
+
 fn extract<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     item: Handle<'s>,
@@ -414,16 +504,20 @@ fn extract<'s>(
 ) -> JsResult<Zoned> {
     if let Some(ObjectData::ZonedDateTime(data)) = object_data(ctx, item) {
         let zoned = data.zoned.clone();
-        read_options(ctx, opts, OffsetOption::Reject)?;
+        read_options(ctx, opts, Resolution::new(OffsetOption::Reject))?;
         return Ok(zoned);
     }
     if ctx.get(item).as_object().is_some() {
-        let (fields, given, zone) = read_bag(ctx, item, false)?;
+        let ZonedFields {
+            fields,
+            offset,
+            zone,
+        } = read_bag(ctx, item, false)?;
         let zone = zone.unwrap();
-        let (how, option, constrain) = read_options(ctx, opts, OffsetOption::Reject)?;
+        let (resolution, constrain) =
+            read_options(ctx, opts, Resolution::new(OffsetOption::Reject))?;
         let wall = fields_to_local(ctx, &fields, constrain, None)?;
-        let given = parse_offset(ctx, given)?;
-        let ns = interpret(ctx, &zone, wall, given, how, option, false, false)?;
+        let ns = interpret(ctx, &zone, wall, offset, resolution)?;
         return Ok(Zoned { ns, zone });
     }
     let id = string_id(ctx.get(item)).ok_or_else(|| {
@@ -432,21 +526,17 @@ fn extract<'s>(
     let parsed = parsed(ctx, id)?;
     let span = parsed.zone.ok_or_else(|| range(ctx))?;
     let zone = zone::annotation(ctx, id, span)?;
-    let (how, option, _) = read_options(ctx, opts, OffsetOption::Reject)?;
+    let resolution = Resolution {
+        match_minutes: true,
+        start_of_day: parsed.time.is_none(),
+        ..Resolution::new(OffsetOption::Reject)
+    };
+    let (resolution, _) = read_options(ctx, opts, resolution)?;
     let wall = DateTime {
         date: parsed.date.unwrap(),
         time: parsed.time.unwrap_or_default(),
     };
-    let ns = interpret(
-        ctx,
-        &zone,
-        wall,
-        parsed.offset,
-        how,
-        option,
-        true,
-        parsed.time.is_none(),
-    )?;
+    let ns = interpret(ctx, &zone, wall, parsed.offset, resolution)?;
     Ok(Zoned { ns, zone })
 }
 
@@ -485,13 +575,14 @@ fn with<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsRe
     if fields.is_empty() && given.is_none() {
         return Err(ctx.throw_type_error("No partial Temporal fields"));
     }
-    let (how, option, constrain) = read_options(ctx, args.get(1), OffsetOption::Prefer)?;
+    let (resolution, constrain) =
+        read_options(ctx, args.get(1), Resolution::new(OffsetOption::Prefer))?;
     let wall = fields_to_local(ctx, &fields, constrain, Some(base.local()))?;
-    let given = parse_offset(ctx, given)?.or(Some(Offset::Numeric {
+    let given = given.or(Some(Offset::Numeric {
         nanos: base.zone.offset(base.ns) as i64,
         has_seconds: true,
     }));
-    let ns = interpret(ctx, &base.zone, wall, given, how, option, false, false)?;
+    let ns = interpret(ctx, &base.zone, wall, given, resolution)?;
     make_zoned(ctx, None, ns, base.zone)
 }
 
@@ -570,14 +661,14 @@ fn difference<'s, const SINCE: bool>(
     let mode = rounding_mode(ctx, opts, Mode::Trunc)?;
     let smallest = unit_option(ctx, opts, "smallestUnit", false)?.unwrap_or(Unit::Nanosecond);
     let largest = largest.unwrap_or(Unit::Hour.min(smallest));
-    if largest > smallest
-        || smallest > Unit::Day && !smallest.valid_increment(inc, false)
-        || smallest <= Unit::Day && inc != 1
-    {
+    if largest > smallest || smallest > Unit::Day && !smallest.valid_increment(inc, false) {
         return Err(range(ctx));
     }
     if largest <= Unit::Day && !from.zone.same(&to.zone) {
         return Err(ctx.throw_range_error("Calendar differences require matching time zones"));
+    }
+    if from.ns == to.ns {
+        return duration::make_duration(ctx, None, Duration([0; 10]));
     }
     let result = difference_relative(
         ctx,
@@ -616,10 +707,7 @@ fn round_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) 
             &base.zone,
             wall,
             given,
-            Disambiguation::Compatible,
-            OffsetOption::Prefer,
-            false,
-            false,
+            Resolution::new(OffsetOption::Prefer),
         )?
     };
     make_zoned(ctx, None, ns, base.zone)
@@ -745,11 +833,11 @@ pub(super) fn difference_relative(
         let diff = mode.round(to - from.ns, smallest.nanos().unwrap() * inc);
         return Ok(Duration::from_time(diff, largest));
     }
-    if from.ns == to {
-        return Ok(Duration([0; 10]));
-    }
     let weeks = largest == Unit::Week || smallest == Unit::Week;
     let (mut fields, anchor) = unrounded(ctx, from, to, largest, weeks)?;
+    if smallest == Unit::Nanosecond && inc == 1 {
+        return Ok(fields);
+    }
     if smallest <= Unit::Day {
         let (low, nearer, farther) = rounding_window(ctx, from, to, fields, smallest, inc)?;
         fields = low;
@@ -765,11 +853,19 @@ pub(super) fn difference_relative(
         }
         return Ok(fields);
     }
-    let rounded = mode.round(to - anchor, smallest.nanos().unwrap() * inc);
-    if rounded != to - anchor {
-        let rounded = epoch::check(ctx, anchor + rounded)?;
-        return Ok(unrounded(ctx, from, rounded, largest, weeks)?.0);
+    let sign = if to < from.ns { -1 } else { 1 };
+    let mut next_fields = fields;
+    next_fields.0[4..].fill(0);
+    next_fields.0[3] += sign;
+    let next = from.add(ctx, next_fields, true)?;
+    let quantum = smallest.nanos().unwrap() * inc;
+    let rounded = mode.round(to - anchor, quantum);
+    let beyond = rounded - (next - anchor);
+    if beyond.signum() != -sign {
+        let end = epoch::check(ctx, next + mode.round(beyond, quantum))?;
+        return Ok(unrounded(ctx, from, end, largest, weeks)?.0);
     }
+    fields.0[4..].copy_from_slice(&Duration::from_time(rounded, Unit::Hour).0[4..]);
     Ok(fields)
 }
 
@@ -786,26 +882,47 @@ fn unrounded(
     }
     let start = from.local();
     let finish = from.local_at(to);
-    let mut date = finish.date;
-    loop {
+    if start.date == finish.date {
+        return Ok((Duration::from_time(to - from.ns, Unit::Hour), from.ns));
+    }
+    let local_direction = i128::from(finish.time.0 - start.time.0).signum();
+    let adjust = i64::from(local_direction == -direction);
+    let limit = if direction > 0 { 2 } else { 1 };
+    for correction in adjust..=limit {
         ctx.check_interrupt()?;
-        let mut diff = duration::difference_unrounded(
-            start,
-            DateTime {
-                date,
-                time: start.time,
-            },
-            largest,
-            weeks,
-        );
-        diff.0[4..].fill(0);
-        let anchor = from.add(ctx, diff, true)?;
+        let date = Date::from_days(finish.date.days() - direction as i64 * correction)
+            .ok_or_else(|| range(ctx))?;
+        let wall = DateTime {
+            date,
+            time: start.time,
+        };
+        let anchor = resolve_wall(ctx, &from.zone, wall, Disambiguation::Compatible, false)?;
         if (anchor - to).signum() != direction {
+            let mut diff = duration::difference_unrounded(start, wall, largest, weeks);
             diff.0[4..].copy_from_slice(&Duration::from_time(to - anchor, Unit::Hour).0[4..]);
             return Ok((diff, anchor));
         }
-        date = Date::from_days(date.days() - direction as i64).ok_or_else(|| range(ctx))?;
     }
+    Err(range(ctx))
+}
+
+pub(super) fn total_relative(
+    ctx: &mut ExecCtx<'_, '_>,
+    from: &Zoned,
+    to: i128,
+    unit: Unit,
+) -> JsResult<f64> {
+    if unit >= Unit::Hour {
+        return Ok(duration::ratio(to - from.ns, unit.nanos().unwrap()));
+    }
+    let (fields, _) = unrounded(ctx, from, to, unit, unit == Unit::Week)?;
+    let (low, nearer, farther) = rounding_window(ctx, from, to, fields, unit, 1)?;
+    let index = low.0[unit as usize];
+    let Some(farther) = farther else {
+        return Ok(index as f64);
+    };
+    let width = (farther - nearer).abs();
+    Ok(duration::ratio(index * width + to - nearer, width))
 }
 
 fn rounding_window(
@@ -819,11 +936,9 @@ fn rounding_window(
     fields.0[smallest as usize + 1..].fill(0);
     fields.0[smallest as usize] = fields.0[smallest as usize] / inc * inc;
     let nearer = from.add(ctx, fields, true)?;
-    let direction = (to - nearer).signum();
-    if direction == 0 {
-        return Ok((fields, nearer, None));
-    }
+    let direction = if to < from.ns { -1 } else { 1 };
     let mut farther = fields;
     farther.0[smallest as usize] += direction * inc;
-    Ok((fields, nearer, Some(from.add(ctx, farther, true)?)))
+    let farther = from.add(ctx, farther, true)?;
+    Ok((fields, nearer, (to != nearer).then_some(farther)))
 }

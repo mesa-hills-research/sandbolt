@@ -66,7 +66,13 @@ impl Zone {
         poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
     ) -> Result<Self, TimeZoneError> {
         use TimeZoneError::{HeapLimit, Unavailable};
-        let (times, indices, types, width, tail) = tzif_blocks(bytes).ok_or(Unavailable)?;
+        let Tzif {
+            times,
+            indices,
+            types,
+            width,
+            tail,
+        } = Tzif::read(bytes).ok_or(Unavailable)?;
         let offset = |i: usize| {
             let at = i.checked_mul(6)?;
             let offset = i32::from_be_bytes(types.get(at..at + 4)?.try_into().ok()?);
@@ -122,25 +128,37 @@ impl Zone {
     }
 }
 
-fn tzif_blocks(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8], usize, &[u8])> {
-    let mut bytes = bytes;
-    let (version, counts) = header(bytes)?;
-    let width = if version == b'\0' {
-        4
-    } else {
-        bytes = bytes.get(44 + counts.block_size(4)?..)?;
-        8
-    };
-    let (_, counts) = header(bytes)?;
-    bytes = bytes.get(44..)?;
-    let tail = bytes.get(counts.block_size(width)?..)?;
-    let n = counts.times;
-    let times = bytes.get(..n.checked_mul(width)?)?;
-    let indices = bytes.get(times.len()..times.len().checked_add(n)?)?;
-    let types = bytes
-        .get(times.len() + n..)?
-        .get(..counts.types.checked_mul(6)?)?;
-    Some((times, indices, types, width, tail))
+struct Tzif<'a> {
+    times: &'a [u8],
+    indices: &'a [u8],
+    types: &'a [u8],
+    width: usize,
+    tail: &'a [u8],
+}
+
+impl<'a> Tzif<'a> {
+    fn read(mut bytes: &'a [u8]) -> Option<Self> {
+        let (version, counts) = header(bytes)?;
+        let width = if version == b'\0' {
+            4
+        } else {
+            bytes = bytes.get(44..)?.get(counts.block_size(4)?..)?;
+            8
+        };
+        let (_, counts) = header(bytes)?;
+        bytes = bytes.get(44..)?;
+        let tail = bytes.get(counts.block_size(width)?..)?;
+        let (times, bytes) = bytes.split_at_checked(counts.times.checked_mul(width)?)?;
+        let (indices, bytes) = bytes.split_at_checked(counts.times)?;
+        let types = bytes.get(..counts.types.checked_mul(6)?)?;
+        Some(Self {
+            times,
+            indices,
+            types,
+            width,
+            tail,
+        })
+    }
 }
 
 struct Counts {

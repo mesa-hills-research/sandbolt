@@ -1,5 +1,6 @@
-use super::iso::{Date, DateTime, Time};
+use super::iso::{Date, DateTime};
 use super::round::{DAY, SECOND};
+use super::zoned::Zoned;
 use super::*;
 
 const LIMIT: i128 = (1_i128 << 53) * SECOND;
@@ -258,10 +259,15 @@ fn add<'s, const SUBTRACT: bool>(
     make_duration(ctx, None, Duration::from_time(total, largest))
 }
 
+pub(super) enum Relative {
+    Plain(DateTime),
+    Zoned(Zoned),
+}
+
 fn relative_to<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     options: Option<Handle<'s>>,
-) -> JsResult<Option<DateTime>> {
+) -> JsResult<Option<Relative>> {
     let Some(options) = options else {
         return Ok(None);
     };
@@ -269,11 +275,7 @@ fn relative_to<'s>(
     if ctx.get(item) == Value::UNDEFINED {
         return Ok(None);
     }
-    let date = civil::to_iso_date(ctx, item)?;
-    Ok(Some(DateTime {
-        date,
-        time: Time(0),
-    }))
+    zoned::relative(ctx, item).map(Some)
 }
 
 fn destination(
@@ -283,6 +285,9 @@ fn destination(
 ) -> JsResult<DateTime> {
     if duration.sign() == 0 {
         return Ok(start);
+    }
+    if !start.in_range() {
+        return Err(range(ctx));
     }
     let [year, month, week, day, ..] = duration.0;
     let date = start
@@ -306,9 +311,18 @@ fn compare<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsRe
     if a == b {
         return Ok(Value::int32(0));
     }
-    let (one, two) = if a.largest().min(b.largest()) < Unit::Day {
-        let start =
-            relative.ok_or_else(|| ctx.throw_range_error("Calendar units need relativeTo"))?;
+    let largest = a.largest().min(b.largest());
+    if largest <= Unit::Day
+        && let Some(Relative::Zoned(start)) = &relative
+    {
+        return Ok(order(
+            start.add(ctx, a, true)?.cmp(&start.add(ctx, b, true)?),
+        ));
+    }
+    let (one, two) = if largest < Unit::Day {
+        let Some(Relative::Plain(start)) = relative else {
+            return Err(ctx.throw_range_error("Calendar units need relativeTo"));
+        };
         let fixed = |ctx: &mut ExecCtx<'_, '_>, duration: Duration| {
             let [y, m, w, d, ..] = duration.0;
             let date = start
@@ -363,19 +377,23 @@ fn round_duration<'s>(
     {
         return Err(range(ctx));
     }
-    let result = if duration.largest() < Unit::Day || largest < Unit::Day || relative.is_some() {
-        let start =
-            relative.ok_or_else(|| ctx.throw_range_error("Calendar units need relativeTo"))?;
-        let end = destination(ctx, start, duration)?;
-        date_difference(ctx, start, end, largest, smallest, inc, mode)?
-    } else {
-        Duration::from_time(
+    let result = match relative {
+        Some(Relative::Zoned(start)) => {
+            let end = start.add(ctx, duration, true)?;
+            zoned::difference_relative(ctx, &start, end, largest, smallest, inc, mode)?
+        }
+        Some(Relative::Plain(start)) => {
+            let end = destination(ctx, start, duration)?;
+            date_difference(ctx, start, end, largest, smallest, inc, mode)?
+        }
+        None if duration.largest() >= Unit::Day && largest >= Unit::Day => Duration::from_time(
             mode.round(
                 duration.fixed_nanos(Unit::Day),
                 smallest.nanos().unwrap() * inc,
             ),
             largest,
-        )
+        ),
+        None => return Err(ctx.throw_range_error("Calendar units need relativeTo")),
     };
     make_duration(ctx, None, result)
 }
@@ -395,7 +413,11 @@ fn total<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsR
             .ok_or_else(|| ctx.throw_range_error("unit is required"))?;
         (relative, unit)
     };
-    let (numerator, denominator) = if let Some(start) = relative {
+    if let Some(Relative::Zoned(start)) = &relative {
+        let end = start.add(ctx, duration, true)?;
+        return Ok(Value::number(zoned::total_relative(ctx, start, end, unit)?));
+    }
+    let (numerator, denominator) = if let Some(Relative::Plain(start)) = relative {
         let end = destination(ctx, start, duration)?;
         if let Some(scale) = unit.nanos() {
             (end.nanos() - start.nanos(), scale)
@@ -421,7 +443,7 @@ fn total<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsR
 }
 
 // Scale to a 53-bit significand and round the integer ratio once.
-fn ratio(num: i128, den: i128) -> f64 {
+pub(super) fn ratio(num: i128, den: i128) -> f64 {
     if num == 0 {
         return 0.0;
     }
