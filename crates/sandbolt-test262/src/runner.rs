@@ -344,7 +344,11 @@ fn execute(test: &Test<'_>, strict: bool, cache: &mut Cache) -> Execution {
         output: Vec::new(),
         test_line: first_code_line(test.source),
     };
-    let mut engine = match JsEngine::new(EngineLimits::default()) {
+    let mut limits = EngineLimits::default();
+    if let Some(heap_bytes) = test.config.heap_override(test.path) {
+        limits.heap_bytes = heap_bytes;
+    }
+    let mut engine = match JsEngine::new(limits) {
         Ok(engine) => engine,
         Err(error) => {
             return host_failure(test.name.into(), strict, format!("engine setup: {error:?}"));
@@ -873,6 +877,30 @@ mod tests {
                 assert!(!run.finished());
             }
         }
+    }
+
+    #[cfg(feature = "integrated-runtime")]
+    #[test]
+    fn heap_override_applies_only_to_the_named_file() {
+        let tree = Scratch::new();
+        let path = tree.write(
+            "config/tests.conf",
+            "[config]\nlocal=yes\ntest262dir=unused\ntestdir=cases\n[heap-mib]\ncases/large.js=256\n",
+        );
+        let source = "/*---\nflags: [qjs:no-detect-module]\n---*/\n\
+                      if ('x'.repeat(80 * 1024 * 1024).length !== 83886080) throw 1;";
+        tree.write("checkout/cases/default.js", source);
+        let large = tree.write("checkout/cases/large.js", source);
+        let checkout = large.parent().unwrap().parent().unwrap();
+        let config = Config::load(&path, Some(checkout)).unwrap();
+        let options = Options::parse(Vec::new()).unwrap().unwrap();
+        let results = run(&config, &options).unwrap();
+        assert_eq!(results.executions.len(), 2);
+        assert!(matches!(
+            results.executions[0].outcome,
+            Outcome::OutOfMemory
+        ));
+        assert!(matches!(results.executions[1].outcome, Outcome::Complete));
     }
 
     #[test]

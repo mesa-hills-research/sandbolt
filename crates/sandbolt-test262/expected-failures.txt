@@ -2234,14 +2234,6 @@ test/intl402/supportedLocalesOf-test-option-localeMatcher.js
 test/intl402/supportedLocalesOf-throws-if-element-not-string-or-object.js
 test/intl402/supportedLocalesOf-unicode-extensions-ignored.js
 
-# These tests need more than the engine's default 64 MiB heap.
-# The runner keeps that cap. Three build a 16 MiB string to parse as a literal or a pattern, and
-# the fourth is a 3 MiB file. They pass with a 1 GiB heap.
-test/staging/sm/RegExp/unicode-braced.js
-test/staging/sm/RegExp/unicode-class-braced.js
-test/staging/sm/String/string-upper-lower-mapping.js
-test/staging/sm/String/unicode-braced.js
-
 # The compiler gives up on more than 65,535 blocks in one function body.
 # It reports them as running out of memory. This test evals 2^21 empty blocks.
 test/staging/sm/regress/regress-610026.js
