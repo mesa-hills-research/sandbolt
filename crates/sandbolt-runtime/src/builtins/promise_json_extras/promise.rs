@@ -682,29 +682,37 @@ fn static_method<'s>(
         let result = promise_resolve(ctx, constructor, value)?;
         return Ok(ctx.get(result));
     }
+    if id == TRY {
+        // The callback runs before the promise exists, and a promise of
+        // this constructor that it returns comes back as it is, as from
+        // Promise.resolve.
+        ctx.object_id(constructor)?;
+        let callback = arg(ctx, args, 0)?;
+        let undefined = ctx.root(Value::UNDEFINED)?;
+        let forwarded = if args.is_empty() {
+            Args::empty()
+        } else {
+            Args::new(args.start as usize + 1, args.len() - 1)
+        };
+        return match call(ctx, callback, undefined, forwarded) {
+            Ok(value) => {
+                let value = ctx.root(value)?;
+                let result = promise_resolve(ctx, constructor, value)?;
+                Ok(ctx.get(result))
+            }
+            Err(error) => {
+                let reason = reason(ctx, error)?;
+                let capability = new_promise_capability(ctx, constructor)?;
+                call_one(ctx, capability.reject, reason)?;
+                Ok(ctx.get(capability.promise))
+            }
+        };
+    }
     let capability = new_promise_capability(ctx, constructor)?;
     match id {
         REJECT => {
             let value = arg(ctx, args, 0)?;
             call_one(ctx, capability.reject, value)?;
-        }
-        TRY => {
-            let callback = arg(ctx, args, 0)?;
-            let undefined = ctx.root(Value::UNDEFINED)?;
-            let forwarded = if args.is_empty() {
-                Args::empty()
-            } else {
-                Args::new(args.start as usize + 1, args.len() - 1)
-            };
-            match call(ctx, callback, undefined, forwarded) {
-                Ok(value) => {
-                    let value = ctx.root(value)?;
-                    call_one(ctx, capability.resolve, value)?;
-                }
-                Err(error) => {
-                    reject_abrupt(ctx, capability.reject, error)?;
-                }
-            }
         }
         WITH_RESOLVERS => {
             let result = ctx.new_object()?;
