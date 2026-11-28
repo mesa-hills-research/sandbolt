@@ -1578,6 +1578,12 @@ impl Format {
         let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");
         let (prefix, suffix) = template.split_once("{0}").unwrap();
         buf.write_str(prefix).unwrap();
+        // An anonymous zero-offset zone's short or long name is the GMT
+        // label itself. Explicit offset fields still include the digits.
+        if letter == b'z' && date.zone.id.is_empty() && date.zone.offset == 0 {
+            buf.write_str(suffix).unwrap();
+            return buf.as_str();
+        }
         let min = date.zone.offset.unsigned_abs() / 60;
         let format = self.locale.value("z/hourFormat").unwrap_or("+HH:mm;-HH:mm");
         let (pos, neg) = format.split_once(';').unwrap();

@@ -954,6 +954,25 @@ fn lunisolar_ranges_track_related_year_and_year_name_independently() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn unnamed_zero_offset_keeps_its_default_zone_name() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const zdt = new Temporal.ZonedDateTime(0n, '+00:00');
+        const f = new Intl.DateTimeFormat('en', {timeZone:'+00:00', timeZoneName:'longOffset'});
+        [zdt.toLocaleString('en').split(' ').at(-1),
+         f.formatToParts(0).find(p => p.type === 'timeZoneName').value].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "GMT|GMT+00:00");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
