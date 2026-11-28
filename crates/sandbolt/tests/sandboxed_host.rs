@@ -1,7 +1,6 @@
-//! Arko `code_mode` acceptance test suite.
+//! Acceptance tests for a sandboxed host using the public embedding API.
 //!
-//! Mirrors Arko's `src/code_mode/{engine,host,prelude.js,engine_tests}` directly
-//! against `sandbolt_runtime::api::JsEngine` with zero external crate dependencies.
+//! This mirrors how [Arko](https://github.com/mesa-hills-research/arko) embeds Sandbolt.
 
 #![deny(unsafe_code)]
 
@@ -11,8 +10,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine};
-use sandbolt_runtime::{EngineError, EngineLimits, Frame};
+use sandbolt::{EngineError, EngineLimits, EvalOptions, Frame, JsEngine};
+use sandbolt_runtime::internal::SANDBOX_PRELUDE;
 
 const MB: u64 = 1024 * 1024;
 const HEAP_BYTES: u64 = 64 * MB;
@@ -27,163 +26,6 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 
 const PRELUDE_FILE: &str = "prelude.js";
 const CODE_FILE: &str = "code.js";
-
-const PRELUDE: &str = r#""use strict";
-(() => {
-  const host = globalThis.__host;
-  delete globalThis.__host;
-  const { stringify, parse } = JSON;
-  const { freeze, defineProperty } = Object;
-  const { apply } = Reflect;
-  const then = Promise.prototype.then;
-  const isArray = Array.isArray;
-  const send = (message) => host(stringify(message));
-
-  const pending = new Map();
-  const failed = [];
-  const read = new WeakSet();
-  let next = 0;
-  let started = false;
-  let returned = null;
-  let finished = false;
-  let failure;
-
-  class ToolCall extends Promise {
-    static get [Symbol.species]() {
-      return Promise;
-    }
-    then(onFulfilled, onRejected) {
-      read.add(this);
-      return apply(then, this, [onFulfilled, onRejected]);
-    }
-  }
-
-  const render = (value) => {
-    if (value === undefined) return null;
-    if (typeof value === "string") return value;
-    try {
-      const text = stringify(value);
-      if (text !== undefined) return text;
-    } catch {}
-    return String(value);
-  };
-
-  const fail = (entry, message, refused) => {
-    entry.error.message = message;
-    entry.error.tool = entry.name;
-    if (refused) entry.error.refused = true;
-    failed.push(entry);
-    entry.reject(entry.error);
-  };
-
-  const call = (name, args) => {
-    const entry = { name, error: new Error() };
-    entry.promise = new ToolCall((resolve, reject) => {
-      entry.resolve = resolve;
-      entry.reject = reject;
-    });
-    if (args === undefined) args = {};
-    if (args === null || typeof args !== "object" || isArray(args)) {
-      fail(entry, `tools.${name} takes one object of arguments, such as { path }.`, false);
-      return entry.promise;
-    }
-    const id = ++next;
-    let text;
-    try {
-      text = stringify({ t: "call", id, tool: name, args });
-    } catch (error) {
-      fail(entry, `The arguments of tools.${name} aren't JSON: ${error.message}`, false);
-      return entry.promise;
-    }
-    pending.set(id, entry);
-    const answer = host(text);
-    if (answer !== "") {
-      pending.delete(id);
-      fail(entry, answer, true);
-    }
-    return entry.promise;
-  };
-
-  const finish = () => {
-    if (finished || returned === null || pending.size !== 0) return;
-    finished = true;
-    const unread = [];
-    for (const entry of failed) {
-      if (!read.has(entry.promise)) unread.push(`${entry.name}: ${entry.error.message}`);
-    }
-    send({ t: "done", value: returned.value, unread });
-  };
-
-  const fault = (error) => {
-    failure = error;
-    let refused = false;
-    let tool = null;
-    try {
-      refused = error?.refused === true;
-      tool = typeof error?.tool === "string" ? error.tool : null;
-    } catch {}
-    send({ t: "failed", refused, tool });
-  };
-
-  const run = (body) => {
-    if (started) throw new TypeError("The code runs once.");
-    started = true;
-    apply(then, body(), [
-      (value) => {
-        try {
-          returned = { value: render(value) };
-          finish();
-        } catch (error) {
-          fault(error);
-        }
-      },
-      fault,
-    ]);
-  };
-
-  const settle = (text) => {
-    const { id, ok, text: result, refused } = parse(text);
-    const entry = pending.get(id);
-    if (entry === undefined) return;
-    pending.delete(id);
-    if (ok) entry.resolve(result);
-    else fail(entry, result, refused === true);
-    finish();
-  };
-
-  const rethrow = () => {
-    throw failure;
-  };
-
-  const log = (...args) => {
-    let line = "";
-    for (const arg of args) {
-      const text = typeof arg === "string" ? arg : (render(arg) ?? "undefined");
-      line = line === "" ? text : `${line} ${text}`;
-    }
-    send({ t: "log", line });
-  };
-
-  const fixed = (name, value) =>
-    defineProperty(globalThis, name, { value, writable: false, enumerable: false, configurable: false });
-
-  fixed("console", freeze({ log, info: log, warn: log, error: log, debug: log }));
-  fixed("__run", run);
-  fixed("__settle", settle);
-  fixed("__rethrow", rethrow);
-  defineProperty(globalThis, "__setup", {
-    value: (text) => {
-      delete globalThis.__setup;
-      const tools = {};
-      for (const name of parse(text)) tools[name] = (args) => call(name, args);
-      fixed("tools", freeze(tools));
-    },
-    writable: false,
-    enumerable: false,
-    configurable: true,
-  });
-})();
-"#;
 
 // --- Minimal zero-dependency JSON parser & serializer for the prelude protocol ---
 
@@ -498,7 +340,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-// --- Arko host loop & protocol types ---
+// --- Host loop and protocol types ---
 
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -647,12 +489,7 @@ fn line_in(frames: &[Frame], file: &str) -> Option<u32> {
 fn eval_strict(engine: &mut JsEngine, file: &str, source: &str) -> Result<(), EngineError> {
     engine.eval(
         source,
-        EvalOptions {
-            filename: file.into(),
-            strict: true,
-            module: false,
-            annex_b: true,
-        },
+        EvalOptions::default().with_filename(file).with_strict(true),
     )
 }
 
@@ -726,7 +563,7 @@ fn drive(
     calls: &Mutex<Echo>,
 ) -> Ended {
     let names = Json::Array(start.tools.iter().cloned().map(Json::Str).collect()).encode();
-    let setup = eval_strict(engine, PRELUDE_FILE, PRELUDE)
+    let setup = eval_strict(engine, PRELUDE_FILE, SANDBOX_PRELUDE)
         .and_then(|()| engine.call_global("__setup", &names));
     if let Err(error) = setup {
         return Ended::Failed {
@@ -776,7 +613,7 @@ fn drive(
         drop(current);
         let Some(answer) = calls.lock().unwrap().answers.recv().ok() else {
             return Ended::Failed {
-                message: "Arko stopped answering.".into(),
+                message: "The host stopped answering.".into(),
             };
         };
         state.lock().unwrap().outstanding -= 1;
@@ -842,7 +679,7 @@ fn hear(
                 .waiting(|| calls.lock().unwrap().calls.send(Call { id, tool, args }))
                 .is_err()
             {
-                return "Arko stopped taking calls.".into();
+                return "The host stopped taking calls.".into();
             }
             state.outstanding += 1;
         }
@@ -1007,7 +844,7 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
     });
     let began = Instant::now();
     let done = std::thread::Builder::new()
-        .name("arko-code".into())
+        .name("sandbox-host".into())
         .stack_size(THREAD_STACK_BYTES)
         .spawn(move || run_host(&start, Echo { calls, answers }, stop))
         .unwrap()
@@ -1037,9 +874,8 @@ fn returned(ran: &Ran) -> String {
     }
 }
 
-#[cfg(feature = "gc_stress")]
 #[test]
-fn code_mode_survives_collection_across_host_turns() {
+fn pending_calls_survive_collection_across_host_turns() {
     for fail in [false, true] {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -1052,7 +888,7 @@ fn code_mode_survives_collection_across_host_turns() {
                 }
             }))
             .unwrap();
-        eval_strict(&mut engine, PRELUDE_FILE, PRELUDE).unwrap();
+        eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
         engine.call_global("__setup", r#"["timer"]"#).unwrap();
         engine.collect_garbage();
         eval_strict(

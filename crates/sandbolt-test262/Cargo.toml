@@ -13,7 +13,7 @@ integrated-runtime = []
 intl = ["sandbolt-runtime/intl"]
 
 [dependencies]
-sandbolt-runtime.workspace = true
+sandbolt-runtime = { workspace = true, features = ["internal"] }
 sandbolt-syntax.workspace = true
 sandbolt-bytecode.workspace = true
 sandbolt-compiler.workspace = true

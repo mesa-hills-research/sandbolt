@@ -4,7 +4,7 @@
 
 ### Internationalization
 
-- `sandbolt` enables `intl` by default. Set `default-features = false` in small builds such as Arko's code mode sandbox. Then add individual `intl-*` features for the services you need.
+- `sandbolt` enables `intl` by default. Set `default-features = false` in small sandbox builds. Then add individual `intl-*` features for the services you need.
 
 ### Modules
 
@@ -13,21 +13,14 @@
 
 ### Embedding
 
-- Call `JsEngine::run_jobs` to deliver `Atomics.waitAsync` notifications and timeouts. It returns without waiting. Keep polling while `Runtime::has_pending_async_waits` is true if your program needs those results.
-- `ShadowRealm.prototype.importValue` uses the engine's module loader with `<ShadowRealm>` as the referrer.
-- A module loader can return `ResolvedModule::SourceObject` to supply a source-only module. Embedders can expose `%AbstractModuleSource%` on a host object with `ExecCtx::define_abstract_module_source`.
-- `Runtime::set_native_dispatch` takes at most 4,096 functions, for `NativeFnId`s `0x0000` to `0x0FFF` (`realm::HOST_NATIVE_LIMIT`), and panics on a longer table. The ids above belong to the built-ins. Before, an id from `0x2000` up reached the embedder's table.
-- `JsEngine` is `Send`, so a host can move an engine to another thread between calls. It isn't `Sync`. The interrupt handler, the `__host` bridge, the print callback and the module loader must be `Send` as well, which breaks callbacks that capture `Rc`, `Cell` or `RefCell`. `Arc`, `Mutex` and atomics take their place.
-- Engines on different threads may share one `HeapLedger` and its cap.
-- Another thread can stop a running script through an `InterruptHandle` from `JsEngine::interrupt_handle`. A request stands until `JsEngine::clear_interrupt`, so it also stops the jobs a script left. Clearing disarms the handles made before it, so a watchdog left over from one task can't stop the next.
-- Once the interrupt handler or a handle stops a script, the stop holds until the next call into the engine, so host code that swallows `Interrupted` can't resume the script.
-- A panic in the interrupt handler, the `__host` bridge, the print callback or the module loader no longer unwinds through the VM. The script stops without running `catch` or `finally`, and the panic resumes in the host once the engine has unwound its frames, so the engine stays usable.
-- Each engine draws `Math.random` from a stream of its own, so engines on one thread no longer share one.
-- The host can define functions as Rust closures with `ExecCtx::new_function` and `ExecCtx::new_constructor`. A closure gets `this`, the arguments and `new.target` in a `host::HostCall`, can call back into JS, and can reach itself again through JS. A panic in it stops the script and resumes in the host, and a stop requested while it ran takes effect as it returns. The closure's memory counts toward the heap cap, and the engine drops the closure when the function dies.
-- `JsEngine::scope` runs host code in the default realm as an entry point, and `ExecCtx::define` and `ExecCtx::define_global` define properties as built-in methods are defined.
-- Host objects carry Rust data, a `host::HostData`, made with `ExecCtx::new_host_object`, `ExecCtx::new_instance` in a host constructor, or `ExecCtx::new_function_with_data`, and read with `ExecCtx::host_data` and `ExecCtx::host_data_mut`. The collector traces the JS values the data holds, kept as `host::Stored`, which `ExecCtx::load` checks and refuses with a TypeError once the value has died or when it belongs to another engine. The data's `Drop` is the finalizer, run once in the collection that finds the object dead or when the engine drops. A panic in a finalizer or in `trace` stops the running script and resumes in the host.
-- `ExecCtx::charge_bytes` charges memory the host owns against the heap's cap, as a `ledger::HeapCharge` that lasts until it drops.
-- `JsEngine::set_state` gives the engine host state of any `HostData` type, one value per type, which host functions reach with `ExecCtx::state` and `ExecCtx::state_mut`. The collector traces it at every collection, and it drops with the engine.
+- **Breaking:** Import `JsEngine`, `EvalOptions`, `EngineLimits` and the rest of the embedding API from `sandbolt`, not from `sandbolt::api` or the runtime modules. Pass options with builders such as `EvalOptions::default().with_filename("script.js").with_strict(true)` rather than struct literals.
+- **Breaking:** `JsEngine::scope` now passes a `Scope`. Use its constructors and readers with `Handle` instead of constructing or reading a raw `Value`. Use `define_method` instead of `ExecCtx::define`, and `eval_with` to read an evaluation result before the scope closes. Runtime access, custom native dispatch tables, a ledger shared by engines, and direct execution of compiler images are not part of the facade. Test and diagnostic tools can use `sandbolt-runtime` with the `internal` feature; its interfaces can change without notice.
+- **Breaking:** Implement `ModuleLoader::resolve(&self, ModuleRequest<'_>)` and register the loader in an `Arc`. Read the referrer, specifier and module type from the request. A loader must be `Send + Sync` and may be shared by engines. `ResolvedModule` is non-exhaustive; return `SourceObject` for a source-only module. `ShadowRealm.prototype.importValue` uses the loader with `<ShadowRealm>` as the referrer.
+- `install_host_bridge`, `set_print_callback` and `call_global` still work for hosts that exchange strings with a sandbox. Install ordinary Rust functions with `Scope::new_function` and `define_global`. The opt-in `print` and `__host` adapters are themselves host functions; `__host` still checks for a stop as soon as the Rust callback returns.
+- Use `Scope::new_host_object`, `new_function_with_data` or `new_instance` to attach Rust data (`HostData`), and `host_data` and `host_data_mut` to read or change it. Trace JavaScript edges as `Stored` values inside that data; a dead or foreign edge cannot be loaded. A `Persistent` instead keeps a value rooted until it is dropped. Its release takes effect at the next collection, even if dropped on another thread. `Scope::charge_bytes` counts host-owned memory against the heap cap until the returned `HeapCharge` drops. `JsEngine::set_state` keeps one traced host state per Rust type for callbacks to share.
+- An engine can move between threads, but it is not `Sync`. A thread can stop it via `InterruptHandle` until `JsEngine::clear_interrupt` disarms older handles. A stop cannot be swallowed by JavaScript or a host callback. A panic in a host callback or finalizer stops the script and resumes in Rust after engine cleanup. Each engine has its own `Math.random` stream.
+- `JsEngine::set_time_zone` overrides the default zone for Date and Temporal.Now with an IANA identifier or fixed offset. Clear it with `clear_time_zone`. An invalid or unavailable zone leaves the current choice in place.
+- Call `JsEngine::run_jobs` to deliver `Atomics.waitAsync` notifications and timeouts. It returns without waiting. Keep polling while `JsEngine::has_pending_async_waits` is true if your program needs those results.
 
 ## 0.1.1 (2026-11-25)
 

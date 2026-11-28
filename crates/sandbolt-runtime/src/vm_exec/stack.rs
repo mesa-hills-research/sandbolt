@@ -31,6 +31,7 @@ impl<'s> ExecCtx<'_, 's> {
         self.root(stack)
     }
 
+    #[cfg(feature = "internal")]
     pub fn capture_error_stack(&mut self, error: Handle<'s>) -> JsResult<()> {
         save_error_data(self, self.get(error), 0, None)
     }

@@ -4,7 +4,7 @@ use sandbolt_bytecode::{
 };
 use sandbolt_syntax::SourceText;
 
-use crate::api::{EvalOptions, ResolvedModule, parse_options};
+use crate::api::{EvalOptions, ModuleRequest as HostModuleRequest, ResolvedModule, parse_options};
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::builtins::promise_json_extras::{
     fulfill_promise, new_promise_capability, perform_promise_then, reject_promise,
@@ -15,7 +15,7 @@ use crate::builtins::vm_internal::{
 };
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    ArrayBufferData, ErrorKind, HostObjectData, ModuleNamespaceData, ObjectData, ObjectFlags,
+    ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
     TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
@@ -371,17 +371,17 @@ fn resolve_request(
         BYTES => Some("bytes"),
         _ => None,
     };
-    if ctx.runtime.vm.module_loader.is_none() {
+    let Some(loader) = ctx.runtime.vm.module_loader.clone() else {
         if let Some(id) = cached(ctx, request.name, request.attributes) {
             return check_request_phase(ctx, request, id);
         }
         return Err(ctx.throw_error(ErrorKind::Reference, "module loader is not installed"));
-    }
-    let vm = &mut ctx.runtime.vm;
-    let loader = vm.module_loader.as_mut().unwrap();
-    let loaded = vm
+    };
+    let loaded = ctx
+        .runtime
+        .vm
         .interrupts
-        .run_host(|| loader.resolve(referrer, &specifier, kind))?;
+        .run_host(|| loader.resolve(HostModuleRequest::new(referrer, &specifier, kind)))?;
     let loaded = loaded.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
     let name = match &loaded {
         ResolvedModule::Source { name, .. }
@@ -1476,9 +1476,9 @@ fn evaluate_async_dependencies(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult
     let all = new_promise_capability(ctx, constructor)?.promise;
     let promise = ctx.get(all);
     let wait = ctx.make_object(None, ObjectFlags::default(), |ledger| {
-        Ok(ObjectData::HostObject(TrackedBox::new(
+        Ok(ObjectData::Internal(TrackedBox::new(
             ledger,
-            HostObjectData::ModuleImportWait {
+            InternalData::ModuleImportWait {
                 promise,
                 remaining: dependencies.len(),
             },
@@ -1528,11 +1528,11 @@ pub(crate) fn import_dependency_job<'s>(
     args: Args<'s>,
 ) -> JsResult<Value> {
     let object = ctx.object_id(this)?;
-    let ObjectData::HostObject(state) = &mut ctx.runtime.heap.objects.write(object).unwrap().data
+    let ObjectData::Internal(state) = &mut ctx.runtime.heap.objects.write(object).unwrap().data
     else {
         unreachable!()
     };
-    let HostObjectData::ModuleImportWait { promise, remaining } = &mut **state else {
+    let InternalData::ModuleImportWait { promise, remaining } = &mut **state else {
         unreachable!()
     };
     let promise = *promise;

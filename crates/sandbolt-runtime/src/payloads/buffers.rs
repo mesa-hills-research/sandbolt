@@ -64,6 +64,7 @@ impl SharedArrayBufferData {
         })
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub(crate) fn from_arc(
         ledger: &HeapLedger,
         backing: Arc<SharedBufferBacking>,

@@ -427,31 +427,31 @@ mod tests {
         use crate::string::JsString;
 
         let mut heap = Heap::new(1024 * 1024).unwrap();
-        let ledger = heap.ledger.clone();
+        let ledger = &heap.ledger;
         let text = b"abc\xE9\x00xyz!";
         let left = heap
             .strings
-            .insert(&ledger, JsString::from_latin1(&ledger, &text[..5]).unwrap())
+            .insert(ledger, JsString::from_latin1(ledger, &text[..5]).unwrap())
             .unwrap();
         let right = heap
             .strings
-            .insert(&ledger, JsString::from_latin1(&ledger, &text[5..]).unwrap())
+            .insert(ledger, JsString::from_latin1(ledger, &text[5..]).unwrap())
             .unwrap();
         let flat = heap
             .strings
-            .insert(&ledger, JsString::from_latin1(&ledger, text).unwrap())
+            .insert(ledger, JsString::from_latin1(ledger, text).unwrap())
             .unwrap();
         let wide = heap
             .strings
             .insert(
-                &ledger,
-                JsString::Utf16(TrackedVec::from_slice(&ledger, &text.map(u16::from)).unwrap()),
+                ledger,
+                JsString::Utf16(TrackedVec::from_slice(ledger, &text.map(u16::from)).unwrap()),
             )
             .unwrap();
         let rope = heap
             .strings
             .insert(
-                &ledger,
+                ledger,
                 JsString::Rope {
                     left,
                     right,
@@ -464,14 +464,14 @@ mod tests {
         let backing = heap
             .strings
             .insert(
-                &ledger,
-                JsString::from_latin1(&ledger, b".abc\xE9\x00xyz!.").unwrap(),
+                ledger,
+                JsString::from_latin1(ledger, b".abc\xE9\x00xyz!.").unwrap(),
             )
             .unwrap();
         let slice = heap
             .strings
             .insert(
-                &ledger,
+                ledger,
                 JsString::Slice {
                     base: backing,
                     start: 1,

@@ -53,8 +53,8 @@ pub(super) fn dispatch<'s>(
 }
 
 fn raw_text(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<Value> {
-    if let ObjectData::HostObject(data) = &ctx.heap().object(value.as_object()?).data
-        && let HostObjectData::RawJson(text) = **data
+    if let ObjectData::Internal(data) = &ctx.heap().object(value.as_object()?).data
+        && let InternalData::RawJson(text) = **data
     {
         return Some(text);
     }
@@ -104,9 +104,9 @@ fn parse<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, raw: bool) -> JsResult<V
     if raw {
         let raw = ctx.get(text);
         let record = ctx.make_object(None, ObjectFlags::EXTENSIBLE, |ledger| {
-            Ok(ObjectData::HostObject(TrackedBox::new(
+            Ok(ObjectData::Internal(TrackedBox::new(
                 ledger,
-                HostObjectData::RawJson(raw),
+                InternalData::RawJson(raw),
             )?))
         })?;
         data(ctx, record, "rawJSON", text, PropFlags::ENUMERABLE)?;
@@ -1227,7 +1227,7 @@ impl Parser {
             .then(|| {
                 host(
                     ctx,
-                    HostObjectData::JsonParseNode {
+                    InternalData::JsonParseNode {
                         value: ctx.get(value),
                         start,
                         end: self.pos,
@@ -1253,13 +1253,13 @@ impl Parser {
             ctx.new_object()?
         };
         let meta = if self.record_source {
-            let data = HostObjectData::JsonParseNode {
+            let data = InternalData::JsonParseNode {
                 value: ctx.get(object),
                 start: self.pos,
                 end: self.pos,
             };
             Some(ctx.make_object(None, ObjectFlags::EXTENSIBLE, |ledger| {
-                Ok(ObjectData::HostObject(TrackedBox::new(ledger, data)?))
+                Ok(ObjectData::Internal(TrackedBox::new(ledger, data)?))
             })?)
         } else {
             None
@@ -1580,12 +1580,12 @@ impl Reviver {
         let _frame = TraversalFrame::enter(ctx)?;
         let value = get(ctx, holder, key)?;
         let record = meta.and_then(|meta| {
-            let ObjectData::HostObject(meta) =
+            let ObjectData::Internal(meta) =
                 &ctx.heap().object(ctx.get(meta).as_object().unwrap()).data
             else {
                 unreachable!()
             };
-            let HostObjectData::JsonParseNode {
+            let InternalData::JsonParseNode {
                 value: original,
                 start,
                 end,

@@ -612,6 +612,7 @@ pub const BUILTIN_ATOMS: [&str; 243] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heap::HeapBudget;
 
     #[test]
     fn a_content_hash_fed_in_runs_equals_one_fed_unit_by_unit() {
@@ -660,7 +661,7 @@ mod tests {
 
     #[test]
     fn finds_builtin_atoms_by_text_and_code_units() {
-        let ledger = HeapLedger::new(64 * 1024, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(64 * 1024, 0).unwrap());
         let atoms = AtomTable::default();
         let mut strings = Arena::new();
         for (i, name) in BUILTIN_ATOMS[..FIRST_SYMBOL_ATOM as usize - 1]
@@ -679,7 +680,7 @@ mod tests {
 
     #[test]
     fn reuses_dynamic_atoms_by_content_and_prunes_dead_rows() {
-        let ledger = HeapLedger::new(8192, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
         let mut atoms = AtomTable::default();
         let mut strings = Arena::new();
         let mut flat = |text| {

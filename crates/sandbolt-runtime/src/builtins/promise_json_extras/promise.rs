@@ -144,7 +144,7 @@ pub(crate) fn new_promise_capability<'s>(
     }
     let state = host(
         ctx,
-        HostObjectData::CapabilityExecutor {
+        InternalData::CapabilityExecutor {
             resolve: Value::UNDEFINED,
             reject: Value::UNDEFINED,
         },
@@ -153,7 +153,7 @@ pub(crate) fn new_promise_capability<'s>(
     let args = ctx.args(&[executor])?;
     let promise = construct(ctx, constructor, args, constructor)?;
     let promise = ctx.root(promise)?;
-    let HostObjectData::CapabilityExecutor { resolve, reject } = state_data(ctx, state) else {
+    let InternalData::CapabilityExecutor { resolve, reject } = state_data(ctx, state) else {
         unreachable!()
     };
     if !callable(ctx, resolve) || !callable(ctx, reject) {
@@ -176,17 +176,17 @@ fn is_constructor(ctx: &ExecCtx<'_, '_>, value: Value) -> bool {
     })
 }
 
-fn state_data(ctx: &ExecCtx<'_, '_>, state: Handle<'_>) -> HostObjectData {
+fn state_data(ctx: &ExecCtx<'_, '_>, state: Handle<'_>) -> InternalData {
     let id = ctx.runtime.vm.stack[state.index()].as_object().unwrap();
-    let ObjectData::HostObject(data) = &ctx.heap().object(id).data else {
+    let ObjectData::Internal(data) = &ctx.heap().object(id).data else {
         unreachable!()
     };
     **data
 }
 
-fn update_state<'a>(ctx: &'a mut ExecCtx<'_, '_>, state: Handle<'_>) -> &'a mut HostObjectData {
+fn update_state<'a>(ctx: &'a mut ExecCtx<'_, '_>, state: Handle<'_>) -> &'a mut InternalData {
     let id = ctx.runtime.vm.stack[state.index()].as_object().unwrap();
-    let ObjectData::HostObject(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
+    let ObjectData::Internal(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     data
@@ -200,7 +200,7 @@ fn capability_executor<'s>(
     let resolve = args.get(0).map_or(Value::UNDEFINED, |arg| ctx.get(arg));
     let reject = args.get(1).map_or(Value::UNDEFINED, |arg| ctx.get(arg));
     let slot = update_state(ctx, state);
-    let HostObjectData::CapabilityExecutor {
+    let InternalData::CapabilityExecutor {
         resolve: old_resolve,
         reject: old_reject,
     } = *slot
@@ -210,7 +210,7 @@ fn capability_executor<'s>(
     if old_resolve != Value::UNDEFINED || old_reject != Value::UNDEFINED {
         return Err(ctx.throw_type_error("Promise capability executor called twice"));
     }
-    *slot = HostObjectData::CapabilityExecutor { resolve, reject };
+    *slot = InternalData::CapabilityExecutor { resolve, reject };
     Ok(Value::UNDEFINED)
 }
 
@@ -220,7 +220,7 @@ fn resolving_functions<'s>(
 ) -> JsResult<PromiseCapability<'s>> {
     let state = host(
         ctx,
-        HostObjectData::ResolvingPair {
+        InternalData::ResolvingPair {
             promise: ctx.get(promise),
             resolved: false,
         },
@@ -292,7 +292,7 @@ fn resolve_fn<'s>(
     args: Args<'s>,
     reject: bool,
 ) -> JsResult<Value> {
-    let HostObjectData::ResolvingPair { promise, resolved } = update_state(ctx, state) else {
+    let InternalData::ResolvingPair { promise, resolved } = update_state(ctx, state) else {
         unreachable!()
     };
     if *resolved {
@@ -322,7 +322,7 @@ fn resolve_fn<'s>(
         if callable(ctx, ctx.get(then)) {
             let job_state = host(
                 ctx,
-                HostObjectData::ThenableJob {
+                InternalData::ThenableJob {
                     value: ctx.get(value),
                     then: ctx.get(then),
                     promise: ctx.get(promise),
@@ -338,7 +338,7 @@ fn resolve_fn<'s>(
 }
 
 fn thenable_job<'s>(ctx: &mut ExecCtx<'_, 's>, state: Handle<'s>) -> JsResult<Value> {
-    let HostObjectData::ThenableJob {
+    let InternalData::ThenableJob {
         promise,
         then,
         value,
@@ -441,7 +441,7 @@ pub(crate) fn perform_promise_then<'s>(
     let (resolve, reject) = result.map_or((Value::UNDEFINED, Value::UNDEFINED), |result| {
         (ctx.get(result.resolve), ctx.get(result.reject))
     });
-    let state = |handler| HostObjectData::ReactionJob {
+    let state = |handler| InternalData::ReactionJob {
         handler,
         resolve,
         reject,
@@ -526,7 +526,7 @@ fn reaction_job<'s>(
     args: Args<'s>,
     rejecting: bool,
 ) -> JsResult<Value> {
-    let HostObjectData::ReactionJob {
+    let InternalData::ReactionJob {
         handler,
         resolve,
         reject,
@@ -603,7 +603,7 @@ fn method<'s>(
             let (fulfilled, rejected) = if callable(ctx, ctx.get(callback)) {
                 let state = host(
                     ctx,
-                    HostObjectData::FinallyHandler {
+                    InternalData::FinallyHandler {
                         constructor: ctx.get(constructor),
                         callback: ctx.get(callback),
                     },
@@ -628,7 +628,7 @@ fn finally_callback<'s>(
     args: Args<'s>,
     rejecting: bool,
 ) -> JsResult<Value> {
-    let HostObjectData::FinallyHandler {
+    let InternalData::FinallyHandler {
         constructor,
         callback,
     } = state_data(ctx, state)
@@ -753,7 +753,7 @@ fn combine<'s>(
             let values = ctx.new_array()?;
             Some(host(
                 ctx,
-                HostObjectData::AggregateState {
+                InternalData::AggregateState {
                     values: ctx.get(values),
                     settle: ctx.get(if id == ANY {
                         capability.reject
@@ -848,7 +848,7 @@ fn combine_keyed<'s>(
         let values = ctx.new_object_with_proto(None)?;
         let state = host(
             ctx,
-            HostObjectData::AggregateState {
+            InternalData::AggregateState {
                 values: ctx.get(values),
                 settle: ctx.get(capability.resolve),
                 remaining: 1,
@@ -921,7 +921,7 @@ fn make_element_callbacks<'s>(
     fulfill: Handle<'s>,
     reject: Handle<'s>,
 ) -> JsResult<(Handle<'s>, Handle<'s>)> {
-    let HostObjectData::AggregateState { values, .. } = state_data(ctx, state) else {
+    let InternalData::AggregateState { values, .. } = state_data(ctx, state) else {
         unreachable!()
     };
     let values = ctx.root(values)?;
@@ -929,13 +929,13 @@ fn make_element_callbacks<'s>(
     super::super::define_data(ctx, values, key, undefined, DATA)?;
     let element = host(
         ctx,
-        HostObjectData::AggregateElement {
+        InternalData::AggregateElement {
             state: ctx.get(state),
             key,
             called: false,
         },
     )?;
-    let HostObjectData::AggregateState { remaining, .. } = update_state(ctx, state) else {
+    let InternalData::AggregateState { remaining, .. } = update_state(ctx, state) else {
         unreachable!()
     };
     *remaining += 1;
@@ -956,7 +956,7 @@ fn combine_element<'s>(
     element: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
-    let HostObjectData::AggregateElement { state, key, called } = update_state(ctx, element) else {
+    let InternalData::AggregateElement { state, key, called } = update_state(ctx, element) else {
         unreachable!()
     };
     if *called {
@@ -965,7 +965,7 @@ fn combine_element<'s>(
     *called = true;
     let (state, key) = (*state, *key);
     let state = ctx.root(state)?;
-    let HostObjectData::AggregateState { values, .. } = state_data(ctx, state) else {
+    let InternalData::AggregateState { values, .. } = state_data(ctx, state) else {
         unreachable!()
     };
     let values = ctx.root(values)?;
@@ -992,7 +992,7 @@ fn finish_element<'s>(
     id: NativeFnId,
     state: Handle<'s>,
 ) -> JsResult<()> {
-    let HostObjectData::AggregateState {
+    let InternalData::AggregateState {
         values,
         settle,
         remaining,

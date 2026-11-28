@@ -5,13 +5,15 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use sandbolt_runtime::api::JsEngine;
-use sandbolt_runtime::builtins::core::object_to_string;
-use sandbolt_runtime::builtins::make_native_fn;
-use sandbolt_runtime::ops::convert::{to_string, to_uint32};
-use sandbolt_runtime::ops::property::{PropertyDescriptor, define_own_property};
-use sandbolt_runtime::realm::NativeFn;
-use sandbolt_runtime::{Abrupt, Args, ExecCtx, Handle, JsResult, NativeFnId, Value, ValueKind};
+use sandbolt_runtime::internal::api::JsEngine;
+use sandbolt_runtime::internal::builtins::core::object_to_string;
+use sandbolt_runtime::internal::builtins::make_native_fn;
+use sandbolt_runtime::internal::ops::convert::{to_string, to_uint32};
+use sandbolt_runtime::internal::ops::property::{PropertyDescriptor, define_own_property};
+use sandbolt_runtime::internal::realm::NativeFn;
+use sandbolt_runtime::internal::{
+    Abrupt, Args, ExecCtx, Handle, JsResult, NativeFnId, Value, ValueKind,
+};
 
 #[cfg(feature = "integrated-runtime")]
 mod agents;
@@ -360,10 +362,10 @@ fn create_realm<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> Js
 fn eval_script<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     let arg = argument(ctx, args, 0)?;
     let source = string_arg(ctx, arg)?;
-    sandbolt_runtime::api::eval_script(
+    sandbolt_runtime::internal::api::eval_script(
         ctx,
         &source,
-        sandbolt_runtime::api::EvalOptions {
+        sandbolt_runtime::internal::api::EvalOptions {
             filename: "<evalScript>".into(),
             ..Default::default()
         },
@@ -372,12 +374,12 @@ fn eval_script<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> 
 
 #[cfg(feature = "integrated-runtime")]
 fn detach<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
-    use sandbolt_runtime::object::ObjectData;
+    use sandbolt_runtime::internal::object::ObjectData;
     let value = argument(ctx, args, 0)?;
     if let Some(id) = ctx.get(value).as_object()
         && matches!(ctx.heap().object(id).data, ObjectData::ArrayBuffer(_))
     {
-        sandbolt_runtime::builtins::typed_atomics::detach_array_buffer(ctx, id)?;
+        sandbolt_runtime::internal::builtins::typed_atomics::detach_array_buffer(ctx, id)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -455,7 +457,7 @@ use agents::unavailable as eval_script;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sandbolt_runtime::ops::{call::call, property::get_property};
+    use sandbolt_runtime::internal::ops::{call::call, property::get_property};
 
     #[test]
     fn installs_global_and_captures_async_prints() {
@@ -563,7 +565,7 @@ mod tests {
             }
             assert_eq!(
                 ctx.check_interrupt(),
-                Err(sandbolt_runtime::Abrupt::Interrupted)
+                Err(sandbolt_runtime::internal::Abrupt::Interrupted)
             );
             assert!(countdown.fired.load(Relaxed));
         });

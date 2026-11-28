@@ -199,6 +199,7 @@ fn resize_data(bytes: &mut TrackedVec<u8>, len: usize, ledger: &HeapLedger) -> A
     Ok(())
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub(super) fn detach(ctx: &mut ExecCtx<'_, '_>, obj: ObjId) -> JsResult<()> {
     let ObjectData::ArrayBuffer(data) = &mut ctx.runtime.heap.objects.write(obj).unwrap().data
     else {
@@ -250,6 +251,7 @@ fn check_size(ctx: &mut ExecCtx<'_, '_>, len: usize) -> JsResult<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub(super) fn wrap_shared<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     backing: Arc<SharedBufferBacking>,

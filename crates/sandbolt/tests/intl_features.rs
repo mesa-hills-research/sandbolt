@@ -1,5 +1,4 @@
-use sandbolt::EngineLimits;
-use sandbolt::api::{EvalOptions, JsEngine};
+use sandbolt::{EngineLimits, EvalOptions, JsEngine};
 
 const INTL: bool = cfg!(feature = "_intl");
 const NUMBER: bool = cfg!(feature = "intl-number");

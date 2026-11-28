@@ -108,6 +108,7 @@ impl PropSlots {
         }
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn heap_capacity(&self) -> usize {
         match &self.0 {
             SlotStorage::Inline { .. } => 0,
@@ -483,6 +484,6 @@ object_data!(
     ModuleSource(ModuleSourceData),
     DomException(DomExceptionData),
     Performance(PerformanceData),
-    HostObject(HostObjectData),
+    Internal(InternalData),
     HostFunction(HostFunctionData),
 );

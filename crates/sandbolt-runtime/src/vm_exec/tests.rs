@@ -1081,15 +1081,12 @@ fn promise_jobs_resume_async_functions_and_generators() {
 
 #[test]
 fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
-    use crate::api::{ModuleLoader, ResolvedModule};
+    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(
-            &mut self,
-            _referrer: &str,
-            specifier: &str,
-            module_type: Option<&str>,
-        ) -> Result<ResolvedModule, String> {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            let specifier = request.specifier();
+            let module_type = request.module_type();
             let source = match (specifier, module_type) {
                 ("a", None) => {
                     "import 'b'; export function f() { return 7 } globalThis.events.push('a'); await 1; globalThis.events.push('a end')"
@@ -1127,7 +1124,7 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let script = EvalOptions::default();
     engine.eval("var events = []", script.clone()).unwrap();
-    engine.set_module_loader(Box::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(Loader));
     let module = EvalOptions {
         filename: "main.js".into(),
         module: true,
@@ -1163,15 +1160,11 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
 
 #[test]
 fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
-    use crate::api::{ModuleLoader, ResolvedModule};
+    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(
-            &mut self,
-            _referrer: &str,
-            specifier: &str,
-            _module_type: Option<&str>,
-        ) -> Result<ResolvedModule, String> {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            let specifier = request.specifier();
             match specifier {
                 "source" | "./source" => Ok(ResolvedModule::SourceObject {
                     name: "source".into(),
@@ -1182,7 +1175,7 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(Loader));
     engine
         .eval(
             "import source x from 'source'; globalThis.sourceObject = x;",
@@ -1212,15 +1205,11 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
 
 #[test]
 fn deferred_imports_share_a_namespace_without_running_its_body() {
-    use crate::api::{ModuleLoader, ResolvedModule};
+    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(
-            &mut self,
-            _referrer: &str,
-            specifier: &str,
-            _module_type: Option<&str>,
-        ) -> Result<ResolvedModule, String> {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            let specifier = request.specifier();
             let source = match specifier {
                 "leaf" => "events.push('start'); await 0; events.push('end');",
                 "root" => "import 'leaf'; events.push('root'); export let value = 42;",
@@ -1233,7 +1222,7 @@ fn deferred_imports_share_a_namespace_without_running_its_body() {
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(Loader));
     let script = EvalOptions::default();
     engine.eval("var events = []", script.clone()).unwrap();
     engine

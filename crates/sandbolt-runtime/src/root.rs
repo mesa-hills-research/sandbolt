@@ -1,16 +1,21 @@
+use std::cell::Cell;
 use std::marker::PhantomData;
+use std::sync::{Mutex, Weak};
 
 use crate::atom::PropKey;
-use crate::heap::{Heap, HeapId, PersistentRoot};
+use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
+use crate::heap::{Heap, HeapId, PersistentReleases};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, UnitBuffer};
 use crate::symbol::SymbolDescription;
 use crate::value::*;
-use crate::vm::{BytecodeFunc, Job, MiniOp};
+use crate::vm::Job;
+#[cfg(any(test, feature = "internal"))]
+use crate::vm::{BytecodeFunc, MiniOp};
 
-type Brand<'s, T> = PhantomData<fn(&'s T) -> &'s T>;
+type Brand<'s> = PhantomData<fn(&'s ()) -> &'s ()>;
 
 // The caller reserves space for the entire string before walking the rope.
 pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) {
@@ -44,27 +49,14 @@ impl crate::vm::VmState {
     }
 }
 
-/// An index into the operand stack. It cannot leave the scope that made it.
-///
-/// ```compile_fail
-/// use sandbolt_runtime::{EngineLimits, Runtime, Value};
-/// let mut vm = Runtime::new(EngineLimits::default()).unwrap();
-/// let root = vm.with_scope(vm.default_realm(), |ctx| ctx.root(Value::UNDEFINED).unwrap());
-/// # let _ = root;
-/// ```
-#[derive(Debug)]
-pub struct Handle<'s, T = Value> {
+/// A rooted JavaScript value. It cannot leave the scope that made it.
+#[derive(Clone, Copy, Debug)]
+pub struct Handle<'s> {
     index: u32,
-    brand: Brand<'s, T>,
-}
-impl<T> Copy for Handle<'_, T> {}
-impl<T> Clone for Handle<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    brand: Brand<'s>,
 }
 
-impl<'s, T> Handle<'s, T> {
+impl Handle<'_> {
     pub(crate) fn at(index: usize) -> Self {
         Self {
             index: u32::try_from(index).expect("root stack index"),
@@ -76,18 +68,19 @@ impl<'s, T> Handle<'s, T> {
     }
 }
 
-pub struct MutRoot<'s, T = Value>(Handle<'s, T>);
-impl<'s, T> MutRoot<'s, T> {
-    pub fn handle(&self) -> Handle<'s, T> {
+pub struct MutRoot<'s>(Handle<'s>);
+impl<'s> MutRoot<'s> {
+    pub fn handle(&self) -> Handle<'s> {
         self.0
     }
 }
 
+/// The arguments of a host call, in their original order.
 #[derive(Clone, Copy, Debug)]
 pub struct Args<'s> {
     pub(crate) start: u32,
     pub(crate) len: u32,
-    brand: Brand<'s, Value>,
+    brand: Brand<'s>,
 }
 
 impl<'s> Args<'s> {
@@ -98,6 +91,7 @@ impl<'s> Args<'s> {
             brand: PhantomData,
         }
     }
+    /// An empty argument list.
     pub const fn empty() -> Self {
         Self {
             start: 0,
@@ -105,36 +99,62 @@ impl<'s> Args<'s> {
             brand: PhantomData,
         }
     }
+    /// The number of arguments supplied by the caller.
     pub const fn len(self) -> usize {
         self.len as usize
     }
+    /// Whether the caller supplied no arguments.
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
+    /// Gets the argument at a zero-based index, if present.
     pub fn get(self, index: usize) -> Option<Handle<'s>> {
         (index < self.len()).then(|| Handle::at(self.start as usize + index))
     }
-    pub fn as_slice<'a>(self, ctx: &'a ExecCtx<'_, 's>) -> &'a [Value] {
+    /// Iterates over handles to the arguments.
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = Handle<'s>> + ExactSizeIterator {
         let start = self.start as usize;
-        &ctx.runtime.vm.stack[start..start + self.len()]
+        (start..start + self.len()).map(Handle::at)
     }
 }
 
-/// A host root. Release it through the runtime when the host no longer needs the value.
+/// A root that keeps a JavaScript value alive outside a scope.
+/// Dropping it lets the owning engine collect the value, even if the root
+/// is dropped on another thread. The root can outlive the engine.
 pub struct Persistent {
     id: PersistentId,
     heap: HeapId,
+    releases: Weak<Mutex<PersistentReleases>>,
+    not_sync: PhantomData<Cell<()>>,
 }
 impl Persistent {
+    #[cfg(any(test, feature = "internal"))]
     pub(crate) fn id(&self) -> PersistentId {
         self.id
     }
     pub(crate) fn belongs_to(&self, heap: &Heap) -> bool {
         self.heap == heap.id
     }
+
+    #[cfg(any(test, feature = "internal"))]
+    pub(crate) fn release_now(&mut self) {
+        self.release(None);
+    }
+
+    fn release(&mut self, pending: Option<PersistentId>) {
+        if let Some(owner) = std::mem::take(&mut self.releases).upgrade() {
+            owner.lock().unwrap().release(pending);
+        }
+    }
 }
 
-pub struct RootScope<'rt> {
+impl Drop for Persistent {
+    fn drop(&mut self) {
+        self.release(Some(self.id));
+    }
+}
+
+pub(crate) struct RootScope<'rt> {
     runtime: &'rt mut Runtime,
     base: usize,
     frames: usize,
@@ -160,6 +180,32 @@ impl<'rt> RootScope<'rt> {
             brand: PhantomData,
         })
     }
+
+    pub(crate) fn run_scope<R>(&mut self, f: impl for<'s> FnOnce(&mut Scope<'s>) -> R) -> R {
+        f(&mut Scope(ExecCtx {
+            runtime: self.runtime,
+            realm: self.realm,
+            brand: PhantomData,
+        }))
+    }
+
+    pub(crate) fn run_escaping(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<Handle<'s>>,
+    ) -> ScopedResult<usize> {
+        let slot = self.base;
+        self.run_scope(|scope| {
+            let reserved = scope.0.mut_root(Value::UNDEFINED).map_err(ScopedError)?;
+            let handle = f(scope)?;
+            let value = scope.0.get(handle);
+            scope.0.set(&reserved, value);
+            Ok(())
+        })?;
+        // The scope retains the result slot only on success. Drop still
+        // removes every temporary root, including on an error or panic.
+        self.base += 1;
+        Ok(slot)
+    }
 }
 
 impl Drop for RootScope<'_> {
@@ -173,7 +219,7 @@ impl Drop for RootScope<'_> {
 pub struct ExecCtx<'rt, 's> {
     pub(crate) runtime: &'rt mut Runtime,
     pub(crate) realm: RealmId,
-    brand: Brand<'s, Value>,
+    brand: Brand<'s>,
 }
 
 impl<'s> ExecCtx<'_, 's> {
@@ -322,6 +368,7 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn collect(&mut self) {
         self.runtime.collect();
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn clear_kept_objects(&mut self) {
         self.runtime.clear_kept_objects();
     }
@@ -434,15 +481,12 @@ impl<'s> ExecCtx<'_, 's> {
 
     pub fn persist(&mut self, root: Handle<'s>) -> JsResult<Persistent> {
         let value = self.get(root);
-        let id = self.allocate(|runtime| {
-            runtime
-                .heap
-                .persistent_roots
-                .insert(&runtime.heap.ledger, PersistentRoot(value))
-        })?;
+        let (id, releases) = self.allocate(|runtime| runtime.heap.persist(value))?;
         Ok(Persistent {
             id,
             heap: self.heap().id,
+            releases,
+            not_sync: PhantomData,
         })
     }
 
@@ -827,6 +871,7 @@ impl<'s> ExecCtx<'_, 's> {
         })
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn new_bytecode(
         &mut self,
         ops: &[MiniOp],

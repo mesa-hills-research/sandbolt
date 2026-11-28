@@ -23,6 +23,8 @@ pub const REENTRY_COST: usize = 1024;
 pub const MAX_REENTRY_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
+// The diagnostic bytecode is read by the VM but only constructed by tools and tests.
+#[cfg_attr(not(feature = "internal"), allow(dead_code))]
 pub enum MiniOp {
     Push(Value),
     Constant(u16),
@@ -728,9 +730,7 @@ pub struct VmState {
     pub can_block: bool,
     pub limits: EngineLimits,
     pub(crate) thrown_frames: Vec<crate::Frame>,
-    pub(crate) host_callback: Option<crate::api::HostCallback>,
-    pub(crate) print_callback: Option<crate::api::PrintCallback>,
-    pub(crate) module_loader: Option<Box<dyn crate::api::ModuleLoader>>,
+    pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,
@@ -751,8 +751,6 @@ impl VmState {
             can_block: false,
             limits,
             thrown_frames: Vec::new(),
-            host_callback: None,
-            print_callback: None,
             module_loader: None,
             resolution_failed: false,
             global_lexical_epoch: 0,
@@ -775,12 +773,15 @@ impl VmState {
         None
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn stack_len(&self) -> usize {
         self.stack.len()
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn reentry_depth(&self) -> usize {
         self.reentry_depth
     }

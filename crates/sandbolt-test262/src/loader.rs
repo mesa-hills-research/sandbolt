@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sandbolt_runtime::api::{ModuleLoader, ResolvedModule};
+use sandbolt_runtime::internal::api::{ModuleLoader, ModuleRequest, ResolvedModule};
 
 use crate::config::normalize;
 
@@ -29,8 +29,18 @@ impl Fixtures {
 }
 
 impl ModuleLoader for Fixtures {
-    fn resolve(
-        &mut self,
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        self.resolve_path(
+            request.referrer(),
+            request.specifier(),
+            request.module_type(),
+        )
+    }
+}
+
+impl Fixtures {
+    fn resolve_path(
+        &self,
         referrer: &str,
         specifier: &str,
         module_type: Option<&str>,
@@ -107,32 +117,34 @@ mod tests {
         tree.write("values.json", "{\"value\": 1}");
         tree.write("s/text_FIXTURE.txt", "hello\n");
         tree.write("s/bytes_FIXTURE.bytes", [0, 128, 255]);
-        let mut loader = Fixtures::new(&tree.0, &entry, false);
+        let loader = Fixtures::new(&tree.0, &entry, false);
         assert!(
-            matches!(loader.resolve("s/main.js", "./a/../dep_FIXTURE.js", None), Ok(ResolvedModule::Source { name, .. }) if name == "s/dep_FIXTURE.js")
+            matches!(loader.resolve_path("s/main.js", "./a/../dep_FIXTURE.js", None), Ok(ResolvedModule::Source { name, .. }) if name == "s/dep_FIXTURE.js")
         );
         assert!(
-            matches!(loader.resolve("s/main.js", "dep_FIXTURE.js", None), Ok(ResolvedModule::Source { name, .. }) if name == "s/dep_FIXTURE.js")
+            matches!(loader.resolve_path("s/main.js", "dep_FIXTURE.js", None), Ok(ResolvedModule::Source { name, .. }) if name == "s/dep_FIXTURE.js")
         );
         assert!(
-            matches!(loader.resolve("s/main.js", "../values.json", None), Ok(ResolvedModule::Json { name, .. }) if name == "values.json")
+            matches!(loader.resolve_path("s/main.js", "../values.json", None), Ok(ResolvedModule::Json { name, .. }) if name == "values.json")
         );
         assert!(
-            matches!(loader.resolve("s/main.js", "../values.json", Some("text")), Ok(ResolvedModule::Text { text, .. }) if text == "{\"value\": 1}")
+            matches!(loader.resolve_path("s/main.js", "../values.json", Some("text")), Ok(ResolvedModule::Text { text, .. }) if text == "{\"value\": 1}")
         );
         assert!(
-            matches!(loader.resolve("s/main.js", "./text_FIXTURE.txt", Some("text")), Ok(ResolvedModule::Text { text, .. }) if text == "hello\n")
+            matches!(loader.resolve_path("s/main.js", "./text_FIXTURE.txt", Some("text")), Ok(ResolvedModule::Text { text, .. }) if text == "hello\n")
         );
         assert!(
-            matches!(loader.resolve("s/main.js", "./bytes_FIXTURE.bytes", Some("bytes")), Ok(ResolvedModule::Bytes { bytes, .. }) if bytes == [0, 128, 255])
+            matches!(loader.resolve_path("s/main.js", "./bytes_FIXTURE.bytes", Some("bytes")), Ok(ResolvedModule::Bytes { bytes, .. }) if bytes == [0, 128, 255])
         );
         assert_eq!(
-            loader.resolve("s/main.js", "./none.js", None).unwrap_err(),
+            loader
+                .resolve_path("s/main.js", "./none.js", None)
+                .unwrap_err(),
             "could not load module filename 's/none.js'"
         );
         assert_eq!(
             loader
-                .resolve("s/main.js", "./none.js", Some("other"))
+                .resolve_path("s/main.js", "./none.js", Some("other"))
                 .unwrap_err(),
             "unsupported module type: 'other'"
         );

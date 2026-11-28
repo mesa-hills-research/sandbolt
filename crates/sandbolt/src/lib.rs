@@ -1,15 +1,15 @@
 //! Sandbolt is a pure-Rust port of QuickJS-ng v0.17.0, a small embeddable
-//! JavaScript engine.
+//! JavaScript engine with no external dependencies or unsafe code.
 //!
-//! Every crate builds under `#![deny(unsafe_code)]` with no external
-//! dependencies. Use [`api::JsEngine`] with [`EngineLimits`] to cap heap and
-//! stack usage, [`api::JsEngine::set_interrupt_handler`] for an uncatchable
-//! stop, and [`api::JsEngine::install_host_bridge`] or
-//! [`api::JsEngine::set_print_callback`] to expose host functions.
+//! Start a [`JsEngine`] with [`EngineLimits`] to cap its heap and stack. Use a
+//! [`Scope`] to create values or install Rust functions and objects. No filesystem,
+//! network, or OS globals are installed by default.
 //!
 //! ```
-//! use sandbolt::api::{EvalOptions, JsEngine};
-//! use sandbolt::{EngineError, EngineLimits};
+//! use sandbolt::{EngineError, EngineLimits, EvalOptions, HostData, JsEngine};
+//!
+//! struct Counter(i32);
+//! impl HostData for Counter {}
 //!
 //! fn main() -> Result<(), EngineError> {
 //!     let mut engine = JsEngine::new(EngineLimits {
@@ -17,23 +17,112 @@
 //!         stack_bytes: 256 * 1024,
 //!     })?;
 //!
-//!     let sum = engine.eval_to_string(
-//!         "[1, 2, 3].reduce((a, b) => a + b, 0)",
-//!         EvalOptions::default(),
-//!     )?;
-//!     assert_eq!(sum, "6");
+//!     engine.scope(|scope| {
+//!         let twice = scope.new_function("twice", 1, |scope, call| {
+//!             let value = call.args.get(0).and_then(|v| scope.as_f64(v));
+//!             let value = value.ok_or_else(|| scope.throw_type_error("expected a number"))?;
+//!             scope.number(2.0 * value)
+//!         })?;
+//!         scope.define_global("twice", twice)?;
 //!
-//!     let err = engine.eval_to_string(
-//!         "throw new TypeError('bad input')",
-//!         EvalOptions::default(),
-//!     );
-//!     assert!(matches!(
-//!         err,
-//!         Err(EngineError::Thrown { ref message, .. }) if message == "TypeError: bad input"
-//!     ));
+//!         let counter = scope.new_host_object(None, Counter(0))?;
+//!         let increment = scope.new_function("increment", 0, |scope, call| {
+//!             let counter = scope.host_data_mut::<Counter>(call.this)?;
+//!             counter.0 += 1;
+//!             let count = counter.0;
+//!             scope.number(f64::from(count))
+//!         })?;
+//!         scope.define_method(counter, "increment", increment)?;
+//!         scope.define_global("counter", counter)
+//!     })?;
 //!
+//!     let options = EvalOptions::default().with_filename("example.js");
+//!     assert_eq!(engine.eval_to_string("twice(counter.increment())", options)?, "2");
+//!
+//!     let stop = engine.interrupt_handle();
+//!     let watchdog = std::thread::spawn(move || {
+//!         std::thread::sleep(std::time::Duration::from_millis(20));
+//!         stop.interrupt();
+//!     });
+//!     let result = engine.eval("for (;;) {}", EvalOptions::default());
+//!     watchdog.join().unwrap();
+//!     assert_eq!(result, Err(EngineError::Interrupted));
+//!     engine.clear_interrupt();
 //!     Ok(())
 //! }
+//! ```
+//!
+//! A stop cannot be caught in JavaScript. Evaluation and job draining are
+//! separate: call [`JsEngine::run_jobs`] when you are ready to run pending jobs.
+//! An engine can move between threads between calls, but cannot be used by two
+//! threads at once. Its [`InterruptHandle`] can be shared across threads.
+//!
+//! # Values and scopes
+//!
+//! A [`Handle`] is a rooted JavaScript value. To return a value to Rust, read
+//! it in the scope or keep it in a [`Persistent`] until you need it again.
+//! A handle cannot escape its scope:
+//!
+//! ```compile_fail
+//! use sandbolt::{EngineLimits, JsEngine};
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let _escaped = engine.scope(|scope| scope.undefined());
+//! ```
+//!
+//! A handle from one engine cannot be used with another:
+//!
+//! ```compile_fail
+//! use sandbolt::{EngineLimits, JsEngine};
+//! let mut a = JsEngine::new(EngineLimits::default()).unwrap();
+//! let mut b = JsEngine::new(EngineLimits::default()).unwrap();
+//! a.scope(|a| {
+//!     let value = a.number(1.0)?;
+//!     b.scope(|b| Ok(b.as_f64(value))).unwrap();
+//!     Ok(())
+//! }).unwrap();
+//! ```
+//!
+//! To use a handle in an inner scope, explicitly import it into
+//! [`Scope::with_scope`] or [`Scope::with_scope_escape`]:
+//!
+//! ```compile_fail
+//! use sandbolt::{EngineLimits, JsEngine};
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! engine.scope(|outer| {
+//!     let value = outer.number(1.0)?;
+//!     outer.with_scope([], |inner, []| Ok(inner.as_f64(value)))
+//! }).unwrap();
+//! ```
+//!
+//! Keep edges to JavaScript values in host data as [`Stored`], not as
+//! persistent roots, and mark them during [`HostData::trace`]. End a borrow
+//! of host data before calling into JavaScript:
+//!
+//! ```compile_fail
+//! use sandbolt::{EngineLimits, HostData, JsEngine};
+//! struct Counter(i32);
+//! impl HostData for Counter {}
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! engine.scope(|scope| {
+//!     let object = scope.new_host_object(None, Counter(0))?;
+//!     let function = scope.new_function("f", 0, |scope, _| scope.undefined())?;
+//!     let counter = scope.host_data_mut::<Counter>(object)?;
+//!     scope.call(function, object, &[])?;
+//!     counter.0 += 1;
+//!     Ok(())
+//! }).unwrap();
+//! ```
+//!
+//! The facade does not export the runtime's raw value representation:
+//!
+//! ```compile_fail
+//! use sandbolt::Value;
+//! ```
+//!
+//! Diagnostic features on dependencies do not add facade modules:
+//!
+//! ```compile_fail
+//! use sandbolt::internal;
 //! ```
 //!
 //! # Intl features
@@ -63,4 +152,15 @@
 //! their non-Intl behavior when their service isn't built. DateTimeFormat uses
 //! digits and calendars even without `intl-number` or `intl-calendars`.
 
-pub use sandbolt_runtime::*;
+#![deny(unsafe_code)]
+
+#[cfg(feature = "_intl")]
+#[doc(inline)]
+pub use sandbolt_runtime::embed::LocaleError;
+#[doc(inline)]
+pub use sandbolt_runtime::embed::{
+    Args, EngineError, EngineLimits, EvalOptions, Frame, Handle, HeapCharge, HeapChargeError,
+    HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, JsEngine, JsError,
+    JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback, ResolvedModule, Scope,
+    Stored, TimeZoneError, Tracer,
+};

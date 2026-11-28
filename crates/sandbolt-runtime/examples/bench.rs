@@ -7,32 +7,21 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
-use sandbolt_runtime::object::{JsObject, ObjectData};
-use sandbolt_runtime::ops::call::construct;
-use sandbolt_runtime::ops::property::get_property;
-use sandbolt_runtime::shape::Shape;
-use sandbolt_runtime::string::JsString;
-use sandbolt_runtime::{Abrupt, Args, EngineLimits, Value};
-
-const ARKO_PRELUDE: &str = include_str!("../tests/arko_code_mode.rs");
-
-fn extract_prelude() -> &'static str {
-    let marker = "const PRELUDE: &str = r#\"";
-    let start = ARKO_PRELUDE.find(marker).expect("PRELUDE marker") + marker.len();
-    let end = ARKO_PRELUDE[start..].find("\"#;").expect("PRELUDE end");
-    &ARKO_PRELUDE[start..start + end]
-}
+use sandbolt_runtime::internal::api::{
+    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+};
+use sandbolt_runtime::internal::object::{JsObject, ObjectData};
+use sandbolt_runtime::internal::ops::call::construct;
+use sandbolt_runtime::internal::ops::property::get_property;
+use sandbolt_runtime::internal::shape::Shape;
+use sandbolt_runtime::internal::string::JsString;
+use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, SANDBOX_PRELUDE, Value};
 
 struct MicrobenchLoader;
 
 impl ModuleLoader for MicrobenchLoader {
-    fn resolve(
-        &mut self,
-        _: &str,
-        specifier: &str,
-        _: Option<&str>,
-    ) -> Result<ResolvedModule, String> {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let specifier = request.specifier();
         match specifier {
             "qjs:std" => Ok(ResolvedModule::Source {
                 name: "qjs:std".into(),
@@ -106,27 +95,43 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     arena_line!(
         "symbols",
         heap.symbols,
-        sandbolt_runtime::symbol::SymbolData
+        sandbolt_runtime::internal::symbol::SymbolData
     );
-    arena_line!("bigints", heap.bigints, sandbolt_runtime::heap::BigIntData);
+    arena_line!(
+        "bigints",
+        heap.bigints,
+        sandbolt_runtime::internal::heap::BigIntData
+    );
     arena_line!(
         "bytecode",
         heap.bytecode,
-        sandbolt_runtime::vm::BytecodeFunc
+        sandbolt_runtime::internal::vm::BytecodeFunc
     );
-    arena_line!("modules", heap.modules, sandbolt_runtime::vm::ModuleRecord);
-    arena_line!("var_refs", heap.var_refs, sandbolt_runtime::vm::VarRef);
+    arena_line!(
+        "modules",
+        heap.modules,
+        sandbolt_runtime::internal::vm::ModuleRecord
+    );
+    arena_line!(
+        "var_refs",
+        heap.var_refs,
+        sandbolt_runtime::internal::vm::VarRef
+    );
     arena_line!(
         "accessors",
         heap.accessors,
-        sandbolt_runtime::object::Accessor
+        sandbolt_runtime::internal::object::Accessor
     );
     arena_line!(
         "coroutines",
         heap.coroutines,
-        sandbolt_runtime::vm::CoroutineState
+        sandbolt_runtime::internal::vm::CoroutineState
     );
-    arena_line!("realms", heap.realms, sandbolt_runtime::realm::Realm);
+    arena_line!(
+        "realms",
+        heap.realms,
+        sandbolt_runtime::internal::realm::Realm
+    );
 
     let mut variant_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut obj_props_cap_bytes = 0usize;
@@ -148,7 +153,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
         };
         *variant_counts.entry(tag).or_default() += 1;
         obj_props_cap_bytes +=
-            obj.props.heap_capacity() * size_of::<sandbolt_runtime::value::Value>();
+            obj.props.heap_capacity() * size_of::<sandbolt_runtime::internal::value::Value>();
         obj_props_len_total += obj.props.len();
         if !obj.props.is_empty() {
             obj_props_nonempty += 1;
@@ -166,7 +171,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     let mut shape_dict = 0usize;
     for (_, shape) in heap.shapes.iter() {
         shape_props_bytes +=
-            shape.props.capacity() * size_of::<sandbolt_runtime::shape::ShapeProp>();
+            shape.props.capacity() * size_of::<sandbolt_runtime::internal::shape::ShapeProp>();
         shape_props_total += shape.props.len();
         if shape.props.is_empty() {
             shape_empty += 1;
@@ -253,7 +258,7 @@ fn bench_startup_and_memory() {
     fresh.collect_garbage();
     print_memory_breakdown("JsEngine::new (after GC)", &fresh);
 
-    let prelude = extract_prelude();
+    let prelude = SANDBOX_PRELUDE;
     fresh
         .eval(
             prelude,
@@ -264,9 +269,9 @@ fn bench_startup_and_memory() {
             },
         )
         .unwrap();
-    print_memory_breakdown("JsEngine::new + Arko prelude (before GC)", &fresh);
+    print_memory_breakdown("JsEngine::new + sandbox prelude (before GC)", &fresh);
     fresh.collect_garbage();
-    print_memory_breakdown("JsEngine::new + Arko prelude (after GC)", &fresh);
+    print_memory_breakdown("JsEngine::new + sandbox prelude (after GC)", &fresh);
     drop(fresh);
 
     // Measure JsEngine::new latency (median of 50)
@@ -306,7 +311,7 @@ fn bench_startup_and_memory() {
     }
     prelude_times.sort_unstable();
     println!(
-        "Startup JsEngine::new + Arko prelude (n=30): p50={:.3} ms, min={:.3} ms, p95={:.3} ms",
+        "Startup JsEngine::new + sandbox prelude (n=30): p50={:.3} ms, min={:.3} ms, p95={:.3} ms",
         prelude_times[15] as f64 / 1e6,
         prelude_times[0] as f64 / 1e6,
         prelude_times[28] as f64 / 1e6,
@@ -432,7 +437,7 @@ fn bench_gc_and_uri(test262_root: Option<&str>) {
 fn bench_microbench(path: &str, filter: &[String]) {
     let source = fs::read_to_string(path).expect("read microbench.js");
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(MicrobenchLoader));
+    engine.set_module_loader(std::sync::Arc::new(MicrobenchLoader));
     engine.set_print_callback(Box::new(|line| {
         use std::io::Write;
         println!("{line}");

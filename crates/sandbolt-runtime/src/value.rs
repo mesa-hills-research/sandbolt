@@ -235,6 +235,7 @@ impl Value {
     pub const fn is_number(self) -> bool {
         self.0 < 0xfff8_8000_0000_0000
     }
+    #[cfg(any(test, feature = "internal"))]
     pub const fn is_gc(self) -> bool {
         self.0 >= 0xfffc_0000_0000_0000 || self.as_binding_key().is_some()
     }

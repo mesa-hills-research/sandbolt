@@ -304,8 +304,11 @@ fn define<'s>(
 
 pub(super) fn locale_string_args<'s>(ctx: &ExecCtx<'_, 's>, args: Args<'s>) -> [Value; 2] {
     // Arguments may come from a scope with a different brand than the element call.
-    let args = args.as_slice(ctx);
-    std::array::from_fn(|i| args.get(i).copied().unwrap_or(Value::UNDEFINED))
+    std::array::from_fn(|i| {
+        args.get(i)
+            .map(|arg| ctx.get(arg))
+            .unwrap_or(Value::UNDEFINED)
+    })
 }
 
 pub(super) fn element_locale_string<'s>(
@@ -467,9 +470,13 @@ fn scratch(ctx: &mut ExecCtx<'_, '_>, len: usize) -> JsResult<Charge> {
     Charge::new(ctx, scratch_bytes(len))
 }
 
+/// A default locale could not be set for the engine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LocaleError {
+    /// The identifier is not a well-formed locale tag.
     InvalidIdentifier,
+    /// There is not enough room in the engine's heap for the locale.
     OutOfMemory,
 }
 

@@ -8,10 +8,15 @@ use sandbolt_bytecode::ProgramImage;
 use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
+use crate::embed::{JsResult as ScopedResult, Scope};
 use crate::host::HostData;
-use crate::object::{ErrorKind, ObjectData, ObjectFlags};
+#[cfg(feature = "internal")]
+use crate::object::ObjectFlags;
+use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{call, convert, property};
-use crate::root::{ExecCtx, Handle, Persistent};
+#[cfg(feature = "internal")]
+use crate::root::Persistent;
+use crate::root::{ExecCtx, Handle, RootScope};
 use crate::value::*;
 use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Frame, Runtime};
@@ -37,41 +42,64 @@ impl Default for EvalOptions {
     }
 }
 
+/// The contents and canonical name of a module supplied by the host.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ResolvedModule {
-    Source {
-        name: String,
-        source: String,
-    },
-    Json {
-        name: String,
-        source: String,
-    },
-    Text {
-        name: String,
-        text: String,
-    },
-    Bytes {
-        name: String,
-        bytes: Vec<u8>,
-    },
+    /// JavaScript source to parse and evaluate as a module.
+    Source { name: String, source: String },
+    /// JSON source whose parsed value is the default export.
+    Json { name: String, source: String },
+    /// Text supplied as the default export.
+    Text { name: String, text: String },
+    /// Bytes supplied as a `Uint8Array` default export.
+    Bytes { name: String, bytes: Vec<u8> },
     /// A source object with the given `Symbol.toStringTag` and no evaluation phase.
-    SourceObject {
-        name: String,
-        class_name: String,
-    },
+    SourceObject { name: String, class_name: String },
 }
 
-pub trait ModuleLoader: Send {
-    fn resolve(
-        &mut self,
-        referrer: &str,
-        specifier: &str,
-        module_type: Option<&str>,
-    ) -> Result<ResolvedModule, String>;
+/// A module import presented to the host's loader.
+#[derive(Clone, Copy, Debug)]
+pub struct ModuleRequest<'a> {
+    referrer: &'a str,
+    specifier: &'a str,
+    module_type: Option<&'a str>,
 }
 
+impl<'a> ModuleRequest<'a> {
+    pub(crate) fn new(referrer: &'a str, specifier: &'a str, module_type: Option<&'a str>) -> Self {
+        Self {
+            referrer,
+            specifier,
+            module_type,
+        }
+    }
+
+    /// The name of the script or module that imports this module.
+    pub fn referrer(&self) -> &'a str {
+        self.referrer
+    }
+
+    /// The specifier as written in the import.
+    pub fn specifier(&self) -> &'a str {
+        self.specifier
+    }
+
+    /// The import's `type` attribute, if one was supplied.
+    pub fn module_type(&self) -> Option<&'a str> {
+        self.module_type
+    }
+}
+
+/// Resolves imports for an engine. Engines can share one loader across threads.
+pub trait ModuleLoader: Send + Sync {
+    /// Returns the module, or a message for the import's `ReferenceError`.
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String>;
+}
+
+/// The Rust callback behind the `__host` string bridge.
 pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
+/// Receives the arguments to `print`, converted to text and separated by spaces.
 pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
 /// Polled while a script runs. Returning `true` stops it uncatchably.
 pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
@@ -93,11 +121,6 @@ pub struct EvalFailure {
 
 /// A JavaScript engine with its heap, realms and callbacks. It can move to
 /// another thread between calls, but two threads can't use it at once.
-///
-/// ```compile_fail
-/// fn shared<T: Sync>() {}
-/// shared::<sandbolt_runtime::api::JsEngine>();
-/// ```
 pub struct JsEngine {
     runtime: Runtime,
     print_installed: bool,
@@ -109,13 +132,12 @@ pub struct JsEngine {
 /// A request stops the script the engine is running at its next poll, as
 /// the interrupt handler does. No `catch` or `finally` runs, and the call
 /// that ran the script returns [`EngineError::Interrupted`]. The request
-/// stands until [`JsEngine::clear_interrupt`], so it also stops every later
-/// call, the jobs a script left included. Clearing disarms every handle made
-/// before it, so a watchdog left over from one task can't stop the next.
+/// stands until [`clear_interrupt`](crate::embed::JsEngine::clear_interrupt),
+/// so it also stops later calls, including jobs a script left. Clearing
+/// disarms older handles so a watchdog left over from one task can't stop the next.
 ///
 /// ```
-/// use sandbolt_runtime::api::{EvalOptions, JsEngine};
-/// use sandbolt_runtime::{EngineError, EngineLimits};
+/// use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
 ///
 /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
 /// let stop = engine.interrupt_handle();
@@ -134,6 +156,7 @@ pub struct InterruptHandle {
 }
 
 impl InterruptHandle {
+    /// Requests a stop unless this handle was disarmed by clearing an interrupt.
     pub fn interrupt(&self) {
         let armed = self.generation << 1;
         // Fails once the engine has cleared requests since this handle was made.
@@ -174,6 +197,7 @@ impl JsEngine {
         Self::from_ledger(limits, ledger)
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn new_with_ledger(
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
@@ -249,6 +273,7 @@ impl JsEngine {
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn runtime_mut(&mut self) -> &mut Runtime {
         &mut self.runtime
     }
@@ -289,14 +314,14 @@ impl JsEngine {
     }
 
     pub fn set_host_callback(&mut self, callback: HostCallback) {
-        self.runtime.vm.host_callback = Some(callback);
+        self.runtime.adapters.bridge = Some(callback);
     }
 
     pub fn set_print_callback(&mut self, callback: PrintCallback) {
-        self.runtime.vm.print_callback = Some(callback);
+        self.runtime.adapters.print = Some(callback);
     }
 
-    pub fn set_module_loader(&mut self, loader: Box<dyn ModuleLoader>) {
+    pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
         self.runtime.vm.module_loader = Some(loader);
     }
 
@@ -306,14 +331,13 @@ impl JsEngine {
     pub fn can_block(&self) -> bool {
         self.runtime.can_block()
     }
+    #[cfg(feature = "internal")]
     pub fn host_callback_mut(&mut self) -> Option<&mut HostCallback> {
-        self.runtime.vm.host_callback.as_mut()
+        self.runtime.adapters.bridge.as_mut()
     }
+    #[cfg(feature = "internal")]
     pub fn print_callback_mut(&mut self) -> Option<&mut PrintCallback> {
-        self.runtime.vm.print_callback.as_mut()
-    }
-    pub fn module_loader_mut(&mut self) -> Option<&mut Box<dyn ModuleLoader>> {
-        self.runtime.vm.module_loader.as_mut()
+        self.runtime.adapters.print.as_mut()
     }
     pub fn heap_bytes(&self) -> u64 {
         self.runtime.heap().ledger.used_bytes() as u64
@@ -339,6 +363,23 @@ impl JsEngine {
             })
         })
         .map_err(|e| e.error)
+    }
+
+    pub(crate) fn eval_public<R>(
+        &mut self,
+        source: &str,
+        options: EvalOptions,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.entry(|engine| {
+            engine.eval_source(source, options, |ctx, value| {
+                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
+                    let result = scope.0.root(value)?;
+                    read(scope, result).map_err(|error| error.0)
+                })
+            })
+        })
+        .map_err(|failure| failure.error)
     }
 
     fn eval_source<T>(
@@ -374,6 +415,7 @@ impl JsEngine {
         result.map_err(|e| failure(&mut self.runtime, e, phase))
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn execute_image(
         &mut self,
         image: &ProgramImage,
@@ -398,10 +440,10 @@ impl JsEngine {
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();
         self.runtime.vm.resolution_failed = false;
-        if self.runtime.vm.print_callback.is_some() && !self.print_installed {
+        if self.runtime.adapters.print.is_some() && !self.print_installed {
             let realm = self.default_realm();
             self.runtime
-                .with_scope(realm, crate::builtins::vm_internal::install_print)
+                .with_scope(realm, crate::host::install_print)
                 .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
             self.print_installed = true;
         }
@@ -455,7 +497,7 @@ impl JsEngine {
             let realm = engine.default_realm();
             engine
                 .runtime
-                .with_scope(realm, crate::builtins::vm_internal::install_host)
+                .with_scope(realm, crate::host::install_bridge)
                 .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
         })?;
         self.set_host_callback(callback);
@@ -479,19 +521,39 @@ impl JsEngine {
     /// JS. A throw becomes an [`EngineError`], a host panic kept while it ran
     /// resumes here, and a standing interrupt request stops it as it does a
     /// script.
+    #[cfg(feature = "internal")]
     pub fn scope<R>(
         &mut self,
         run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
+        self.scope_entry(|runtime, realm| runtime.with_scope(realm, run))
+    }
+
+    pub(crate) fn scope_public<R>(
+        &mut self,
+        run: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.scope_entry(|runtime, realm| {
+            RootScope::new(runtime, realm)
+                .run_scope(run)
+                .map_err(|error| error.0)
+        })
+    }
+
+    fn scope_entry<R>(
+        &mut self,
+        run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
         self.entry(|engine| {
             engine.begin_eval().map_err(|e| e.error)?;
             let realm = engine.default_realm();
-            let result = engine.runtime.with_scope(realm, run);
+            let result = run(&mut engine.runtime, realm);
             engine.runtime.clear_kept_objects();
             result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
         })
     }
 
+    #[cfg(feature = "internal")]
     pub fn new_shared_bytes(len: usize) -> Arc<Vec<std::sync::atomic::AtomicU8>> {
         let mut buf = Vec::with_capacity(len);
         for _ in 0..len {
@@ -503,6 +565,7 @@ impl JsEngine {
 
 impl<'s> ExecCtx<'_, 's> {
     /// Exposes the current realm's `%AbstractModuleSource%` on a host object.
+    #[cfg(any(test, feature = "internal"))]
     pub fn define_abstract_module_source(&mut self, target: Handle<'s>) -> JsResult<()> {
         let target = self.object_id(target)?;
         crate::builtins::family::define_lazy_property(
@@ -514,6 +577,7 @@ impl<'s> ExecCtx<'_, 's> {
         )
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn create_realm_with_builtins(&mut self) -> JsResult<RealmId> {
         let realm = self
             .runtime
@@ -521,9 +585,8 @@ impl<'s> ExecCtx<'_, 's> {
             .map_err(|_| self.throw_oom())?;
         let setup = (|| {
             self.runtime.install_builtins(realm)?;
-            if self.runtime.vm.print_callback.is_some() {
-                self.runtime
-                    .with_scope(realm, crate::builtins::vm_internal::install_print)?;
+            if self.runtime.adapters.print.is_some() {
+                self.runtime.with_scope(realm, crate::host::install_print)?;
             }
             Ok(())
         })();
@@ -546,17 +609,20 @@ impl<'s> ExecCtx<'_, 's> {
         self.runtime.with_scope(realm, run)
     }
 
+    #[cfg(feature = "internal")]
     pub fn set_is_html_dda(&mut self, object: Handle<'s>) -> JsResult<()> {
         let id = self.object_id(object)?;
         self.runtime.heap.objects.write(id).unwrap().flags |= ObjectFlags::IS_HTML_DDA;
         Ok(())
     }
 
+    #[cfg(feature = "internal")]
     pub fn release_persistent(&mut self, root: Persistent) -> Option<Value> {
         self.runtime.release_persistent(root)
     }
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub fn eval_script(
     ctx: &mut ExecCtx<'_, '_>,
     source: &str,
@@ -570,6 +636,7 @@ pub fn eval_script(
     eval_text(ctx, &source, parse)
 }
 
+#[cfg(any(test, feature = "internal"))]
 pub(crate) fn eval_text(
     ctx: &mut ExecCtx<'_, '_>,
     source: &SourceText,

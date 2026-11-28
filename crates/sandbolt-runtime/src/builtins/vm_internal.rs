@@ -1,7 +1,7 @@
 use sandbolt_bytecode::FunctionKind;
 use sandbolt_syntax::{ParseErrorKind, parse_dynamic_function};
 
-use crate::api::{EvalOptions, display_value, parse_options, throw_compile_error};
+use crate::api::{EvalOptions, parse_options, throw_compile_error};
 use crate::atom::{Atom, PropKey};
 use crate::ops::property;
 use crate::realm::NativeFnId;
@@ -29,8 +29,6 @@ const ASYNC_FROM_SYNC_NEXT: NativeFnId = NativeFnId(BASE + 14);
 const ASYNC_FROM_SYNC_RETURN: NativeFnId = NativeFnId(BASE + 15);
 const ASYNC_FROM_SYNC_THROW: NativeFnId = NativeFnId(BASE + 16);
 const FOR_IN_NEXT: NativeFnId = NativeFnId(BASE + 17);
-const HOST: NativeFnId = NativeFnId(BASE + 18);
-const PRINT: NativeFnId = NativeFnId(BASE + 19);
 pub(crate) const AWAIT_FULFILLED: NativeFnId = NativeFnId(BASE + 21);
 pub(crate) const AWAIT_REJECTED: NativeFnId = NativeFnId(BASE + 22);
 pub(crate) const ASYNC_UNWRAP: NativeFnId = NativeFnId(BASE + 23);
@@ -200,18 +198,6 @@ fn function_prototype_for(ctx: &ExecCtx<'_, '_>, realm: RealmId, kind: FunctionK
         .unwrap_or(normal)
 }
 
-pub(crate) fn install_host(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    let key = ctx.intern_str("__host")?;
-    install_method(ctx, global, key, HOST, "__host", 1)
-}
-
-pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let global = ctx.root(Value::object(ctx.realm().global_object))?;
-    let key = ctx.intern_str("print")?;
-    install_method(ctx, global, key, PRINT, "print", 0)
-}
-
 pub fn dispatch<'s>(
     id: NativeFnId,
     ctx: &mut ExecCtx<'_, 's>,
@@ -284,38 +270,6 @@ pub fn dispatch<'s>(
             let [value, done] = exec::for_in_next(ctx, this)?;
             let value = ctx.root(value)?;
             exec::iterator_result(ctx, value, done == Value::bool(true))
-        }
-        HOST => {
-            let arg = args
-                .get(0)
-                .ok_or_else(|| ctx.throw_type_error("__host expects a string"))?;
-            let ValueKind::String(id) = ctx.get(arg).decode() else {
-                return Err(ctx.throw_type_error("__host expects a string"));
-            };
-            let text = exec::utf16_lossy(ctx.heap(), id);
-            let vm = &mut ctx.runtime.vm;
-            let Some(callback) = vm.host_callback.as_mut() else {
-                return Err(ctx.throw_type_error("host callback is not installed"));
-            };
-            let answer = vm.interrupts.run_host(|| callback(&text))?;
-            // A bridge call can take long, so the handler is asked as well.
-            ctx.check_interrupt()?;
-            let answer = ctx.new_string(&answer)?;
-            Ok(ctx.get(answer))
-        }
-        PRINT => {
-            let mut line = String::new();
-            for i in 0..args.len() {
-                if i != 0 {
-                    line.push(' ');
-                }
-                line.push_str(&display_value(ctx, args.get(i).unwrap())?);
-            }
-            let vm = &mut ctx.runtime.vm;
-            if let Some(print) = &mut vm.print_callback {
-                vm.interrupts.run_host(|| print(&line))?;
-            }
-            Ok(Value::UNDEFINED)
         }
         SELF => Ok(ctx.get(this)),
         _ => Err(ctx.throw_type_error("unknown runtime builtin")),

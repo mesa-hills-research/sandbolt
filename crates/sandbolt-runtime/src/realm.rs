@@ -765,6 +765,7 @@ impl Trace for PendingAsyncWait {
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub vm: VmState,
+    pub(crate) adapters: crate::host::Adapters,
     pub(crate) job_queue: TrackedVec<Job>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
@@ -787,11 +788,13 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))?;
         Self::with_ledger(limits, ledger)
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn with_ledger(limits: EngineLimits, ledger: HeapLedger) -> AllocResult<Self> {
         if !ledger.is_shared() {
             return Err(AllocError::Limit);
@@ -814,6 +817,7 @@ impl Runtime {
         let mut runtime = Self {
             heap: Heap::with_ledger(ledger)?,
             vm: VmState::new(limits),
+            adapters: Default::default(),
             job_queue: TrackedVec::new(),
             async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
@@ -860,6 +864,7 @@ impl Runtime {
     /// # Panics
     ///
     /// If `dispatch` holds more than [`HOST_NATIVE_LIMIT`] functions.
+    #[cfg(any(test, feature = "internal"))]
     pub fn set_native_dispatch(&mut self, dispatch: &'static [NativeFn]) {
         assert!(
             dispatch.len() <= usize::from(HOST_NATIVE_LIMIT),
@@ -883,10 +888,12 @@ impl Runtime {
     pub fn is_oom(&self) -> bool {
         self.vm.oom_thrown
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn queued_jobs(&self) -> usize {
         self.job_queue.len()
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn create_realm(&mut self) -> AllocResult<RealmId> {
         self.create_realm_inner(false)
     }
@@ -966,10 +973,12 @@ impl Runtime {
         }
     }
 
-    pub fn release_persistent(&mut self, root: crate::root::Persistent) -> Option<Value> {
+    #[cfg(any(test, feature = "internal"))]
+    pub fn release_persistent(&mut self, mut root: crate::root::Persistent) -> Option<Value> {
         if !root.belongs_to(&self.heap) {
             return None;
         }
+        root.release_now();
         self.heap
             .persistent_roots
             .remove(root.id())

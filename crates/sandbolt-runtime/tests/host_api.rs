@@ -5,16 +5,18 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ResolvedModule};
-use sandbolt_runtime::gc::{Trace, Tracer};
-use sandbolt_runtime::host::{HostData, Stored};
-use sandbolt_runtime::ledger::HeapCharge;
-use sandbolt_runtime::ledger::HeapLedger;
-use sandbolt_runtime::ops::property::get_property;
-use sandbolt_runtime::{
+use sandbolt_runtime::internal::api::{
+    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+};
+use sandbolt_runtime::internal::gc::{Trace, Tracer};
+use sandbolt_runtime::internal::host::{HostData, Stored};
+use sandbolt_runtime::internal::ledger::HeapCharge;
+use sandbolt_runtime::internal::ledger::HeapLedger;
+use sandbolt_runtime::internal::ops::property::get_property;
+use sandbolt_runtime::internal::{
     Abrupt, Args, EngineError, EngineLimits, ExecCtx, JsResult, Persistent, Value,
 };
 
@@ -166,6 +168,79 @@ fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
 }
 
 #[test]
+fn the_callback_adapters_install_ordinary_host_functions() {
+    use sandbolt_runtime::internal::object::ObjectData;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_print_callback(Box::new(|_| {}));
+    engine.install_host_bridge(Box::new(str::to_owned)).unwrap();
+    engine
+        .scope(|ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object))?;
+            for name in ["print", "__host"] {
+                let key = ctx.intern_str(name)?;
+                let function = get_property(ctx, global, key)?.as_object().unwrap();
+                assert!(
+                    matches!(
+                        ctx.heap().object(function).data,
+                        ObjectData::HostFunction(_)
+                    ),
+                    "{name}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn print_converts_arguments_before_borrowing_its_callback() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(eval(&mut engine, "typeof print"), "undefined");
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    engine.set_print_callback(Box::new({
+        let lines = lines.clone();
+        move |line| lines.lock().unwrap().push(line.to_owned())
+    }));
+    eval(
+        &mut engine,
+        "const savedPrint = print; print({ toString() { print('inner'); return 'outer'; } }, 42)",
+    );
+    engine.set_print_callback(Box::new({
+        let lines = lines.clone();
+        move |line| lines.lock().unwrap().push(format!("new: {line}"))
+    }));
+    eval(&mut engine, "savedPrint('same function')");
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["inner", "outer 42", "new: same function"]
+    );
+}
+
+#[test]
+fn the_host_bridge_polls_the_handler_before_resuming_javascript() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let returned = Arc::new(AtomicBool::new(false));
+    engine
+        .install_host_bridge(Box::new({
+            let returned = returned.clone();
+            move |_| {
+                returned.store(true, Ordering::Relaxed);
+                "done".into()
+            }
+        }))
+        .unwrap();
+    engine.set_interrupt_handler(Some(Box::new(move || returned.load(Ordering::Relaxed))));
+    let result = engine.eval(
+        "var after = false; try { __host(''); } finally { after = true; }",
+        EvalOptions::default(),
+    );
+    assert_eq!(result, Err(EngineError::Interrupted));
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "after"), "false");
+}
+
+#[test]
 fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let stop = engine.interrupt_handle();
@@ -178,15 +253,15 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "after"), "nothing");
 
-    struct Refusing(sandbolt_runtime::api::InterruptHandle);
+    struct Refusing(sandbolt_runtime::internal::api::InterruptHandle);
     impl ModuleLoader for Refusing {
-        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
             self.0.interrupt();
             Err("no modules".into())
         }
     }
     let stop = engine.interrupt_handle();
-    engine.set_module_loader(Box::new(Refusing(stop)));
+    engine.set_module_loader(Arc::new(Refusing(stop)));
     eval(
         &mut engine,
         "import('m').then(() => { after = 'then'; }, () => { after = 'catch'; })",
@@ -198,15 +273,57 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
 }
 
 #[test]
+fn two_engines_can_share_the_same_module_loader() {
+    #[derive(Default)]
+    struct Loader(AtomicUsize);
+    impl ModuleLoader for Loader {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            assert_eq!(request.referrer(), "entry.js");
+            assert_eq!(request.specifier(), "./note");
+            assert_eq!(request.module_type(), Some("text"));
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ResolvedModule::Text {
+                name: "note.txt".into(),
+                text: "hello".into(),
+            })
+        }
+    }
+    let loader = Arc::new(Loader::default());
+    let threads = [0, 1].map(|_| {
+        let loader = loader.clone();
+        std::thread::spawn(move || {
+            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+            engine.set_module_loader(loader);
+            engine
+                .eval(
+                    "import text from './note' with {type: 'text'}; globalThis.answer = text;",
+                    EvalOptions {
+                        filename: "entry.js".into(),
+                        module: true,
+                        ..EvalOptions::default()
+                    },
+                )
+                .unwrap();
+            engine.run_jobs().unwrap();
+            eval(&mut engine, "answer")
+        })
+    });
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), "hello");
+    }
+    assert_eq!(loader.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn a_panicking_module_loader_reaches_the_host_and_leaves_the_engine_usable() {
     struct Panicking;
     impl ModuleLoader for Panicking {
-        fn resolve(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<ResolvedModule, String> {
+        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
             panic!("loader panic")
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Box::new(Panicking));
+    engine.set_module_loader(Arc::new(Panicking));
     let options = EvalOptions {
         module: true,
         ..EvalOptions::default()
@@ -246,6 +363,31 @@ fn an_outer_engine_can_allocate_during_another_engine_scope() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn engines_sharing_a_ledger_pace_collections_separately() {
+    let limits = EngineLimits::default();
+    let ledger = HeapLedger::new(limits.heap_bytes, 4096).unwrap();
+    let mut a = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    let mut b = JsEngine::new_with_ledger(limits, ledger).unwrap();
+    #[cfg(feature = "gc_stress")]
+    for engine in [&mut a, &mut b] {
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    }
+    let _charge = a.scope(|ctx| ctx.charge_bytes(3 * 1024 * 1024)).unwrap();
+    let before = b.runtime().heap().collection_count();
+    b.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    assert_eq!(b.runtime().heap().collection_count(), before);
+
+    let b_threshold = b.runtime().heap().ledger.gc_threshold();
+    a.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    a.runtime().heap().ledger.set_gc_threshold(1);
+    assert_eq!(b.runtime().heap().ledger.gc_threshold(), b_threshold);
+    let a_before = a.runtime().heap().collection_count();
+    a.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    assert_eq!(a.runtime().heap().collection_count(), a_before + 1);
+    assert_eq!(b.runtime().heap().collection_count(), before);
 }
 
 #[test]
@@ -295,8 +437,10 @@ fn a_host_function_gets_this_and_its_arguments() {
     define(&mut engine, |ctx| {
         let add = ctx.new_function("add", 2, |ctx, call| {
             let mut sum = 0;
-            for index in 0..call.args.len() {
-                sum += ctx.get(call.args.get(index).unwrap()).as_number().unwrap() as i32;
+            for (index, arg) in call.args.iter().enumerate() {
+                let value = ctx.get(arg);
+                assert_eq!(value, ctx.get(call.args.get(index).unwrap()));
+                sum += value.as_number().unwrap() as i32;
             }
             let this = ctx.get(call.this);
             let sum = if this.as_object().is_some() {
@@ -385,7 +529,7 @@ fn a_host_function_throws_and_reenters_itself_through_js() {
         let apply = ctx.new_function("apply", 2, |ctx, call| {
             let callee = call.args.get(0).unwrap();
             let args = Args::empty();
-            let result = sandbolt_runtime::ops::call::call(ctx, callee, call.this, args)?;
+            let result = sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, args)?;
             ctx.root(result)
         })?;
         ctx.define_global("apply", apply)?;
@@ -458,7 +602,7 @@ fn a_panicking_host_function_reaches_the_host_and_leaves_the_engine_usable() {
             let key = ctx.intern_str("boom")?;
             let boom = get_property(ctx, global, key)?;
             let boom = ctx.root(boom)?;
-            sandbolt_runtime::ops::call::call(ctx, boom, global, Args::empty())?;
+            sandbolt_runtime::internal::ops::call::call(ctx, boom, global, Args::empty())?;
             Ok(())
         })
     }))
@@ -474,7 +618,8 @@ fn a_host_function_that_swallows_an_interrupt_still_ends_the_script() {
     define(&mut engine, move |ctx| {
         let swallow = ctx.new_function("swallow", 1, |ctx, call| {
             let callee = call.args.get(0).unwrap();
-            let result = sandbolt_runtime::ops::call::call(ctx, callee, call.this, Args::empty());
+            let result =
+                sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, Args::empty());
             assert_eq!(result, Err(Abrupt::Interrupted));
             ctx.root(Value::UNDEFINED)
         })?;
@@ -547,10 +692,12 @@ fn a_throw_in_a_scope_becomes_an_engine_error() {
         Ok(ctx.get(value).as_number())
     });
     assert_eq!(answer, Ok(Some(42.0)));
-    let thrown = engine.scope(|ctx| -> JsResult<()> { Err(ctx.throw_type_error("from the host")) });
-    assert!(
-        matches!(thrown, Err(EngineError::Thrown { message, .. }) if message.contains("from the host"))
-    );
+    let thrown = engine
+        .scope(|ctx| -> JsResult<()> { Err(ctx.throw_type_error("from the host")) })
+        .unwrap_err();
+    assert!(matches!(thrown, EngineError::Thrown { .. }));
+    let error: &dyn std::error::Error = &thrown;
+    assert_eq!(error.to_string(), "TypeError: from the host");
     let stop = engine.interrupt_handle();
     stop.interrupt();
     assert_eq!(engine.scope(|_| Ok(())), Err(EngineError::Interrupted));
@@ -603,7 +750,7 @@ fn define_counter(engine: &mut JsEngine, drops: &Drops) {
                 let on_tick = ctx.load(on_tick)?;
                 let ticks = ctx.root(Value::int32(ticks))?;
                 let args = ctx.args(&[ticks])?;
-                sandbolt_runtime::ops::call::call(ctx, on_tick, call.this, args)?;
+                sandbolt_runtime::internal::ops::call::call(ctx, on_tick, call.this, args)?;
             }
             ctx.root(Value::int32(ticks))
         })?;
@@ -743,6 +890,64 @@ fn a_dead_or_foreign_stored_value_throws_rather_than_panics() {
 }
 
 #[test]
+fn a_persistent_dropped_on_another_thread_releases_the_root() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let root = engine
+        .scope(|ctx| {
+            let value = ctx.new_host_object(
+                None,
+                Counter {
+                    ticks: 0,
+                    on_tick: None,
+                    _drops: drops.track(),
+                },
+            )?;
+            ctx.persist(value)
+        })
+        .unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 0);
+    std::thread::spawn(move || drop(root)).join().unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 1);
+}
+
+#[test]
+fn dropping_many_persistent_roots_preserves_the_ones_still_live() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let mut roots = engine
+        .scope(|ctx| {
+            let object = ctx.new_host_object(
+                None,
+                Counter {
+                    ticks: 0,
+                    on_tick: None,
+                    _drops: drops.track(),
+                },
+            )?;
+            (0..65)
+                .map(|_| ctx.persist(object))
+                .collect::<JsResult<Vec<_>>>()
+        })
+        .unwrap();
+    let retained = roots.pop().unwrap();
+    std::thread::spawn(move || drop(roots)).join().unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 0);
+    engine
+        .scope(|ctx| {
+            assert!(ctx.get_persistent(&retained)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    drop(engine);
+    assert_eq!(drops.count(), 1);
+    drop(retained);
+}
+
+#[test]
 fn finalizers_run_once_when_the_object_dies_or_the_engine_drops() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let drops = Drops::default();
@@ -838,7 +1043,8 @@ fn touchy_held_by_host(
             let mut held = Vec::new();
             for _ in 0..count {
                 let args = ctx.args(&[panic_in_drop])?;
-                let object = sandbolt_runtime::ops::call::call(ctx, touchy, global, args)?;
+                let object =
+                    sandbolt_runtime::internal::ops::call::call(ctx, touchy, global, args)?;
                 let object = ctx.root(object)?;
                 held.push(ctx.persist(object)?);
             }
@@ -1060,7 +1266,8 @@ fn a_host_function_returning_normally_drops_a_throw_it_caught() {
     define(&mut engine, |ctx| {
         let ignore = ctx.new_function("ignore", 1, |ctx, call| {
             let callee = call.args.get(0).unwrap();
-            let _ = sandbolt_runtime::ops::call::call(ctx, callee, call.this, Args::empty());
+            let _ =
+                sandbolt_runtime::internal::ops::call::call(ctx, callee, call.this, Args::empty());
             let _ = ctx.new_string(&"a".repeat(3 * 1024 * 1024));
             ctx.root(Value::UNDEFINED)
         })?;
@@ -1135,7 +1342,12 @@ fn engine_state_is_shared_by_host_functions_and_traced_as_a_root() {
             for index in 0..count {
                 let callback = ctx.state::<Registry>().unwrap().callbacks[index];
                 let callback = ctx.load(callback)?;
-                sandbolt_runtime::ops::call::call(ctx, callback, call.this, Args::empty())?;
+                sandbolt_runtime::internal::ops::call::call(
+                    ctx,
+                    callback,
+                    call.this,
+                    Args::empty(),
+                )?;
             }
             ctx.root(Value::UNDEFINED)
         })?;

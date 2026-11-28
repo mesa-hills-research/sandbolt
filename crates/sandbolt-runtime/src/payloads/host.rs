@@ -42,7 +42,7 @@ impl Trace for PerformanceData {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum HostObjectData {
+pub enum InternalData {
     ResolvingPair {
         promise: Value,
         resolved: bool,
@@ -87,7 +87,7 @@ pub enum HostObjectData {
     },
 }
 
-impl Trace for HostObjectData {
+impl Trace for InternalData {
     fn trace(&self, tracer: &Tracer<'_>) {
         match *self {
             Self::ResolvingPair { promise, .. } | Self::ModuleImportWait { promise, .. } => {

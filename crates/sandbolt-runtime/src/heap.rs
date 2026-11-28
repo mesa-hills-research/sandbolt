@@ -1,13 +1,16 @@
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
+use crate::ledger::{AllocResult, HeapCharge, HeapLedger, TrackedVec};
 use crate::object::{Accessor, HashIndex, JsObject, ObjectData, ObjectFlags, PropSlots, WeakKey};
 use crate::realm::Realm;
 use crate::shape::Shape;
@@ -93,6 +96,21 @@ impl Trace for PersistentRoot {
     }
 }
 
+pub(crate) struct PersistentReleases {
+    pending: TrackedVec<PersistentId>,
+    live: usize,
+    _charge: HeapCharge,
+}
+
+impl PersistentReleases {
+    pub(crate) fn release(&mut self, pending: Option<PersistentId>) {
+        self.live -= 1;
+        if let Some(id) = pending {
+            self.pending.push_reserved(id);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EmptyShape {
     proto: ObjId,
@@ -119,8 +137,79 @@ impl HeapId {
     }
 }
 
+/// A heap's allocation account and collection schedule. Heaps may share the
+/// account, but each heap decides when to collect.
+pub struct HeapBudget {
+    ledger: HeapLedger,
+    ceiling: usize,
+    dedicated: bool,
+    gc_threshold: Cell<usize>,
+    gc_allocated: Cell<usize>,
+}
+
+impl HeapBudget {
+    pub(crate) fn new(ledger: HeapLedger) -> Self {
+        let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+        let dedicated = !ledger.is_shared();
+        let used = if dedicated { ledger.used_bytes() } else { 0 };
+        Self {
+            ledger,
+            ceiling,
+            dedicated,
+            gc_threshold: Cell::new(ceiling.min(2 * 1024 * 1024)),
+            gc_allocated: Cell::new(used),
+        }
+    }
+
+    #[cfg(feature = "internal")]
+    pub fn gc_threshold(&self) -> usize {
+        self.gc_threshold.get()
+    }
+
+    #[cfg(any(test, feature = "internal"))]
+    pub fn set_gc_threshold(&self, bytes: usize) {
+        self.gc_threshold.set(bytes);
+    }
+
+    #[inline]
+    pub(crate) fn note_slot_allocation(&self, bytes: usize) {
+        self.gc_allocated
+            .set(self.gc_allocated.get().saturating_add(bytes));
+    }
+
+    #[inline]
+    pub(crate) fn should_collect(&self) -> bool {
+        let threshold = self.gc_threshold.get();
+        threshold < self.ceiling
+            && (self.gc_allocated.get() >= threshold
+                || self.dedicated && self.ledger.used_bytes() >= threshold)
+    }
+
+    pub(crate) fn after_collection(&self, slack: usize) {
+        // A shared account's byte count includes other heaps. Pace this heap
+        // from its arena churn; a failed charge still requests collection.
+        let used = if self.dedicated {
+            self.ledger.used_bytes()
+        } else {
+            0
+        };
+        let live = used.saturating_sub(slack);
+        self.gc_threshold
+            .set(used.saturating_add(live.max(512 * 1024)).min(self.ceiling));
+        self.gc_allocated.set(used);
+    }
+}
+
+impl Deref for HeapBudget {
+    type Target = HeapLedger;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ledger
+    }
+}
+
 pub struct Heap {
-    pub ledger: HeapLedger,
+    pub ledger: HeapBudget,
     pub(crate) id: HeapId,
     pub objects: Arena<JsObject>,
     pub strings: Arena<JsString>,
@@ -136,6 +225,7 @@ pub struct Heap {
     pub atoms: AtomTable,
     pub symbol_registry: SymbolRegistry,
     pub(crate) persistent_roots: Arena<PersistentRoot>,
+    persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
     pub(crate) kept_objects: TrackedVec<WeakKey>,
     pub(crate) collections: usize,
     empty_shapes: EmptyShapeCache,
@@ -169,6 +259,7 @@ impl Drop for Heap {
 }
 
 impl Heap {
+    #[cfg(any(test, feature = "internal"))]
     pub fn new(limit: usize) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limit, (limit / 32).min(4096))?;
         Self::with_ledger(ledger)
@@ -176,7 +267,7 @@ impl Heap {
 
     pub fn with_ledger(ledger: HeapLedger) -> AllocResult<Self> {
         let mut heap = Self {
-            ledger,
+            ledger: HeapBudget::new(ledger),
             id: HeapId::next(),
             objects: Arena::new(),
             strings: Arena::new(),
@@ -192,6 +283,7 @@ impl Heap {
             atoms: AtomTable::default(),
             symbol_registry: SymbolRegistry::default(),
             persistent_roots: Arena::new(),
+            persistent_releases: None,
             kept_objects: TrackedVec::new(),
             collections: 0,
             empty_shapes: EmptyShapeCache::default(),
@@ -208,6 +300,39 @@ impl Heap {
             )?;
         }
         Ok(heap)
+    }
+
+    pub(crate) fn persist(
+        &mut self,
+        value: Value,
+    ) -> AllocResult<(PersistentId, Weak<Mutex<PersistentReleases>>)> {
+        self.persistent_roots.try_reserve_slot(&self.ledger)?;
+        if self.persistent_releases.is_none() {
+            let bytes = size_of::<Mutex<PersistentReleases>>() + 2 * size_of::<usize>();
+            let charge = HeapCharge::new(&self.ledger, bytes)?;
+            self.persistent_releases = Some(Arc::new(Mutex::new(PersistentReleases {
+                pending: TrackedVec::new(),
+                live: 0,
+                _charge: charge,
+            })));
+        }
+        let owner = self.persistent_releases.as_ref().unwrap();
+        let mut queue = owner.lock().unwrap();
+        // Every live token has a reserved place for its id when dropped.
+        let additional = queue.live + 1;
+        queue.pending.try_reserve(&self.ledger, additional)?;
+        let id = self.persistent_roots.insert_reserved(PersistentRoot(value));
+        queue.live += 1;
+        Ok((id, Arc::downgrade(owner)))
+    }
+
+    pub(crate) fn drain_persistent_releases(&mut self) {
+        if let Some(owner) = &self.persistent_releases {
+            let mut queue = owner.lock().unwrap();
+            while let Some(id) = queue.pending.pop() {
+                self.persistent_roots.remove(id);
+            }
+        }
     }
 
     /// Whether every cell `value` names is alive.
@@ -365,7 +490,7 @@ impl Heap {
         match key.decode() {
             KeyKind::Index(_) => None,
             KeyKind::String(atom) => self.atoms.dynamic_string(atom).map(Value::string),
-            KeyKind::Symbol(token) => self.symbol_registry.from_token(token).map(Value::symbol),
+            KeyKind::Symbol(token) => self.symbol_registry.lookup_token(token).map(Value::symbol),
         }
     }
 }

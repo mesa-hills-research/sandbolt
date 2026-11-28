@@ -1000,6 +1000,7 @@ fn json_of_latin1_text_takes_a_byte_a_unit() {
         assert_eq!(eval(&mut engine, code), expected.to_string(), "{code}");
         let peak = ledger.peak_bytes() - before;
         assert!(peak <= 4 * UNITS, "{code}: {peak} bytes at the peak");
+        engine.collect_garbage();
         let kept = ledger.used_bytes() - before;
         assert!(
             kept <= UNITS + UNITS / 4 + 4096,
