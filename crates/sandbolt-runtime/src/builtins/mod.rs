@@ -21,6 +21,7 @@ pub(crate) mod family;
 pub mod num_date;
 pub mod promise_json_extras;
 pub mod string_re;
+pub(crate) mod temporal;
 pub mod typed_atomics;
 pub mod vm_internal;
 
@@ -74,6 +75,14 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         typed_atomics::install(ctx)?;
         promise_json_extras::install(ctx)?;
         vm_internal::install(ctx)?;
+        #[cfg(not(test))]
+        let temporal = true;
+        #[cfg(test)]
+        let temporal = !ctx.runtime.test_skip_temporal;
+        if temporal {
+            let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
+            family::define_lazy_global(ctx, "Temporal", family::TEMPORAL, flags)?;
+        }
         #[cfg(test)]
         if ctx.runtime.test_families {
             let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;

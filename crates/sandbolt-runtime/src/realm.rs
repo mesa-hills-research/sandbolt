@@ -738,6 +738,8 @@ pub struct Runtime {
     /// Whether `install_builtins` also defines the families kept for tests.
     #[cfg(test)]
     pub(crate) test_families: bool,
+    #[cfg(test)]
+    pub(crate) test_skip_temporal: bool,
     #[cfg(feature = "gc_stress")]
     stress_interval: usize,
     #[cfg(feature = "gc_stress")]
@@ -776,6 +778,8 @@ impl Runtime {
             native_dispatch: &[],
             #[cfg(test)]
             test_families: false,
+            #[cfg(test)]
+            test_skip_temporal: false,
             #[cfg(feature = "gc_stress")]
             stress_interval: 1,
             #[cfg(feature = "gc_stress")]

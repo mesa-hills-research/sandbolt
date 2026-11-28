@@ -220,6 +220,18 @@ families! {
     AsyncDisposableStack: super::array_iter::resource::create_async_disposable_stack
         => [ASYNC_DISPOSABLE_STACK_CTOR, ASYNC_DISPOSABLE_STACK_PROTO];
     Promise: super::promise_json_extras::promise::create => [PROMISE_CTOR, PROMISE_PROTO];
+    Temporal: super::temporal::create => [
+        TEMPORAL,
+        PLAIN_DATE, PLAIN_DATE_PROTO,
+        PLAIN_TIME, PLAIN_TIME_PROTO,
+        PLAIN_DATE_TIME, PLAIN_DATE_TIME_PROTO,
+        DURATION, DURATION_PROTO,
+    ] natives [
+        super::temporal::DATE, super::temporal::DATE_STATICS,
+        super::temporal::TIME, super::temporal::TIME_STATICS,
+        super::temporal::DATE_TIME, super::temporal::DATE_TIME_STATICS,
+        super::temporal::DURATION, super::temporal::DURATION_STATICS,
+    ];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
