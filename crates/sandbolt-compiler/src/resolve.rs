@@ -538,6 +538,11 @@ impl Emitter<'_> {
                 (if kind == VarKind::Var { 0 } else { 128 }) | (if function { 64 } else { 0 })
             };
             let mut prologue = std::mem::take(&mut self.fm().prologue);
+            // Hoisted functions can capture a binding before this function's
+            // first statement. Set up its temporal dead zone before they do.
+            for &slot in &self.f().scopes[0].lexical {
+                prologue.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+            }
             for &(atom, kind, function) in &globals {
                 prologue.push(resolved(
                     CheckDefineVar,
@@ -590,8 +595,10 @@ impl Emitter<'_> {
                     }
                     IrOp::EnterScope(scope) => {
                         out.push(op);
-                        for &slot in &self.f().scopes[usize::from(scope)].lexical {
-                            out.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+                        if scope != 0 {
+                            for &slot in &self.f().scopes[usize::from(scope)].lexical {
+                                out.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+                            }
                         }
                     }
                     IrOp::DisposeScope(scope) => {

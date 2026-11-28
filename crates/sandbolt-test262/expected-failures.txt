@@ -706,9 +706,6 @@ test/staging/sm/regress/regress-602621.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js
 test/staging/sm/lexical-environment/block-scoped-functions-deprecated-redecl.js
 
-# A function declared in a direct eval can't read the let and const declarations of that eval.
-test/staging/sm/lexical-environment/eval-has-lexical-environment.js
-
 # A block function in a sloppy direct eval inside a with statement is assigned to the with object.
 # It should go to the variable of the function around the with statement.
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js
