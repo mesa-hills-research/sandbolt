@@ -1509,13 +1509,21 @@ impl Format {
             };
             let mut key = Text::<128>::default();
             write!(key, "z/{id}/{size}/{variant}").unwrap();
-            if let Some(name) = self.locale.value(key.as_str()) {
+            if let Some(name) = self
+                .locale
+                .value(key.as_str())
+                .filter(|name| !name.is_empty())
+            {
                 return name;
             }
             if let Some(metazone) = metazone(id, date.zone.epoch_seconds) {
                 key.clear();
                 write!(key, "m/{metazone}/{size}/{variant}").unwrap();
-                if let Some(name) = self.locale.value(key.as_str()) {
+                if let Some(name) = self
+                    .locale
+                    .value(key.as_str())
+                    .filter(|name| !name.is_empty())
+                {
                     return name;
                 }
             }

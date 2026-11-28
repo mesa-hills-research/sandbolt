@@ -866,6 +866,24 @@ fn zone_names_include_the_signed_zero_when_formatted_as_offsets() {
     assert_eq!(actual, "GMT+0|GMT+00:00|GMT+0|GMT+00:00");
 }
 
+#[cfg(test)]
+#[test]
+fn zone_names_respect_cldr_no_inheritance_markers() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        ['en-US','en-GB'].map(locale => new Intl.DateTimeFormat(locale, {
+            timeZone:'America/Los_Angeles', timeZoneName:'short'
+        }).formatToParts(Date.UTC(2004,0,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "PST|GMT-8");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
