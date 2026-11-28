@@ -16,7 +16,20 @@ For the small sandbox build, turn off default features:
 cargo add sandbolt --no-default-features
 ```
 
-Add back only the services you need, for example `cargo add sandbolt --no-default-features --features intl-collator`. Every Intl feature also enables `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and `Intl.supportedValuesOf`.
+Add back only the services you need, for example `cargo add sandbolt --no-default-features --features intl-collator`. To leave out just one service, turn off defaults and list the other five.
+
+| Build | Intl services | Stripped size (MiB) |
+|---|---|---:|
+| No default features | None. Temporal uses ISO 8601. | 4.44 |
+| `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, and Number and BigInt locale methods | 8.30 |
+| `intl-datetime` | DateTimeFormat and locale methods on Date and Temporal date and time types | 8.08 |
+| `intl-collator` | Collator and locale-aware `localeCompare` | 7.11 |
+| `intl-displaynames` | DisplayNames | 7.96 |
+| `intl-segmenter` | Segmenter and locale-aware case conversion | 5.45 |
+| `intl-calendars` | Non-ISO calendars in Temporal | 5.41 |
+| `intl` (default) | All six services | 15.38 |
+
+These are `sandbolt-runtime`'s release `bench` example sizes on Linux x86-64 with Rust 1.97.1 and `CARGO_PROFILE_RELEASE_STRIP=symbols`. Each `intl-*` row enables only that feature. The sizes aren't additive. Every Intl feature includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and `Intl.supportedValuesOf`. DateTimeFormat shares digits and calendar data without enabling the number services or non-ISO Temporal calendars.
 
 ## Example
 
