@@ -4,6 +4,7 @@
 
 pub mod calendar;
 pub mod collation;
+mod currency_names;
 pub mod datetime;
 pub mod decimal;
 pub mod display_names;

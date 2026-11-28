@@ -52,14 +52,17 @@ class PackedStrings:
         self.pool = bytearray()
         self.rows = bytearray()
 
+    def reference(self, text):
+        if text not in self.index:
+            encoded = text.encode()
+            assert len(encoded) < 256 and len(self.pool) < 1 << 24
+            self.index[text] = len(self.pool) | len(encoded) << 24
+            self.pool.extend(encoded)
+        return self.index[text]
+
     def add(self, *strings):
         for text in strings:
-            if text not in self.index:
-                encoded = text.encode()
-                assert len(encoded) < 256 and len(self.pool) < 1 << 24
-                self.index[text] = len(self.pool) | len(encoded) << 24
-                self.pool.extend(encoded)
-            self.rows.extend(struct.pack("<I", self.index[text]))
+            self.rows.extend(struct.pack("<I", self.reference(text)))
 
     def finish(self):
         return struct.pack("<I", len(self.rows)) + self.rows + self.pool

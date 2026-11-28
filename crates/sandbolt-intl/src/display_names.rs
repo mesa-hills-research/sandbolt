@@ -1,6 +1,6 @@
 //! Localized names from CLDR 49.
 
-use crate::{Locale, LocaleError, display_names_locales::LOCALES, loop_lookup};
+use crate::{Locale, LocaleError, currency_names, display_names_locales::LOCALES, loop_lookup};
 
 const DATA: &[u8] = include_bytes!("../data/display-names.bin");
 
@@ -15,7 +15,9 @@ fn u16_at(data: &[u8], i: usize) -> u16 {
 const KEYS: usize = u32_at(DATA, 0) as usize;
 const LOCALE_START: usize = 12 + 4 * KEYS;
 const RECORD_START: usize = LOCALE_START + 8 * u32_at(DATA, 4) as usize;
-const TEXT_START: usize = RECORD_START + 6 * u32_at(DATA, 8) as usize;
+const TEXT_START: usize = RECORD_START + u32_at(DATA, 8) as usize;
+const DENSE: u16 = 0x8000;
+const MASK_BYTES: usize = KEYS.div_ceil(64) * 10;
 
 fn keys() -> &'static [[u8; 4]] {
     DATA[12..LOCALE_START].as_chunks::<4>().0
@@ -67,6 +69,27 @@ impl NameStyle {
     }
 }
 
+fn local_name(rows: &[u8], layout: u16, key: u16) -> Option<&'static str> {
+    let count = usize::from(layout & !DENSE);
+    if layout & DENSE == 0 {
+        let names = rows[..count * 6].as_chunks::<6>().0;
+        let i = names
+            .binary_search_by_key(&key, |row| u16_at(row, 0))
+            .ok()?;
+        return Some(text(u32_at(&names[i], 2)));
+    }
+
+    let (blocks, names) = rows.split_at(MASK_BYTES);
+    let block = &blocks.as_chunks::<10>().0[usize::from(key / 64)];
+    let mask = u64::from_le_bytes(block[2..].try_into().unwrap());
+    let bit = 1 << (key % 64);
+    if mask & bit == 0 {
+        return None;
+    }
+    let rank = usize::from(u16_at(block, 0)) + (mask & (bit - 1)).count_ones() as usize;
+    Some(text(u32_at(&names[..count * 4], rank * 4)))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayLocale(u16);
 
@@ -85,15 +108,13 @@ impl DisplayLocale {
         LOCALES[usize::from(self.0)].1
     }
 
+    fn data_index(self) -> u16 {
+        LOCALES[usize::from(self.0)].2
+    }
+
     fn record(self, kind: u8, width: u8, code: &str) -> Option<&'static str> {
         let key = [kind, width];
-        let needle = code.bytes().map(|b| {
-            if kind == b'c' {
-                b.to_ascii_uppercase()
-            } else {
-                b.to_ascii_lowercase()
-            }
-        });
+        let needle = code.bytes().map(|b| b.to_ascii_lowercase());
         let key_id = keys()
             .binary_search_by(|&entry| {
                 let k = text(u32::from_le_bytes(entry)).as_bytes();
@@ -102,14 +123,12 @@ impl DisplayLocale {
                     .then_with(|| k[2..].iter().copied().cmp(needle.clone()))
             })
             .ok()? as u16;
-        let mut locale = LOCALES[usize::from(self.0)].2;
+        let mut locale = self.data_index();
         loop {
             let i = LOCALE_START + usize::from(locale) * 8;
-            let start = RECORD_START + u32_at(DATA, i) as usize * 6;
-            let end = start + usize::from(u16_at(DATA, i + 4)) * 6;
-            let names = DATA[start..end].as_chunks::<6>().0;
-            if let Ok(j) = names.binary_search_by_key(&key_id, |entry| u16_at(entry, 0)) {
-                return Some(text(u32_at(&names[j], 2)));
+            let start = RECORD_START + u32_at(DATA, i) as usize;
+            if let Some(name) = local_name(&DATA[start..TEXT_START], u16_at(DATA, i + 4), key_id) {
+                return Some(name);
             }
             locale = u16_at(DATA, i + 6);
             if locale == u16::MAX {
@@ -120,7 +139,7 @@ impl DisplayLocale {
 
     fn styled(self, kind: u8, code: &str, style: NameStyle) -> Option<&'static str> {
         let width = match (kind, style) {
-            (_, NameStyle::Long) | (b'c' | b'v', _) => b'0',
+            (_, NameStyle::Long) | (b'v', _) => b'0',
             (b'd', NameStyle::Narrow) => b'2',
             _ => b'1',
         };
@@ -134,7 +153,7 @@ impl DisplayLocale {
             NameType::Language => (b'l', code),
             NameType::Region => (b'r', code),
             NameType::Script => (b's', code),
-            NameType::Currency => (b'c', code),
+            NameType::Currency => return currency_names::for_display(self.data_index(), code),
             NameType::Calendar => (b'a', code),
             NameType::DateTimeField => (b'd', field_code(code)?),
         };
@@ -231,11 +250,7 @@ fn write_nested<E>(
 }
 
 pub fn currency_codes() -> impl Iterator<Item = &'static str> {
-    let english = DisplayLocale::fallback();
-    keys().iter().filter_map(move |&entry| {
-        let code = text(u32::from_le_bytes(entry)).strip_prefix("c0")?;
-        english.record(b'c', b'0', code).map(|_| code)
-    })
+    currency_names::display_codes(DisplayLocale::fallback().data_index())
 }
 
 pub fn canonical_language(code: &str) -> Result<Locale, LocaleError> {
@@ -282,5 +297,27 @@ pub fn canonical_code(kind: NameType, code: &mut str) -> bool {
         }
         NameType::DateTimeField => field_code(code).is_some(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_names_override_dense_parent_names() {
+        let en_gb = DisplayLocale::lookup(&Locale::parse("en-GB").unwrap()).unwrap();
+        assert_eq!(
+            en_gb.name_for(NameType::Language, "ff", NameStyle::Long),
+            Some("Fulah")
+        );
+        assert_eq!(
+            en_gb.name_for(NameType::Region, "US", NameStyle::Long),
+            Some("United States")
+        );
+        assert_eq!(
+            en_gb.name_for(NameType::Region, "QQ", NameStyle::Long),
+            None
+        );
     }
 }

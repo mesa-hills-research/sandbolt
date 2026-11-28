@@ -7,7 +7,7 @@ use std::fmt;
 use crate::decimal::{DigitOptions, MathematicalValue, Rounded};
 use crate::packed::{table, text};
 use crate::plural::{Category, PluralRules};
-use crate::{Locale, loop_lookup};
+use crate::{Locale, currency_names, loop_lookup};
 use generated::{CURRENCY_FRACTIONS, NAME_LOCALES, NUMBER_LOCALES, SYSTEMS};
 
 pub use generated::{SUPPORTED_CURRENCIES, SUPPORTED_NUMBERING_SYSTEMS, SUPPORTED_UNITS};
@@ -250,7 +250,10 @@ fn named(locale: &str, key: &[&str]) -> Option<&'static str> {
         )
     })
     .ok()
-    .map(|i| text(pool, &rows[i][4..]))
+    .map(|i| {
+        let [.., a, b, c, d] = rows[i];
+        currency_names::number_text(pool, [a, b, c, d])
+    })
 }
 
 struct Layout {
@@ -641,7 +644,7 @@ impl NumberFormat {
                         .locale
                         .name_field(code, category().name())
                         .or_else(|| self.locale.name_field(code, "other"))
-                        .or_else(|| self.locale.name_field(code, "name"))
+                        .or_else(|| currency_names::for_number(self.locale.data_name(), code))
                         .unwrap_or(code),
                     CurrencyDisplay::Code => code,
                     CurrencyDisplay::Symbol | CurrencyDisplay::NarrowSymbol => (display
@@ -927,4 +930,17 @@ fn emit<S: Sink>(
         sink.part(kind, &pattern[start..])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plural_currency_name_can_reuse_the_unqualified_name() {
+        let plural = named("fr", &["USD", "|", "one"]).unwrap();
+        let base = currency_names::for_number("fr", "USD").unwrap();
+        assert_eq!(plural, "dollar des États-Unis");
+        assert!(std::ptr::eq(plural, base));
+    }
 }

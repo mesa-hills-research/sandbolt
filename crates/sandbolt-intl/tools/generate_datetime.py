@@ -227,12 +227,8 @@ class Dates:
                     break
             output[f"r/{skeleton}/{difference}"] = compile_pattern(value)
 
-    def locale(self, locale, available):
+    def locale(self, locale):
         out = {}
-        if locale != "root":
-            out["#parent"] = tag(self.cldr.parent(locale))
-        if locale not in available and locale != "root":
-            out["#parent-only"] = "1"
         for ancestor in self.ancestors(locale):
             if ancestor in self.periods:
                 out["#periods"] = self.periods[ancestor]
@@ -309,33 +305,38 @@ class Dates:
     def generate(self):
         local = set(self.cldr.locales)
         locales = {ancestor for locale in local for ancestor in self.ancestors(locale)}
-        data = {locale: self.locale(locale, local) for locale in locales}
-        records = []
-        for locale, entries in data.items():
-            inherited = data[self.cldr.parent(locale)] if locale != "root" else {}
-            records.append((tag(locale), {
-                k: v for k, v in entries.items()
-                if k.startswith("#parent") or inherited.get(k) != v
-            }))
-        records.append(("#zones", self.zones()))
+        data = {locale: self.locale(locale) for locale in locales}
+        data["#zones"] = self.zones()
+        ordered = sorted(data, key=tag)
+        ids = {locale: i for i, locale in enumerate(ordered)}
+        assert len(ids) <= 0x7fff
         packed = PackedStrings()
+        string_ids = {}
+        references = bytearray()
+
+        def string_id(text):
+            if text not in string_ids:
+                string_ids[text] = len(string_ids)
+                references.extend(struct.pack("<I", packed.reference(text)))
+            return string_ids[text]
+
         index = bytearray()
         lists = {}
         lists_bytes = bytearray()
-        for locale, data in sorted(records):
-            packed.add(locale)
-            index.extend(packed.rows)
-            packed.rows.clear()
-            entries = tuple(sorted(data.items()))
+        for locale in ordered:
+            name = tag(locale)
+            parent = None if locale in ("#zones", "root") else self.cldr.parent(locale)
+            inherited = data[parent] if parent is not None else {}
+            parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if locale not in local else 0)
+            entries = tuple(sorted((k, v) for k, v in data[locale].items() if inherited.get(k) != v))
             if entries not in lists:
                 start = len(lists_bytes)
                 for key, value in entries:
-                    packed.add(key, value)
-                lists_bytes.extend(packed.rows)
-                packed.rows.clear()
+                    lists_bytes.extend(struct.pack("<HH", string_id(key), string_id(value)))
                 lists[entries] = (start, len(lists_bytes))
-            index.extend(struct.pack("<II", *lists[entries]))
-        return struct.pack("<II", len(index), len(lists_bytes)) + index + lists_bytes + packed.pool
+            index.extend(struct.pack("<IIIH", packed.reference(name), *lists[entries], parent_id))
+        header = struct.pack("<III", len(index), len(lists_bytes), len(references))
+        return header + index + lists_bytes + references + packed.pool
 
 
 def main():

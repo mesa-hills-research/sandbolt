@@ -14,7 +14,7 @@ Generate the `Intl.Segmenter` tables with `python3 -I tools/generate_segmenter.p
 
 Segmentation follows the default Unicode grapheme, word and sentence rules. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
 
-Generate the `Intl.DisplayNames` tables with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. Use `--check` to compare the output with the checked-in files. The tables store local names and follow CLDR parent locales for inherited names.
+Generate the `Intl.DisplayNames` tables and the currency names shared with `Intl.NumberFormat` with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. The tables store local names and follow CLDR parent locales for inherited names.
 
 Regenerate the date patterns and names with `python3 -I tools/generate_datetime.py cldr-common-49.zip`. The same `--check` flag compares them with `data/datetime.bin`.
 
