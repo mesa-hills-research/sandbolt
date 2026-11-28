@@ -87,6 +87,24 @@ impl<'a> MathematicalValue<'a> {
 }
 
 impl<'a> Decimal<'a> {
+    /// Borrows the digits of an integer coefficient stored in the caller's buffer.
+    pub fn from_scaled(
+        value: i128,
+        exponent: i64,
+        negative_zero: bool,
+        buffer: &'a mut [u8; 39],
+    ) -> Self {
+        let negative = value < 0 || value == 0 && negative_zero;
+        let mut magnitude = value.unsigned_abs();
+        let mut start = buffer.len();
+        while magnitude != 0 {
+            start -= 1;
+            buffer[start] = b'0' + (magnitude % 10) as u8;
+            magnitude /= 10;
+        }
+        Self::normalized(negative, Cow::Borrowed(&buffer[start..]), exponent)
+    }
+
     pub fn zero(negative: bool) -> Self {
         Self {
             negative,

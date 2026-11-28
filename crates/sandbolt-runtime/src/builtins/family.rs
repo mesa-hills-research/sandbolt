@@ -259,7 +259,8 @@ families! {
         SEGMENTER_CTOR, SEGMENTER_PROTO, SEGMENTS_PROTO, SEGMENT_ITERATOR_PROTO,
         DISPLAY_NAMES_CTOR, DISPLAY_NAMES_PROTO, COLLATOR_CTOR, COLLATOR_PROTO,
         DATE_TIME_FORMAT_CTOR, DATE_TIME_FORMAT_PROTO, NUMBER_FORMAT_CTOR, NUMBER_FORMAT_PROTO,
-        PLURAL_RULES_CTOR, PLURAL_RULES_PROTO, RELATIVE_TIME_CTOR, RELATIVE_TIME_PROTO]
+        PLURAL_RULES_CTOR, PLURAL_RULES_PROTO, RELATIVE_TIME_CTOR, RELATIVE_TIME_PROTO,
+        DURATION_FORMAT_CTOR, DURATION_FORMAT_PROTO]
         natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT,
             super::intl::LIST_STATICS, super::intl::SEGMENTER, super::intl::SEGMENTER_STATICS,
             super::intl::SEGMENTS, super::intl::SEGMENT_ITERATOR,
@@ -268,7 +269,8 @@ families! {
             super::intl::DATE_TIME_FORMAT, super::intl::DATE_TIME_STATICS, super::intl::DATE_TIME_INTERNAL,
             super::intl::NUMBER_FORMAT, super::intl::NUMBER_STATICS, super::intl::NUMBER_BOUND,
             super::intl::PLURAL_RULES, super::intl::PLURAL_STATICS,
-            super::intl::RELATIVE_TIME_FORMAT, super::intl::RELATIVE_TIME_STATICS];
+            super::intl::RELATIVE_TIME_FORMAT, super::intl::RELATIVE_TIME_STATICS,
+            super::intl::DURATION_FORMAT, super::intl::DURATION_STATICS];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]

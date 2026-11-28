@@ -43,6 +43,14 @@ pub struct PlainTimeData(iso::Time);
 pub struct PlainDateTimeData(iso::DateTime);
 #[derive(Clone, Copy, Debug)]
 pub struct DurationData(duration::Duration);
+
+#[cfg(feature = "intl")]
+pub(in crate::builtins) fn duration_for_intl<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: Handle<'s>,
+) -> JsResult<[i128; 10]> {
+    duration::extract(ctx, value).map(|duration| duration.0)
+}
 #[derive(Clone, Copy, Debug)]
 pub struct PlainYearMonthData(iso::Date);
 #[derive(Clone, Copy, Debug)]

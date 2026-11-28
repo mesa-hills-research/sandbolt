@@ -1,6 +1,7 @@
 mod collator;
 pub(super) mod datetime;
 mod display_names;
+mod duration;
 mod list;
 mod locale;
 pub(in crate::builtins) mod number;
@@ -33,6 +34,8 @@ pub(crate) use self::datetime::DateTimeFormatData;
 pub(super) use self::datetime::{DATE_TIME_FORMAT, DATE_TIME_INTERNAL, DATE_TIME_STATICS};
 pub(crate) use self::display_names::DisplayNamesData;
 pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
+pub(crate) use self::duration::DurationFormatData;
+pub(super) use self::duration::{DURATION_FORMAT, DURATION_STATICS};
 pub(crate) use self::list::ListFormatData;
 pub(super) use self::list::{LIST_FORMAT, LIST_STATICS};
 pub(super) use self::locale::LOCALE;
@@ -119,6 +122,15 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.RelativeTimeFormat",
         &RELATIVE_TIME_FORMAT,
         &RELATIVE_TIME_STATICS,
+    )?;
+    install_class(
+        ctx,
+        namespace,
+        family::DURATION_FORMAT_CTOR,
+        family::DURATION_FORMAT_PROTO,
+        "Intl.DurationFormat",
+        &DURATION_FORMAT,
+        &DURATION_STATICS,
     )
 }
 
