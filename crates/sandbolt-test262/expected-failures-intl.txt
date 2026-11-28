@@ -8,7 +8,6 @@
 # Temporal support is incomplete.
 # The files under intl402/ may also need Intl.
 test/intl402/Temporal/ZonedDateTime/links.js
-test/intl402/Temporal/ZonedDateTime/prototype/round/same-date-starts-twice.js
 test/staging/Temporal/removed-methods.js
 
 # Intl constructors and locale-aware methods are incomplete.

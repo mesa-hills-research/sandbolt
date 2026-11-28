@@ -303,6 +303,25 @@ fn temporal_calendar_follows_the_date_across_time_zone_conversions() {
 }
 
 #[test]
+fn zoned_rounding_uses_the_first_start_of_each_day() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        "const from = s => Temporal.ZonedDateTime.from(s + '[Antarctica/Casey]');
+         const late = from('2010-03-04T23:10:00+08:00');
+         const start = from('2010-03-04T00:00:00+11:00');
+         const end = from('2010-03-05T00:00:00+11:00');
+         const repeatedMidnight = from('2010-03-05T00:00:00+08:00');
+         const round = roundingMode => late.round({ smallestUnit: 'day', roundingMode });
+         [late.hoursInDay, late.startOfDay().equals(start),
+          repeatedMidnight.startOfDay().equals(end),
+          round('floor').equals(start), round('halfExpand').equals(end),
+          round('ceil').equals(end)].join('/')",
+    );
+    assert_eq!(result, "24/true/true/true/true/true");
+}
+
+#[test]
 fn year_month_rounding_checks_the_far_end_of_an_exact_difference() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let result = eval(

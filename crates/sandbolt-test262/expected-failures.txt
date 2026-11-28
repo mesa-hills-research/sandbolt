@@ -1626,7 +1626,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/monthsInYear/basic-persian.js
 test/intl402/Temporal/ZonedDateTime/prototype/monthsInYear/basic-roc.js
 test/intl402/Temporal/ZonedDateTime/prototype/monthsInYear/chinese-calendar-leap-days.js
 test/intl402/Temporal/ZonedDateTime/prototype/monthsInYear/dangi-calendar-leap-days.js
-test/intl402/Temporal/ZonedDateTime/prototype/round/same-date-starts-twice.js
 test/intl402/Temporal/ZonedDateTime/prototype/since/basic-buddhist.js
 test/intl402/Temporal/ZonedDateTime/prototype/since/basic-chinese.js
 test/intl402/Temporal/ZonedDateTime/prototype/since/basic-coptic.js
