@@ -1171,7 +1171,8 @@ fn deferred_imports_share_a_namespace_without_running_its_body() {
     engine
         .eval(
             "import.defer('root').then(async ns => {
-            events.push(ns === deferred, ns.value);
+            events.push(ns === deferred);
+            events.push(ns.value);
             events.push(ns !== await import('root'));
          });",
             script.clone(),

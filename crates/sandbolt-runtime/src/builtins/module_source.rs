@@ -6,7 +6,7 @@ use crate::value::{JsResult, Value, ValueKind};
 
 use super::family::{self, MODULE_SOURCE_CTOR, MODULE_SOURCE_PROTO, Native};
 
-pub(super) static NATIVES: &[Native] = &[
+pub(super) static NATIVES: [Native; 2] = [
     Native::constructor("AbstractModuleSource", 0, construct),
     Native::getter("[Symbol.toStringTag]", tag),
 ];
@@ -17,7 +17,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     family::new_constructor(
         ctx,
         MODULE_SOURCE_CTOR,
-        family::native_id(NATIVES, 0),
+        family::native_id(&NATIVES, 0),
         "AbstractModuleSource",
         0,
         Some(prototype),
@@ -31,7 +31,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         ctx,
         prototype,
         key,
-        Some((family::native_id(NATIVES, 1), "get [Symbol.toStringTag]")),
+        Some((family::native_id(&NATIVES, 1), "get [Symbol.toStringTag]")),
         None,
         true,
     )
