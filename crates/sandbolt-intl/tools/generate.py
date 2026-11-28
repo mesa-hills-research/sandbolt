@@ -8,6 +8,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
+import unicodedata
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
@@ -24,7 +26,8 @@ def tag(value):
 
 
 def literal(value):
-    return json.dumps(value, ensure_ascii=False)
+    return "".join(f"\\u{{{ord(c):x}}}" if unicodedata.category(c) == "Cf" else c
+                   for c in json.dumps(value, ensure_ascii=False))
 
 
 def rows(name, row_type, values):
@@ -39,6 +42,27 @@ def strings(values):
 def pairs(name, values):
     return rows(name, "(&str, &str)", (f"({literal(k)}, {literal(v)})"
                                       for k, v in sorted(values.items())))
+
+
+class PackedStrings:
+    """Little-endian row length, fixed-width rows, then interned UTF-8 bytes."""
+
+    def __init__(self):
+        self.index = {}
+        self.pool = bytearray()
+        self.rows = bytearray()
+
+    def add(self, *strings):
+        for text in strings:
+            if text not in self.index:
+                encoded = text.encode()
+                assert len(encoded) < 256 and len(self.pool) < 1 << 24
+                self.index[text] = len(self.pool) | len(encoded) << 24
+                self.pool.extend(encoded)
+            self.rows.extend(struct.pack("<I", self.index[text]))
+
+    def finish(self):
+        return struct.pack("<I", len(self.rows)) + self.rows + self.pool
 
 
 class Cldr:
@@ -138,7 +162,9 @@ class Cldr:
             output.append(pairs(item.upper() + "_ALIASES", {
                 tag(e.attrib["type"]): " ".join(map(tag, e.attrib["replacement"].split()))
                 for e in self.metadata.iter(item + "Alias")}))
-        output.append(pairs("LIKELY", self.likely))
+        likely = PackedStrings()
+        for row in sorted(self.likely.items()):
+            likely.add(*row)
         type_aliases = {}
         for name in sorted(self.archive.namelist()):
             if name.startswith("common/bcp47/") and name.endswith(".xml"):
@@ -158,9 +184,12 @@ class Cldr:
             index[tag(locale)] = combinations.setdefault(data, len(combinations))
         output.append(rows("LIST_LOCALES", "(&str, u16)", (
             f"({literal(k)}, {v})" for k, v in sorted(index.items()))))
-        output.append(rows("LIST_PATTERNS", "[crate::ListPattern; 36]", (
-            "[\n" + "".join("        " + self.compile_list(p) + ",\n" for p in record) + "    ]"
-            for record in combinations)))
+        lists = PackedStrings()
+        for record in combinations:
+            for pattern in record:
+                first, second, third, reversed_order = self.compile_list(pattern)
+                lists.add(first, second, third)
+                lists.rows.append(reversed_order)
         output.append(pairs("NUMBERING", {tag(locale): self.main_value(locale, "numbers/defaultNumberingSystem")
                                           for locale in self.locales}))
         calendars = {}
@@ -200,7 +229,8 @@ class Cldr:
                 if "/" in primary:
                     zones[zone["name"][:2]].add(primary)
         output.append(self.regional_arrays("ZONES", {k: sorted(v) for k, v in zones.items()}))
-        return "\n".join(output)
+        return {"src/tables.rs": "\n".join(output).encode(),
+                "data/likely.bin": likely.finish(), "data/lists.bin": lists.finish()}
 
     @staticmethod
     def regional_arrays(name, data):
@@ -212,7 +242,7 @@ class Cldr:
         parts = re.split(r"\{([01])\}", pattern)
         if len(parts) != 5 or parts[1] == parts[3] or re.search(r"[{}]", "".join(parts[::2])):
             raise ValueError(f"invalid list pattern {pattern!r}")
-        return "crate::ListPattern(" + ", ".join(map(literal, parts[::2])) + ", " + str(parts[1] == "1").lower() + ")"
+        return parts[0], parts[2], parts[4], parts[1] == "1"
 
 
 def main():
@@ -226,12 +256,15 @@ def main():
         parser.error(f"CLDR {VERSION} SHA-256 mismatch: {digest}")
     with ZipFile(args.archive) as archive:
         content = Cldr(archive).generate()
-    output = Path(__file__).resolve().parent.parent / "src" / "tables.rs"
-    if args.check:
-        if output.read_text(encoding="utf-8") != content:
-            parser.error(f"{output.name} differs from the generated tables")
-    else:
-        output.write_text(content, encoding="utf-8")
+    root = Path(__file__).resolve().parent.parent
+    for path, data in content.items():
+        output = root / path
+        if args.check:
+            if output.read_bytes() != data:
+                parser.error(f"{path} differs from the generated tables")
+        else:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
 
 
 if __name__ == "__main__":

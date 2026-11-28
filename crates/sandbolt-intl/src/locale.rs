@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
-use crate::{LocaleError, lookup, tables};
+use crate::{LocaleError, lookup, packed, tables};
 
 pub(crate) type LanguageRule = (
     &'static str,
@@ -189,13 +189,13 @@ impl LanguageId {
             if let Some(region) = region {
                 let _ = write!(key, "-{region}");
                 key.make_ascii_lowercase();
-                if let Some(found) = lookup(tables::LIKELY, &key) {
+                if let Some(found) = packed::likely(&key) {
                     return Some(found);
                 }
                 key.truncate(bare);
                 let _ = write!(key, "-{region}");
                 key.make_ascii_lowercase();
-                if let Some(found) = lookup(tables::LIKELY, &key) {
+                if let Some(found) = packed::likely(&key) {
                     return Some(found);
                 }
                 key.truncate(bare);
@@ -205,11 +205,11 @@ impl LanguageId {
             }
             if with_script != bare {
                 key.make_ascii_lowercase();
-                if let Some(found) = lookup(tables::LIKELY, &key) {
+                if let Some(found) = packed::likely(&key) {
                     return Some(found);
                 }
             }
-            lookup(tables::LIKELY, lang)
+            packed::likely(lang)
         };
         let likely = match_likely(&self.language);
         let Some(likely) = likely else {

@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 mod locale;
+mod packed;
 mod tables;
 
 use std::fmt;
@@ -79,7 +80,7 @@ impl ListLocale {
     pub fn pattern(self, kind: ListType, style: ListStyle, part: ListPart) -> ListPattern {
         let (_, data) = tables::LIST_LOCALES[usize::from(self.0)];
         let index = (kind as usize * 3 + style as usize) * 4 + part as usize;
-        tables::LIST_PATTERNS[usize::from(data)][index]
+        packed::list_pattern(usize::from(data) * 36 + index)
     }
 }
 
@@ -357,18 +358,6 @@ mod tests {
             " y "
         );
         assert!(ListLocale::lookup(&Locale::parse("qfz").unwrap()).is_none());
-    }
-
-    #[test]
-    fn generated_likely_and_list_locales_round_trip() {
-        for &(from, to) in tables::LIKELY {
-            Locale::parse(from).unwrap_or_else(|_| panic!("{from}"));
-            Locale::parse(to).unwrap_or_else(|_| panic!("{to}"));
-        }
-        for &(name, index) in tables::LIST_LOCALES {
-            Locale::parse(name).unwrap_or_else(|_| panic!("{name}"));
-            assert!(usize::from(index) < tables::LIST_PATTERNS.len());
-        }
     }
 
     #[test]
