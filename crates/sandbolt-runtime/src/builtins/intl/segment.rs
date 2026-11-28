@@ -1,4 +1,6 @@
-use sandbolt_intl::segment::{Boundary, Granularity, lookup_locale, next_boundary};
+use sandbolt_intl::segment::{
+    Boundary, Granularity, SentenceTailoring, lookup_locale, next_boundary,
+};
 
 use crate::gc::{Trace, Tracer};
 use crate::string::JsString;
@@ -19,6 +21,7 @@ impl Trace for SegmenterData {
 pub struct SegmentsData {
     input: StrId,
     granularity: Granularity,
+    sentence_tailoring: SentenceTailoring,
 }
 
 impl Trace for SegmentsData {
@@ -172,6 +175,7 @@ fn segment<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> J
         SegmentsData {
             input,
             granularity: data.granularity,
+            sentence_tailoring: SentenceTailoring::for_locale(data.locale),
         },
         ObjectData::Segments,
     )
@@ -191,7 +195,7 @@ fn following(
     data: SegmentsData,
     index: u32,
 ) -> JsResult<Option<Boundary>> {
-    next_boundary(data.granularity, index, |i| {
+    next_boundary(data.granularity, data.sentence_tailoring, index, |i| {
         ctx.tick_interrupt(1)?;
         Ok(JsString::unit_at(&ctx.heap().strings, data.input, i))
     })

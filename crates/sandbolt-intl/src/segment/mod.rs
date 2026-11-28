@@ -1,4 +1,4 @@
-//! Default Unicode text boundaries (UAX #29) over UTF-16.
+//! Unicode text boundaries (UAX #29) over UTF-16 with CLDR sentence tailoring.
 
 mod data;
 
@@ -22,6 +22,31 @@ impl Granularity {
             Self::Grapheme => "grapheme",
             Self::Word => "word",
             Self::Sentence => "sentence",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum SentenceTailoring {
+    #[default]
+    Default,
+    Greek,
+}
+
+impl SentenceTailoring {
+    pub fn for_locale(locale: &str) -> Self {
+        if locale.split('-').next() == Some("el") {
+            Self::Greek
+        } else {
+            Self::Default
+        }
+    }
+
+    fn class(self, cp: u32) -> Sentence {
+        if matches!(self, Self::Greek) && data::GREEK_TERMINALS.contains(&cp) {
+            Sentence::STerm
+        } else {
+            Sentence::of(cp)
         }
     }
 }
@@ -65,6 +90,7 @@ where
 /// and can interrupt the scan, including reads made by lookahead rules.
 pub fn next_boundary<E>(
     granularity: Granularity,
+    tailoring: SentenceTailoring,
     start: u32,
     unit: impl FnMut(u32) -> Result<Option<u16>, E>,
 ) -> Result<Option<Boundary>, E> {
@@ -75,7 +101,7 @@ pub fn next_boundary<E>(
     let (end, word_like) = match granularity {
         Granularity::Grapheme => (grapheme(&mut text, first, next)?, false),
         Granularity::Word => word(&mut text, first, next)?,
-        Granularity::Sentence => (sentence(&mut text, first, next)?, false),
+        Granularity::Sentence => (sentence(&mut text, tailoring, first, next)?, false),
     };
     Ok(Some(Boundary { end, word_like }))
 }
@@ -259,11 +285,12 @@ impl Sentence {
 
 fn sentence_lower_ahead<E>(
     text: &mut Text<impl FnMut(u32) -> Result<Option<u16>, E>>,
+    tailoring: SentenceTailoring,
     mut i: u32,
 ) -> Result<bool, E> {
     use Sentence::*;
     while let Some((cp, next)) = text.at(i)? {
-        match Sentence::of(cp) {
+        match tailoring.class(cp) {
             Lower => return Ok(true),
             Upper | OLetter | Cr | Lf | Sep | ATerm | STerm => return Ok(false),
             _ => i = next,
@@ -274,16 +301,17 @@ fn sentence_lower_ahead<E>(
 
 fn sentence<E>(
     text: &mut Text<impl FnMut(u32) -> Result<Option<u16>, E>>,
+    tailoring: SentenceTailoring,
     first: u32,
     mut i: u32,
 ) -> Result<u32, E> {
     use Sentence::*;
-    let mut left = Sentence::of(first);
+    let mut left = tailoring.class(first);
     let mut before = Other;
     let mut terminal = left.terminal().then_some(left);
     let mut spaced = false;
     while let Some((cp, next)) = text.at(i)? {
-        let right = Sentence::of(cp);
+        let right = tailoring.class(cp);
         if left.separator() && (left, right) != (Cr, Lf) {
             break;
         }
@@ -302,7 +330,8 @@ fn sentence<E>(
                 || matches!(right, SContinue | ATerm | STerm)
                 || term == ATerm
                     && (right == Lower
-                        || !matches!(right, Upper | OLetter) && sentence_lower_ahead(text, next)?))
+                        || !matches!(right, Upper | OLetter)
+                            && sentence_lower_ahead(text, tailoring, next)?))
             {
                 break;
             }
@@ -341,7 +370,7 @@ mod tests {
             let (ends, rest) = rest.split_at(boundaries);
             let mut start = 0;
             for &end in ends {
-                let boundary = next_boundary(granularity, start, |i| {
+                let boundary = next_boundary(granularity, SentenceTailoring::Default, start, |i| {
                     Ok::<_, std::convert::Infallible>(units.get(i as usize).copied())
                 })
                 .unwrap()

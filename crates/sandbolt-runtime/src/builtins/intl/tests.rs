@@ -252,6 +252,24 @@ fn display_names_resolve_codes_styles_and_inherited_names() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn greek_sentence_segmentation_recognizes_both_question_marks() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const text = 'Πού; Εδώ; Ναι.';
+        const gr = new Intl.Segmenter('el-CY', {granularity:'sentence'}).segment(text);
+        const en = new Intl.Segmenter('en', {granularity:'sentence'}).segment(text);
+        [Array.from(gr, s => s.index), gr.containing(5).segment, Array.from(en, s => s.index)].join('|')
+    "#
+        ),
+        "0,5,10|Εδώ; |0"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
