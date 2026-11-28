@@ -55,6 +55,7 @@ pub(super) enum Update {
 }
 
 impl Update {
+    #[inline]
     pub(super) fn for_receiver(ctx: &ExecCtx<'_, '_>, object: &JsObject) -> Self {
         let ObjectData::RegExp(data) = &object.data else {
             unreachable!()
@@ -86,6 +87,7 @@ impl Update {
         (self == Self::Record).then_some(state)
     }
 
+    #[inline]
     pub(super) fn single(self, ctx: &mut ExecCtx<'_, '_>, input: StrId, start: usize, end: usize) {
         if let Some(state) = self.state(ctx, input) {
             state.spans[0] = (start as u32, end as u32);
@@ -93,6 +95,7 @@ impl Update {
         }
     }
 
+    #[inline]
     pub(super) fn spans(
         self,
         ctx: &mut ExecCtx<'_, '_>,
@@ -141,26 +144,41 @@ pub(super) fn exec(
         (result, host.hit_limit)
     };
     match result {
-        Err(RegExpError::OutOfMemory) if hit_limit => {
-            ctx.collect();
-            let copied = units(ctx, Value::string(input))?;
-            let spans = sandbolt_regexp::exec_spans_within(
-                program,
-                RegExpInput::Utf16(&copied),
-                start,
-                last,
-                &mut Host(ctx),
-            )
-            .map_err(|e| re_error(ctx, e))?;
-            let Some(spans) = spans else { return Ok(None) };
-            let spans = spans.as_slice();
-            if spans[0].is_some() {
-                Update::Record.spans(ctx, input, spans);
-            }
-            Ok(spans[0])
-        }
+        Err(RegExpError::OutOfMemory) if hit_limit => retry(ctx, program, input, start, last),
         other => other.map(Option::flatten).map_err(|e| re_error(ctx, e)),
     }
+}
+
+#[cold]
+fn retry(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    start: usize,
+    last: usize,
+) -> JsResult<Option<(usize, usize)>> {
+    ctx.collect();
+    let copied = units(ctx, Value::string(input))?;
+    let mut pending = LegacyRegExpState::new();
+    let found = sandbolt_regexp::visit_spans_within(
+        program,
+        RegExpInput::Utf16(&copied),
+        start,
+        last,
+        &mut Host(ctx),
+        |spans| {
+            let found = spans.get(0)?;
+            pending.subject = Value::string(input);
+            pending.record(spans.len(), |i| spans.get(i));
+            Some(found)
+        },
+    )
+    .map(Option::flatten)
+    .map_err(|e| re_error(ctx, e))?;
+    if found.is_some() {
+        *state_mut(ctx) = pending;
+    }
+    Ok(found)
 }
 
 fn state_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>) -> &'a mut LegacyRegExpState {
@@ -267,4 +285,38 @@ pub(super) fn access<'s>(
     };
     let id = ctx.allocate(|rt| substring(&mut rt.heap, input, span.0 as usize, span.1 as usize))?;
     Ok(Value::string(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{EngineLimits, Runtime};
+
+    use super::*;
+
+    #[test]
+    fn collecting_and_retrying_keeps_the_borrowed_match() {
+        let mut runtime = Runtime::new(EngineLimits {
+            heap_bytes: 300_000,
+            ..EngineLimits::default()
+        })
+        .unwrap();
+        let realm = runtime.default_realm();
+        runtime.install_builtins(realm).unwrap();
+        runtime.with_scope(realm, |ctx| {
+            let source = ctx.new_string("^((a|aa)*)b$").unwrap();
+            let flags = ctx.root(Value::UNDEFINED).unwrap();
+            let program = compile(ctx, source, flags).unwrap();
+            let subject = ctx.new_string(&("a".repeat(1024) + "b")).unwrap();
+            let input = string_id(ctx.get(subject));
+            ctx.with_scope(|ctx| ctx.new_string(&"x".repeat(160_000)).map(|_| ()))
+                .unwrap();
+            let before = ctx.heap().collection_count();
+            assert_eq!(
+                exec(ctx, &program.compiled, input, 0, usize::MAX),
+                Ok(Some((0, 1025)))
+            );
+            assert!(ctx.heap().collection_count() > before);
+            assert_eq!(ctx.realm().legacy_regexp.spans[1], (0, 1024));
+        });
+    }
 }

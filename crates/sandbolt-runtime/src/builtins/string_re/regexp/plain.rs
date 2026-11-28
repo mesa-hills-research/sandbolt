@@ -437,6 +437,7 @@ pub(super) fn replace<'s>(
         let (position, end) = (spans[0], spans[1]);
         push_units(ctx, &mut out, input, next..position)?;
         match template {
+            Some([]) => (),
             Some(template) => substitute(ctx, &mut out, template, input, len, spans)?,
             None => {
                 ctx.with_scope(|ctx| {
