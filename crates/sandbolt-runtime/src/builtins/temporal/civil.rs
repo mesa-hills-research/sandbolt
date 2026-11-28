@@ -4,7 +4,7 @@ use super::partial_date;
 use super::round::{DAY, SECOND};
 use super::*;
 
-pub(in crate::builtins) static DATE: [Native; 31] = [
+pub(in crate::builtins) static DATE: [Native; 32] = [
     Native::constructor("PlainDate", 3, construct_date),
     Native::getter("calendarId", date_get::<0, false>),
     Native::getter("era", date_get::<1, false>),
@@ -32,6 +32,7 @@ pub(in crate::builtins) static DATE: [Native; 31] = [
     Native::method("toPlainYearMonth", 0, to_partial_date::<false, true>),
     Native::method("toPlainMonthDay", 0, to_partial_date::<false, false>),
     Native::method("toPlainDateTime", 0, to_date_time),
+    Native::method("toZonedDateTime", 1, date_to_zoned),
     Native::method("toString", 0, to_string::<0, true>),
     Native::method("toLocaleString", 0, to_string::<0, false>),
     Native::method("toJSON", 0, to_string::<0, false>),
@@ -59,7 +60,7 @@ pub(in crate::builtins) static TIME: [Native; 18] = [
     Native::method("valueOf", 0, value_of),
 ];
 
-pub(in crate::builtins) static DATE_TIME: [Native; 40] = [
+pub(in crate::builtins) static DATE_TIME: [Native; 41] = [
     Native::constructor("PlainDateTime", 3, construct_date_time),
     Native::getter("calendarId", date_get::<0, true>),
     Native::getter("era", date_get::<1, true>),
@@ -100,6 +101,7 @@ pub(in crate::builtins) static DATE_TIME: [Native; 40] = [
     Native::method("toPlainTime", 0, to_time),
     Native::method("toPlainYearMonth", 0, to_partial_date::<true, true>),
     Native::method("toPlainMonthDay", 0, to_partial_date::<true, false>),
+    Native::method("toZonedDateTime", 1, date_time_to_zoned),
 ];
 
 pub(in crate::builtins) static DATE_STATICS: [Native; 2] = [
@@ -375,33 +377,7 @@ impl Fields {
     pub(super) const YEAR_MONTH: &[&str] = &["month", "monthCode", "year"];
 
     fn read<'s, const KIND: u8>(ctx: &mut ExecCtx<'_, 's>, bag: Handle<'s>) -> JsResult<Self> {
-        Self::read_names(
-            ctx,
-            bag,
-            match KIND {
-                0 => Self::DATE,
-                1 => &[
-                    "hour",
-                    "microsecond",
-                    "millisecond",
-                    "minute",
-                    "nanosecond",
-                    "second",
-                ],
-                _ => &[
-                    "day",
-                    "hour",
-                    "microsecond",
-                    "millisecond",
-                    "minute",
-                    "month",
-                    "monthCode",
-                    "nanosecond",
-                    "second",
-                    "year",
-                ],
-            },
-        )
+        Self::read_with::<KIND>(ctx, bag, |_, _| Ok(()))
     }
 
     pub(super) fn read_names<'s>(
@@ -409,8 +385,49 @@ impl Fields {
         bag: Handle<'s>,
         names: &[&str],
     ) -> JsResult<Self> {
+        Self::read_names_with(ctx, bag, names, |_, _| Ok(()))
+    }
+
+    pub(super) fn read_with<'s, const KIND: u8>(
+        ctx: &mut ExecCtx<'_, 's>,
+        bag: Handle<'s>,
+        before: impl FnMut(&mut ExecCtx<'_, 's>, &str) -> JsResult<()>,
+    ) -> JsResult<Self> {
+        let names = match KIND {
+            0 => Self::DATE,
+            1 => &[
+                "hour",
+                "microsecond",
+                "millisecond",
+                "minute",
+                "nanosecond",
+                "second",
+            ],
+            _ => &[
+                "day",
+                "hour",
+                "microsecond",
+                "millisecond",
+                "minute",
+                "month",
+                "monthCode",
+                "nanosecond",
+                "second",
+                "year",
+            ],
+        };
+        Self::read_names_with(ctx, bag, names, before)
+    }
+
+    fn read_names_with<'s>(
+        ctx: &mut ExecCtx<'_, 's>,
+        bag: Handle<'s>,
+        names: &[&str],
+        mut before: impl FnMut(&mut ExecCtx<'_, 's>, &str) -> JsResult<()>,
+    ) -> JsResult<Self> {
         let mut result = Self::default();
         for &name in names {
+            before(ctx, name)?;
             let value = get(ctx, bag, name)?;
             if ctx.get(value) == Value::UNDEFINED {
                 continue;
@@ -490,7 +507,12 @@ impl Fields {
         Date::new(year, month, day, constrain).ok_or_else(|| range(ctx))
     }
 
-    fn time(&self, ctx: &mut ExecCtx<'_, '_>, constrain: bool, base: Time) -> JsResult<Time> {
+    pub(super) fn time(
+        &self,
+        ctx: &mut ExecCtx<'_, '_>,
+        constrain: bool,
+        base: Time,
+    ) -> JsResult<Time> {
         let values =
             std::array::from_fn(|i| self.time[i].unwrap_or_else(|| base.field(Unit::TIME[i])));
         Time::new(values, constrain).ok_or_else(|| range(ctx))
@@ -520,6 +542,9 @@ fn extract<'s, const KIND: u8>(
     opts: Option<Handle<'s>>,
 ) -> JsResult<Civil> {
     let fast = match (KIND, object_data(ctx, item)) {
+        (0, Some(ObjectData::ZonedDateTime(value))) => Some(Civil::Date(value.zoned.local().date)),
+        (1, Some(ObjectData::ZonedDateTime(value))) => Some(Civil::Time(value.zoned.local().time)),
+        (2, Some(ObjectData::ZonedDateTime(value))) => Some(Civil::DateTime(value.zoned.local())),
         (0, Some(ObjectData::PlainDate(value))) => Some(Civil::Date(value.0)),
         (0, Some(ObjectData::PlainDateTime(value))) => Some(Civil::Date(value.0.date)),
         (1, Some(ObjectData::PlainTime(value))) => Some(Civil::Time(value.0)),
@@ -643,6 +668,7 @@ pub(super) fn reject_calendar_or_zone<'s>(
                     | ObjectData::PlainTime(_)
                     | ObjectData::PlainYearMonth(_)
                     | ObjectData::PlainMonthDay(_)
+                    | ObjectData::ZonedDateTime(_)
             )
         )
     {
@@ -702,7 +728,60 @@ fn optional_time<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Time
     let Some(value) = args.get(0).filter(|&v| ctx.get(v) != Value::UNDEFINED) else {
         return Ok(Time(0));
     };
+    to_iso_time(ctx, value)
+}
+
+pub(super) fn to_iso_time<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Time> {
     Ok(extract::<1>(ctx, value, None)?.time())
+}
+
+fn date_to_zoned<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    use crate::builtins::time_zone::Disambiguation::Compatible;
+    let date = receiver::<0>(ctx, this)?.date();
+    let item = arg(ctx, args, 0)?;
+    let (tz, time) = if ctx.get(item).as_object().is_some() {
+        let zone = get(ctx, item, "timeZone")?;
+        if ctx.get(zone) == Value::UNDEFINED {
+            (zone::from_value(ctx, item)?, None)
+        } else {
+            let tz = zone::from_value(ctx, zone)?;
+            let time = get(ctx, item, "plainTime")?;
+            let time = if ctx.get(time) == Value::UNDEFINED {
+                None
+            } else {
+                Some(to_iso_time(ctx, time)?)
+            };
+            (tz, time)
+        }
+    } else {
+        (zone::from_value(ctx, item)?, None)
+    };
+    let local = DateTime {
+        date,
+        time: time.unwrap_or_default(),
+    };
+    let ns = zoned::resolve_wall(ctx, &tz, local, Compatible, time.is_none())?;
+    zoned::make_zoned(ctx, None, ns, tz)
+}
+
+fn date_time_to_zoned<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    let Civil::DateTime(local) = receiver::<2>(ctx, this)? else {
+        unreachable!()
+    };
+    let item = arg(ctx, args, 0)?;
+    let tz = zone::from_value(ctx, item)?;
+    let opts = options(ctx, args.get(1))?;
+    let disambiguation = zone::disambiguation(ctx, opts)?;
+    let ns = zoned::resolve_wall(ctx, &tz, local, disambiguation, false)?;
+    zoned::make_zoned(ctx, None, ns, tz)
 }
 
 fn to_date_time<'s>(

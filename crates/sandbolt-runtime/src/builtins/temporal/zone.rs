@@ -43,6 +43,13 @@ pub(super) fn annotation(
 }
 
 pub(super) fn from_value<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
+    if let Some(ObjectData::ZonedDateTime(data)) = object_data(ctx, item) {
+        return Ok(data.zoned.zone.clone());
+    }
+    from_string(ctx, item)
+}
+
+pub(super) fn from_string<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
     let id = string_id(ctx.get(item))
         .ok_or_else(|| ctx.throw_type_error("Expected a time zone identifier"))?;
     let length = ctx.heap().string(id).len() as usize;

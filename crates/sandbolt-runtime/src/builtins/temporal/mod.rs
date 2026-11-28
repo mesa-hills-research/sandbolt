@@ -4,17 +4,22 @@ mod epoch;
 mod instant;
 pub(crate) mod iso;
 mod month_day;
+mod now;
 mod parse;
 mod partial_date;
 mod round;
 mod year_month;
 mod zone;
+mod zoned;
+pub(crate) use zoned::ZonedDateTimeData;
 
 pub(super) use civil::{DATE, DATE_STATICS, DATE_TIME, DATE_TIME_STATICS, TIME, TIME_STATICS};
 pub(super) use duration::{DURATION, DURATION_STATICS};
 pub(super) use instant::{INSTANT, INSTANT_STATICS, make_instant};
 pub(super) use month_day::{MONTH_DAY, MONTH_DAY_STATICS};
+pub(super) use now::NOW;
 pub(super) use year_month::{YEAR_MONTH, YEAR_MONTH_STATICS};
+pub(super) use zoned::{ZONED, ZONED_STATICS};
 
 use std::fmt::{self, Write};
 use std::ops::Range;
@@ -69,7 +74,9 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     duration::install(ctx, namespace)?;
     year_month::install(ctx, namespace)?;
     month_day::install(ctx, namespace)?;
-    instant::install(ctx, namespace)
+    instant::install(ctx, namespace)?;
+    zoned::install(ctx, namespace)?;
+    now::install(ctx, namespace)
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, name: &str) -> JsResult<()> {
@@ -112,7 +119,7 @@ fn install_class<'s>(
     )
 }
 
-fn make<'s, T: Copy>(
+fn make<'s, T: Clone>(
     ctx: &mut ExecCtx<'_, 's>,
     new_target: Option<ObjId>,
     proto: Intrinsic,
@@ -120,7 +127,7 @@ fn make<'s, T: Copy>(
     wrap: impl Fn(TrackedBox<T>) -> ObjectData,
 ) -> JsResult<Value> {
     let payload = |ledger: &crate::ledger::HeapLedger| -> AllocResult<_> {
-        Ok(wrap(TrackedBox::new(ledger, data)?))
+        Ok(wrap(TrackedBox::new(ledger, data.clone())?))
     };
     let obj = if let Some(target) = new_target {
         ctx.ordinary_create_from_intrinsic(target, proto, ObjectFlags::EXTENSIBLE, |heap| {
@@ -239,6 +246,7 @@ fn has_iso_calendar<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> bool {
                 | ObjectData::PlainDateTime(_)
                 | ObjectData::PlainYearMonth(_)
                 | ObjectData::PlainMonthDay(_)
+                | ObjectData::ZonedDateTime(_)
         )
     )
 }

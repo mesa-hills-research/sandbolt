@@ -6,7 +6,7 @@ use super::parse::Offset;
 use super::*;
 use crate::builtins::time_zone::write_offset;
 
-pub(in crate::builtins) static INSTANT: [Native; 13] = [
+pub(in crate::builtins) static INSTANT: [Native; 14] = [
     Native::constructor("Instant", 1, construct),
     Native::getter("epochMilliseconds", milliseconds),
     Native::getter("epochNanoseconds", nanoseconds),
@@ -16,6 +16,7 @@ pub(in crate::builtins) static INSTANT: [Native; 13] = [
     Native::method("since", 1, difference::<true>),
     Native::method("round", 1, round_instant),
     Native::method("equals", 1, equals),
+    Native::method("toZonedDateTimeISO", 1, to_zoned),
     Native::method("toString", 0, to_string::<true>),
     Native::method("toJSON", 0, to_string::<false>),
     Native::method("toLocaleString", 0, to_string::<false>),
@@ -82,8 +83,10 @@ fn nanoseconds<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> 
 }
 
 fn extract<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<i128> {
-    if let Some(ObjectData::Instant(data)) = object_data(ctx, item) {
-        return Ok(data.0);
+    match object_data(ctx, item) {
+        Some(ObjectData::Instant(data)) => return Ok(data.0),
+        Some(ObjectData::ZonedDateTime(data)) => return Ok(data.zoned.ns),
+        _ => {}
     }
     let item = if ctx.get(item).as_object().is_some() {
         convert::to_string(ctx, item)?
@@ -217,6 +220,13 @@ fn round_instant<'s>(
         None,
         epoch::round_as_positive(mode, ns, smallest.nanos().unwrap() * inc),
     )
+}
+
+fn to_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
+    let ns = receiver(ctx, this)?;
+    let item = arg(ctx, args, 0)?;
+    let zone = zone::from_value(ctx, item)?;
+    zoned::make_zoned(ctx, None, ns, zone)
 }
 
 fn to_string<'s, const OPTIONS: bool>(

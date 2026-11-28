@@ -51,6 +51,56 @@ fn date_reads_the_default_time_zone_from_its_engine() {
 }
 
 #[test]
+fn default_zone_memory_is_charged_and_a_failed_change_keeps_the_old_zone() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_time_zone("+05:45").unwrap();
+    let used = engine.heap_bytes();
+    engine.runtime().heap().ledger.fail_after(Some(0));
+    assert_eq!(
+        engine.set_time_zone("America/New_York"),
+        Err(TimeZoneError::HeapLimit)
+    );
+    assert_eq!(engine.heap_bytes(), used);
+    let zone = engine
+        .eval_to_string("Temporal.Now.timeZoneId()", EvalOptions::default())
+        .unwrap();
+    assert_eq!(zone, "+05:45");
+    let used = engine.heap_bytes();
+    engine.set_time_zone("America/New_York").unwrap();
+    assert!(engine.heap_bytes() > used);
+    engine.clear_time_zone();
+    assert_eq!(engine.heap_bytes(), used);
+}
+
+#[test]
+fn now_uses_the_engines_default_zone_unless_a_zone_is_given() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_time_zone("+05:45").unwrap();
+    let zone = engine.eval_to_string("[Temporal.Now.timeZoneId(), Temporal.Now.zonedDateTimeISO().timeZoneId, Temporal.Now.zonedDateTimeISO('utc').timeZoneId].join(',')", EvalOptions::default()).unwrap();
+    assert_eq!(zone, "+05:45,+05:45,UTC");
+}
+
+#[test]
+fn zoned_date_time_walks_transitions_without_rounding_away_offset_seconds() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine
+        .eval_to_string(
+            r#"
+        const paris = Temporal.ZonedDateTime.from('1890-01-01T00:00+00:09[Europe/Paris]');
+        const ny = Temporal.ZonedDateTime.from('2024-03-10T00:00[America/New_York]');
+        const at = ny.getTimeZoneTransition('next');
+        const justAfter = at.add({ nanoseconds: 1 });
+        [paris.offset, at.toInstant(), justAfter.getTimeZoneTransition('previous').equals(at),
+         at.getTimeZoneTransition('previous').equals(at), ny.hoursInDay, ny.add({ days: 1 }).hour,
+         ny.add({ hours: 24 }).hour].join(',');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(result, "+00:09:21,2024-03-10T07:00:00Z,true,false,23,0,1");
+}
+
+#[test]
 fn date_uses_second_resolution_and_the_future_rule() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("europe/paris").unwrap();

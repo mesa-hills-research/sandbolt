@@ -489,10 +489,6 @@ thread_local! {
     static LOCAL: TimeZone = load_platform();
 }
 
-pub(crate) fn platform() -> TimeZone {
-    LOCAL.with(Clone::clone)
-}
-
 pub(crate) fn with_default<T>(
     overridden: Option<&TimeZone>,
     use_zone: impl FnOnce(&TimeZone) -> T,

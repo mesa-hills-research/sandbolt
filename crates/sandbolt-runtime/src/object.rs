@@ -3,7 +3,7 @@ use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 use crate::arena::ArenaItem;
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
-    PlainYearMonthData,
+    PlainYearMonthData, ZonedDateTimeData,
 };
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox};
@@ -397,6 +397,7 @@ object_data!(
     PlainMonthDay(PlainMonthDayData),
     Duration(DurationData),
     Instant(InstantData),
+    ZonedDateTime(ZonedDateTimeData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),

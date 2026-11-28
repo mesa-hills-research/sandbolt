@@ -245,6 +245,15 @@ fn clock_digits(
     Some((hour, minute, second, fraction, has_seconds))
 }
 
+pub(super) fn numeric_offset(input: impl Iterator<Item = u8>) -> Option<Offset> {
+    let mut input = Cursor::new(input);
+    let value = offset(&mut input)??;
+    if !matches!(value, Offset::Numeric { .. }) || input.peek().is_some() {
+        return None;
+    }
+    Some(value)
+}
+
 fn offset(input: &mut Cursor<impl Iterator<Item = u8>>) -> Option<Option<Offset>> {
     if input.eat_ci(b'Z') {
         return Some(Some(Offset::Z));
