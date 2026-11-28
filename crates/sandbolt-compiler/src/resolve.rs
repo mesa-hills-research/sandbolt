@@ -534,8 +534,15 @@ impl Emitter<'_> {
             };
             let original = std::mem::take(&mut self.fm().ir);
             let globals = std::mem::take(&mut self.fm().globals);
-            let flags = |kind, function| {
-                (if kind == VarKind::Var { 0 } else { 128 }) | (if function { 64 } else { 0 })
+            let annex = std::mem::take(&mut self.fm().annex_eval_vars);
+            let flags = |atom, kind, function| {
+                (if kind == VarKind::Var { 0 } else { 128 })
+                    | (if function { 64 } else { 0 })
+                    | (if annex.contains(&atom) {
+                        ANNEX_B_VAR
+                    } else {
+                        0
+                    })
             };
             let mut prologue = std::mem::take(&mut self.fm().prologue);
             // Hoisted functions can capture a binding before this function's
@@ -546,11 +553,11 @@ impl Emitter<'_> {
             for &(atom, kind, function) in &globals {
                 prologue.push(resolved(
                     CheckDefineVar,
-                    Operands::AtomU8(atom, flags(kind, function.is_some())),
+                    Operands::AtomU8(atom, flags(atom, kind, function.is_some())),
                 ));
             }
             for (atom, kind, function) in globals {
-                let attributes = flags(kind, function.is_some())
+                let attributes = flags(atom, kind, function.is_some())
                     | if matches!(kind, VarKind::Const | VarKind::Using | VarKind::AwaitUsing) {
                         0
                     } else {

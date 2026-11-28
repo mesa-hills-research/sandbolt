@@ -447,6 +447,7 @@ pub(super) fn declaration<'s>(
     name: PropKey,
     op: Opcode,
     function: Option<Handle<'s>>,
+    mirror: bool,
 ) -> JsResult<bool> {
     let Some(env) = compiled(ctx, code).eval.as_ref() else {
         return Ok(false);
@@ -466,6 +467,9 @@ pub(super) fn declaration<'s>(
             && kind != VarKind::Catch
         {
             if lexical {
+                if mirror {
+                    return Ok(true);
+                }
                 return Err(ctx.throw_error(ErrorKind::Syntax, "redeclaration of lexical binding"));
             }
             if let Some(function) = function {
@@ -482,7 +486,11 @@ pub(super) fn declaration<'s>(
     }
     let target = ctx.root(Value::object(object))?;
     if let Some(function) = function {
-        super::define_default(ctx, target, name, function)?;
+        if mirror {
+            property::set_property_strict(ctx, target, name, function, false)?;
+        } else {
+            super::define_default(ctx, target, name, function)?;
+        }
     } else if !property::has_property(ctx, target, name)? {
         let undefined = ctx.root(Value::UNDEFINED)?;
         super::define_default(ctx, target, name, undefined)?;

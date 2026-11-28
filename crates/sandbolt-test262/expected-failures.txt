@@ -700,10 +700,6 @@ test/staging/sm/regress/regress-610026.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
 
-# A block function in a sloppy direct eval inside a with statement is assigned to the with object.
-# It should go to the variable of the function around the with statement.
-test/staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js
-
 # Assignments in a class's computed property names follow sloppy rules in sloppy code.
 # So a write that strict code rejects goes through. Class bodies are strict code.
 test/staging/sm/class/strictExecution.js non-strict

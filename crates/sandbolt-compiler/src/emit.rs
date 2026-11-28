@@ -1,7 +1,7 @@
 use crate::CompileError;
 use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 pub(crate) type Result<T = ()> = std::result::Result<T, CompileError>;
@@ -65,6 +65,7 @@ pub(crate) struct Draft {
     pub(crate) private_members: HashMap<(u16, UnitAtom), crate::class::PrivateMember>,
     pub(crate) annex_b: bool,
     pub(crate) annex_mirrors: HashMap<(u16, UnitAtom), u16>,
+    pub(crate) annex_eval_vars: HashSet<UnitAtom>,
 }
 
 impl Draft {

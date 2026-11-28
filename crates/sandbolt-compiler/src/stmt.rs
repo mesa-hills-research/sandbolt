@@ -218,9 +218,17 @@ impl<'a> Emitter<'a> {
             }
             parent = self.f().scopes[usize::from(index)].info.parent;
         }
-        self.bind(name, VarKind::Var, variable)?;
+        let new = self.declaration_slot(variable, name).is_none();
+        let slot = self.bind(name, VarKind::Var, variable)?;
+        if new && matches!(slot, Slot::Global(_)) && self.direct_eval_entry() {
+            self.fm().annex_eval_vars.insert(name);
+        }
         self.fm().annex_mirrors.insert((scope, name), variable);
         Ok(())
+    }
+
+    fn direct_eval_entry(&self) -> bool {
+        self.current == 0 && matches!(self.options.goal, ParseGoal::DirectEval { .. })
     }
 
     pub(crate) fn scoped_body(&mut self, body: &[StmtId], top: bool) -> Result {
@@ -321,7 +329,13 @@ impl<'a> Emitter<'a> {
                     let name = self.atom(&name.name)?;
                     if let Some(&scope) = self.f().annex_mirrors.get(&(self.f().scope, name)) {
                         self.read(name);
-                        self.ir(IrOp::ScopePutVar(ScopedName { name, scope }));
+                        if self.direct_eval_entry()
+                            && self.declaration_slot(scope, name) == Some(Slot::Global(name))
+                        {
+                            self.flag(DefineFunc, name, ANNEX_B_VAR);
+                        } else {
+                            self.ir(IrOp::ScopePutVar(ScopedName { name, scope }));
+                        }
                     }
                 }
             }

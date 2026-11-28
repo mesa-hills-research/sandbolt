@@ -615,19 +615,33 @@ pub(super) fn binding_op(
                     };
                     return Ok((0, [Value::bool(deleted), Value::EMPTY], None));
                 }
-                if super::eval::declaration(ctx, code, key, op, (op == DefineFunc).then(|| h(1)))? {
-                    return Ok((usize::from(op == DefineFunc), [Value::EMPTY; 2], None));
-                }
-                let global = ctx.root(Value::object(ctx.realm().global_object))?;
                 let mut flags = match inst.operands {
                     Operands::AtomU8(_, flags) => flags,
                     _ => 0,
                 };
+                let mirror = flags & sandbolt_bytecode::ANNEX_B_VAR != 0;
+                let function = (op == DefineFunc).then(|| h(1));
+                let finished = (usize::from(op == DefineFunc), [Value::EMPTY; 2], None);
+                if super::eval::declaration(ctx, code, key, op, function, mirror)? {
+                    return Ok(finished);
+                }
+                let global = ctx.root(Value::object(ctx.realm().global_object))?;
                 if compiled(ctx, code).eval.is_some() {
                     flags |= 1;
                 }
                 let lexical_binding = flags & 0x80 != 0;
                 let existing = property::get_own_property_attributes(ctx, global, key)?;
+                if mirror {
+                    if lexical(ctx, key).is_some()
+                        || (existing.is_none() && !property::is_extensible(ctx, global)?)
+                    {
+                        return Ok(finished);
+                    }
+                    if let Some(function) = function {
+                        property::set_property_strict(ctx, global, key, function, false)?;
+                        return Ok(finished);
+                    }
+                }
                 match op {
                     CheckDefineVar => {
                         if lexical(ctx, key).is_some()
