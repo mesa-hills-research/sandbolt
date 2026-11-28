@@ -229,10 +229,12 @@ class Dates:
 
     def locale(self, locale):
         out = {}
-        for ancestor in self.ancestors(locale):
-            if ancestor in self.periods:
-                out["#periods"] = self.periods[ancestor]
-                break
+        # Only the names use main locale inheritance. The supplemental
+        # clock rules can carry across scripts without mixing their text.
+        rules_locale = locale
+        while rules_locale not in self.periods:
+            rules_locale = rules_locale.rpartition("_")[0] or "root"
+        out["#periods"] = self.periods[rules_locale]
         calendar = path("calendars/calendar[@type='gregorian']")
         date_time = calendar + path("dateTimeFormats")
         for style in STYLES:

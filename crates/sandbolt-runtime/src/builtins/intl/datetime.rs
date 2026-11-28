@@ -548,6 +548,20 @@ fn format_to_parts<'s>(
     format_inputs::<true>(ctx, &state, input, None)
 }
 
+#[cfg(test)]
+#[test]
+fn flexible_day_periods_keep_language_rules_across_scripts() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('zh-TW', {
+            timeZone:'UTC', hour:'numeric', minute:'2-digit', dayPeriod:'short'
+        });
+        [1, 10].map(hour => f.formatToParts(Date.UTC(2006,2,4,hour,5)).find(p => p.type === 'dayPeriod').value).join('|')
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "凌晨|上午");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
