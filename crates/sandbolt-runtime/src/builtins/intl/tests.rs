@@ -233,6 +233,33 @@ fn case_mapping_uses_the_first_locale_and_keeps_utf16() {
 }
 
 #[test]
+fn array_locale_string_passes_two_arguments_and_the_primitive_receiver() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        'use strict';
+        const options = {};
+        Object.defineProperty(Number.prototype, 'toLocaleString', {
+            get() {
+                if (typeof this !== 'number') throw 'boxed receiver';
+                return function(locales, opts) {
+                    if (arguments.length !== 2 || this !== 3) throw 'bad call';
+                    return locales === 'en' && opts === options ? 'given' :
+                        (locales === undefined && opts === undefined ? 'missing' : 'bad args');
+                };
+            }
+        });
+        [[3, null].toLocaleString('en', options, 1), new Uint8Array([3]).toLocaleString('en', options),
+         new Uint8Array([3]).toLocaleString()].join('|');
+    "#
+        ),
+        "given,|given|missing"
+    );
+}
+
+#[test]
 fn long_locale_parsing_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,

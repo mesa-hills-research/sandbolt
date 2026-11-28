@@ -384,6 +384,8 @@ pub(super) fn join<'s>(
         let empty = ctx.new_string("")?;
         return Ok(ctx.get(empty));
     }
+    #[cfg(feature = "intl")]
+    let locale_args = super::super::super::intl::locale_string_args(ctx, args);
     let mut text = TrackedVec::new();
     for i in 0..r.len {
         r.at(ctx, |ctx, object| {
@@ -396,13 +398,20 @@ pub(super) fn join<'s>(
             }
             let value = ctx.root(value)?;
             let item = if locale {
-                let object = to_object(ctx, value)?;
-                let k = key(ctx, "toLocaleString")?;
-                let method =
-                    crate::ops::property::get_property_with_receiver(ctx, object, k, value)?;
-                let method = ctx.root(method)?;
-                let result = call(ctx, method, value, Args::empty())?;
-                ctx.root(result)?
+                #[cfg(feature = "intl")]
+                {
+                    super::super::super::intl::element_locale_string(ctx, value, locale_args)?
+                }
+                #[cfg(not(feature = "intl"))]
+                {
+                    let object = to_object(ctx, value)?;
+                    let k = key(ctx, "toLocaleString")?;
+                    let method =
+                        crate::ops::property::get_property_with_receiver(ctx, object, k, value)?;
+                    let method = ctx.root(method)?;
+                    let result = call(ctx, method, value, Args::empty())?;
+                    ctx.root(result)?
+                }
             } else {
                 value
             };

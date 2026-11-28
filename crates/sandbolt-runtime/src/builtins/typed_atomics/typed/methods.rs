@@ -411,6 +411,8 @@ fn join<'s>(
     } else {
         Some(stringify(ctx, separator)?)
     };
+    #[cfg(feature = "intl")]
+    let locale_args = super::super::super::intl::locale_string_args(ctx, args);
     let mut units = TrackedVec::new();
     for i in 0..len {
         if i != 0 {
@@ -427,11 +429,18 @@ fn join<'s>(
             }
             let value = ctx.root(value)?;
             let value = if locale {
-                let obj = convert::to_object(ctx, value)?;
-                let func = named(ctx, obj, "toLocaleString")?;
-                let func = ctx.root(func)?;
-                let text = call::call(ctx, func, value, Args::empty())?;
-                ctx.root(text)?
+                #[cfg(feature = "intl")]
+                {
+                    super::super::super::intl::element_locale_string(ctx, value, locale_args)?
+                }
+                #[cfg(not(feature = "intl"))]
+                {
+                    let obj = convert::to_object(ctx, value)?;
+                    let func = named(ctx, obj, "toLocaleString")?;
+                    let func = ctx.root(func)?;
+                    let text = call::call(ctx, func, value, Args::empty())?;
+                    ctx.root(text)?
+                }
             } else {
                 value
             };

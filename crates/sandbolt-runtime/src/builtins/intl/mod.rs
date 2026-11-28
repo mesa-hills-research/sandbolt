@@ -180,6 +180,28 @@ fn define<'s>(
     super::define_data(ctx, object, key, value, PropFlags::DEFAULT_DATA)
 }
 
+pub(super) fn locale_string_args<'s>(ctx: &ExecCtx<'_, 's>, args: Args<'s>) -> [Value; 2] {
+    // Arguments may come from a scope with a different brand than the element call.
+    let args = args.as_slice(ctx);
+    std::array::from_fn(|i| args.get(i).copied().unwrap_or(Value::UNDEFINED))
+}
+
+pub(super) fn element_locale_string<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: Handle<'s>,
+    args: [Value; 2],
+) -> JsResult<Handle<'s>> {
+    let object = convert::to_object(ctx, value)?;
+    let key = ctx.intern_str("toLocaleString")?;
+    let method = property::get_property_with_receiver(ctx, object, key, value)?;
+    let method = ctx.root(method)?;
+    let locales = ctx.root(args[0])?;
+    let options = ctx.root(args[1])?;
+    let args = ctx.args(&[locales, options])?;
+    let result = crate::ops::call::call(ctx, method, value, args)?;
+    ctx.root(result)
+}
+
 fn options<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     value: Option<Handle<'s>>,

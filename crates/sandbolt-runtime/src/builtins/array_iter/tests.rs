@@ -279,6 +279,7 @@ fn join_stops_cycles_and_preserves_utf16_code_units() {
     });
 }
 
+#[cfg(not(feature = "intl"))]
 #[test]
 fn array_locale_string_does_not_forward_non_intl_arguments() {
     let mut rt = setup(EngineLimits::default());
