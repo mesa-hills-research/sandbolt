@@ -980,11 +980,22 @@ impl Format {
     }
 
     pub fn range<E>(
-        self,
+        mut self,
         start: DateFields,
         end: DateFields,
         mut emit: impl FnMut(&'static str, &str, Source) -> Result<(), E>,
     ) -> Result<(), E> {
+        // A clock alone cannot distinguish times on different local dates.
+        if self.date.is_empty() && !start.same_day(end) {
+            let date = self
+                .locale
+                .calendar_value(self.calendar, "p/yMd")
+                .map(Pattern)
+                .unwrap_or_else(|| self.locale.style(self.calendar, "date", Style::Short));
+            self.date = Layout::style(date);
+            self.join = self.locale.style(Calendar::Gregorian, "join", Style::Short);
+            return self.fallback_range(self.calendar, None, start, end, &mut emit);
+        }
         let mut changed = 0;
         self.ops(|op| {
             if let Op::Field(letter, _) = op

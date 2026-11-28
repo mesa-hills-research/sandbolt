@@ -630,6 +630,32 @@ fn flexible_day_periods_keep_language_rules_across_scripts() {
     assert_eq!(actual, "凌晨|上午");
 }
 
+#[cfg(test)]
+#[test]
+fn time_ranges_spanning_local_dates_show_both_dates() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'America/Los_Angeles', hour:'2-digit', minute:'2-digit'
+        });
+        const start = 1285599629000;
+        const end = start + 31 * 86400000;
+        const dateSources = f.formatRangeToParts(start, end)
+            .filter(p => p.type === 'day').map(p => p.source).join(',');
+        [f.formatRange(start, end), dateSources, f.formatRange(start, start + 1)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "27.9.2010, 08:00\u{2009}–\u{2009}28.10.2010, 08:00|startRange,endRange|08:00"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
