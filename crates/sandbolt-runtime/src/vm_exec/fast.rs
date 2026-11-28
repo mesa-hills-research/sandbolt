@@ -20,6 +20,12 @@ pub(crate) enum FastOp {
     SpecialObject(u8),
     PushConst(u32),
     PushRegExpConst(u32),
+    RegExpConstExec {
+        literal: u16,
+        input: u16,
+        source: RegExpExecSource,
+        call_offset: u8,
+    },
     PushConstRepeat {
         index: u32,
         count: u16,
@@ -241,6 +247,14 @@ pub(crate) enum FastOp {
     ReturnUndef,
     ReturnAsync,
     Slow,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(crate) enum RegExpExecSource {
+    Local,
+    Argument,
+    Constant,
 }
 
 const _: () = assert!(size_of::<FastOp>() == 8);
@@ -1231,6 +1245,56 @@ impl FastProgram {
                     jump_fixups.push((ip, target_pc));
                     m += 2;
                     continue;
+                }
+            }
+
+            // /re/.exec(input) with an argument load that runs no script.
+            if !function.regex_constants.is_empty()
+                && let MidOp::Inst(Instruction {
+                    opcode: PushConst | PushConst8,
+                    operands: Operands::Constant(literal),
+                }) = cur.op
+                && function.regex_constants.binary_search(&literal).is_ok()
+                && let Ok(literal) = u16::try_from(literal)
+                && can_fuse_mid(m, 4)
+            {
+                let (get, opcode) = if as_plain_opcode(mid[m + 1].op) == Some(Dup) {
+                    (m + 2, GetField)
+                } else {
+                    (m + 1, GetField2)
+                };
+                let call = get + 2;
+                if (get == m + 1 || can_fuse_mid(m, 5))
+                    && let MidOp::Inst(Instruction {
+                        opcode: lookup,
+                        operands: Operands::Atom(atom),
+                    }) = mid[get].op
+                    && lookup == opcode
+                    && atom == BuiltinAtom::Exec.into()
+                    && let MidOp::Inst(Instruction {
+                        opcode: CallMethod,
+                        operands: Operands::Call(1),
+                    }) = mid[call].op
+                {
+                    let arg = mid[get + 1].op;
+                    let source = as_get_loc(arg)
+                        .map(|n| (n, RegExpExecSource::Local))
+                        .or_else(|| as_get_arg(arg).map(|n| (n, RegExpExecSource::Argument)))
+                        .or_else(|| {
+                            let n = as_plain_const(arg, &function.regex_constants)?;
+                            Some((u16::try_from(n).ok()?, RegExpExecSource::Constant))
+                        });
+                    if let Some((input, source)) = source {
+                        orig_pcs.push(emit_pc);
+                        ops.push(FastOp::RegExpConstExec {
+                            literal,
+                            input,
+                            source,
+                            call_offset: (mid[call].pc - emit_pc) as u8,
+                        });
+                        m = call + 1;
+                        continue;
+                    }
                 }
             }
 

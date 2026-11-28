@@ -730,11 +730,14 @@ fn regexp_exec<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> 
     builtin_exec(ctx, re, s)
 }
 
-// The caller keeps both ids rooted. None asks the caller to use the general builtin.
+/// Runs the builtin with both ids rooted by the caller. When `literal` is
+/// true, `id` holds the compiled literal and the fresh receiver is unused.
+/// `None` asks the caller to run the original bytecode.
 pub(crate) fn fast_regexp_exec(
     ctx: &mut ExecCtx<'_, '_>,
     id: ObjId,
     input: StrId,
+    literal: bool,
 ) -> JsResult<Option<Value>> {
     let heap = ctx.heap();
     let object = heap.object(id);
@@ -756,7 +759,9 @@ pub(crate) fn fast_regexp_exec(
         _ => return Ok(None),
     };
     let program = Rc::clone(&data.program);
-    let update = program.compiled.flags.contains(F::GLOBAL | F::STICKY);
+    // A fresh receiver starts at zero. Only an existing receiver can expose
+    // the new lastIndex after the call.
+    let update = !literal && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > heap.string(input).len() as usize {
         ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::int32(0);
@@ -890,7 +895,7 @@ fn builtin_exec<'s>(
         to_string(ctx, input)?
     };
     let input_id = string_id(ctx.get(input));
-    if let Some(result) = fast_regexp_exec(ctx, id, input_id)? {
+    if let Some(result) = fast_regexp_exec(ctx, id, input_id, false)? {
         return Ok(result);
     }
     let index = if Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape {

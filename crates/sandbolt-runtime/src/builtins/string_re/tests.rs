@@ -916,3 +916,30 @@ fn exec_builds_every_capture_on_the_fast_path() {
         )
     );
 }
+
+#[test]
+fn literal_exec_creates_fresh_receivers_when_script_can_see_them() {
+    assert_eq!(
+        eval_fresh(
+            r#"
+            function scan(s) {
+                const m = /a(y)?/g.exec(s);
+                return [m.index, m[0], m[1]];
+            }
+            function sticky(s) { return /a/y.exec(s).index; }
+            const out = [scan('xay'), scan('xay'), sticky('a'), sticky('a')];
+            out.push(scan({ toString() { out.push('string'); return 'xay'; } }));
+            const seen = [];
+            const exec = RegExp.prototype.exec;
+            RegExp.prototype.exec = function (s) {
+                seen.push(this);
+                out.push(this.lastIndex);
+                return exec.call(this, s);
+            };
+            out.push(scan('xay'), scan('xay'), seen[0] !== seen[1], seen[0].lastIndex);
+            JSON.stringify(out);
+            "#,
+        ),
+        r#"[[1,"ay","y"],[1,"ay","y"],0,0,"string",[1,"ay","y"],0,0,[1,"ay","y"],[1,"ay","y"],true,3]"#,
+    );
+}

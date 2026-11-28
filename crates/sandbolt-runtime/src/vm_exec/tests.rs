@@ -1950,6 +1950,45 @@ fn fast_ops(script: &str, name: &str) -> Vec<super::fast::FastOp> {
     })
 }
 
+#[test]
+fn fast_program_fuses_exec_of_a_regexp_literal() {
+    use super::fast::{FastOp, RegExpExecSource};
+    let ops = fast_ops(
+        "function f(s) { var t = s; return /a/.exec(t)[0] + /b/.exec(s)[0] + /c/.exec('c')[0]; } f('ab');",
+        "f",
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Local,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Argument,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Constant,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
+}
+
 /// Loads and stores of `let` bindings that can't be in their temporal dead
 /// zone run unchecked, so a `let` loop runs the fast program a `var` loop
 /// does, with nothing left to the slow path.
