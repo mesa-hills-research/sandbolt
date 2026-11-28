@@ -10,8 +10,7 @@ import sys
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from generate import PackedStrings
-from generate_numbers import NumberData, currency_field
+from generate_numbers import NumberData
 
 
 FIELDS = ("era", "year", "quarter", "month", "week", "weekday", "day", "dayperiod",
@@ -65,6 +64,8 @@ def local_names(xml, calendars, tag):
 def generate_currency_names(cldr, locales, index, tag):
     """An extra bit marks rows whose XML attributes exclude them from DisplayNames."""
     numbers = NumberData(cldr, sections=("numbers/currencies",))
+    assert set(locales) == numbers.data_locales(numbers.locale_names())
+    packed, currency_records = numbers.currency_pool(locales)
     records = []
     keys = set()
     for locale in locales:
@@ -75,13 +76,7 @@ def generate_currency_names(cldr, locales, index, tag):
                 for name in entry.findall("displayName"):
                     if not name.attrib and name.text not in (None, "↑↑↑"):
                         display[entry.attrib["type"]] = name.text
-        local, _ = numbers.local(locale)
-        names = {}
-        for key, value in local.items():
-            if value is not None and (currency := currency_field(key)) is not None:
-                code, field = currency
-                if field == "name":
-                    names[code] = value
+        names = currency_records[locale]
         assert all(names.get(code) == value for code, value in display.items()), locale
         records.append((names, display))
         keys.update(names)
@@ -90,15 +85,14 @@ def generate_currency_names(cldr, locales, index, tag):
     assert len(keys) <= 0x8000
     assert all(len(code) == 3 and code.isascii() and code.isalpha() and code.isupper() for code in keys)
     ids = {code: i for i, code in enumerate(keys)}
-    packed = PackedStrings()
     locale_rows = bytearray()
     for locale, (names, display) in zip(locales, records, strict=True):
         parent = 0xffff if locale == "root" else index[cldr.parent(locale)]
-        locale_rows += struct.pack("<IIHH", packed.reference(tag(locale)),
+        locale_rows += struct.pack("<IIHH", packed.index[tag(locale)],
                                    len(packed.rows) // 6, len(names), parent)
         for code, name in sorted(names.items()):
-            packed.rows += struct.pack("<H", ids[code] | (0x8000 if code not in display else 0))
-            packed.add(name)
+            key = ids[code] | (0x8000 if code not in display else 0)
+            packed.rows += struct.pack("<HI", key, packed.index[name])
     header = struct.pack("<III", len(keys), len(locales), len(packed.rows) // 6)
     return header + "".join(keys).encode() + locale_rows + packed.rows + packed.pool
 

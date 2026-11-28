@@ -64,6 +64,15 @@ pub(crate) fn for_number(locale: &str, code: &str) -> Option<&'static str> {
     name(locale, find_code(code)?, true)
 }
 
+// The highest offset bit selects the currency pool instead of the number pool.
+pub(crate) fn number_text(pool: &'static [u8], mut reference: [u8; 4]) -> &'static str {
+    if reference[2] & 0x80 == 0 {
+        return text(pool, &reference);
+    }
+    reference[2] &= 0x7f;
+    text(&DATA[POOL_START..], &reference)
+}
+
 pub(crate) fn display_codes(locale: u16) -> impl Iterator<Item = &'static str> {
     codes().iter().enumerate().filter_map(move |(i, code)| {
         name(locale, i as u16, false)?;

@@ -29,6 +29,7 @@ CURRENCY = "\x05"
 ANNOTATION = "\x06"
 LITERAL = "\x07"
 SECOND = "\x08"
+CURRENCY_POOL_REF = 1 << 23
 
 
 def step(segment):
@@ -165,6 +166,33 @@ class NumberData:
         names["root"] = ("root", "root")
         return names
 
+    def data_locales(self, names):
+        locales = {data for _, data in names.values()}
+        for locale in tuple(locales):
+            while locale != "root":
+                locale = self.parent(locale)
+                locales.add(locale)
+        return locales
+
+    def currency_pool(self, locales):
+        """Currency strings in locale and code order, shared by both name tables."""
+        packed = PackedStrings()
+        records = {}
+        for locale in sorted(locales, key=tag):
+            packed.reference(tag(locale))
+            local, _ = self.local(locale)
+            names = {}
+            for key, value in local.items():
+                if value is not None and (currency := currency_field(key)) is not None:
+                    code, field = currency
+                    if field == "name":
+                        names[code] = value
+            records[locale] = names
+            for _, text in sorted(names.items()):
+                packed.reference(text)
+        assert len(packed.pool) <= CURRENCY_POOL_REF
+        return packed, records
+
     def generate_layouts(self, names):
         records = {}
         overrides = defaultdict(list)
@@ -210,6 +238,7 @@ class NumberData:
                     width = dict(key[1][1])["type"][0]
                     other = dict(target[1][1])["type"][0]
                     records[f"{tag(locale)}|{width}|"] = other
+        currencies, _ = self.currency_pool(locales)
         packed = PackedStrings()
         keys = PackedStrings()
         ids = {key: i for i, key in enumerate(sorted({key.split('|', 1)[1] for key in records}))}
@@ -219,7 +248,11 @@ class NumberData:
         for key, text in sorted(records.items(), key=lambda row: tuple(row[0].split('|', 1))):
             locale, key = key.split('|', 1)
             packed.rows.extend(struct.pack('<HH', locale_ids[locale], ids[key]))
-            packed.add(text)
+            if text in currencies.index:
+                packed.rows.extend(struct.pack('<I', currencies.index[text] | CURRENCY_POOL_REF))
+            else:
+                packed.add(text)
+        assert len(packed.pool) <= CURRENCY_POOL_REF
         return packed.finish(), keys.finish()
 
     def compact(self, locale, size, system, power, count):
@@ -286,11 +319,7 @@ class NumberData:
 
     def generate(self):
         names = self.locale_names()
-        all_locales = set(data for _, data in names.values())
-        for locale in all_locales.copy():
-            while locale != "root":
-                locale = self.parent(locale)
-                all_locales.add(locale)
+        all_locales = self.data_locales(names)
         layouts, overrides = self.generate_layouts(names)
         fractions = {e.get("iso4217"): int(e.get("digits")) for e in
                      self.cldr.supplemental.iter("info") if e.get("iso4217") and e.get("digits") != "2"}

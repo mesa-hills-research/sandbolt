@@ -250,7 +250,10 @@ fn named(locale: &str, key: &[&str]) -> Option<&'static str> {
         )
     })
     .ok()
-    .map(|i| text(pool, &rows[i][4..]))
+    .map(|i| {
+        let [.., a, b, c, d] = rows[i];
+        currency_names::number_text(pool, [a, b, c, d])
+    })
 }
 
 struct Layout {
@@ -927,4 +930,17 @@ fn emit<S: Sink>(
         sink.part(kind, &pattern[start..])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plural_currency_name_can_reuse_the_unqualified_name() {
+        let plural = named("fr", &["USD", "|", "one"]).unwrap();
+        let base = currency_names::for_number("fr", "USD").unwrap();
+        assert_eq!(plural, "dollar des États-Unis");
+        assert!(std::ptr::eq(plural, base));
+    }
 }
