@@ -734,6 +734,10 @@ mod tests {
                 Err(Abrupt::Interrupted)
             );
             assert_eq!(last_index(ctx, id), 3);
+        });
+        runtime.set_interrupt_handler(None);
+        runtime.vm.interrupts.begin();
+        runtime.with_scope(realm, |ctx| {
             let ctor = ctx.root(Value::object(ctx.realm().regexp_ctor)).unwrap();
             let left = named(ctx, ctor, "leftContext").unwrap();
             let left = string_id(ctx.get(left));
