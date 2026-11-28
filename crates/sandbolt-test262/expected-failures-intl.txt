@@ -51,9 +51,6 @@ test/intl402/DateTimeFormat/prototype/formatRangeToParts/temporal-plainmonthday-
 test/intl402/DateTimeFormat/prototype/formatRangeToParts/temporal-plaintime-formatting-timezonename.js
 test/intl402/DateTimeFormat/prototype/formatRangeToParts/temporal-plainyearmonth-formatting-timezonename.js
 test/intl402/DateTimeFormat/prototype/formatRangeToParts/to-datetime-formattable-with-different-arg-kinds.js
-test/intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal-lunisolar.js
-test/intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal.js
-test/intl402/DateTimeFormat/prototype/formatToParts/dangi-calendar-dates.js
 test/intl402/DateTimeFormat/prototype/formatToParts/temporal-objects-format-with-era.js
 test/intl402/DateTimeFormat/prototype/formatToParts/temporal-objects-ignore-timezone.js
 test/intl402/DateTimeFormat/prototype/formatToParts/temporal-objects-no-time-clip-weekday.js
@@ -156,19 +153,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/toLocaleString/time-zone-canonical
 test/staging/Temporal/removed-methods.js
 
 # Intl constructors and locale-aware methods are incomplete.
-test/intl402/DateTimeFormat/canonicalize-calendar.js
-test/intl402/DateTimeFormat/prototype/format/related-year-zh.js
-test/intl402/DateTimeFormat/prototype/formatRangeToParts/chinese-calendar-dates.js
-test/intl402/DateTimeFormat/prototype/formatRangeToParts/dangi-calendar-dates.js
-test/intl402/DateTimeFormat/prototype/formatRangeToParts/pattern-on-calendar.js
-test/intl402/DateTimeFormat/prototype/formatToParts/chinese-calendar-dates.js
-test/intl402/DateTimeFormat/prototype/formatToParts/era.js
-test/intl402/DateTimeFormat/prototype/formatToParts/lunisolar-leap-months.js
-test/intl402/DateTimeFormat/prototype/formatToParts/pattern-on-calendar.js
-test/intl402/DateTimeFormat/prototype/formatToParts/related-year-zh.js
-test/intl402/DateTimeFormat/prototype/formatToParts/related-year.js
-test/intl402/DateTimeFormat/prototype/resolvedOptions/calendar.js
-test/intl402/Intl/supportedValuesOf/calendars-accepted-by-DateTimeFormat.js
 test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js
 
 # A block function named arguments replaces the arguments object in these SpiderMonkey tests.

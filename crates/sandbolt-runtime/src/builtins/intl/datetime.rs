@@ -1,7 +1,9 @@
+use sandbolt_intl::calendar::Calendar;
 use sandbolt_intl::datetime::{
-    Components, DateFields, DateLocale, Field, Format, FormatOptions, HourCycle, NumberingSystem,
-    Source, Style, Width, ZoneFields,
+    Components, DateFields, DateLocale, Field, Format, FormatOptions, HourCycle, Source, Style,
+    Width, ZoneFields,
 };
+use sandbolt_intl::number::{NumberLocale, NumberingSystem};
 
 use crate::builtins::{core, make_native_fn, num_date::date, set_fn_metadata, time_zone};
 use crate::gc::{Trace, Tracer};
@@ -26,7 +28,6 @@ impl Trace for DateTimeFormatData {
 struct State {
     format: Format,
     tag: StrId,
-    calendar: &'static str,
     zone: time_zone::TimeZone,
     explicit_zone: bool,
     date_style: Option<Style>,
@@ -150,14 +151,6 @@ fn type_option<'s>(
     Ok(Some(charge))
 }
 
-fn supported_calendar(value: &str) -> Option<&'static str> {
-    match value {
-        "gregory" => Some("gregory"),
-        "iso8601" => Some("iso8601"),
-        _ => None,
-    }
-}
-
 fn negotiate<T: Copy + Eq>(
     tag: &mut Locale,
     requested: &Locale,
@@ -223,12 +216,12 @@ fn create<'s>(
     let locale = matched.unwrap_or_else(DateLocale::fallback);
     let mut tag = Locale::parse(locale.name()).expect("CLDR date locale");
     let requested = requested.unwrap_or_else(|| tag.clone());
-    let default_digits = NumberingSystem::lookup(tag.numbering_system())
-        .unwrap_or_else(|| NumberingSystem::lookup("latn").unwrap());
+    let number_locale = NumberLocale::lookup(&tag).unwrap_or_else(NumberLocale::fallback);
+    let default_digits = number_locale.numbering_system();
     let default_calendar = tag
         .calendars()
-        .find_map(supported_calendar)
-        .unwrap_or("gregory");
+        .find_map(Calendar::parse)
+        .unwrap_or(Calendar::Gregorian);
     let mut allowed = [None; 4];
     for (slot, name) in allowed.iter_mut().zip(tag.hour_cycles()) {
         *slot = HourCycle::parse(name);
@@ -248,9 +241,9 @@ fn create<'s>(
         &mut tag,
         &requested,
         "ca",
-        option_locale.keyword("ca").and_then(supported_calendar),
+        option_locale.keyword("ca").and_then(Calendar::parse),
         default_calendar,
-        supported_calendar,
+        Calendar::parse,
     );
     let cycle = if let Some(hour12) = hour12 {
         allowed
@@ -378,7 +371,9 @@ fn create<'s>(
     let format = Format::new(
         FormatOptions {
             locale,
+            calendar,
             digits,
+            decimal: number_locale.decimal_separator(digits),
             cycle,
             request,
             date_style,
@@ -394,7 +389,6 @@ fn create<'s>(
     Ok(State {
         format,
         tag,
-        calendar,
         zone,
         explicit_zone,
         date_style,
@@ -462,7 +456,7 @@ fn resolved_options<'s>(
     let locale = ctx.root(Value::string(state.tag))?;
     define(ctx, result, "locale", locale)?;
     for (key, text) in [
-        ("calendar", state.calendar),
+        ("calendar", state.format.calendar.id()),
         ("numberingSystem", state.format.digits.name()),
         ("timeZone", state.zone_id().as_str()),
     ] {
@@ -576,33 +570,46 @@ pub(in crate::builtins) fn locale_string<'s>(
     output::<false>(ctx, state, timestamp, None)
 }
 
-fn fields<'a>(zone: &'a time_zone::TimeZone, zone_id: &'a str, timestamp: i64) -> DateFields<'a> {
+fn fields<'a>(
+    calendar: Calendar,
+    zone: &'a time_zone::TimeZone,
+    zone_id: &'a str,
+    timestamp: i64,
+) -> DateFields<'a> {
     let epoch_seconds = timestamp.div_euclid(1000);
     let offset = zone.offset_seconds(epoch_seconds);
-    let data = date::fields_at_offset(timestamp, offset);
-    let [year, month, day, hour, minute, second, millis] = data.parts;
-    let is_utc = matches!(zone, time_zone::TimeZone::Utc(_));
-    DateFields {
-        era: u8::from(year > 0),
-        year: if year > 0 { year } else { 1 - year },
-        month: month as u32 + 1,
-        day: day as u32,
-        weekday: data.weekday as u32,
-        hour: hour as u32,
-        minute: minute as u32,
-        second: second as u32,
-        millis: millis as u32,
-        zone: ZoneFields {
-            id: if matches!(zone, time_zone::TimeZone::Fixed(_)) {
-                ""
-            } else {
-                zone_id
-            },
-            utc: is_utc,
-            offset,
-            daylight: zone.is_daylight(epoch_seconds),
-            epoch_seconds,
+    let zone = ZoneFields {
+        id: if matches!(zone, time_zone::TimeZone::Fixed(_)) {
+            ""
+        } else {
+            zone_id
         },
+        utc: matches!(zone, time_zone::TimeZone::Utc(_)),
+        offset,
+        daylight: zone.is_daylight(epoch_seconds),
+        epoch_seconds,
+    };
+    local_fields(calendar, timestamp + i64::from(offset) * 1000, zone)
+}
+
+fn local_fields(calendar: Calendar, timestamp: i64, zone: ZoneFields<'_>) -> DateFields<'_> {
+    const DAY: i64 = 86_400_000;
+    let day = timestamp.div_euclid(DAY);
+    let time = timestamp.rem_euclid(DAY) as u32;
+    let date = calendar.fields(day);
+    DateFields {
+        era: date.era,
+        year: i64::from(date.era_year.unwrap_or(date.year)),
+        month: u32::from(date.month_code.number),
+        month_leap: date.month_code.leap,
+        in_leap_year: date.in_leap_year,
+        day: u32::from(date.day),
+        weekday: (day + 4).rem_euclid(7) as u32,
+        hour: time / 3_600_000,
+        minute: time / 60_000 % 60,
+        second: time / 1_000 % 60,
+        millis: time % 1_000,
+        zone,
     }
 }
 
@@ -613,8 +620,8 @@ fn output<const PARTS: bool>(
     end: Option<i64>,
 ) -> JsResult<Value> {
     let id = state.zone_id();
-    let start = fields(&state.zone, id.as_str(), start);
-    let range = end.map(|end| fields(&state.zone, id.as_str(), end));
+    let start = fields(state.format.calendar, &state.zone, id.as_str(), start);
+    let range = end.map(|end| fields(state.format.calendar, &state.zone, id.as_str(), end));
     let result = if PARTS {
         let array = ctx.new_array()?;
         Some(ctx.get(array))

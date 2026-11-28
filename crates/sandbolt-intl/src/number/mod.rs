@@ -2,6 +2,8 @@
 
 mod generated;
 
+use std::fmt;
+
 use crate::decimal::{DigitOptions, MathematicalValue, Rounded};
 use crate::packed::{table, text};
 use crate::plural::{Category, PluralRules};
@@ -51,7 +53,12 @@ impl NumberingSystem {
         SYSTEMS[usize::from(self.0)].1[usize::from(digit)]
     }
 
-    pub fn write_unsigned(self, mut value: u64, min_width: u8, out: &mut String) {
+    pub fn write_unsigned(
+        self,
+        mut value: u64,
+        min_width: u8,
+        out: &mut impl fmt::Write,
+    ) -> fmt::Result {
         let mut digits = [0; 20];
         let mut start = digits.len();
         loop {
@@ -63,11 +70,12 @@ impl NumberingSystem {
             }
         }
         for _ in digits.len() - start..usize::from(min_width) {
-            out.push(self.digit(0));
+            out.write_char(self.digit(0))?;
         }
         for &digit in &digits[start..] {
-            out.push(self.digit(digit));
+            out.write_char(self.digit(digit))?;
         }
+        Ok(())
     }
 }
 
@@ -101,6 +109,10 @@ impl NumberLocale {
 
     pub fn numbering_system(self) -> NumberingSystem {
         NumberingSystem(NUMBER_LOCALES[usize::from(self.0)].2)
+    }
+
+    pub fn decimal_separator(self, system: NumberingSystem) -> &'static str {
+        self.layout(system).get(0)
     }
 
     pub(crate) fn parents(self) -> impl Iterator<Item = &'static str> {
@@ -793,7 +805,8 @@ impl NumberFormat {
             }
             buffer.clear();
             self.system
-                .write_unsigned(exponent.unsigned_abs(), 1, &mut buffer);
+                .write_unsigned(exponent.unsigned_abs(), 1, &mut buffer)
+                .expect("writes to a string");
             sink.part("exponentInteger", &buffer)?;
         }
         Ok(())

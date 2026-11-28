@@ -481,6 +481,26 @@ fn date_locale_methods_use_the_host_locale_and_time_zone_without_reading_intl() 
 }
 
 #[test]
+fn date_formatter_uses_calendar_eras_and_month_codes() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        r#"
+        const parts = (locale, options, day) => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options })
+            .formatToParts(Date.parse(day)).filter(p => p.type !== 'literal').map(p => `${p.type}:${p.value}`).join(' ');
+        [parts('en-u-ca-japanese', { year: 'numeric', era: 'long' }, '2019-05-01'),
+         parts('en-u-ca-hebrew', { year: 'numeric', month: 'numeric', day: 'numeric' }, '2024-03-15'),
+         parts('zh-u-ca-chinese', { year: 'numeric' }, '2019-06-01'),
+         parts('en-u-ca-dangi', { year: 'numeric', month: 'numeric', day: 'numeric' }, '2020-05-23')].join('|')
+    "#,
+    );
+    assert_eq!(
+        result,
+        "year:1 era:Reiwa|day:5 month:Adar II year:5784|relatedYear:2019 yearName:己亥|month:4bis day:1 relatedYear:2020"
+    );
+}
+
+#[test]
 fn date_formatter_keeps_explicit_zone_aliases() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("Etc/UTC").unwrap();

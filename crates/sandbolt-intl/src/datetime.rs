@@ -3,6 +3,8 @@
 use std::fmt::{self, Write};
 
 use crate::Locale;
+use crate::calendar::Calendar;
+use crate::number::NumberingSystem;
 use crate::packed::{read_u32, text};
 
 const DATA: &[u8] = include_bytes!("../data/datetime.bin");
@@ -68,27 +70,51 @@ impl DateLocale {
         self.ancestors().find_map(|l| l.local_value(key))
     }
 
-    fn patterns(self) -> impl Iterator<Item = (&'static str, Pattern)> {
-        self.ancestors().flat_map(|l| {
+    fn patterns(self, calendar: Calendar) -> impl Iterator<Item = (&'static str, Pattern)> {
+        self.ancestors().flat_map(move |l| {
             let (rows, pool) = l.rows();
-            let start = rows.partition_point(|r| text(pool, &r[..4]) < "p/");
+            let mut prefix = Text::<32>::default();
+            write!(prefix, "{}p/", calendar_prefix(calendar)).unwrap();
+            let start = rows.partition_point(|r| text(pool, &r[..4]) < prefix.as_str());
             rows[start..]
                 .iter()
                 .map(move |r| (text(pool, &r[..4]), text(pool, &r[4..])))
-                .map_while(|(key, value)| Some((key.strip_prefix("p/")?, Pattern(value))))
+                .map_while(move |(key, value)| {
+                    Some((key.strip_prefix(prefix.as_str())?, Pattern(value)))
+                })
         })
     }
 
-    fn style(self, kind: &str, style: Style) -> Pattern {
-        let mut key = Text::<24>::default();
-        write!(key, "#{kind}/{}", style.name()).unwrap();
-        Pattern(self.value(key.as_str()).expect("CLDR date style"))
+    fn calendar_value(self, calendar: Calendar, key: &str) -> Option<&'static str> {
+        if calendar == Calendar::Gregorian {
+            return self.value(key);
+        }
+        let mut local = Text::<64>::default();
+        write!(local, "{}{key}", calendar_prefix(calendar)).unwrap();
+        self.value(local.as_str())
     }
 
-    fn name_for(self, field: u8, width: u8, key: impl fmt::Display) -> Option<&'static str> {
+    fn style(self, calendar: Calendar, kind: &str, style: Style) -> Pattern {
+        let mut key = Text::<24>::default();
+        write!(key, "#{kind}/{}", style.name()).unwrap();
+        Pattern(
+            self.calendar_value(calendar, key.as_str())
+                .or_else(|| self.value(key.as_str()))
+                .expect("CLDR date style"),
+        )
+    }
+
+    fn name_for(
+        self,
+        calendar: Calendar,
+        field: u8,
+        width: u8,
+        key: impl fmt::Display,
+    ) -> Option<&'static str> {
         let mut buf = Text::<32>::default();
         write!(buf, "n/{}/{width}/{key}", char::from(field)).unwrap();
-        self.value(buf.as_str())
+        self.calendar_value(calendar, buf.as_str())
+            .or_else(|| self.value(buf.as_str()))
     }
 
     fn period(self, date: DateFields) -> &'static str {
@@ -118,59 +144,41 @@ impl DateLocale {
             .unwrap_or(if date.hour < 12 { "am" } else { "pm" })
     }
 
-    fn decimal(self, digits: NumberingSystem) -> &'static str {
-        let mut key = Text::<16>::default();
-        write!(key, "d/{}", digits.name()).unwrap();
-        self.value(key.as_str())
-            .or_else(|| DateLocale::find("root").unwrap().value(key.as_str()))
-            .or_else(|| self.value("d/latn"))
-            .unwrap_or(".")
-    }
-
-    fn interval(self, skeleton: &str, difference: u8) -> Option<(Pattern, bool)> {
+    fn interval(
+        self,
+        calendar: Calendar,
+        skeleton: &str,
+        difference: u8,
+    ) -> Option<(Pattern, bool)> {
         let mut key = Text::<48>::default();
         write!(key, "r/{skeleton}/{}", char::from(difference)).unwrap();
-        if let Some(value) = self.value(key.as_str()) {
+        if let Some(value) = self.calendar_value(calendar, key.as_str()) {
             return Some((Pattern(value), false));
         }
         key.write_char('!').unwrap();
-        self.value(key.as_str()).map(|p| (Pattern(p), true))
+        self.calendar_value(calendar, key.as_str())
+            .map(|p| (Pattern(p), true))
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NumberingSystem(&'static str, &'static str);
-
-impl NumberingSystem {
-    pub fn lookup(name: &str) -> Option<Self> {
-        let table = DateLocale::find("#digits").unwrap();
-        let (rows, pool) = table.rows();
-        let i = rows
-            .binary_search_by(|r| text(pool, &r[..4]).cmp(name))
-            .ok()?;
-        Some(Self(text(pool, &rows[i][..4]), text(pool, &rows[i][4..])))
-    }
-
-    pub fn name(self) -> &'static str {
-        self.0
-    }
-
-    fn write_unsigned(self, mut value: u64, width: u8, out: &mut impl Write) -> fmt::Result {
-        let mut digits = [0; 20];
-        let mut len = 0;
-        while len < usize::from(width) || value != 0 || len == 0 {
-            digits[len] = (value % 10) as usize;
-            value /= 10;
-            len += 1;
+fn calendar_prefix(calendar: Calendar) -> &'static str {
+    match calendar {
+        Calendar::Gregorian => "",
+        Calendar::Iso => "c/iso8601/",
+        Calendar::Buddhist => "c/buddhist/",
+        Calendar::Chinese => "c/chinese/",
+        Calendar::Coptic => "c/coptic/",
+        Calendar::Dangi => "c/dangi/",
+        Calendar::Ethioaa => "c/ethioaa/",
+        Calendar::Ethiopic => "c/ethiopic/",
+        Calendar::Hebrew => "c/hebrew/",
+        Calendar::Indian => "c/indian/",
+        Calendar::IslamicCivil | Calendar::IslamicTabular | Calendar::IslamicUmmAlQura => {
+            "c/islamic/"
         }
-        let mut map = ['0'; 10];
-        for (c, digit) in map.iter_mut().zip(self.1.chars()) {
-            *c = digit;
-        }
-        for &digit in digits[..len].iter().rev() {
-            out.write_char(map[digit])?;
-        }
-        Ok(())
+        Calendar::Japanese => "c/japanese/",
+        Calendar::Persian => "c/persian/",
+        Calendar::Roc => "c/roc/",
     }
 }
 
@@ -479,6 +487,7 @@ fn score(
     cycle: HourCycle,
     wanted: u16,
     basic: bool,
+    calendar: Calendar,
 ) -> Option<(i32, u16)> {
     let mut found = 0;
     let mut cost = 0;
@@ -489,6 +498,14 @@ fn score(
             width += 1;
         }
         let field = Field::of(letter)?;
+        if field == Field::Era
+            && calendar != Calendar::Gregorian
+            && wanted & Field::Year.bit() != 0
+            && request.get(field).is_none()
+        {
+            cost += 1;
+            continue;
+        }
         if letter == b'a' && cycle.twelve() && request.get(Field::Hour).is_some() {
             continue;
         }
@@ -513,6 +530,12 @@ fn score(
         if field == Field::Month && (width <= 2) != (length <= 2) {
             cost += 20;
         }
+        if letter == b'U' {
+            cost += 20;
+        }
+        if field == Field::Year && width > 2 {
+            width = 1;
+        }
         let distance = i32::from(length) - width;
         cost += if basic {
             match distance.clamp(-2, 2) {
@@ -534,6 +557,7 @@ fn score(
 
 fn choose<E>(
     locale: DateLocale,
+    calendar: Calendar,
     request: Components,
     cycle: HourCycle,
     fields: &[Field],
@@ -550,9 +574,9 @@ fn choose<E>(
         return Ok(Layout::EMPTY);
     }
     let mut best = None;
-    for (skeleton, pattern) in locale.patterns() {
+    for (skeleton, pattern) in locale.patterns(calendar) {
         poll()?;
-        if let Some((cost, additions)) = score(skeleton, request, cycle, wanted, basic)
+        if let Some((cost, additions)) = score(skeleton, request, cycle, wanted, basic, calendar)
             && best.is_none_or(|(lowest, _)| cost < lowest)
         {
             best = Some((
@@ -578,7 +602,9 @@ fn choose<E>(
 #[derive(Clone, Copy, Debug)]
 pub struct Format {
     pub locale: DateLocale,
+    pub calendar: Calendar,
     pub digits: NumberingSystem,
+    decimal: &'static str,
     pub cycle: HourCycle,
     request: Components,
     date: Layout,
@@ -593,7 +619,9 @@ impl Format {
     ) -> Result<Self, E> {
         let FormatOptions {
             locale,
+            calendar,
             digits,
+            decimal,
             cycle,
             request,
             date_style,
@@ -601,12 +629,20 @@ impl Format {
             basic,
         } = config;
         let date = if let Some(style) = date_style {
-            Layout::style(locale.style("date", style))
+            Layout::style(locale.style(calendar, "date", style))
         } else {
-            choose(locale, request, cycle, &Field::DATE, basic, &mut poll)?
+            choose(
+                locale,
+                calendar,
+                request,
+                cycle,
+                &Field::DATE,
+                basic,
+                &mut poll,
+            )?
         };
         let time = if let Some(style) = time_style {
-            let pattern = locale.style("time", style);
+            let pattern = locale.style(Calendar::Gregorian, "time", style);
             let twelve = pattern
                 .ops()
                 .any(|op| matches!(op, Op::Field(b'h' | b'K', _)));
@@ -619,14 +655,30 @@ impl Format {
                 if style != Style::Short {
                     request.set(Field::Second, Width::TwoDigit);
                 }
-                let mut layout = choose(locale, request, cycle, &Field::TIME, basic, &mut poll)?;
+                let mut layout = choose(
+                    locale,
+                    Calendar::Gregorian,
+                    request,
+                    cycle,
+                    &Field::TIME,
+                    basic,
+                    &mut poll,
+                )?;
                 if matches!(style, Style::Full | Style::Long) {
                     layout.additions |= Field::Zone.bit();
                 }
                 layout
             }
         } else {
-            choose(locale, request, cycle, &Field::TIME, basic, &mut poll)?
+            choose(
+                locale,
+                Calendar::Gregorian,
+                request,
+                cycle,
+                &Field::TIME,
+                basic,
+                &mut poll,
+            )?
         };
         let mut request = request;
         if let Some(style @ (Style::Full | Style::Long)) = time_style {
@@ -651,12 +703,14 @@ impl Format {
         });
         Ok(Self {
             locale,
+            calendar,
             digits,
+            decimal,
             cycle,
             request,
             date,
             time,
-            join: locale.style("join", join_style),
+            join: locale.style(Calendar::Gregorian, "join", join_style),
         })
     }
 
@@ -702,7 +756,7 @@ impl Format {
             emit(op)?;
             empty = false;
             if matches!(op, Op::Field(b's', _)) && remaining & Field::Fraction.bit() != 0 {
-                emit(Op::Literal(self.locale.decimal(self.digits)))?;
+                emit(Op::Literal(self.decimal))?;
                 emit(Op::Field(b'S', self.request.fraction))?;
                 remaining &= !Field::Fraction.bit();
             }
@@ -756,6 +810,7 @@ impl Format {
                         result.fraction = width;
                         Width::Numeric
                     }
+                    Field::Era if self.request.get(field).is_none() => return Ok(()),
                     Field::DayPeriod if letter == b'a' || self.request.get(field).is_none() => {
                         return Ok(());
                     }
@@ -828,7 +883,7 @@ impl Format {
         let difference = Field::DIFFERENCE
             .iter()
             .find_map(|(f, letter)| (changed & f.bit() != 0).then_some(*letter));
-        let candidate = |layout: Layout| {
+        let candidate = |calendar, layout: Layout| {
             if layout.additions != 0 || layout.skeleton.is_empty() {
                 return None;
             }
@@ -837,7 +892,7 @@ impl Format {
                 difference = b'H';
             }
             self.locale
-                .interval(layout.skeleton, difference)
+                .interval(calendar, layout.skeleton, difference)
                 .and_then(|(p, reverse)| {
                     let mut fields = 0;
                     let mut repeated = 0;
@@ -860,11 +915,13 @@ impl Format {
         };
         if date_changed
             && self.time.is_empty()
-            && let Some((p, reverse, repeated)) = candidate(self.date)
+            && let Some((p, reverse, repeated)) = candidate(self.calendar, self.date)
         {
             return self.interval_parts(p, repeated, self.date, start, end, reverse, &mut emit);
         }
-        if !date_changed && let Some((p, reverse, repeated)) = candidate(self.time) {
+        if !date_changed
+            && let Some((p, reverse, repeated)) = candidate(Calendar::Gregorian, self.time)
+        {
             if self.date.is_empty() {
                 return self.interval_parts(p, repeated, self.time, start, end, reverse, &mut emit);
             }
@@ -881,7 +938,17 @@ impl Format {
             }
             return Ok(());
         }
-        let range = Pattern(self.locale.value("#range").expect("CLDR range fallback"));
+        let range_calendar = if date_changed {
+            self.calendar
+        } else {
+            Calendar::Gregorian
+        };
+        let range = Pattern(
+            self.locale
+                .calendar_value(range_calendar, "#range")
+                .or_else(|| self.locale.value("#range"))
+                .expect("CLDR range fallback"),
+        );
         for op in range.ops() {
             match op {
                 Op::Field(b'0', _) => {
@@ -967,22 +1034,30 @@ impl Format {
         };
         let mut buf = Text::<384>::default();
         let text = match letter {
-            b'G' => self
-                .locale
-                .name_for(b'G', text_width(width).textual(), date.era)
-                .unwrap_or(""),
+            b'G' => {
+                let Some(era) = date.era else { return Ok(()) };
+                let width = text_width(width).textual();
+                self.locale
+                    .name_for(self.calendar, b'G', width, era)
+                    .or_else(|| self.locale.name_for(self.calendar, b'G', 3, era))
+                    .unwrap_or(era)
+            }
             b'E' | b'c' | b'e' => self
                 .locale
                 .name_for(
+                    Calendar::Gregorian,
                     if letter == b'c' { b'c' } else { b'E' },
                     text_width(width).textual(),
                     date.weekday,
                 )
                 .unwrap_or(""),
-            b'M' | b'L' if width >= 3 => self
-                .locale
-                .name_for(letter, width.min(5), date.month)
-                .unwrap_or(""),
+            b'M' | b'L' => self.month_name(date, letter, width, &mut buf),
+            b'U' => {
+                let cycle = (date.year - 4).rem_euclid(60) + 1;
+                self.locale
+                    .name_for(self.calendar, b'U', 3, cycle)
+                    .unwrap_or("")
+            }
             b'a' | b'b' | b'B' => {
                 let simple = if date.hour < 12 { "am" } else { "pm" };
                 let name = if letter == b'B' {
@@ -992,8 +1067,11 @@ impl Format {
                 };
                 let width = text_width(width).textual();
                 self.locale
-                    .name_for(letter, width, name)
-                    .or_else(|| self.locale.name_for(b'a', width, simple))
+                    .name_for(Calendar::Gregorian, letter, width, name)
+                    .or_else(|| {
+                        self.locale
+                            .name_for(Calendar::Gregorian, b'a', width, simple)
+                    })
                     .unwrap_or("")
             }
             b'z' | b'v' | b'O' | b'V' | b'X' | b'x' => {
@@ -1002,9 +1080,7 @@ impl Format {
             _ => {
                 let value = match letter {
                     b'y' if width == 2 => date.year.unsigned_abs() as i64 % 100,
-                    b'y' => date.year,
-                    b'r' | b'U' => date.year,
-                    b'M' | b'L' => i64::from(date.month),
+                    b'y' | b'r' => date.year,
                     b'd' => i64::from(date.day),
                     b'H' | b'h' | b'K' | b'k' => i64::from(self.cycle.hour(date.hour)),
                     b'm' => i64::from(date.minute),
@@ -1021,15 +1097,71 @@ impl Format {
                 buf.as_str()
             }
         };
-        emit(
-            if field == Field::Fraction {
-                "fractionalSecond"
-            } else {
-                field.name()
-            },
-            text,
-            source,
-        )
+        let kind = match letter {
+            b'r' => "relatedYear",
+            b'U' => "yearName",
+            b'S' => "fractionalSecond",
+            _ => field.name(),
+        };
+        emit(kind, text, source)
+    }
+
+    fn month_name<'a>(
+        self,
+        date: DateFields,
+        letter: u8,
+        width: u8,
+        buf: &'a mut Text<384>,
+    ) -> &'a str {
+        let width = if self.calendar == Calendar::Hebrew && width <= 2 {
+            4
+        } else {
+            width
+        };
+        let name = if self.calendar == Calendar::Hebrew && date.month == 6 && date.in_leap_year {
+            self.locale
+                .name_for(self.calendar, letter, width.min(5), "7L")
+        } else if width >= 3 {
+            let index = date.month
+                + u32::from(
+                    self.calendar == Calendar::Hebrew && (date.month > 5 || date.month_leap),
+                );
+            self.locale
+                .name_for(self.calendar, letter, width.min(5), index)
+        } else {
+            None
+        };
+        let lunar = matches!(self.calendar, Calendar::Chinese | Calendar::Dangi);
+        if lunar
+            && date.month_leap
+            && let Some(template) = self.locale.name_for(
+                self.calendar,
+                letter,
+                if width <= 2 { 1 } else { width.min(5) },
+                "leap",
+            )
+        {
+            let (prefix, suffix) = template.split_once("{0}").unwrap();
+            buf.write_str(prefix).unwrap();
+            self.write_month(date.month, name, width, buf);
+            buf.write_str(suffix).unwrap();
+            return buf.as_str();
+        }
+        if let Some(name) = name {
+            return name;
+        }
+        self.write_month(date.month, None, width, buf);
+        buf.as_str()
+    }
+
+    fn write_month(self, number: u32, name: Option<&str>, width: u8, buf: &mut impl Write) {
+        if let Some(name) = name {
+            buf.write_str(name).unwrap();
+        } else {
+            self.digits
+                .write_unsigned(u64::from(number), if width == 2 { 2 } else { 1 }, buf)
+                .unwrap();
+        }
     }
 
     fn zone_name<'a>(
@@ -1099,7 +1231,9 @@ impl Format {
 #[derive(Clone, Copy, Debug)]
 pub struct FormatOptions {
     pub locale: DateLocale,
+    pub calendar: Calendar,
     pub digits: NumberingSystem,
+    pub decimal: &'static str,
     pub cycle: HourCycle,
     pub request: Components,
     pub date_style: Option<Style>,
@@ -1109,9 +1243,11 @@ pub struct FormatOptions {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DateFields<'a> {
-    pub era: u8,
+    pub era: Option<&'static str>,
     pub year: i64,
     pub month: u32,
+    pub month_leap: bool,
+    pub in_leap_year: bool,
     pub day: u32,
     pub weekday: u32,
     pub hour: u32,
@@ -1214,8 +1350,10 @@ mod tests {
     fn example() -> DateFields<'static> {
         DateFields {
             year: 2024,
-            era: 1,
+            era: Some("ce"),
             month: 3,
+            month_leap: false,
+            in_leap_year: true,
             day: 17,
             weekday: 0,
             hour: 22,
@@ -1251,7 +1389,9 @@ mod tests {
                     let format = Format::new(
                         FormatOptions {
                             locale: date_locale,
+                            calendar: Calendar::Gregorian,
                             digits,
+                            decimal: ".",
                             cycle,
                             request: Components::default(),
                             date_style: Some(style),
@@ -1296,7 +1436,9 @@ mod tests {
         let result = Format::new(
             FormatOptions {
                 locale: DateLocale::fallback(),
+                calendar: Calendar::Gregorian,
                 digits: NumberingSystem::lookup("latn").unwrap(),
+                decimal: ".",
                 cycle: HourCycle::H12,
                 request,
                 date_style: None,
