@@ -8,7 +8,6 @@
 # Temporal support is incomplete.
 # The files under intl402/ may also need Intl.
 test/intl402/Temporal/ZonedDateTime/links.js
-test/staging/Temporal/removed-methods.js
 
 # Intl constructors and locale-aware methods are incomplete.
 test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js

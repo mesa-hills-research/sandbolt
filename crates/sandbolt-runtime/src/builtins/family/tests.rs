@@ -258,6 +258,17 @@ fn temporal_adds_one_property_at_bootstrap() {
 }
 
 #[test]
+fn plain_date_time_does_not_convert_directly_to_partial_dates() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        "const p = Temporal.PlainDateTime.prototype;
+         ['toPlainMonthDay' in p, 'toPlainYearMonth' in p].join('/')",
+    );
+    assert_eq!(result, "false/false");
+}
+
+#[test]
 fn temporal_partial_dates_keep_references_and_convert_without_time() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let result = eval(
@@ -266,11 +277,11 @@ fn temporal_partial_dates_keep_references_and_convert_without_time() {
          const show = { calendarName: 'always' };
          const ym = new PlainYearMonth(2024, 2, undefined, 29);
          const md = new PlainMonthDay(2, 29, undefined, 2000);
-         const dateTime = new PlainDateTime(2024, 2, 29, 23, 59);
+         const date = new PlainDateTime(2024, 2, 29, 23, 59).toPlainDate();
          [PlainYearMonth.from(ym).toString(show),
           PlainMonthDay.from(md).toString(show),
-          dateTime.toPlainYearMonth().toString(show),
-          dateTime.toPlainMonthDay().toString(show),
+          date.toPlainYearMonth().toString(show),
+          date.toPlainMonthDay().toString(show),
           ym.toPlainDate({ day: 31 }).toString(),
           md.toPlainDate({ year: 2023 }).toString(),
           md.with({ year: 1e20 }, { overflow: 'reject' }).toString()].join('/')",

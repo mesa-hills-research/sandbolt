@@ -1926,7 +1926,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/year/epoch-year.js
 test/intl402/Temporal/ZonedDateTime/prototype/yearOfWeek/non-iso-week-of-year.js
 test/intl402/Temporal/ZonedDateTime/supported-values-of.js
 test/intl402/Temporal/ZonedDateTime/timezone-case-insensitive.js
-test/staging/Temporal/removed-methods.js
 
 # Calendars other than ISO 8601 are not implemented.
 test/intl402/Temporal/PlainMonthDay/from/fields-missing-properties.js
