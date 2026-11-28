@@ -74,14 +74,7 @@ fn exec_span(
     legacy: legacy::Update,
 ) -> JsResult<Option<(usize, usize)>> {
     if program.capture_count > 1 && legacy == legacy::Update::Record {
-        let Some(spans) = exec_spans_match(ctx, program, input, start, last)? else {
-            return Ok(None);
-        };
-        let spans = spans.as_slice();
-        if spans[0].is_some() {
-            legacy.spans(ctx, input, spans);
-        }
-        return Ok(spans[0]);
+        return legacy::exec(ctx, program, input, start, last);
     }
     let found = exec_single_match(ctx, program, input, start, last)?;
     if let Some((start, end)) = found {

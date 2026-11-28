@@ -159,6 +159,29 @@ impl MatchSpans {
     }
 }
 
+/// Borrowed capture spans. Capture zero is the whole match.
+#[derive(Clone, Copy)]
+pub struct CaptureSpans<'a>(&'a [usize]);
+
+impl CaptureSpans<'_> {
+    pub fn len(self) -> usize {
+        self.0.len() / 2
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The capture's code-unit range, or `None` if it did not participate.
+    pub fn get(self, index: usize) -> Option<(usize, usize)> {
+        if index >= self.len() {
+            return None;
+        }
+        let (start, end) = (self.0[2 * index], self.0[2 * index + 1]);
+        (start != usize::MAX && end != usize::MAX).then_some((start, end))
+    }
+}
+
 /// Compile an ECMAScript regular expression pattern.
 ///
 /// Supply UTF-8 in Unicode mode and CESU-8 in legacy mode. Both modes accept
@@ -226,6 +249,19 @@ pub fn exec_single_within(
     host: &mut dyn RegExpHost,
 ) -> Result<Option<(usize, usize)>, RegExpError> {
     vm::exec_single(re, input, start_index, last_start, host)
+}
+
+/// Like [`exec_spans_within`], but reads the captures in place on success
+/// without copying them into an owned result.
+pub fn visit_spans_within<R>(
+    re: &CompiledRegExp,
+    input: RegExpInput<'_>,
+    start_index: usize,
+    last_start: usize,
+    host: &mut dyn RegExpHost,
+    visit: impl FnOnce(CaptureSpans<'_>) -> R,
+) -> Result<Option<R>, RegExpError> {
+    vm::visit_spans(re, input, start_index, last_start, host, visit)
 }
 
 /// Validate the header, instructions, branch targets and group-name records.

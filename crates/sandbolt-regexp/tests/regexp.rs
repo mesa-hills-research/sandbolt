@@ -1,7 +1,7 @@
 use sandbolt_regexp::{
     CompiledRegExp, EscapeError, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput,
     UnlimitedRegExpHost, check_bytecode, compile, exec, exec_single_within, exec_spans_within,
-    parse_escape,
+    parse_escape, visit_spans_within,
 };
 
 type Span = Option<(usize, usize)>;
@@ -637,6 +637,52 @@ fn bounded_searches_may_match_past_the_last_start() {
             "{pattern}"
         );
     }
+}
+
+#[test]
+fn borrowed_spans_avoid_allocating_an_owned_match() {
+    let pattern = "()".repeat(17) + "(z)?";
+    let re = compiled(pattern.as_bytes(), 0);
+    let input = RegExpInput::Latin1(b"a");
+    let mut host = Host::default();
+    let spans = visit_spans_within(&re, input, 0, 0, &mut host, |spans| {
+        (spans.len(), spans.get(0), spans.get(9), spans.get(18))
+    });
+    assert_eq!(spans, Ok(Some((19, Some((0, 0)), Some((0, 0)), None))));
+    assert_eq!(host.bytes, 0);
+    host.limit = Some(host.peak);
+    assert_eq!(
+        exec_spans_within(&re, input, 0, 0, &mut host),
+        Err(RegExpError::OutOfMemory)
+    );
+    assert_eq!(
+        visit_spans_within(&re, input, 0, 0, &mut host, |spans| spans.get(0)),
+        Ok(Some(Some((0, 0))))
+    );
+
+    let literal = compiled(b"z", 0);
+    assert_eq!(
+        visit_spans_within(
+            &literal,
+            RegExpInput::Latin1(b"azz"),
+            0,
+            1,
+            &mut host,
+            |spans| (spans.len(), spans.get(0))
+        ),
+        Ok(Some((1, Some((1, 2)))))
+    );
+    assert_eq!(
+        visit_spans_within(
+            &literal,
+            RegExpInput::Latin1(b"azz"),
+            0,
+            0,
+            &mut host,
+            |_| panic!("matched outside the search range")
+        ),
+        Ok(None::<()>)
+    );
 }
 
 #[test]

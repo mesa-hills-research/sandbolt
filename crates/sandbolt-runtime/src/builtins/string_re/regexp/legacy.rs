@@ -24,6 +24,20 @@ impl LegacyRegExpState {
             last: 0,
         }
     }
+
+    fn record(&mut self, count: usize, mut capture: impl FnMut(usize) -> Option<(usize, usize)>) {
+        fn compact(span: Option<(usize, usize)>) -> Span {
+            span.map_or((0, 0), |(start, end)| (start as u32, end as u32))
+        }
+        let last = count - 1;
+        for (i, slot) in self.spans[..count.min(LAST_PAREN)].iter_mut().enumerate() {
+            *slot = compact(capture(i));
+        }
+        if last >= LAST_PAREN {
+            self.spans[LAST_PAREN] = compact(capture(last));
+        }
+        self.last = last.min(LAST_PAREN);
+    }
 }
 
 impl Trace for LegacyRegExpState {
@@ -86,18 +100,66 @@ impl Update {
         captures: &[Option<(usize, usize)>],
     ) {
         if let Some(state) = self.state(ctx, input) {
-            fn compact(span: Option<(usize, usize)>) -> Span {
-                span.map_or((0, 0), |(start, end)| (start as u32, end as u32))
-            }
-            let last = captures.len() - 1;
-            for (slot, span) in state.spans[..LAST_PAREN].iter_mut().zip(captures) {
-                *slot = compact(*span);
-            }
-            if last >= LAST_PAREN {
-                state.spans[LAST_PAREN] = compact(captures[last]);
-            }
-            state.last = last.min(LAST_PAREN);
+            state.record(captures.len(), |i| captures[i]);
         }
+    }
+}
+
+/// Matches without reserving an owned result for captures only the statics use.
+pub(super) fn exec(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    start: usize,
+    last: usize,
+) -> JsResult<Option<(usize, usize)>> {
+    let realm = ctx.realm_id();
+    let (result, hit_limit) = {
+        let rt = &mut *ctx.runtime;
+        let subject = flat_regexp_input(&rt.heap.strings, input);
+        let realms = &mut rt.heap.realms;
+        let mut host = DirectHost {
+            vm: &mut rt.vm,
+            ledger: &rt.heap.ledger,
+            hit_limit: false,
+        };
+        let result = sandbolt_regexp::visit_spans_within(
+            program,
+            subject,
+            start,
+            last,
+            &mut host,
+            |spans| {
+                let found = spans.get(0)?;
+                let state = &mut realms.write(realm).unwrap().legacy_regexp;
+                state.subject = Value::string(input);
+                state.input_override = Value::UNDEFINED;
+                state.record(spans.len(), |i| spans.get(i));
+                Some(found)
+            },
+        );
+        (result, host.hit_limit)
+    };
+    match result {
+        Err(RegExpError::OutOfMemory) if hit_limit => {
+            ctx.collect();
+            let copied = units(ctx, Value::string(input))?;
+            let spans = sandbolt_regexp::exec_spans_within(
+                program,
+                RegExpInput::Utf16(&copied),
+                start,
+                last,
+                &mut Host(ctx),
+            )
+            .map_err(|e| re_error(ctx, e))?;
+            let Some(spans) = spans else { return Ok(None) };
+            let spans = spans.as_slice();
+            if spans[0].is_some() {
+                Update::Record.spans(ctx, input, spans);
+            }
+            Ok(spans[0])
+        }
+        other => other.map(Option::flatten).map_err(|e| re_error(ctx, e)),
     }
 }
 
