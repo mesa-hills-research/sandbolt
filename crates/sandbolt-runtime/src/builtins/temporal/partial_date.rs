@@ -6,6 +6,7 @@ use super::*;
 pub(super) fn canonical<const YEAR_MONTH: bool>(
     ctx: &mut ExecCtx<'_, '_>,
     date: Date,
+    constrain: bool,
 ) -> JsResult<Date> {
     if YEAR_MONTH {
         return Ok(date.first_of_month());
@@ -14,9 +15,9 @@ pub(super) fn canonical<const YEAR_MONTH: bool>(
     if date.calendar != Calendar::Iso {
         let cal = date.calendar;
         let f = cal.fields(date.days());
-        return reference_date(ctx, cal, f.month_code, i64::from(f.day), false);
+        return reference_date(ctx, cal, f.month_code, i64::from(f.day), constrain);
     }
-    let _ = ctx;
+    let _ = (ctx, constrain);
     Ok(Date {
         year: REFERENCE_YEAR,
         ..date
@@ -31,12 +32,19 @@ fn reference_date(
     day: i64,
     constrain: bool,
 ) -> JsResult<Date> {
+    if matches!(cal, Calendar::Chinese | Calendar::Dangi) {
+        let epoch = cal
+            .east_asian_reference(code, day, constrain)
+            .ok_or_else(|| range(ctx))?;
+        return Ok(Date::from_days(epoch).unwrap().with_calendar(cal));
+    }
     let limit = Date::new(i64::from(REFERENCE_YEAR), 12, 31, false)
         .unwrap()
         .days();
+    let first = Date::new(1900, 1, 1, false).unwrap().days();
     let year = cal.fields(limit).year;
     let mut best = None;
-    for y in (year - 400..=year).rev() {
+    for y in (cal.fields(first).year..=year).rev() {
         ctx.check_interrupt()?;
         let Some(month) = cal.resolve_month(y, None, Some(code), false) else {
             continue;
@@ -44,7 +52,7 @@ fn reference_date(
         let Some(epoch) = cal.date(y, month, day, constrain) else {
             continue;
         };
-        if epoch > limit {
+        if !(first..=limit).contains(&epoch) {
             continue;
         }
         let actual = cal.fields(epoch).day;
@@ -183,23 +191,26 @@ fn resolve_fields<const YEAR_MONTH: bool>(
         );
     }
     #[cfg(feature = "intl")]
-    if !YEAR_MONTH && fields.calendar != Calendar::Iso && base.is_none() {
+    if !YEAR_MONTH && fields.calendar != Calendar::Iso {
+        let cal = fields.calendar;
+        let previous = base.map(|date| cal.fields(date.days()));
         let day = fields
             .day
+            .or(previous.map(|f| i64::from(f.day)))
             .ok_or_else(|| ctx.throw_type_error("Missing Temporal day"))?;
-        let cal = fields.calendar;
         if fields.calendar_year(ctx)?.is_none() {
-            let code = fields
-                .code(ctx)
-                .ok_or_else(|| ctx.throw_type_error("Specify monthCode or a calendar year"))?;
             if fields.month.is_some() {
                 return Err(ctx.throw_type_error("An ordinal month needs a calendar year"));
             }
+            let code = fields
+                .code(ctx)
+                .or(previous.map(|f| f.month_code))
+                .ok_or_else(|| ctx.throw_type_error("Specify monthCode or a calendar year"))?;
             return reference_date(ctx, cal, code, day, constrain);
         }
     }
     let date = fields.date(ctx, constrain, base)?;
-    let date = canonical::<YEAR_MONTH>(ctx, date)?;
+    let date = canonical::<YEAR_MONTH>(ctx, date, constrain)?;
     checked::<YEAR_MONTH>(ctx, date)
 }
 
@@ -236,8 +247,8 @@ pub(super) fn extract<'s, const YEAR_MONTH: bool>(
     if !YEAR_MONTH && cal != Calendar::Iso && !date.in_range() {
         return Err(range(ctx));
     }
-    overflow(ctx, opts)?;
-    let date = canonical::<YEAR_MONTH>(ctx, date)?;
+    let constrain = overflow(ctx, opts)?;
+    let date = canonical::<YEAR_MONTH>(ctx, date, constrain)?;
     checked::<YEAR_MONTH>(ctx, date)
 }
 
@@ -317,4 +328,23 @@ pub(super) fn to_string<'s, const YEAR_MONTH: bool, const OPTIONS: bool>(
         text.push(format_args!("{:02}-{:02}", date.month, date.day));
     }
     text.finish(ctx)
+}
+
+#[cfg(all(test, feature = "intl"))]
+mod tests {
+    use super::*;
+    use crate::EngineLimits;
+    use crate::api::JsEngine;
+    use sandbolt_intl::calendar::MonthCode;
+
+    #[test]
+    fn calendar_reference_search_polls_for_a_host_stop() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        engine.set_interrupt_handler(Some(Box::new(|| true)));
+        let result = engine.runtime_mut().with_scope(realm, |ctx| {
+            reference_date(ctx, Calendar::Gregorian, MonthCode::regular(2), 30, true)
+        });
+        assert_eq!(result, Err(Abrupt::Interrupted));
+    }
 }

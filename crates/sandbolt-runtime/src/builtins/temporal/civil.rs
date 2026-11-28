@@ -998,7 +998,7 @@ fn to_partial_date<'s, const DATETIME: bool, const YEAR_MONTH: bool>(
         receiver::<0>(ctx, this)?
     }
     .date();
-    let date = partial_date::canonical::<YEAR_MONTH>(ctx, date)?;
+    let date = partial_date::canonical::<YEAR_MONTH>(ctx, date, true)?;
     partial_date::make::<YEAR_MONTH>(ctx, None, date)
 }
 
