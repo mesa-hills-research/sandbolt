@@ -58,6 +58,81 @@ pub struct PlainMonthDayData(iso::Date);
 #[derive(Clone, Copy, Debug)]
 pub struct InstantData(i128);
 
+#[cfg(feature = "intl")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::builtins) enum LocaleKind {
+    Date,
+    Time,
+    DateTime,
+    YearMonth,
+    MonthDay,
+    Instant,
+    Zoned,
+}
+
+#[cfg(feature = "intl")]
+pub(in crate::builtins) struct LocaleInput {
+    pub kind: LocaleKind,
+    pub nanos: i128,
+    pub calendar: Option<Calendar>,
+    pub zone: Option<super::time_zone::TimeZone>,
+}
+
+#[cfg(feature = "intl")]
+pub(in crate::builtins) fn locale_input(
+    ctx: &ExecCtx<'_, '_>,
+    value: Value,
+) -> Option<LocaleInput> {
+    let date = |date: iso::Date, kind| LocaleInput {
+        kind,
+        nanos: i128::from(date.days()) * round::DAY,
+        calendar: Some(date.calendar),
+        zone: None,
+    };
+    Some(match &ctx.heap().object(value.as_object()?).data {
+        ObjectData::PlainDate(data) => date(data.0, LocaleKind::Date),
+        ObjectData::PlainYearMonth(data) => date(data.0, LocaleKind::YearMonth),
+        ObjectData::PlainMonthDay(data) => date(data.0, LocaleKind::MonthDay),
+        ObjectData::PlainTime(data) => LocaleInput {
+            kind: LocaleKind::Time,
+            nanos: i128::from(data.0.0),
+            calendar: None,
+            zone: None,
+        },
+        ObjectData::PlainDateTime(data) => LocaleInput {
+            kind: LocaleKind::DateTime,
+            nanos: data.0.nanos(),
+            calendar: Some(data.0.date.calendar),
+            zone: None,
+        },
+        ObjectData::Instant(data) => LocaleInput {
+            kind: LocaleKind::Instant,
+            nanos: data.0,
+            calendar: None,
+            zone: None,
+        },
+        ObjectData::ZonedDateTime(data) => LocaleInput {
+            kind: LocaleKind::Zoned,
+            nanos: data.zoned.ns,
+            calendar: Some(data.zoned.calendar),
+            zone: Some(data.zoned.zone.clone()),
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(feature = "intl")]
+fn locale_string<'s, const KIND: u8>(
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    let input = locale_input(ctx, ctx.get(this))
+        .filter(|input| input.kind as u8 == KIND)
+        .ok_or_else(|| incompatible(ctx))?;
+    super::intl::datetime::temporal_locale_string(ctx, args, input)
+}
+
 macro_rules! no_references {
     ($($ty:ty),+) => {$ (
         impl crate::gc::Trace for $ty {

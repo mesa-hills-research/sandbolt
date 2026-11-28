@@ -16,6 +16,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate import Cldr, PackedStrings, SHA256, VERSION, tag
 
 STYLES = ("full", "long", "medium", "short")
+CALENDARS = {
+    "buddhist": ("buddhist", {0: "be"}),
+    "chinese": ("chinese", {}),
+    "coptic": ("coptic", {1: "am"}),
+    "dangi": ("dangi", {}),
+    "ethioaa": ("ethiopic-amete-alem", {0: "aa"}),
+    "ethiopic": ("ethiopic", {0: "aa", 1: "am"}),
+    "hebrew": ("hebrew", {0: "am"}),
+    "indian": ("indian", {0: "shaka"}),
+    "islamic": ("islamic", {0: "ah", 1: "bh"}),
+    "iso8601": ("iso8601", {}),
+    "japanese": ("japanese", {232: "meiji", 233: "taisho", 234: "showa", 235: "heisei", 236: "reiwa"}),
+    "persian": ("persian", {0: "ap"}),
+    "roc": ("roc", {0: "broc", 1: "roc"}),
+}
+NAME_WIDTHS = (("abbreviated", 3), ("wide", 4), ("narrow", 5))
 FIELD = re.compile(r"[a-zA-Z]")
 PATH_STEP = re.compile(r"([\w-]+)(?:\[@(\w+)='([^']+)'\])?")
 
@@ -102,11 +118,11 @@ class Dates:
         values, aliases = {}, {}
         if locale in self.cldr.main:
             main = self.cldr.xml(f"main/{locale}.xml")
-            for root in (main.find("dates"), main.find("numbers")):
-                if root is not None:
-                    for child in root:
-                        if child.tag in ("calendars", "timeZoneNames", "symbols"):
-                            flatten(child, (), values, aliases)
+            root = main.find("dates")
+            if root is not None:
+                for child in root:
+                    if child.tag in ("calendars", "timeZoneNames"):
+                        flatten(child, (), values, aliases)
         return values, aliases
 
     @cache
@@ -134,6 +150,82 @@ class Dates:
     def under(self, locale, prefix):
         return {key for parent in self.ancestors(locale) for key in self.local(parent)[0]
                 if key[:len(prefix)] == prefix}
+
+    def alias_keys(self, locale, prefix):
+        keys = self.under(locale, prefix)
+        for parent in self.ancestors(locale):
+            aliases = self.local(parent)[1]
+            for i in range(len(prefix), 0, -1):
+                if prefix[:i] in aliases:
+                    target = aliases[prefix[:i]] + prefix[i:]
+                    keys.update(prefix + k[len(target):] for k in self.alias_keys(locale, target))
+                    return keys
+        return keys
+
+    def calendar(self, locale, kind, eras):
+        calendar = path(f"calendars/calendar[@type='{kind}']")
+        time = calendar + path("dateTimeFormats")
+        result = {}
+        for style in STYLES:
+            source = self.find(locale, calendar + path(
+                f"dateFormats/dateFormatLength[@type='{style}']/dateFormat/pattern"), prefer_ascii=True)
+            if source is not None:
+                result[f"#date/{style}"] = compile_pattern(source)
+        candidates = time + path("availableFormats")
+        for key in self.alias_keys(locale, candidates):
+            attrs = dict(key[-1][1])
+            skeleton = attrs["id"]
+            if "alt" not in attrs and all(c in "GyUrMLdEec" for c in skeleton):
+                value = self.find(locale, key, prefer_ascii=True)
+                if value is not None:
+                    result[f"p/{skeleton}"] = compile_pattern(value)
+        self.intervals(locale, time, result, self.alias_keys)
+        for width, variant in NAME_WIDTHS:
+            for context, local_kind in (("format", "M"), ("stand-alone", "L")):
+                stem = calendar + path(f"months/monthContext[@type='{context}']/monthWidth[@type='{width}']")
+                count = 13 if kind in ("hebrew", "coptic", "ethiopic", "ethiopic-amete-alem") else 12
+                for month in range(1, count + 1):
+                    name = self.find(locale, stem + path(f"month[@type='{month}']"))
+                    result[f"n/{local_kind}/{variant}/{month}"] = name
+                if kind == "hebrew":
+                    result[f"n/{local_kind}/{variant}/7L"] = self.find(locale, stem + (step("month", type="7", yeartype="leap"),))
+                if kind in ("chinese", "dangi"):
+                    result[f"n/{local_kind}/{variant}/leap"] = self.find(locale, calendar + path(
+                        f"monthPatterns/monthPatternContext[@type='{context}']/monthPatternWidth[@type='{width}']/monthPattern[@type='leap']"))
+            section = {3: "eraAbbr", 4: "eraNames", 5: "eraNarrow"}[variant]
+            for era_id, name in eras.items():
+                value = self.find(locale, calendar + path(f"eras/{section}/era[@type='{era_id}']"))
+                result[f"n/G/{variant}/{name}"] = value
+        if kind in ("chinese", "dangi"):
+            for context, letter in (("format", "M"), ("stand-alone", "L")):
+                result[f"n/{letter}/1/leap"] = (self.find(locale, calendar + path(
+                    f"monthPatterns/monthPatternContext[@type='{context}']/monthPatternWidth[@type='numeric']/monthPattern[@type='leap']")) or
+                    result[f"n/{letter}/3/leap"])
+            stem = calendar + path("cyclicNameSets/cyclicNameSet[@type='years']/cyclicNameContext[@type='format']/cyclicNameWidth[@type='abbreviated']")
+            for year in range(1, 61):
+                result[f"n/U/3/{year}"] = self.find(locale, stem + path(f"cyclicName[@type='{year}']"))
+        return result
+
+    def intervals(self, locale, time, output, keys):
+        intervals = time + path("intervalFormats")
+        fallback = self.find(locale, intervals + path("intervalFormatFallback"))
+        if fallback is not None:
+            output["#range"] = compile_pattern(fallback)
+        for key in keys(locale, intervals):
+            if key[-1][0] != "greatestDifference" or "alt" in dict(key[-1][1]):
+                continue
+            skeleton = dict(key[-2][1])["id"]
+            difference = dict(key[-1][1])["id"]
+            value = self.find(locale, key)
+            if value is None:
+                continue
+            for prefix in ("latestFirst:", "earliestFirst:"):
+                if value.startswith(prefix):
+                    value = value[len(prefix):]
+                    if prefix == "latestFirst:":
+                        difference += "!"
+                    break
+            output[f"r/{skeleton}/{difference}"] = compile_pattern(value)
 
     def locale(self, locale, available):
         out = {}
@@ -163,22 +255,8 @@ class Dates:
             skeleton = attrs["id"]
             if "alt" not in attrs and all(c in "GyMLdEecabBhHKkmsSvzOVXx" for c in skeleton):
                 out["p/" + skeleton] = compile_pattern(self.find(locale, key, prefer_ascii=True))
-        intervals = date_time + path("intervalFormats")
-        out["#range"] = compile_pattern(self.find(locale, intervals + path("intervalFormatFallback")))
-        for key in self.under(locale, intervals):
-            if key[-1][0] != "greatestDifference" or "alt" in dict(key[-1][1]):
-                continue
-            skeleton = dict(key[-2][1])["id"]
-            difference = dict(key[-1][1])["id"]
-            value = self.find(locale, key)
-            for prefix in ("latestFirst:", "earliestFirst:"):
-                if value.startswith(prefix):
-                    value = value[len(prefix):]
-                    if prefix == "latestFirst:":
-                        difference += "!"
-                    break
-            out[f"r/{skeleton}/{difference}"] = compile_pattern(value)
-        for width, kind in (("abbreviated", "3"), ("wide", "4"), ("narrow", "5")):
+        self.intervals(locale, date_time, out, self.under)
+        for width, kind in NAME_WIDTHS:
             for context, local_kind in (("format", "M"), ("stand-alone", "L")):
                 for i in range(1, 13):
                     name = self.find(locale, calendar + path(
@@ -195,9 +273,9 @@ class Dates:
             for period in ("am", "pm"):
                 out[f"n/a/{kind}/{period}"] = self.find(locale, calendar + path(
                     f"dayPeriods/dayPeriodContext[@type='format']/dayPeriodWidth[@type='{width}']/dayPeriod[@type='{period}']"))
-            for era in ("0", "1"):
-                section = {"3": "eraAbbr", "4": "eraNames", "5": "eraNarrow"}[kind]
-                out[f"n/G/{kind}/{era}"] = self.find(locale, calendar + path(f"eras/{section}/era[@type='{era}']"))
+            for era, name in ((0, "bce"), (1, "ce")):
+                section = {3: "eraAbbr", 4: "eraNames", 5: "eraNarrow"}[kind]
+                out[f"n/G/{kind}/{name}"] = self.find(locale, calendar + path(f"eras/{section}/era[@type='{era}']"))
         for key, value in self.local(locale)[0].items():
             if key[0][0] == "timeZoneNames":
                 if key[1][0] in ("hourFormat", "gmtFormat", "regionFormat"):
@@ -207,8 +285,9 @@ class Dates:
                     group = "m" if key[1][0] == "metazone" else "z"
                     name = dict(key[1][1])["type"]
                     out[f"{group}/{name}/{key[2][0]}/{key[3][0]}"] = value
-            elif key[0][0] == "symbols" and key[-1] == step("decimal"):
-                out["d/" + dict(key[0][1])["numberSystem"]] = value
+        for name, (kind, eras) in CALENDARS.items():
+            out.update((f"c/{name}/{key}", value) for key, value in self.calendar(locale, kind, eras).items())
+        self.find.cache_clear()
         return {key: value for key, value in out.items() if value is not None}
 
     def zones(self):
@@ -238,10 +317,7 @@ class Dates:
                 k: v for k, v in entries.items()
                 if k.startswith("#parent") or inherited.get(k) != v
             }))
-        digits = {e.get("id"): e.get("digits") for e in
-                  self.cldr.xml("supplemental/numberingSystems.xml").iter("numberingSystem")
-                  if e.get("type") == "numeric"}
-        records.extend((("#digits", digits), ("#zones", self.zones())))
+        records.append(("#zones", self.zones()))
         packed = PackedStrings()
         index = bytearray()
         lists = {}

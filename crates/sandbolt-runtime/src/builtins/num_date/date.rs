@@ -349,9 +349,9 @@ fn year_from_days(days: i64) -> i64 {
     year
 }
 
-pub(in crate::builtins) struct Fields {
-    pub(in crate::builtins) parts: [i64; 7],
-    pub(in crate::builtins) weekday: usize,
+struct Fields {
+    parts: [i64; 7],
+    weekday: usize,
     offset: i32,
 }
 
@@ -361,10 +361,6 @@ fn offset_seconds(ctx: &mut ExecCtx<'_, '_>, time: i64) -> JsResult<i32> {
 
 fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields> {
     let offset = if local { offset_seconds(ctx, time)? } else { 0 };
-    Ok(fields_at_offset(time, offset))
-}
-
-pub(in crate::builtins) fn fields_at_offset(time: i64, offset: i32) -> Fields {
     let t = time + i64::from(offset) * 1000;
     let days = t.div_euclid(DAY_MS);
     let time = t.rem_euclid(DAY_MS);
@@ -375,7 +371,7 @@ pub(in crate::builtins) fn fields_at_offset(time: i64, offset: i32) -> Fields {
         day -= month_days(year, month);
         month += 1;
     }
-    Fields {
+    Ok(Fields {
         parts: [
             year,
             month as i64,
@@ -387,7 +383,7 @@ pub(in crate::builtins) fn fields_at_offset(time: i64, offset: i32) -> Fields {
         ],
         weekday: (days + 4).rem_euclid(7) as usize,
         offset,
-    }
+    })
 }
 
 fn make_time(ctx: &mut ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> JsResult<f64> {

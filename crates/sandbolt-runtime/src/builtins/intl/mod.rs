@@ -1,7 +1,7 @@
 mod collator;
 pub(super) mod datetime;
 mod display_names;
-mod duration;
+pub(super) mod duration;
 mod list;
 mod locale;
 pub(in crate::builtins) mod number;
