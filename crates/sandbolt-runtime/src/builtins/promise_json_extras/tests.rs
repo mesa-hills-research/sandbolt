@@ -1,5 +1,6 @@
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
+
+use crate::tests::Shared;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
@@ -703,7 +704,7 @@ fn json_traversals_check_stack_heap_and_interrupt_limits() {
             failures += 1;
         }
         assert!(failures > 0);
-        let calls = Rc::new(Cell::new(0));
+        let calls = Shared::new(0);
         let count = calls.clone();
         ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
             count.set(count.get() + 1);
@@ -1205,7 +1206,7 @@ fn json_parse_fast_paths_handle_numbers_strings_keys_and_interrupts() {
         &mut interrupted_engine,
         "globalThis.big = '[' + '0,'.repeat(2500) + '0]';",
     );
-    let polls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let polls = crate::tests::Shared::new(0usize);
     interrupted_engine
         .runtime_mut()
         .set_interrupt_handler(Some(Box::new({

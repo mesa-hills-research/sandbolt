@@ -1,5 +1,4 @@
-use std::cell::Cell;
-use std::rc::Rc;
+use crate::tests::Shared;
 
 use crate::object::{ErrorKind, ObjectFlags};
 use crate::ops::call::construct;
@@ -312,7 +311,7 @@ fn repeat_and_pad_poll_during_copy() {
         rt.with_scope(rt.default_realm(), |ctx| {
             let s = ctx.new_string("x").unwrap();
             let n = num(ctx, 200_000.0);
-            let count = Rc::new(Cell::new(0));
+            let count = Shared::new(0);
             let polls = count.clone();
             ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
                 let n = polls.get() + 1;
@@ -457,7 +456,7 @@ fn catastrophic_regexp_backtracking_is_interruptible() {
             .new_string("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
             .unwrap();
         let re = re(ctx, "^(a+)+$", "");
-        let count = Rc::new(Cell::new(0));
+        let count = Shared::new(0);
         let polls = count.clone();
         ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
             let n = polls.get() + 1;
@@ -862,7 +861,7 @@ fn split_tries_no_match_at_the_end_of_the_subject() {
     // At the end, `$` holds and the loop after it runs 2^31 times. Split never
     // tries a match there, so the polls stay few.
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let polls = Rc::new(Cell::new(0));
+    let polls = Shared::new(0);
     engine.set_interrupt_handler(Some(Box::new({
         let polls = polls.clone();
         move || {
@@ -939,14 +938,40 @@ fn exec_reuses_source_only_when_it_is_the_literal_match() {
             let result = regexp::fast_regexp_exec(ctx, id, val_as_string(ctx.get(input)), false)
                 .unwrap()
                 .unwrap();
-            let ObjectData::Array(result) = &ctx.heap().object(result.as_object().unwrap()).data
+            let ObjectData::Array(array) = &ctx.heap().object(result.as_object().unwrap()).data
             else {
                 panic!("expected a match array");
             };
-            assert_text(ctx, result.elements[0], expected);
-            assert_eq!(result.elements[0] == ctx.get(source), reuse, "{pattern}");
+            assert_eq!(array.elements.capacity() == 0, reuse, "{pattern}");
+            let result = ctx.root(result).unwrap();
+            let first = crate::ops::property::get_property(ctx, result, PropKey::index(0).unwrap())
+                .unwrap();
+            assert_text(ctx, first, expected);
+            assert_eq!(first == ctx.get(source), reuse, "{pattern}");
         }
     });
+}
+
+#[test]
+fn single_literal_matches_have_ordinary_array_properties() {
+    assert_eq!(
+        eval_fresh(
+            r#"
+            const result = /fox/.exec('afox');
+            const d = Object.getOwnPropertyDescriptor(result, '0');
+            const before = [Array.isArray(result), Object.getPrototypeOf(result) === Array.prototype,
+                Reflect.ownKeys(result), d.value, d.writable, d.enumerable, d.configurable];
+            result.push('tail');
+            result[0] = 'changed';
+            result.extra = 8;
+            const after = [...result];
+            delete result[0];
+            result.length = 0;
+            JSON.stringify([before, after, Reflect.ownKeys(result), result.length, result.extra]);
+            "#,
+        ),
+        r#"[[true,true,["0","length","index","input","groups"],"fox",true,true,true],["changed","tail"],["length","index","input","groups","extra"],0,8]"#,
+    );
 }
 
 #[test]

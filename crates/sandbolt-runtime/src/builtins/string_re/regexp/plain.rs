@@ -96,8 +96,8 @@ pub(super) fn plain(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<ObjId> {
     .then_some(id)
 }
 
-fn program(ctx: &ExecCtx<'_, '_>, id: ObjId) -> Rc<RegExpProgram> {
-    Rc::clone(&regexp_data(ctx, id).program)
+fn program(ctx: &ExecCtx<'_, '_>, id: ObjId) -> Arc<RegExpProgram> {
+    Arc::clone(&regexp_data(ctx, id).program)
 }
 
 /// `ToLength(lastIndex)` of a plain RegExp, which holds a number.
@@ -734,6 +734,10 @@ mod tests {
                 Err(Abrupt::Interrupted)
             );
             assert_eq!(last_index(ctx, id), 3);
+        });
+        runtime.set_interrupt_handler(None);
+        runtime.vm.interrupts.begin();
+        runtime.with_scope(realm, |ctx| {
             let ctor = ctx.root(Value::object(ctx.realm().regexp_ctor)).unwrap();
             let left = named(ctx, ctor, "leftContext").unwrap();
             let left = string_id(ctx.get(left));

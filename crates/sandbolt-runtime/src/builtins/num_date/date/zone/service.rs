@@ -1,5 +1,5 @@
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::root::ExecCtx;
 use crate::value::{Abrupt, JsResult};
@@ -106,7 +106,7 @@ pub(crate) enum Disambiguation {
 pub(crate) enum TimeZone {
     Utc(&'static str),
     Fixed(i32),
-    Named(Rc<Named>),
+    Named(Arc<Named>),
 }
 
 impl fmt::Debug for TimeZone {
@@ -140,7 +140,7 @@ impl Named {
         ledger
             .charge_bytes(Self::SIZE)
             .map_err(|_| TimeZoneError::HeapLimit)?;
-        Ok(TimeZone::Named(Rc::new(Self {
+        Ok(TimeZone::Named(Arc::new(Self {
             rules,
             id,
             primary,

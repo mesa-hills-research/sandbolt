@@ -329,11 +329,50 @@ impl<T: ArenaItem> Arena<T> {
     }
 
     pub(crate) fn sweep(&mut self) {
+        self.sweep_with(drop);
+    }
+
+    /// Removes every unmarked cell and hands it to `dispose`, which drops it.
+    /// Each cell's slot is free and unmarked before `dispose` sees it, so a
+    /// `dispose` that catches a panic leaves the arena whole.
+    pub(crate) fn sweep_with(&mut self, mut dispose: impl FnMut(T)) {
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
             if slot.value.is_some() && slot.mark.replace(Mark::White) == Mark::White {
                 let id = T::Id::from_parts(index as u32, slot.generation);
-                self.remove(id);
+                if let Some(value) = self.remove(id) {
+                    dispose(value);
+                }
+            }
+        }
+    }
+
+    /// Removes every cell that `select` picks and hands it to `dispose`, as
+    /// [`Arena::sweep_with`] does.
+    pub(crate) fn remove_where(
+        &mut self,
+        mut select: impl FnMut(&T) -> bool,
+        mut dispose: impl FnMut(T),
+    ) {
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            if slot.value.as_ref().is_some_and(&mut select) {
+                let id = T::Id::from_parts(index as u32, slot.generation);
+                if let Some(value) = self.remove(id) {
+                    dispose(value);
+                }
+            }
+        }
+    }
+
+    /// Clears the marks of a marking that was abandoned, so every cell
+    /// survives and the next collection starts afresh.
+    pub(crate) fn unmark_all(&self) {
+        debug_assert!(self.gray.get().is_none());
+        for slot in self.slots.iter() {
+            if slot.value.is_some() {
+                slot.mark.set(Mark::White);
+                slot.next.set(None);
             }
         }
     }

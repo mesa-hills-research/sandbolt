@@ -1,6 +1,8 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use sandbolt_runtime::api::JsEngine;
@@ -154,11 +156,11 @@ impl Drop for Session {
 
 #[derive(Default)]
 pub(crate) struct Countdown {
-    pub enabled: Cell<bool>,
-    pub fired: Cell<bool>,
+    pub enabled: AtomicBool,
+    pub fired: AtomicBool,
 }
 
-pub(crate) fn interrupt(engine: &mut JsEngine, budget: Budget, countdown: Rc<Countdown>) {
+pub(crate) fn interrupt(engine: &mut JsEngine, budget: Budget, countdown: Arc<Countdown>) {
     let mut remaining_polls = 150u32;
     let mut clock_tick = 0u32;
     engine.set_interrupt_handler(Some(Box::new(move || {
@@ -166,10 +168,10 @@ pub(crate) fn interrupt(engine: &mut JsEngine, budget: Budget, countdown: Rc<Cou
             return true;
         }
         clock_tick = (clock_tick + 1) & 255;
-        if countdown.enabled.get() {
+        if countdown.enabled.load(Relaxed) {
             remaining_polls = remaining_polls.saturating_sub(1);
-            countdown.fired.set(remaining_polls == 0);
-            return countdown.fired.get();
+            countdown.fired.store(remaining_polls == 0, Relaxed);
+            return countdown.fired.load(Relaxed);
         }
         false
     })));
@@ -530,7 +532,7 @@ mod tests {
     fn host_interrupts_and_range() {
         let mut engine = JsEngine::new(Default::default()).unwrap();
         let budget = Budget::new(Duration::from_secs(1));
-        let countdown = Rc::new(Countdown::default());
+        let countdown = Arc::new(Countdown::default());
         let session = Session::new(budget.clone(), false, false);
         session.install(&mut engine).unwrap();
         interrupt(&mut engine, budget, countdown.clone());
@@ -555,7 +557,7 @@ mod tests {
             for _ in 0..151 {
                 ctx.check_interrupt().unwrap();
             }
-            countdown.enabled.set(true);
+            countdown.enabled.store(true, Relaxed);
             for _ in 0..149 {
                 ctx.check_interrupt().unwrap();
             }
@@ -563,7 +565,7 @@ mod tests {
                 ctx.check_interrupt(),
                 Err(sandbolt_runtime::Abrupt::Interrupted)
             );
-            assert!(countdown.fired.get());
+            assert!(countdown.fired.load(Relaxed));
         });
     }
 
@@ -573,7 +575,7 @@ mod tests {
         let budget = Budget::new(Duration::from_secs(5));
         let session = Session::new(budget.clone(), true, false);
         session.install(&mut engine).unwrap();
-        interrupt(&mut engine, budget, Rc::default());
+        interrupt(&mut engine, budget, Arc::default());
         engine.eval(source, Default::default()).unwrap();
         session.finish();
         assert!(session.output().is_empty());

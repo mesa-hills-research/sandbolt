@@ -14,6 +14,7 @@ pub fn is_callable(heap: &Heap, id: ObjId) -> bool {
     match &heap.object(id).data {
         ObjectData::BytecodeFunction(_)
         | ObjectData::NativeFunction(_)
+        | ObjectData::HostFunction(_)
         | ObjectData::BoundFunction(_)
         | ObjectData::WrappedFunction(_) => true,
         ObjectData::Proxy(data) => data.callable,
@@ -45,6 +46,7 @@ fn lookup_function_realm(heap: &Heap, mut id: ObjId) -> Result<Option<RealmId>, 
         match &heap.object(id).data {
             ObjectData::NativeFunction(f) => return Ok(Some(f.realm)),
             ObjectData::BytecodeFunction(f) => return Ok(Some(f.realm)),
+            ObjectData::HostFunction(f) => return Ok(Some(f.realm)),
             ObjectData::WrappedFunction(f) => return Ok(Some(f.realm)),
             ObjectData::BoundFunction(f) => id = f.target,
             ObjectData::Proxy(p) => id = p.target.ok_or(())?,
@@ -383,6 +385,7 @@ fn enter_call(
             }
             ObjectData::BytecodeFunction(_)
             | ObjectData::NativeFunction(_)
+            | ObjectData::HostFunction(_)
             | ObjectData::WrappedFunction(_) => break,
             _ => return Err(ctx.throw_type_error("not a function")),
         }
@@ -399,6 +402,8 @@ fn enter_call(
             }
             (f.realm, Some(f.code), !f.is_derived_constructor)
         }
+        // A host constructor makes its own instance.
+        ObjectData::HostFunction(f) => (f.realm, None, false),
         _ => unreachable!(),
     };
     let compiled = code.and_then(|id| ctx.heap().bytecode.get(id).unwrap().compiled.as_ref());
@@ -572,7 +577,7 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
                     .and_then(|()| execute_mini(ctx, frame, index, code))
             }
         } else {
-            native(ctx, frame)
+            native_or_host(ctx, frame)
                 .and_then(|value| exec::native_stack(ctx, value))
                 .map(Some)
         }
@@ -632,6 +637,13 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
         }
     }
     Ok(())
+}
+
+fn native_or_host(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
+    if let ObjectData::HostFunction(_) = &ctx.heap().object(frame.callee).data {
+        return crate::host::call(ctx, frame);
+    }
+    native(ctx, frame)
 }
 
 fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {

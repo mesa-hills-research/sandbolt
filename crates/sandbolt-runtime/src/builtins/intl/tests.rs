@@ -401,7 +401,7 @@ fn collator_caches_its_compare_and_traces_both_directions() {
 
 #[test]
 fn collator_checks_for_stop_inside_a_long_comparison() {
-    use std::{cell::Cell, rc::Rc};
+    use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     eval(
@@ -413,22 +413,57 @@ fn collator_checks_for_stop_inside_a_long_comparison() {
         'ready'
     "#,
     );
-    let polls = Rc::new(Cell::new(0));
-    engine.set_interrupt_handler(Some(Box::new({
-        let polls = polls.clone();
-        move || {
-            polls.set(polls.get() + 1);
-            polls.get() >= 4
-        }
-    })));
-    let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
-    assert!(
-        matches!(result, Err(EngineError::Interrupted)),
-        "{result:?}"
-    );
-    assert_eq!(polls.get(), 4);
-    engine.set_interrupt_handler(None);
+    for by_handle in [false, true] {
+        let polls = Shared::new(0);
+        let stop = engine.interrupt_handle();
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                let count = polls.get() + 1;
+                polls.set(count);
+                if count < 4 {
+                    return false;
+                }
+                if by_handle {
+                    stop.interrupt();
+                    false
+                } else {
+                    true
+                }
+            }
+        })));
+        let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
+        assert_eq!(result, Err(EngineError::Interrupted));
+        assert_eq!(polls.get(), 4);
+        engine.set_interrupt_handler(None);
+        engine.clear_interrupt();
+    }
     assert_eq!(eval(&mut engine, "compare(a, b)"), "-1");
+}
+
+#[test]
+fn number_format_checks_for_a_stop_during_a_long_input_copy() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        "const format = new Intl.NumberFormat('en').format; const input = ' '.repeat(16384) + '12';",
+    );
+    let stop = engine.interrupt_handle();
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        if polls == 4 {
+            stop.interrupt();
+        }
+        false
+    })));
+    assert_eq!(
+        engine.eval_to_string("format(input)", EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+    engine.set_interrupt_handler(None);
+    engine.clear_interrupt();
+    assert_eq!(eval(&mut engine, "format(input)"), "12");
 }
 
 #[test]

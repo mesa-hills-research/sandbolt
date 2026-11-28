@@ -2,7 +2,11 @@ use crate::arena::{Arena, ArenaItem};
 use crate::atom::PropKey;
 #[cfg(feature = "gc_stress")]
 use crate::atom::{AtomTable, KeyKind};
-use crate::heap::Heap;
+use std::any::Any;
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::heap::{Heap, HeapId};
 use crate::ledger::TrackedVec;
 use crate::object::{ObjectData, WeakKey};
 use crate::realm::Runtime;
@@ -28,9 +32,20 @@ pub(crate) struct Collecting(());
 
 pub struct Tracer<'h> {
     heap: &'h Heap,
+    /// The first panic of host data's `trace`, which abandons the marking.
+    panic: Cell<Option<Box<dyn Any + Send>>>,
 }
 
 impl Tracer<'_> {
+    pub(crate) fn heap_id(&self) -> HeapId {
+        self.heap.id
+    }
+
+    pub(crate) fn keep_panic(&self, payload: Box<dyn Any + Send>) {
+        let first = self.panic.take().unwrap_or(payload);
+        self.panic.set(Some(first));
+    }
+
     pub fn key(&self, key: PropKey) {
         if let Some(value) = self.heap.dynamic_key_value(key) {
             value.trace(self);
@@ -132,11 +147,15 @@ impl Runtime {
     pub fn collect(&mut self) {
         let collecting = Collecting(());
         let heap = &mut self.heap;
+        heap.ledger.fold_releases();
         let mut weak_maps = None;
         let mut finalizers = None;
         let mut other_weak = None;
-        {
-            let tracer = Tracer { heap };
+        let trace_panic = {
+            let tracer = Tracer {
+                heap,
+                panic: Cell::new(None),
+            };
             self.vm.stack.trace(&tracer);
             self.vm.frames.trace(&tracer);
             for (_, result) in self.vm.construction_results.iter() {
@@ -149,6 +168,7 @@ impl Runtime {
             self.job_queue.trace(&tracer);
             self.async_waits.trace(&tracer);
             heap.symbol_registry.trace(&tracer);
+            heap.state.trace(&tracer);
             for (_, record) in heap.persistent_roots.iter() {
                 record.trace(&tracer);
             }
@@ -221,6 +241,22 @@ impl Runtime {
                     }
                 }
             }
+            tracer.panic.into_inner()
+        };
+        if let Some(payload) = trace_panic {
+            // Host data that panicked while tracing may have left values
+            // unmarked, so this collection frees nothing.
+            macro_rules! unmark_all {
+                ($($arena:ident),+ $(,)?) => { $( heap.$arena.unmark_all(); )+ };
+            }
+            heap_arenas!(unmark_all);
+            let ceiling = heap.ledger.limit_bytes() - heap.ledger.reserve_bytes();
+            let used = heap.ledger.used_bytes();
+            heap.ledger
+                .set_gc_threshold(used.saturating_add(used.max(512 * 1024)).min(ceiling));
+            heap.ledger.reset_gc_allocated(used);
+            self.vm.interrupts.keep_panic(payload);
+            return;
         }
 
         // The module cache keeps records for a live realm but doesn't root the realm itself.
@@ -242,10 +278,23 @@ impl Runtime {
                 }
             }
         }
-        macro_rules! sweep_all {
-            ($($arena:ident),+ $(,)?) => { $( heap.$arena.sweep(); )+ };
+        // Host finalizers run here, each under its own catch.
+        let mut finalizer_panic = None;
+        heap.objects.sweep_with(|object| {
+            if object.data.runs_host_code() {
+                let finalize = AssertUnwindSafe(move || drop(object));
+                if let Err(payload) = catch_unwind(finalize) {
+                    finalizer_panic.get_or_insert(payload);
+                }
+            }
+        });
+        macro_rules! sweep_rest {
+            (objects, $($arena:ident),+ $(,)?) => { $( heap.$arena.sweep(); )+ };
         }
-        heap_arenas!(sweep_all);
+        heap_arenas!(sweep_rest);
+        if let Some(payload) = finalizer_panic {
+            self.vm.interrupts.keep_panic(payload);
+        }
 
         for list in [weak_maps, finalizers, other_weak] {
             heap.objects
@@ -288,6 +337,7 @@ impl Runtime {
         heap_arenas!(shrink_all);
         shrink_all!(persistent_roots);
         heap.collections += 1;
+        heap.ledger.fold_releases();
         let ceiling = heap.ledger.limit_bytes() - heap.ledger.reserve_bytes();
         let used = heap.ledger.used_bytes();
         let live = used.saturating_sub(slack);

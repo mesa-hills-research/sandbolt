@@ -1,5 +1,8 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
@@ -105,8 +108,20 @@ struct EmptyShapeCache {
     seed: RandomState,
 }
 
+/// Tells heaps apart, even heaps that share a ledger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HeapId(u64);
+
+impl HeapId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Relaxed))
+    }
+}
+
 pub struct Heap {
     pub ledger: HeapLedger,
+    pub(crate) id: HeapId,
     pub objects: Arena<JsObject>,
     pub strings: Arena<JsString>,
     pub shapes: Arena<Shape>,
@@ -125,6 +140,32 @@ pub struct Heap {
     pub(crate) collections: usize,
     empty_shapes: EmptyShapeCache,
     pub(crate) building_shapes: bool,
+    /// The host's state, set through `JsEngine::set_state`.
+    pub(crate) state: crate::host::EngineState,
+}
+
+impl Drop for Heap {
+    /// Runs the finalizers of the host objects still alive and drops the
+    /// host's state, each under its own catch, then resumes the first panic
+    /// unless the thread is already unwinding, when a second panic would
+    /// abort.
+    fn drop(&mut self) {
+        let mut first = self.state.clear();
+        self.objects.remove_where(
+            |object| object.data.runs_host_code(),
+            |object| {
+                let finalize = AssertUnwindSafe(move || drop(object));
+                if let Err(payload) = catch_unwind(finalize) {
+                    first.get_or_insert(payload);
+                }
+            },
+        );
+        if let Some(payload) = first
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
+        }
+    }
 }
 
 impl Heap {
@@ -136,6 +177,7 @@ impl Heap {
     pub fn with_ledger(ledger: HeapLedger) -> AllocResult<Self> {
         let mut heap = Self {
             ledger,
+            id: HeapId::next(),
             objects: Arena::new(),
             strings: Arena::new(),
             shapes: Arena::new(),
@@ -154,6 +196,7 @@ impl Heap {
             collections: 0,
             empty_shapes: EmptyShapeCache::default(),
             building_shapes: false,
+            state: Default::default(),
         };
         for symbol in WellKnown::ALL {
             heap.symbol_registry.insert(
@@ -165,6 +208,30 @@ impl Heap {
             )?;
         }
         Ok(heap)
+    }
+
+    /// Whether every cell `value` names is alive.
+    pub(crate) fn holds(&self, value: Value) -> bool {
+        match value.decode() {
+            ValueKind::Object(id) => self.objects.get_weak(id).is_some(),
+            ValueKind::String(id) => self.strings.get_weak(id).is_some(),
+            ValueKind::Symbol(id) => self.symbols.get_weak(id).is_some(),
+            ValueKind::BigInt(id) => self.bigints.get_weak(id).is_some(),
+            ValueKind::Bytecode(id) => self.bytecode.get_weak(id).is_some(),
+            ValueKind::Module(id) => self.modules.get_weak(id).is_some(),
+            ValueKind::VarRef(id) => self.var_refs.get_weak(id).is_some(),
+            ValueKind::Accessor(id) => self.accessors.get_weak(id).is_some(),
+            ValueKind::BindingKey(_, _) => false,
+            ValueKind::Float64(_)
+            | ValueKind::Int32(_)
+            | ValueKind::Bool(_)
+            | ValueKind::Null
+            | ValueKind::Undefined
+            | ValueKind::Uninitialized
+            | ValueKind::Empty
+            | ValueKind::ShortBigInt(_)
+            | ValueKind::CatchOffset(_) => true,
+        }
     }
 
     pub fn collection_count(&self) -> usize {

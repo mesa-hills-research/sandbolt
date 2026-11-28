@@ -2,9 +2,6 @@
 //! (ECMA-262 15.10), so they recurse in constant stack. Everywhere else the
 //! stack grows as before.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use crate::api::{EvalOptions, JsEngine};
 use crate::{EngineError, EngineLimits};
 
@@ -485,7 +482,7 @@ fn forwarding_builtins_drop_their_frames_even_from_ordinary_code() {
         stack_bytes: 64 * 1024,
     })
     .unwrap();
-    let polls = Rc::new(Cell::new(0));
+    let polls = crate::tests::Shared::new(0);
     engine.set_interrupt_handler(Some(Box::new({
         let polls = polls.clone();
         move || {
@@ -524,7 +521,7 @@ fn endless_tail_recursion_is_interrupted() {
         "'use strict'; var spin = n => n < 0 || spin(n + 1); spin(0)",
     ] {
         let mut engine = small_stack();
-        let polls = Rc::new(Cell::new(0));
+        let polls = crate::tests::Shared::new(0);
         engine.set_interrupt_handler(Some(Box::new({
             let polls = polls.clone();
             move || {

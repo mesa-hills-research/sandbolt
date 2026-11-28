@@ -1,5 +1,4 @@
-use std::cell::Cell;
-use std::rc::Rc;
+use crate::tests::Shared;
 
 use super::*;
 use crate::builtins::promise_json_extras::fulfill_promise;
@@ -245,7 +244,7 @@ fn huge_fill_charges_dense_storage_before_writing() {
 #[test]
 fn fill_polls_interrupt_between_dense_chunks() {
     let mut rt = setup(EngineLimits::default());
-    let checks = Rc::new(Cell::new(0));
+    let checks = Shared::new(0);
     let count = checks.clone();
     rt.set_interrupt_handler(Some(Box::new(move || {
         count.set(count.get() + 1);

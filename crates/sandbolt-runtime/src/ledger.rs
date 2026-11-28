@@ -1,7 +1,9 @@
 use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::rc::Rc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AllocError {
@@ -12,116 +14,654 @@ pub enum AllocError {
 
 pub type AllocResult<T> = Result<T, AllocError>;
 
+const DISARMED: usize = usize::MAX;
+
+#[derive(Clone, Copy, Debug)]
+struct Snapshot {
+    used: usize,
+    peak: usize,
+    gc_threshold: usize,
+    gc_allocated: usize,
+    failpoint: usize,
+}
+
+impl Snapshot {
+    const EMPTY: Self = Self {
+        used: 0,
+        peak: 0,
+        gc_threshold: 0,
+        gc_allocated: 0,
+        failpoint: DISARMED,
+    };
+}
+
 #[derive(Debug)]
-struct Account {
-    used_bytes: Cell<usize>,
-    peak_bytes: Cell<usize>,
-    limit_bytes: usize,
+struct PlainCounts {
+    used: Cell<usize>,
+    peak: Cell<usize>,
     gc_threshold: Cell<usize>,
     gc_allocated: Cell<usize>,
-    reserve_bytes: usize,
-    failpoint_countdown: Cell<Option<usize>>,
+    failpoint: Cell<usize>,
+    // An armed failpoint sends all nonzero charges through the full check.
+    fast_limit: Cell<usize>,
+}
+
+impl PlainCounts {
+    const fn new(n: Snapshot) -> Self {
+        Self {
+            used: Cell::new(n.used),
+            peak: Cell::new(n.peak),
+            gc_threshold: Cell::new(n.gc_threshold),
+            gc_allocated: Cell::new(n.gc_allocated),
+            failpoint: Cell::new(n.failpoint),
+            fast_limit: Cell::new(0),
+        }
+    }
+
+    fn replace(&self, n: Snapshot) -> Snapshot {
+        Snapshot {
+            used: self.used.replace(n.used),
+            peak: self.peak.replace(n.peak),
+            gc_threshold: self.gc_threshold.replace(n.gc_threshold),
+            gc_allocated: self.gc_allocated.replace(n.gc_allocated),
+            failpoint: self.failpoint.replace(n.failpoint),
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            used: self.used.get(),
+            peak: self.peak.get(),
+            gc_threshold: self.gc_threshold.get(),
+            gc_allocated: self.gc_allocated.get(),
+            failpoint: self.failpoint.get(),
+        }
+    }
+
+    fn refresh_fast_limit(&self, ceiling: usize) {
+        self.fast_limit.set(if self.failpoint.get() == DISARMED {
+            ceiling
+        } else {
+            0
+        });
+    }
+
+    #[inline]
+    fn try_fast_charge(&self, bytes: usize) -> bool {
+        let Some(used) = self.used.get().checked_add(bytes) else {
+            return false;
+        };
+        if used > self.fast_limit.get() {
+            return false;
+        }
+        self.used.set(used);
+        self.peak.set(self.peak.get().max(used));
+        true
+    }
+
+    fn should_collect(&self, ceiling: usize) -> bool {
+        let threshold = self.gc_threshold.get();
+        threshold < ceiling
+            && (self.used.get() >= threshold || self.gc_allocated.get() >= threshold)
+    }
+
+    fn note_slot_allocation(&self, bytes: usize) {
+        self.gc_allocated
+            .set(self.gc_allocated.get().saturating_add(bytes));
+    }
+
+    #[inline]
+    fn charge(&self, bytes: usize, limit: usize, emergency: bool) -> AllocResult<()> {
+        let countdown = if emergency {
+            DISARMED
+        } else {
+            self.failpoint.get()
+        };
+        if countdown == 0 {
+            self.failpoint.set(DISARMED);
+            return Err(AllocError::Failpoint);
+        }
+        let used = self
+            .used
+            .get()
+            .checked_add(bytes)
+            .filter(|&n| n <= limit)
+            .ok_or(AllocError::Limit)?;
+        self.used.set(used);
+        self.peak.set(self.peak.get().max(used));
+        if countdown != DISARMED {
+            self.failpoint.set(countdown - 1);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn release(&self, bytes: usize) {
+        self.used.set(
+            self.used
+                .get()
+                .checked_sub(bytes)
+                .expect("heap charge underflow"),
+        );
+    }
+}
+
+thread_local! {
+    // Only dedicated accounts take this slot. Keep the owning reference
+    // separate so only entry and exit touch its TLS slot.
+    static ACTIVE: (Cell<usize>, PlainCounts) = const { (Cell::new(0), PlainCounts::new(Snapshot::EMPTY)) };
+    static ACTIVE_OWNER: Cell<Option<HeapLedger>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CountState {
+    Idle,
+    Active,
+    Parked(std::thread::ThreadId),
+}
+
+#[derive(Debug)]
+struct Idle {
+    state: CountState,
+    counts: PlainCounts,
+}
+
+#[derive(Debug)]
+struct Dedicated {
+    // The guard is used only while copying or inspecting the checkpoint.
+    // No engine or host code runs with the guard held.
+    idle: Mutex<Idle>,
+    released: AtomicUsize,
+}
+
+impl Dedicated {
+    #[cold]
+    #[inline(never)]
+    fn read_idle<R>(&self, run: impl FnOnce(&PlainCounts) -> R) -> R {
+        let idle = self.idle.lock().unwrap();
+        if idle.state != CountState::Active {
+            self.fold(&idle.counts);
+        }
+        run(&idle.counts)
+    }
+
+    fn fold(&self, counts: &PlainCounts) {
+        if self.released.load(Relaxed) != 0 {
+            counts.release(self.released.swap(0, Relaxed));
+        }
+    }
+
+    fn activate(&self, owner: &HeapLedger) -> CountState {
+        let mut idle = self.idle.lock().unwrap();
+        self.fold(&idle.counts);
+        ACTIVE.with(|(id, counts)| {
+            id.set(owner.account_id());
+            counts.replace(idle.counts.snapshot());
+            counts.refresh_fast_limit(owner.ceiling());
+        });
+        std::mem::replace(&mut idle.state, CountState::Active)
+    }
+
+    fn checkpoint(&self, state: CountState) {
+        let snapshot = ACTIVE.with(|(_, counts)| {
+            self.fold(counts);
+            counts.snapshot()
+        });
+        let mut idle = self.idle.lock().unwrap();
+        idle.counts.replace(snapshot);
+        idle.state = state;
+    }
+
+    fn enter<R>(&self, owner: &HeapLedger, run: impl FnOnce() -> R) -> R {
+        if owner.while_active(|_| ()).is_some() {
+            return run();
+        }
+        let previous = ACTIVE_OWNER.with(|slot| slot.replace(Some(owner.clone())));
+        if let Some(previous) = &previous {
+            // A host can still use its outer scope while it runs another engine.
+            previous
+                .dedicated()
+                .checkpoint(CountState::Parked(std::thread::current().id()));
+        }
+        let state = self.activate(owner);
+        struct Restore<'a> {
+            active: &'a Dedicated,
+            state: CountState,
+            previous: Option<HeapLedger>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.active.checkpoint(self.state);
+                if let Some(previous) = &self.previous {
+                    previous.dedicated().activate(previous);
+                } else {
+                    ACTIVE.with(|(id, _)| id.set(0));
+                }
+                ACTIVE_OWNER.with(|slot| slot.set(self.previous.take()));
+            }
+        }
+        let _restore = Restore {
+            active: self,
+            state,
+            previous,
+        };
+        run()
+    }
+
+    fn parked_here(&self) -> bool {
+        matches!(self.idle.lock().unwrap().state, CountState::Parked(owner)
+            if owner == std::thread::current().id())
+    }
+
+    fn charge_idle(&self, bytes: usize, limit: usize, emergency: bool) -> AllocResult<()> {
+        let idle = self.idle.lock().unwrap();
+        match idle.state {
+            CountState::Idle => (),
+            CountState::Parked(owner) if owner == std::thread::current().id() => (),
+            _ => return Err(AllocError::Limit),
+        }
+        self.fold(&idle.counts);
+        idle.counts.charge(bytes, limit, emergency)
+    }
+}
+
+#[derive(Debug)]
+struct Shared {
+    used: AtomicUsize,
+    peak: AtomicUsize,
+    gc_threshold: AtomicUsize,
+    gc_allocated: AtomicUsize,
+    failpoint: AtomicUsize,
+}
+
+impl Shared {
+    fn charge(&self, bytes: usize, limit: usize, emergency: bool) -> AllocResult<()> {
+        let countdown = if emergency {
+            DISARMED
+        } else {
+            self.failpoint.load(Relaxed)
+        };
+        if countdown == 0 {
+            self.failpoint.store(DISARMED, Relaxed);
+            return Err(AllocError::Failpoint);
+        }
+        let used = self
+            .used
+            .fetch_update(Relaxed, Relaxed, |used| {
+                used.checked_add(bytes).filter(|&n| n <= limit)
+            })
+            .map_err(|_| AllocError::Limit)?
+            + bytes;
+        if countdown != DISARMED {
+            self.failpoint.store(countdown - 1, Relaxed);
+        }
+        if used > self.peak.load(Relaxed) {
+            self.peak.fetch_max(used, Relaxed);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum Counts {
+    Dedicated(Dedicated),
+    Shared(Shared),
+}
+
+#[derive(Debug)]
+struct Account {
+    limit: usize,
+    reserve: usize,
+    counts: Counts,
 }
 
 #[derive(Clone, Debug)]
-pub struct HeapLedger(Rc<Account>);
+pub struct HeapLedger(Arc<Account>);
 
 impl HeapLedger {
-    pub fn new(limit_bytes: usize, reserve_bytes: usize) -> AllocResult<Self> {
-        let used_bytes = size_of::<Account>() + 2 * size_of::<usize>();
-        if used_bytes > limit_bytes.saturating_sub(reserve_bytes) {
+    pub fn new(limit: usize, reserve: usize) -> AllocResult<Self> {
+        Self::new_inner(limit, reserve, false)
+    }
+
+    pub(crate) fn new_local(limit: usize, reserve: usize) -> AllocResult<Self> {
+        Self::new_inner(limit, reserve, true)
+    }
+
+    fn new_inner(limit: usize, reserve: usize, dedicated: bool) -> AllocResult<Self> {
+        let used = size_of::<Account>() + 2 * size_of::<usize>();
+        let normal = limit.saturating_sub(reserve);
+        if used > normal {
             return Err(AllocError::Limit);
         }
-        Ok(Self(Rc::new(Account {
-            used_bytes: Cell::new(used_bytes),
-            peak_bytes: Cell::new(used_bytes),
-            limit_bytes,
-            gc_threshold: Cell::new((limit_bytes - reserve_bytes).min(2 * 1024 * 1024)),
-            gc_allocated: Cell::new(used_bytes),
-            reserve_bytes,
-            failpoint_countdown: Cell::new(None),
+        let gc_threshold = normal.min(2 * 1024 * 1024);
+        let counts = if dedicated {
+            Counts::Dedicated(Dedicated {
+                idle: Mutex::new(Idle {
+                    state: CountState::Idle,
+                    counts: PlainCounts::new(Snapshot {
+                        used,
+                        peak: used,
+                        gc_threshold,
+                        gc_allocated: used,
+                        failpoint: DISARMED,
+                    }),
+                }),
+                released: AtomicUsize::new(0),
+            })
+        } else {
+            Counts::Shared(Shared {
+                used: AtomicUsize::new(used),
+                peak: AtomicUsize::new(used),
+                gc_threshold: AtomicUsize::new(gc_threshold),
+                gc_allocated: AtomicUsize::new(used),
+                failpoint: AtomicUsize::new(DISARMED),
+            })
+        };
+        Ok(Self(Arc::new(Account {
+            limit,
+            reserve,
+            counts,
         })))
     }
 
+    #[inline]
+    fn account_id(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    #[inline]
+    fn while_active<R>(&self, run: impl FnOnce(&PlainCounts) -> R) -> Option<R> {
+        ACTIVE.with(|(id, counts)| (id.get() == self.account_id()).then(|| run(counts)))
+    }
+
+    fn read_local<R>(&self, local: &Dedicated, run: impl FnOnce(&PlainCounts) -> R) -> R {
+        ACTIVE.with(|(id, counts)| {
+            if id.get() == self.account_id() {
+                run(counts)
+            } else {
+                local.read_idle(run)
+            }
+        })
+    }
+
+    #[inline]
+    fn ceiling(&self) -> usize {
+        self.0.limit - self.0.reserve
+    }
+
+    fn dedicated(&self) -> &Dedicated {
+        match &self.0.counts {
+            Counts::Dedicated(local) => local,
+            Counts::Shared(_) => unreachable!(),
+        }
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(&self.0.counts, Counts::Shared(_))
+    }
+
+    pub(crate) fn needs_local_counts(&self) -> bool {
+        match &self.0.counts {
+            Counts::Dedicated(_) => self.while_active(|_| ()).is_none(),
+            Counts::Shared(_) => false,
+        }
+    }
+
+    pub(crate) fn with_local_counts<R>(&self, run: impl FnOnce() -> R) -> R {
+        match &self.0.counts {
+            Counts::Dedicated(local) => local.enter(self, run),
+            Counts::Shared(_) => run(),
+        }
+    }
+
+    pub(crate) fn fold_releases(&self) {
+        if let Counts::Dedicated(local) = &self.0.counts
+            && self.while_active(|counts| local.fold(counts)).is_none()
+        {
+            let idle = local.idle.lock().unwrap();
+            if idle.state != CountState::Active {
+                local.fold(&idle.counts);
+            }
+        }
+    }
+
     pub(crate) fn same_account(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn used_bytes(&self) -> usize {
-        self.0.used_bytes.get()
+        match &self.0.counts {
+            Counts::Dedicated(local) => self.read_local(local, |counts| counts.used.get()),
+            Counts::Shared(shared) => shared.used.load(Relaxed),
+        }
     }
     pub fn peak_bytes(&self) -> usize {
-        self.0.peak_bytes.get()
+        match &self.0.counts {
+            Counts::Dedicated(local) => self.read_local(local, |counts| counts.peak.get()),
+            Counts::Shared(shared) => shared.peak.load(Relaxed),
+        }
     }
     pub fn limit_bytes(&self) -> usize {
-        self.0.limit_bytes
+        self.0.limit
     }
     pub fn reserve_bytes(&self) -> usize {
-        self.0.reserve_bytes
+        self.0.reserve
     }
     pub fn gc_threshold(&self) -> usize {
-        self.0.gc_threshold.get()
+        match &self.0.counts {
+            Counts::Dedicated(local) => self.read_local(local, |counts| counts.gc_threshold.get()),
+            Counts::Shared(shared) => shared.gc_threshold.load(Relaxed),
+        }
     }
     pub fn set_gc_threshold(&self, bytes: usize) {
-        self.0.gc_threshold.set(bytes);
+        match &self.0.counts {
+            Counts::Dedicated(local) => {
+                self.read_local(local, |counts| counts.gc_threshold.set(bytes))
+            }
+            Counts::Shared(shared) => shared.gc_threshold.store(bytes, Relaxed),
+        }
     }
     #[inline]
-    pub(crate) fn gc_allocated(&self) -> usize {
-        self.0.gc_allocated.get()
+    pub(crate) fn should_collect(&self) -> bool {
+        let ceiling = self.ceiling();
+        self.while_active(|counts| counts.should_collect(ceiling))
+            .unwrap_or_else(|| self.should_collect_slow(ceiling))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn should_collect_slow(&self, ceiling: usize) -> bool {
+        match &self.0.counts {
+            Counts::Dedicated(local) => local.read_idle(|counts| counts.should_collect(ceiling)),
+            Counts::Shared(shared) => {
+                let threshold = shared.gc_threshold.load(Relaxed);
+                threshold < ceiling
+                    && (shared.used.load(Relaxed) >= threshold
+                        || shared.gc_allocated.load(Relaxed) >= threshold)
+            }
+        }
     }
     #[inline]
-    pub(crate) fn reset_gc_allocated(&self, baseline: usize) {
-        self.0.gc_allocated.set(baseline);
+    pub(crate) fn reset_gc_allocated(&self, bytes: usize) {
+        match &self.0.counts {
+            Counts::Dedicated(local) => {
+                self.read_local(local, |counts| counts.gc_allocated.set(bytes))
+            }
+            Counts::Shared(shared) => shared.gc_allocated.store(bytes, Relaxed),
+        }
     }
     #[inline]
     pub(crate) fn note_slot_allocation(&self, bytes: usize) {
-        self.0
-            .gc_allocated
-            .set(self.0.gc_allocated.get().saturating_add(bytes));
-    }
-    pub fn fail_after(&self, successful_charges: Option<usize>) {
-        self.0.failpoint_countdown.set(successful_charges);
-    }
-    pub fn failpoint_armed(&self) -> bool {
-        self.0.failpoint_countdown.get().is_some()
+        if self
+            .while_active(|counts| counts.note_slot_allocation(bytes))
+            .is_none()
+        {
+            self.note_slot_allocation_slow(bytes);
+        }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn note_slot_allocation_slow(&self, bytes: usize) {
+        match &self.0.counts {
+            Counts::Dedicated(local) => {
+                local.read_idle(|counts| counts.note_slot_allocation(bytes))
+            }
+            Counts::Shared(shared) => {
+                let allocated = &shared.gc_allocated;
+                allocated.store(allocated.load(Relaxed).saturating_add(bytes), Relaxed);
+            }
+        }
+    }
+    /// Fails the charge after `successful_charges` more succeed, once.
+    pub fn fail_after(&self, successful_charges: Option<usize>) {
+        let countdown = successful_charges.map_or(DISARMED, |n| n.min(DISARMED - 1));
+        match &self.0.counts {
+            Counts::Dedicated(local) => self.read_local(local, |counts| {
+                counts.failpoint.set(countdown);
+                counts.refresh_fast_limit(self.ceiling());
+            }),
+            Counts::Shared(shared) => shared.failpoint.store(countdown, Relaxed),
+        }
+    }
+    pub fn failpoint_armed(&self) -> bool {
+        match &self.0.counts {
+            Counts::Dedicated(local) => {
+                self.read_local(local, |counts| counts.failpoint.get() != DISARMED)
+            }
+            Counts::Shared(shared) => shared.failpoint.load(Relaxed) != DISARMED,
+        }
+    }
+
+    #[inline]
     pub fn charge_bytes(&self, bytes: usize) -> AllocResult<()> {
         self.charge(bytes, false)
     }
 
+    #[inline]
     pub(crate) fn charge(&self, bytes: usize, emergency: bool) -> AllocResult<()> {
-        if bytes == 0 {
+        if bytes == 0
+            || (!emergency
+                && self
+                    .while_active(|counts| counts.try_fast_charge(bytes))
+                    .unwrap_or(false))
+        {
             return Ok(());
         }
-        if !emergency && self.0.failpoint_countdown.get() == Some(0) {
-            self.0.failpoint_countdown.set(None);
-            return Err(AllocError::Failpoint);
-        }
+        self.charge_slow(bytes, emergency)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charge_slow(&self, bytes: usize, emergency: bool) -> AllocResult<()> {
         let limit = if emergency {
-            self.limit_bytes()
+            self.0.limit
         } else {
-            self.limit_bytes() - self.reserve_bytes()
+            self.ceiling()
         };
-        let used = self
-            .used_bytes()
-            .checked_add(bytes)
-            .filter(|used| *used <= limit)
-            .ok_or(AllocError::Limit)?;
-        if !emergency && let Some(remaining) = self.0.failpoint_countdown.get() {
-            self.0.failpoint_countdown.set(Some(remaining - 1));
+        match &self.0.counts {
+            Counts::Dedicated(local) => self
+                .while_active(|counts| {
+                    let result = counts.charge(bytes, limit, emergency);
+                    if !emergency {
+                        counts.refresh_fast_limit(limit);
+                    }
+                    result
+                })
+                .unwrap_or_else(|| local.charge_idle(bytes, limit, emergency)),
+            Counts::Shared(shared) => shared.charge(bytes, limit, emergency),
         }
-        self.0.used_bytes.set(used);
-        self.0.peak_bytes.set(self.peak_bytes().max(used));
+    }
+
+    fn charge_host(&self, bytes: usize) -> AllocResult<()> {
+        if let Counts::Dedicated(local) = &self.0.counts
+            && self.while_active(|_| ()).is_none()
+            && !local.parked_here()
+        {
+            return Err(AllocError::Limit);
+        }
+        self.charge_bytes(bytes)
+    }
+
+    #[inline]
+    pub fn release_bytes(&self, bytes: usize) {
+        if bytes != 0 && self.while_active(|counts| counts.release(bytes)).is_none() {
+            self.release_slow(bytes);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn release_slow(&self, bytes: usize) {
+        match &self.0.counts {
+            Counts::Dedicated(local) => {
+                local.released.fetch_add(bytes, Relaxed);
+            }
+            Counts::Shared(shared) => {
+                let previous = shared.used.fetch_sub(bytes, Relaxed);
+                assert!(previous >= bytes, "heap charge underflow");
+            }
+        }
+    }
+}
+
+/// Bytes charged against a heap's cap, released when the charge is dropped.
+///
+/// Host data that owns memory outside the engine, such as a `Vec`'s buffer,
+/// holds one so that memory counts toward the cap for as long as it lives.
+#[derive(Debug)]
+pub struct HeapCharge {
+    ledger: HeapLedger,
+    bytes: usize,
+}
+
+impl HeapCharge {
+    /// Charges `bytes`, without collecting first. `ExecCtx::charge_bytes`
+    /// collects and retries once when the cap is reached.
+    pub fn new(ledger: &HeapLedger, bytes: usize) -> AllocResult<Self> {
+        ledger.charge_host(bytes)?;
+        Ok(Self {
+            ledger: ledger.clone(),
+            bytes,
+        })
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Grows or shrinks the charge to `bytes`. Growth past the cap fails and
+    /// leaves the charge as it was. It doesn't collect, so growth that should
+    /// collect first takes a charge from `ExecCtx::charge_bytes` and merges it.
+    /// A dedicated charge can grow only in its engine's scope. It can shrink
+    /// or drop anywhere. A charge from a shared ledger can also grow anywhere.
+    pub fn resize(&mut self, bytes: usize) -> AllocResult<()> {
+        if bytes > self.bytes {
+            self.ledger.charge_host(bytes - self.bytes)?;
+        } else {
+            self.ledger.release_bytes(self.bytes - bytes);
+        }
+        self.bytes = bytes;
         Ok(())
     }
 
-    pub fn release_bytes(&self, bytes: usize) {
-        self.0.used_bytes.set(
-            self.used_bytes()
-                .checked_sub(bytes)
-                .expect("heap charge underflow"),
+    /// Adds the bytes of `other`, a charge against the same heap.
+    ///
+    /// # Panics
+    ///
+    /// When `other` was charged to another ledger.
+    pub fn merge(&mut self, mut other: HeapCharge) {
+        assert!(
+            self.ledger.same_account(&other.ledger),
+            "merged charges of different heaps"
         );
+        self.bytes += std::mem::take(&mut other.bytes);
+    }
+}
+
+impl Drop for HeapCharge {
+    fn drop(&mut self) {
+        self.ledger.release_bytes(self.bytes);
     }
 }
 
@@ -230,7 +770,7 @@ impl<T> TrackedVec<T> {
 
     fn grow(&mut self, ledger: &HeapLedger, target: usize, emergency: bool) -> AllocResult<()> {
         if let Some(previous) = &self.charge {
-            assert!(Rc::ptr_eq(&previous.0, &ledger.0), "mismatched heap ledger");
+            assert!(previous.same_account(ledger), "mismatched heap ledger");
         }
         let old = self.capacity();
         if target <= old {
@@ -249,7 +789,9 @@ impl<T> TrackedVec<T> {
         debug_assert_eq!(next.capacity(), target);
         next.append(&mut self.data);
         self.data = next;
-        self.charge = Some(ledger.clone());
+        if self.charge.is_none() {
+            self.charge = Some(ledger.clone());
+        }
         ledger.release_bytes(old * size_of::<T>());
         Ok(())
     }
@@ -483,6 +1025,193 @@ mod tests {
             },
         );
         assert!(matches!(failed, Err(AllocError::Failpoint)));
+        assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn unwinding_restores_the_counters_of_a_dedicated_ledger() {
+        let ledger = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = ledger.used_bytes();
+        let peak = initial + 57;
+        let result = std::panic::catch_unwind(|| {
+            ledger.with_local_counts(|| {
+                let _charge = HeapCharge::new(&ledger, 57).unwrap();
+                assert_eq!(ledger.used_bytes(), peak);
+                assert_eq!(ledger.peak_bytes(), peak);
+                panic!("stop");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(ledger.used_bytes(), initial);
+        assert_eq!(ledger.peak_bytes(), peak);
+    }
+
+    #[test]
+    fn collection_folds_in_a_release_made_on_another_thread() {
+        let ledger = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = ledger.used_bytes();
+        let charge = ledger.with_local_counts(|| HeapCharge::new(&ledger, 1024).unwrap());
+        ledger.with_local_counts(|| {
+            let _local = HeapCharge::new(&ledger, 42).unwrap();
+            std::thread::spawn(move || drop(charge)).join().unwrap();
+            ledger.fold_releases();
+            assert_eq!(ledger.used_bytes(), initial + 42);
+        });
+        assert_eq!(ledger.used_bytes(), initial);
+    }
+
+    #[test]
+    fn a_dedicated_charge_can_only_grow_in_its_engine() {
+        let ledger = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = ledger.used_bytes();
+        let mut charge = ledger.with_local_counts(|| HeapCharge::new(&ledger, 1024).unwrap());
+        let charge = ledger.with_local_counts(|| {
+            let mut charge = std::thread::spawn(move || {
+                assert_eq!(charge.resize(2048), Err(AllocError::Limit));
+                charge.resize(512).unwrap();
+                charge
+            })
+            .join()
+            .unwrap();
+            ledger.fold_releases();
+            assert_eq!(ledger.used_bytes(), initial + 512);
+            charge.resize(768).unwrap();
+            charge
+        });
+        assert_eq!(ledger.used_bytes(), initial + 768);
+        drop(charge);
+        assert_eq!(ledger.used_bytes(), initial);
+    }
+
+    #[test]
+    fn an_inner_engine_restores_the_callers_dedicated_counts() {
+        let outer = HeapLedger::new_local(4096, 64).unwrap();
+        let inner = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = outer.used_bytes();
+        outer.with_local_counts(|| {
+            let _charge = HeapCharge::new(&outer, 57).unwrap();
+            inner.with_local_counts(|| {
+                let _other = HeapCharge::new(&inner, 99).unwrap();
+                assert!(!inner.needs_local_counts());
+                assert!(outer.needs_local_counts());
+            });
+            assert_eq!(outer.used_bytes(), initial + 57);
+        });
+        assert_eq!(outer.used_bytes(), initial);
+    }
+
+    #[test]
+    fn a_parked_engine_keeps_its_cap_and_releases() {
+        let outer = HeapLedger::new_local(4096, 64).unwrap();
+        let inner = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = outer.used_bytes();
+        let room = outer.limit_bytes() - outer.reserve_bytes() - initial;
+        outer.with_local_counts(|| {
+            let charge = HeapCharge::new(&outer, room).unwrap();
+            inner.with_local_counts(|| {
+                assert_eq!(HeapCharge::new(&outer, 1).unwrap_err(), AllocError::Limit);
+                std::thread::spawn(move || {
+                    let mut charge = charge;
+                    charge.resize(64).unwrap();
+                    assert_eq!(charge.resize(65), Err(AllocError::Limit));
+                })
+                .join()
+                .unwrap();
+                outer.fold_releases();
+                assert_eq!(outer.used_bytes(), initial);
+                let charge = HeapCharge::new(&outer, room).unwrap();
+                let stopped = std::panic::catch_unwind(|| {
+                    outer.with_local_counts(|| {
+                        assert_eq!(outer.used_bytes(), initial + room);
+                        panic!("stop the re-entered engine");
+                    });
+                });
+                assert!(stopped.is_err());
+                assert!(!inner.needs_local_counts());
+                assert_eq!(outer.used_bytes(), initial + room);
+                drop(charge);
+            });
+            assert_eq!(outer.used_bytes(), initial);
+        });
+    }
+
+    #[test]
+    fn active_charges_see_failpoints_set_before_and_during_entry() {
+        let owner = HeapLedger::new_local(4096, 64).unwrap();
+        let inner = HeapLedger::new_local(4096, 64).unwrap();
+        owner.fail_after(Some(1));
+        owner.with_local_counts(|| {
+            assert_eq!(owner.charge_bytes(0), Ok(()));
+            assert_eq!(owner.charge(1, true), Ok(()));
+            assert_eq!(owner.charge_bytes(1), Ok(()));
+            assert_eq!(owner.charge_bytes(1), Err(AllocError::Failpoint));
+            assert_eq!(owner.charge_bytes(1), Ok(()));
+            inner.with_local_counts(|| owner.fail_after(Some(0)));
+            assert_eq!(owner.charge_bytes(1), Err(AllocError::Failpoint));
+            owner.fail_after(Some(0));
+            owner.fail_after(None);
+            assert_eq!(owner.charge_bytes(1), Ok(()));
+            owner.release_bytes(4);
+        });
+    }
+
+    #[test]
+    fn an_entry_above_the_ordinary_limit_keeps_the_emergency_reserve() {
+        let ledger = HeapLedger::new_local(4096, 64).unwrap();
+        let room = ledger.limit_bytes() - ledger.reserve_bytes() - ledger.used_bytes();
+        ledger.charge_bytes(room).unwrap();
+        ledger.charge(20, true).unwrap();
+        ledger.with_local_counts(|| {
+            ledger.release_bytes(10);
+            assert_eq!(ledger.charge_bytes(10), Err(AllocError::Limit));
+        });
+        ledger.release_bytes(room + 10);
+    }
+
+    #[test]
+    fn a_shared_charge_can_grow_outside_an_engine() {
+        let ledger = HeapLedger::new(4096, 64).unwrap();
+        let initial = ledger.used_bytes();
+        let mut charge = HeapCharge::new(&ledger, 128).unwrap();
+        let charge = std::thread::spawn(move || {
+            charge.resize(256).unwrap();
+            charge
+        })
+        .join()
+        .unwrap();
+        assert_eq!(ledger.used_bytes(), initial + 256);
+        drop(charge);
+        assert_eq!(ledger.used_bytes(), initial);
+    }
+
+    #[test]
+    fn threads_sharing_a_ledger_never_pass_its_cap_together() {
+        let ledger = HeapLedger::new(64 * 1024, 1024).unwrap();
+        let base = ledger.used_bytes();
+        let room = ledger.limit_bytes() - ledger.reserve_bytes() - base;
+        let filling = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (ledger, filling) = (ledger.clone(), filling.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..20_000 {
+                        ledger.charge_bytes(3).unwrap();
+                        ledger.release_bytes(3);
+                    }
+                    filling.wait();
+                    let mut held = 0;
+                    while ledger.charge_bytes(8).is_ok() {
+                        held += 8;
+                    }
+                    held
+                })
+            })
+            .collect();
+        let held: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert_eq!(ledger.used_bytes(), base + held);
+        assert!(room - held < 8, "{held} of {room} bytes charged");
+        assert!(ledger.peak_bytes() <= ledger.limit_bytes() - ledger.reserve_bytes());
+        ledger.release_bytes(held);
         assert_eq!(ledger.used_bytes(), base);
     }
 

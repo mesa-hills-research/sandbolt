@@ -82,7 +82,7 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     let input = to_string(ctx, input)?;
     let value = ctx.get(input);
     let id = string_id(value);
-    if op <= 3 && ctx.runtime.vm.interrupt_handler.is_none() && !ctx.heap().string(id).is_wide() {
+    if op <= 3 && !ctx.runtime.vm.interrupts.active() && !ctx.heap().string(id).is_wide() {
         ctx.flatten_string(input)?;
         if op <= 1 {
             return encode_latin1(ctx, input, op == 0);

@@ -198,8 +198,8 @@ impl Fault {
 }
 
 /// Polls the interrupt handler, which the heap can stay borrowed beside.
-fn interrupted(stop: &mut Option<Box<dyn FnMut() -> bool>>) -> bool {
-    stop.as_mut().is_some_and(|stop| stop())
+fn interrupted(stop: &mut crate::vm::Interrupts) -> bool {
+    stop.poll()
 }
 
 fn hex_digit(unit: u16) -> Option<u16> {
@@ -216,12 +216,12 @@ fn hex_digit(unit: u16) -> Option<u16> {
 fn scan_latin1(
     bytes: &[u8],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<(usize, bool, bool), Fault> {
     let mut end = start;
     let mut wide = false;
     let mut escaped = false;
-    let mut next_poll = if stop.is_some() {
+    let mut next_poll = if stop.active() {
         start.saturating_add(4096)
     } else {
         usize::MAX
@@ -318,10 +318,10 @@ fn decode_latin1_inline(
 fn decode_latin1(
     bytes: &[u8],
     out: &mut UnitBuffer,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<(), Fault> {
     let mut index = 0;
-    let mut next_poll = if stop.is_some() { 4096 } else { usize::MAX };
+    let mut next_poll = if stop.active() { 4096 } else { usize::MAX };
     while index < bytes.len() {
         let run_start = index;
         while index < bytes.len() && bytes[index] != b'\\' {
@@ -384,7 +384,7 @@ enum NumberFault {
 fn scan_number_latin1(
     bytes: &[u8],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<ScannedNumber, NumberFault> {
     let mut p = start;
     let neg = bytes.get(p) == Some(&b'-');
@@ -394,7 +394,7 @@ fn scan_number_latin1(
     let int_start = p;
     let mut mantissa: u64 = 0;
     let mut digits: usize = 0;
-    let mut next_poll = if stop.is_some() {
+    let mut next_poll = if stop.active() {
         start.saturating_add(4096)
     } else {
         usize::MAX
@@ -534,7 +534,7 @@ fn insert_units_raw(ctx: &mut ExecCtx<'_, '_>, units: UnitBuffer) -> JsResult<Va
 fn scan<U: Unit>(
     units: &[U],
     start: usize,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<(usize, bool), Fault> {
     let mut end = start;
     let mut wide = false;
@@ -590,7 +590,7 @@ fn hex<U: Unit>(digits: Option<&[U]>) -> Option<u16> {
 fn decode<U: Unit>(
     units: &[U],
     out: &mut UnitBuffer,
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<(), Fault> {
     let mut index = 0;
     for step in 1usize.. {
@@ -828,11 +828,11 @@ impl Parser {
     #[inline]
     fn skip_ws(&mut self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         let runtime = &mut *ctx.runtime;
-        let stop = &mut runtime.vm.interrupt_handler;
+        let stop = &mut runtime.vm.interrupts;
         match Flat::of(&runtime.heap, self.text) {
             Flat::Latin1(bytes) => {
                 let mut pos = self.pos;
-                let mut next_poll = if stop.is_some() {
+                let mut next_poll = if stop.active() {
                     pos.saturating_add(4096)
                 } else {
                     usize::MAX
@@ -955,7 +955,7 @@ impl Parser {
             let start = self.pos;
             let scanned = {
                 let runtime = &mut *ctx.runtime;
-                let stop = &mut runtime.vm.interrupt_handler;
+                let stop = &mut runtime.vm.interrupts;
                 let Flat::Latin1(bytes) = Flat::of(&runtime.heap, self.text) else {
                     unreachable!()
                 };
@@ -1356,7 +1356,7 @@ impl Parser {
         reserve(ctx, &mut out, end - start, wide)?;
         let decoded = {
             let runtime = &mut *ctx.runtime;
-            let stop = &mut runtime.vm.interrupt_handler;
+            let stop = &mut runtime.vm.interrupts;
             let Flat::Latin1(bytes) = Flat::of(&runtime.heap, self.text) else {
                 unreachable!()
             };
@@ -1373,7 +1373,7 @@ impl Parser {
         if matches!(Flat::of(ctx.heap(), self.text), Flat::Latin1(_)) {
             let scanned = {
                 let runtime = &mut *ctx.runtime;
-                let stop = &mut runtime.vm.interrupt_handler;
+                let stop = &mut runtime.vm.interrupts;
                 let Flat::Latin1(bytes) = Flat::of(&runtime.heap, self.text) else {
                     unreachable!()
                 };
@@ -1413,7 +1413,7 @@ impl Parser {
             return self.decode_scanned_latin1(ctx, start, end, wide);
         }
         let runtime = &mut *ctx.runtime;
-        let stop = &mut runtime.vm.interrupt_handler;
+        let stop = &mut runtime.vm.interrupts;
         let Flat::Utf16(units) = Flat::of(&runtime.heap, self.text) else {
             unreachable!()
         };
@@ -1423,7 +1423,7 @@ impl Parser {
         let mut out = UnitBuffer::default();
         reserve(ctx, &mut out, end - start, wide)?;
         let runtime = &mut *ctx.runtime;
-        let stop = &mut runtime.vm.interrupt_handler;
+        let stop = &mut runtime.vm.interrupts;
         let Flat::Utf16(units) = Flat::of(&runtime.heap, self.text) else {
             unreachable!()
         };
@@ -1450,7 +1450,7 @@ impl Parser {
         if matches!(Flat::of(ctx.heap(), self.text), Flat::Latin1(_)) {
             let scanned = {
                 let runtime = &mut *ctx.runtime;
-                let stop = &mut runtime.vm.interrupt_handler;
+                let stop = &mut runtime.vm.interrupts;
                 let Flat::Latin1(bytes) = Flat::of(&runtime.heap, self.text) else {
                     unreachable!()
                 };
@@ -1841,11 +1841,11 @@ fn needs_json_escape(byte: u8) -> bool {
 
 fn measure_latin1_quoted(
     bytes: &[u8],
-    stop: &mut Option<Box<dyn FnMut() -> bool>>,
+    stop: &mut crate::vm::Interrupts,
 ) -> Result<(usize, Option<usize>), ()> {
     let mut first_esc: Option<usize> = None;
     let mut extra = 0usize;
-    let check_stop = stop.is_some() && bytes.len() >= 4096;
+    let check_stop = stop.active() && bytes.len() >= 4096;
     if !check_stop {
         if let Some(pos) = bytes.iter().position(|&b| needs_json_escape(b)) {
             first_esc = Some(pos);
@@ -2680,7 +2680,7 @@ impl<'a> Writer<'a> {
                 if let Some(text) = AtomTable::builtin(atom) {
                     let bytes = text.as_bytes();
                     let (out_len, first_esc) = {
-                        let stop = &mut ctx.runtime.vm.interrupt_handler;
+                        let stop = &mut ctx.runtime.vm.interrupts;
                         match measure_latin1_quoted(bytes, stop) {
                             Ok(res) => res,
                             Err(()) => {
@@ -2734,9 +2734,9 @@ impl<'a> Writer<'a> {
         if !quote {
             let len = {
                 let runtime = &mut *ctx.runtime;
-                let stop = &mut runtime.vm.interrupt_handler;
+                let stop = &mut runtime.vm.interrupts;
                 let bytes = flat_latin1(&runtime.heap, id).unwrap();
-                if stop.is_some() && bytes.len() >= 4096 {
+                if stop.active() && bytes.len() >= 4096 {
                     for _ in (0..bytes.len()).step_by(4096) {
                         if interrupted(stop) {
                             ctx.take_exception();
@@ -2755,7 +2755,7 @@ impl<'a> Writer<'a> {
         }
         let (out_len, first_esc) = {
             let runtime = &mut *ctx.runtime;
-            let stop = &mut runtime.vm.interrupt_handler;
+            let stop = &mut runtime.vm.interrupts;
             let bytes = flat_latin1(&runtime.heap, id).unwrap();
             match measure_latin1_quoted(bytes, stop) {
                 Ok(res) => res,
@@ -2791,7 +2791,7 @@ fn escape(
 ) -> JsResult<()> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let runtime = &mut *ctx.runtime;
-    let stop = &mut runtime.vm.interrupt_handler;
+    let stop = &mut runtime.vm.interrupts;
     let mut units = runtime.heap.string_units(id).peekable();
     if quote {
         emit(u16::from(b'"'));

@@ -15,6 +15,7 @@ use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox};
 use crate::value::{AccId, ObjId, ShapeId, Value};
 
+pub use crate::host::{HostBox, HostFunctionData};
 pub use crate::payloads::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -226,7 +227,13 @@ impl PropSlots {
         }
         debug_assert_eq!(next.capacity(), target);
         next.extend_from_slice(self);
-        *self = Self(SlotStorage::Heap(next, ledger.clone()));
+        if let SlotStorage::Heap(data, _) = &mut self.0 {
+            let old = data.capacity() * SLOT_BYTES;
+            *data = next;
+            ledger.release_bytes(old);
+        } else {
+            self.0 = SlotStorage::Heap(next, ledger.clone());
+        }
         Ok(())
     }
 }
@@ -313,7 +320,17 @@ macro_rules! object_data {
             Ordinary,
             NativeFunction(NativeFunctionData),
             RegExp(RegExpData),
+            /// A host object, whose Rust data the host defined.
+            Embedder(HostBox),
             $( $(#[$attr])* $variant(TrackedBox<$payload>), )+
+        }
+
+        impl ObjectData {
+            /// Whether dropping the data can run host code: a finalizer, or
+            /// the drop of a closure's captures.
+            pub(crate) fn runs_host_code(&self) -> bool {
+                matches!(self, Self::Embedder(_) | Self::HostFunction(_))
+            }
         }
 
         impl Trace for ObjectData {
@@ -322,6 +339,7 @@ macro_rules! object_data {
                     Self::Ordinary => {},
                     Self::NativeFunction(data) => data.trace(tracer),
                     Self::RegExp(data) => data.trace(tracer),
+                    Self::Embedder(data) => data.trace(tracer),
                     $( $(#[$attr])* Self::$variant(data) => data.trace(tracer), )+
                 }
             }
@@ -458,4 +476,5 @@ object_data!(
     DomException(DomExceptionData),
     Performance(PerformanceData),
     HostObject(HostObjectData),
+    HostFunction(HostFunctionData),
 );

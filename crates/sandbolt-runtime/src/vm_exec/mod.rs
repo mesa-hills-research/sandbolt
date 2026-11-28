@@ -1095,7 +1095,7 @@ pub(crate) fn run_frame(
                             let lhs = stack[lhs_slot];
                             let rhs = stack[sp - 1];
                             if let Some(result) =
-                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[lhs_slot] = result;
                                 sp -= 1;
@@ -1166,7 +1166,7 @@ pub(crate) fn run_frame(
                             let rhs = stack[sp - 1];
                             let dst_slot = var_base + usize::from(dst);
                             if let Some(result) =
-                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[dst_slot] = result;
                                 sp -= 2;
@@ -1237,7 +1237,7 @@ pub(crate) fn run_frame(
                             let lhs = stack[sp - 2];
                             let rhs = stack[sp - 1];
                             if let Some(result) =
-                                fast_binary(Opcode::Sub, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(Opcode::Sub, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[var_base + usize::from(dst)] = result;
                                 sp -= 2;
@@ -1265,7 +1265,7 @@ pub(crate) fn run_frame(
                             let lhs = stack[var_base + usize::from(a)];
                             let rhs = stack[var_base + usize::from(b)];
                             if let Some(result) =
-                                fast_binary(Opcode::Mul, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(Opcode::Mul, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[sp] = result;
                                 sp += 1;
@@ -1289,7 +1289,7 @@ pub(crate) fn run_frame(
                             let av = stack[var_base + usize::from(a)];
                             let bv = stack[var_base + usize::from(b)];
                             let dv = stack[d];
-                            let has_int = vm.interrupt_handler.is_some();
+                            let has_int = vm.interrupts.active();
                             if let Some(prod) = fast_binary(Opcode::Mul, av, bv, has_int)
                                 && let Some(sum) = fast_binary(Opcode::Add, dv, prod, has_int)
                             {
@@ -1312,7 +1312,7 @@ pub(crate) fn run_frame(
                                 Opcode::Add,
                                 stack[var_base + usize::from(a)],
                                 stack[var_base + usize::from(b)],
-                                vm.interrupt_handler.is_some(),
+                                vm.interrupts.active(),
                             ) else {
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
@@ -1325,7 +1325,7 @@ pub(crate) fn run_frame(
                             let lhs = stack[d];
                             let rhs = stack[s];
                             if let Some(result) =
-                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(Opcode::Add, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[d] = result;
                             } else if let (ValueKind::String(a), ValueKind::String(b)) =
@@ -1414,7 +1414,7 @@ pub(crate) fn run_frame(
                             let lhs = stack[sp - 2];
                             let rhs = stack[sp - 1];
                             if let Some(result) =
-                                fast_binary(binop, lhs, rhs, vm.interrupt_handler.is_some())
+                                fast_binary(binop, lhs, rhs, vm.interrupts.active())
                             {
                                 stack[sp - 2] = result;
                                 sp -= 1;
@@ -1576,13 +1576,7 @@ pub(crate) fn run_frame(
                         }
                         FastOp::Goto(target) => {
                             let target = target as usize;
-                            if target <= cur_ip
-                                && crate::vm::tick_interrupt(
-                                    &mut vm.interrupt_ticks,
-                                    &mut vm.interrupt_handler,
-                                    1,
-                                )
-                            {
+                            if target <= cur_ip && vm.interrupts.tick(1) {
                                 break FastBreak::Interrupted(orig_pcs[cur_ip]);
                             }
                             ip = target;
@@ -1591,13 +1585,7 @@ pub(crate) fn run_frame(
                             sp -= 1;
                             if !convert::to_boolean_value(heap, stack[sp]) {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1607,13 +1595,7 @@ pub(crate) fn run_frame(
                             sp -= 1;
                             if convert::to_boolean_value(heap, stack[sp]) {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1665,13 +1647,7 @@ pub(crate) fn run_frame(
                             );
                             if cond == branch_on_true {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1684,13 +1660,7 @@ pub(crate) fn run_frame(
                             };
                             stack[slot] = after;
                             let target = target as usize;
-                            if target <= cur_ip
-                                && crate::vm::tick_interrupt(
-                                    &mut vm.interrupt_ticks,
-                                    &mut vm.interrupt_handler,
-                                    1,
-                                )
-                            {
+                            if target <= cur_ip && vm.interrupts.tick(1) {
                                 break FastBreak::Interrupted(orig_pcs[cur_ip]);
                             }
                             ip = target;
@@ -1702,13 +1672,7 @@ pub(crate) fn run_frame(
                             };
                             stack[slot] = after;
                             let target = target as usize;
-                            if target <= cur_ip
-                                && crate::vm::tick_interrupt(
-                                    &mut vm.interrupt_ticks,
-                                    &mut vm.interrupt_handler,
-                                    1,
-                                )
-                            {
+                            if target <= cur_ip && vm.interrupts.tick(1) {
                                 break FastBreak::Interrupted(orig_pcs[cur_ip]);
                             }
                             ip = target;
@@ -1722,13 +1686,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1743,13 +1701,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1764,13 +1716,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1785,13 +1731,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1806,13 +1746,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1827,13 +1761,7 @@ pub(crate) fn run_frame(
                             };
                             if !cond {
                                 let target = target as usize;
-                                if target <= cur_ip
-                                    && crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    )
-                                {
+                                if target <= cur_ip && vm.interrupts.tick(1) {
                                     break FastBreak::Interrupted(orig_pcs[cur_ip]);
                                 }
                                 ip = target;
@@ -1900,7 +1828,7 @@ pub(crate) fn run_frame(
                                 Opcode::Add,
                                 stack[d],
                                 field_val,
-                                vm.interrupt_handler.is_some(),
+                                vm.interrupts.active(),
                             ) else {
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
@@ -2003,12 +1931,9 @@ pub(crate) fn run_frame(
                                 None => break FastBreak::Slow(orig_pcs[cur_ip]),
                             };
                             let d = var_base + usize::from(dst);
-                            let Some(sum) = fast_binary(
-                                Opcode::Add,
-                                stack[d],
-                                value,
-                                vm.interrupt_handler.is_some(),
-                            ) else {
+                            let Some(sum) =
+                                fast_binary(Opcode::Add, stack[d], value, vm.interrupts.active())
+                            else {
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
                             stack[d] = sum;
@@ -2324,7 +2249,7 @@ pub(crate) fn run_frame(
                                 Opcode::Add,
                                 stack[d],
                                 elem_val,
-                                vm.interrupt_handler.is_some(),
+                                vm.interrupts.active(),
                             ) else {
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
@@ -2402,7 +2327,7 @@ pub(crate) fn run_frame(
                                 Opcode::Add,
                                 stack[d],
                                 elem_val,
-                                vm.interrupt_handler.is_some(),
+                                vm.interrupts.active(),
                             ) else {
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
@@ -3394,11 +3319,7 @@ pub(crate) fn run_frame(
                                     {
                                         break FastBreak::Slow(call_pc);
                                     }
-                                    if crate::vm::tick_interrupt(
-                                        &mut vm.interrupt_ticks,
-                                        &mut vm.interrupt_handler,
-                                        1,
-                                    ) {
+                                    if vm.interrupts.tick(1) {
                                         break FastBreak::Interrupted(call_pc);
                                     }
                                     sp = floor;
@@ -3900,7 +3821,7 @@ fn handle_fast_break(
                     let ObjectData::RegExp(data) = &ctx.heap().object(template_id).data else {
                         unreachable!()
                     };
-                    std::rc::Rc::clone(&data.program)
+                    std::sync::Arc::clone(&data.program)
                 };
                 let obj = ctx.allocate(|rt| {
                     let heap = &mut rt.heap;
@@ -3911,7 +3832,7 @@ fn handle_fast_break(
                             props: crate::object::PropSlots::one(Value::int32(0)),
                             flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                             data: ObjectData::RegExp(crate::object::RegExpData {
-                                program: std::rc::Rc::clone(&program),
+                                program: std::sync::Arc::clone(&program),
                                 realm: frame.realm,
                             }),
                         },

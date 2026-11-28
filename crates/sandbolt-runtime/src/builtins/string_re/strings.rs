@@ -685,7 +685,7 @@ fn find<'s>(
     let hay = ctx.get(source);
     let hay_id = string_id(hay);
     let len = ctx.heap().string(hay_id).len() as usize;
-    let poll = ctx.runtime.vm.interrupt_handler.is_some();
+    let poll = ctx.runtime.vm.interrupts.active();
     let input = if poll { Some(units(ctx, hay)?) } else { None };
     if matches!(op, 9 | 10 | 26) && regexp::is_regexp(ctx, search)? {
         return Err(ctx.throw_type_error("expected a string, not a RegExp"));
@@ -816,7 +816,7 @@ fn repeat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, n: Handle<'s>) -> JsResu
         return Err(string_error(ctx));
     }
     let len = len as usize;
-    if ctx.runtime.vm.interrupt_handler.is_none() && !ctx.heap().string(id).is_wide() {
+    if !ctx.runtime.vm.interrupts.active() && !ctx.heap().string(id).is_wide() {
         ctx.flatten_string(s)?;
         let result = ctx.make_string(|heap| {
             let bytes = heap.string(id).as_latin1().unwrap();
@@ -967,10 +967,7 @@ fn case<'s>(
     let can_use_ascii = locale != CaseLocale::Turkic;
     #[cfg(not(feature = "intl"))]
     let can_use_ascii = true;
-    if can_use_ascii
-        && ctx.runtime.vm.interrupt_handler.is_none()
-        && !ctx.heap().string(id).is_wide()
-    {
+    if can_use_ascii && !ctx.runtime.vm.interrupts.active() && !ctx.heap().string(id).is_wide() {
         ctx.flatten_string(s)?;
         let string = ctx.heap().string(id);
         if string.is_ascii() {

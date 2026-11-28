@@ -142,7 +142,7 @@ macro_rules! intrinsics {
             pub(crate) ctor_proto_shape: Option<ShapeId>,
             pub(crate) ctor_shape: ShapeId,
             pub(crate) regexp_shape: Option<ShapeId>,
-            pub(crate) regexp_result_shape: Option<ShapeId>,
+            pub(crate) regexp_result_shapes: [Option<ShapeId>; 2],
             pub(crate) legacy_regexp: LegacyRegExpState,
             #[cfg(feature = "intl")]
             pub(crate) intl_legacy: Option<SymId>,
@@ -181,7 +181,7 @@ macro_rules! intrinsics {
                 self.ctor_proto_shape.trace(tracer);
                 self.ctor_shape.trace(tracer);
                 self.regexp_shape.trace(tracer);
-                self.regexp_result_shape.trace(tracer);
+                self.regexp_result_shapes.trace(tracer);
                 self.legacy_regexp.trace(tracer);
                 #[cfg(feature = "intl")]
                 self.intl_legacy.trace(tracer);
@@ -288,7 +288,7 @@ macro_rules! intrinsics {
                 time_origin_epoch_ms,
                 oom_error, stack_error,
                 native_fn_shape, ctor_proto_shape, ctor_shape,
-                regexp_shape: None, regexp_result_shape: None, null_proto_shape: None,
+                regexp_shape: None, regexp_result_shapes: [None; 2], null_proto_shape: None,
                 legacy_regexp: LegacyRegExpState::new(),
                 #[cfg(feature = "intl")]
                 intl_legacy: None,
@@ -403,33 +403,35 @@ pub(crate) fn ensure_regexp_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<ShapeId
     Ok(shape)
 }
 
-pub(crate) fn ensure_regexp_result_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<ShapeId> {
+pub(crate) fn ensure_regexp_result_shape(
+    ctx: &mut ExecCtx<'_, '_>,
+    capture_in_props: bool,
+) -> JsResult<ShapeId> {
     let realm = ctx.realm_id();
-    if let Some(shape) = ctx.heap().realm(realm).regexp_result_shape {
+    let kind = usize::from(capture_in_props);
+    if let Some(shape) = ctx.heap().realm(realm).regexp_result_shapes[kind] {
         return Ok(shape);
     }
     let proto = ctx.heap().realm(realm).array_proto;
+    let count = 3 + kind;
     let shape = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
         let shape = Shape::build(
             &heap.ledger,
             Some(proto),
-            3,
+            count,
             [
-                ShapeProp {
-                    key: PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Index as u32)),
-                    flags: PropFlags::DEFAULT_DATA,
-                },
-                ShapeProp {
-                    key: PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Input as u32)),
-                    flags: PropFlags::DEFAULT_DATA,
-                },
-                ShapeProp {
-                    key: PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Groups as u32)),
-                    flags: PropFlags::DEFAULT_DATA,
-                },
+                PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Index as u32)),
+                PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Input as u32)),
+                PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::Groups as u32)),
+                PropKey::index(0).unwrap(),
             ]
-            .into_iter(),
+            .into_iter()
+            .take(count)
+            .map(|key| ShapeProp {
+                key,
+                flags: PropFlags::DEFAULT_DATA,
+            }),
             0,
             false,
         )?;
@@ -440,7 +442,7 @@ pub(crate) fn ensure_regexp_result_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<
         .realms
         .write(realm)
         .unwrap()
-        .regexp_result_shape = Some(shape);
+        .regexp_result_shapes[kind] = Some(shape);
     Ok(shape)
 }
 
@@ -791,6 +793,9 @@ impl Runtime {
     }
 
     pub fn with_ledger(limits: EngineLimits, ledger: HeapLedger) -> AllocResult<Self> {
+        if !ledger.is_shared() {
+            return Err(AllocError::Limit);
+        }
         Self::with_ledger_inner(limits, ledger, false)
     }
 
@@ -863,10 +868,8 @@ impl Runtime {
         );
         self.native_dispatch = dispatch;
     }
-    pub fn set_interrupt_handler(&mut self, handler: Option<Box<dyn FnMut() -> bool>>) {
-        self.vm.interrupt_handler = handler;
-        // A new handler is polled at the next tick.
-        self.vm.interrupt_ticks = 1;
+    pub fn set_interrupt_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
+        self.vm.interrupts.set_handler(handler);
     }
     pub fn can_block(&self) -> bool {
         self.vm.can_block
@@ -918,12 +921,8 @@ impl Runtime {
     }
 
     pub(crate) fn allocation_point(&mut self) {
-        let ledger = &self.heap.ledger;
-        let threshold = ledger.gc_threshold();
-        let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
         // At the ceiling, let a failed allocation request a collection.
-        let collect = threshold < ceiling
-            && (ledger.used_bytes() >= threshold || ledger.gc_allocated() >= threshold);
+        let collect = self.heap.ledger.should_collect();
         #[cfg(feature = "gc_stress")]
         let collect = {
             self.stress_countdown -= 1;
@@ -959,11 +958,16 @@ impl Runtime {
         f: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> R,
     ) -> R {
         self.heap.realm(realm);
-        RootScope::new(self, realm).run(f)
+        if self.heap.ledger.needs_local_counts() {
+            let ledger = self.heap.ledger.clone();
+            ledger.with_local_counts(|| RootScope::new(self, realm).run(f))
+        } else {
+            RootScope::new(self, realm).run(f)
+        }
     }
 
     pub fn release_persistent(&mut self, root: crate::root::Persistent) -> Option<Value> {
-        if !root.belongs_to(&self.heap.ledger) {
+        if !root.belongs_to(&self.heap) {
             return None;
         }
         self.heap

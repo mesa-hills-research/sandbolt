@@ -5,12 +5,10 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sandbolt_runtime::api::{EvalOptions, JsEngine};
@@ -581,11 +579,26 @@ struct State {
     garbled: Option<String>,
 }
 
+/// A `Cell` that the engine's callbacks, which must be `Send`, can share.
+struct SyncCell<T>(Mutex<T>);
+
+impl<T: Copy> SyncCell<T> {
+    fn new(value: T) -> Self {
+        Self(Mutex::new(value))
+    }
+    fn get(&self) -> T {
+        *self.0.lock().unwrap()
+    }
+    fn set(&self, value: T) {
+        *self.0.lock().unwrap() = value;
+    }
+}
+
 struct Clock {
     limit: Duration,
-    spent: Cell<Duration>,
-    since: Cell<Option<Instant>>,
-    stopped: Cell<Option<Stopped>>,
+    spent: SyncCell<Duration>,
+    since: SyncCell<Option<Instant>>,
+    stopped: SyncCell<Option<Stopped>>,
 }
 
 impl Clock {
@@ -645,14 +658,14 @@ fn eval_strict(engine: &mut JsEngine, file: &str, source: &str) -> Result<(), En
 
 fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
     let limits = start.limits;
-    let state = Rc::new(RefCell::new(State::default()));
-    let clock = Rc::new(Clock {
+    let state = Arc::new(Mutex::new(State::default()));
+    let clock = Arc::new(Clock {
         limit: Duration::from_millis(limits.compute_ms),
-        spent: Cell::new(Duration::ZERO),
-        since: Cell::new(None),
-        stopped: Cell::new(None),
+        spent: SyncCell::new(Duration::ZERO),
+        since: SyncCell::new(None),
+        stopped: SyncCell::new(None),
     });
-    let calls = Rc::new(RefCell::new(calls));
+    let calls = Arc::new(Mutex::new(calls));
     let polled = {
         let clock = clock.clone();
         move || {
@@ -695,7 +708,7 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
             0,
         ),
     };
-    let state = state.take();
+    let state = std::mem::take(&mut *state.lock().unwrap());
     Done {
         ended,
         log: state.log,
@@ -708,9 +721,9 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
 fn drive(
     engine: &mut JsEngine,
     start: &Start,
-    state: &RefCell<State>,
+    state: &Mutex<State>,
     clock: &Clock,
-    calls: &RefCell<Echo>,
+    calls: &Mutex<Echo>,
 ) -> Ended {
     let names = Json::Array(start.tools.iter().cloned().map(Json::Str).collect()).encode();
     let setup = eval_strict(engine, PRELUDE_FILE, PRELUDE)
@@ -731,7 +744,7 @@ fn drive(
         if let Some(stopped) = clock.stopped.get() {
             return limit_ended(stopped);
         }
-        let mut current = state.borrow_mut();
+        let mut current = state.lock().unwrap();
         if let Some(message) = current.garbled.take() {
             return Ended::Failed { message };
         }
@@ -761,12 +774,12 @@ fn drive(
             return Ended::Unsettled;
         }
         drop(current);
-        let Some(answer) = calls.borrow_mut().answers.recv().ok() else {
+        let Some(answer) = calls.lock().unwrap().answers.recv().ok() else {
             return Ended::Failed {
                 message: "Arko stopped answering.".into(),
             };
         };
-        state.borrow_mut().outstanding -= 1;
+        state.lock().unwrap().outstanding -= 1;
         let mut map = BTreeMap::new();
         map.insert("id".into(), Json::Number(answer.id.to_string()));
         map.insert("ok".into(), Json::Bool(answer.ok));
@@ -781,26 +794,26 @@ fn drive(
 
 fn hear(
     text: &str,
-    state: &RefCell<State>,
+    state: &Mutex<State>,
     clock: &Clock,
-    calls: &RefCell<Echo>,
+    calls: &Mutex<Echo>,
     limits: Limits,
 ) -> String {
     let too_long = text.len() > MAX_CALL_BYTES;
     let parsed = match JsonParser::parse(text) {
         Ok(v) => v,
         Err(error) => {
-            state.borrow_mut().garbled =
+            state.lock().unwrap().garbled =
                 Some(format!("The prelude said something unreadable ({error})."));
             return String::new();
         }
     };
     let Some(obj) = parsed.as_object() else {
-        state.borrow_mut().garbled = Some("expected object from prelude".into());
+        state.lock().unwrap().garbled = Some("expected object from prelude".into());
         return String::new();
     };
     let tag = obj.get("t").and_then(Json::as_str).unwrap_or("");
-    let mut state = state.borrow_mut();
+    let mut state = state.lock().unwrap();
     match tag {
         "call" => {
             let id = obj.get("id").and_then(Json::as_u64).unwrap_or(0);
@@ -826,7 +839,7 @@ fn hear(
             }
             state.calls += 1;
             if clock
-                .waiting(|| calls.borrow_mut().calls.send(Call { id, tool, args }))
+                .waiting(|| calls.lock().unwrap().calls.send(Call { id, tool, args }))
                 .is_err()
             {
                 return "Arko stopped taking calls.".into();
@@ -952,7 +965,7 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
     let host = std::thread::spawn({
         let sent = sent.clone();
         move || {
-            for call in incoming {
+            for call in &incoming {
                 sent.fetch_add(1, Ordering::SeqCst);
                 let text = call.args.encode();
                 let reply = match call.tool.as_str() {
@@ -985,6 +998,8 @@ fn run_with(code: &str, limits: Limits, stop: Arc<AtomicBool>) -> Ran {
                     },
                 };
                 if answer.send(reply).is_err() {
+                    // Count requests already sent, even if the run no longer needs replies.
+                    sent.fetch_add(incoming.iter().count() as u32, Ordering::SeqCst);
                     break;
                 }
             }
@@ -1026,13 +1041,13 @@ fn returned(ran: &Ran) -> String {
 #[test]
 fn code_mode_survives_collection_across_host_turns() {
     for fail in [false, true] {
-        let messages = Rc::new(RefCell::new(Vec::new()));
+        let messages = Arc::new(Mutex::new(Vec::new()));
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         engine
             .install_host_bridge(Box::new({
                 let messages = messages.clone();
                 move |text| {
-                    messages.borrow_mut().push(text.to_owned());
+                    messages.lock().unwrap().push(text.to_owned());
                     String::new()
                 }
             }))
@@ -1057,7 +1072,7 @@ fn code_mode_survives_collection_across_host_turns() {
         .unwrap();
         engine.run_jobs().unwrap();
         assert_eq!(
-            messages.borrow().as_slice(),
+            messages.lock().unwrap().as_slice(),
             [r#"{"t":"call","id":1,"tool":"timer","args":{"delay":0}}"#]
         );
 
@@ -1075,7 +1090,7 @@ fn code_mode_survives_collection_across_host_turns() {
 
         if fail {
             assert_eq!(
-                &messages.borrow()[1..],
+                &messages.lock().unwrap()[1..],
                 [r#"{"t":"failed","refused":true,"tool":"timer"}"#]
             );
             assert!(matches!(
@@ -1084,7 +1099,7 @@ fn code_mode_survives_collection_across_host_turns() {
             ));
         } else {
             assert_eq!(
-                &messages.borrow()[1..],
+                &messages.lock().unwrap()[1..],
                 [
                     r#"{"t":"log","line":"tick"}"#,
                     r#"{"t":"done","value":"{\"value\":42}","unread":[]}"#
@@ -1286,7 +1301,8 @@ fn the_entry_points_and_tools_cant_be_replaced() {
 
 #[test]
 fn the_call_cap_counts_calls_as_they_are_made() {
-    let ran = run("for (let i = 0; i < 600; i++) tools.echo({ i }); return 'done';");
+    let ran =
+        run("tools.slow({}); for (let i = 1; i < 600; i++) tools.echo({ i }); return 'done';");
     assert_eq!(ran.done.ended, Ended::CallLimit);
     assert_eq!(ran.calls, 500);
     assert_eq!(ran.done.calls, 500);

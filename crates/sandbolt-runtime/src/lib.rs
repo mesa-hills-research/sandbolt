@@ -16,6 +16,7 @@ pub mod atom;
 pub mod builtins;
 pub mod gc;
 pub mod heap;
+pub mod host;
 pub mod ledger;
 pub mod object;
 pub mod ops;

@@ -650,6 +650,19 @@ fn regexp_unicode_sets_and_backtrack_oom() {
 }
 
 #[test]
+fn regexp_literal_result_and_index_growth_oom() {
+    run_sweep(SweepCase {
+        name: "regexp_literal_result_and_index_growth",
+        setup: "",
+        source: "(() => { const match = /fox/.exec('afox'); match.push('tail'); return match.join('|') })()",
+        expected: "fox|tail",
+        jobs: false,
+        module: false,
+        outcome: OomOutcome::Strict,
+    });
+}
+
+#[test]
 fn error_host_formatting_oom() {
     run_sweep(SweepCase {
         name: "error_host_formatting",

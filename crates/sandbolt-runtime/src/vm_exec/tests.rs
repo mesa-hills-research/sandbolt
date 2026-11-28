@@ -148,10 +148,10 @@ fn stack_hooks_keep_the_original_error_and_respect_the_limit() {
 
 #[test]
 fn interrupt_during_stack_preparation_escapes_javascript_handlers() {
-    use std::{cell::Cell, rc::Rc};
+    use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let interrupt = Rc::new(Cell::new(false));
+    let interrupt = Shared::new(false);
     engine.set_print_callback(Box::new({
         let interrupt = interrupt.clone();
         move |_| interrupt.set(true)
@@ -298,14 +298,14 @@ fn short_bigint_arithmetic_keeps_js_signs_and_range_errors() {
 
 #[test]
 fn short_bigint_multiply_divide_remainder_and_power_keep_interrupt_checks() {
-    use std::{cell::Cell, rc::Rc};
+    use crate::tests::Shared;
 
     for op in ["*", "/", "%", "**"] {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         engine
             .eval("var a = 3n, b = 2n", EvalOptions::default())
             .unwrap();
-        let polls = Rc::new(Cell::new(0));
+        let polls = Shared::new(0);
         engine.set_interrupt_handler(Some(Box::new({
             let polls = polls.clone();
             move || {
@@ -1860,7 +1860,7 @@ fn direct_calls_restore_the_receiver_and_close_captured_slots() {
 /// them, and an interrupt skips `finally`.
 #[test]
 fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
-    use std::{cell::Cell, rc::Rc};
+    use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let options = EvalOptions::default();
@@ -1870,7 +1870,7 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
             options.clone(),
         )
         .unwrap();
-    let polls = Rc::new(Cell::new(0));
+    let polls = Shared::new(0);
     engine.set_interrupt_handler(Some(Box::new({
         let polls = polls.clone();
         move || {
@@ -2038,11 +2038,11 @@ fn host_bridge_and_print_are_opt_in() {
     engine
         .install_host_bridge(Box::new(|text| format!("echo {text}")))
         .unwrap();
-    let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.borrow_mut().push(s.to_owned())));
+    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
     engine.eval("print(__host('text'), 42)", opts).unwrap();
-    assert_eq!(&*lines.borrow(), &["echo text 42"]);
+    assert_eq!(&*lines.lock().unwrap(), &["echo text 42"]);
 }
 
 #[test]
@@ -2479,7 +2479,7 @@ fn a_global_store_looks_its_name_up_after_its_value() {
 /// hot loop next to nothing.
 #[test]
 fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
-    use std::{cell::Cell, rc::Rc};
+    use crate::tests::Shared;
 
     for (setup, code) in [
         ("", "for (let i = 0; i < 100000; i++) {}"),
@@ -2507,7 +2507,7 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     ] {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         engine.eval(setup, EvalOptions::default()).unwrap();
-        let polls = Rc::new(Cell::new(0u32));
+        let polls = Shared::new(0u32);
         engine.set_interrupt_handler(Some(Box::new({
             let polls = polls.clone();
             move || {

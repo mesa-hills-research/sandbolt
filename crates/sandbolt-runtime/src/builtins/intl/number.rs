@@ -498,9 +498,7 @@ fn ascii_input(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<Charged<String>
     let runtime = &mut *ctx.runtime;
     let vm = &mut runtime.vm;
     for (i, code) in runtime.heap.string_units(id).enumerate() {
-        if i.is_multiple_of(1024)
-            && crate::vm::tick_interrupt(&mut vm.interrupt_ticks, &mut vm.interrupt_handler, 1024)
-        {
+        if i.is_multiple_of(1024) && vm.interrupts.tick(1024) {
             ctx.take_exception();
             return Err(Abrupt::Interrupted);
         }

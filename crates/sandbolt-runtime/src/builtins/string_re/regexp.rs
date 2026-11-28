@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use sandbolt_regexp::{CompiledRegExp, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput};
 
@@ -289,7 +289,7 @@ pub(crate) fn create<'s>(
                 props,
                 flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                 data: ObjectData::RegExp(RegExpData {
-                    program: Rc::clone(&program),
+                    program: Arc::clone(&program),
                     realm,
                 }),
             },
@@ -303,7 +303,7 @@ fn initialize<'s>(
     obj: Handle<'s>,
     pattern: Handle<'s>,
     flags: Handle<'s>,
-    program: Option<Rc<RegExpProgram>>,
+    program: Option<Arc<RegExpProgram>>,
 ) -> JsResult<()> {
     let source = if ctx.get(pattern) == Value::UNDEFINED {
         ctx.new_string("")?
@@ -401,7 +401,7 @@ fn compile<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     source: Handle<'s>,
     flags: Handle<'s>,
-) -> JsResult<Rc<RegExpProgram>> {
+) -> JsResult<Arc<RegExpProgram>> {
     let mut mask = 0;
     if ctx.get(flags) != Value::UNDEFINED {
         let flags = text(ctx, flags)?;
@@ -460,7 +460,7 @@ fn compile<'s>(
     let literal_source = compiled.matches_literal(RegExpInput::Utf16(&source));
     let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|rt| rt.heap.ledger.charge_bytes(bytes))?;
-    Ok(Rc::new(RegExpProgram {
+    Ok(Arc::new(RegExpProgram {
         source: original_source,
         compiled,
         literal_source,
@@ -650,12 +650,7 @@ struct DirectHost<'a> {
 
 impl RegExpHost for DirectHost<'_> {
     fn poll_interrupt(&mut self) -> bool {
-        if self
-            .vm
-            .interrupt_handler
-            .as_mut()
-            .is_some_and(|handler| handler())
-        {
+        if self.vm.interrupts.poll() {
             self.vm.exception = None;
             true
         } else {
@@ -787,8 +782,10 @@ fn fast_exec<const LITERAL: bool>(
             _ => return Ok(None),
         }
     };
-    let program = Rc::clone(&data.program);
+    let program = &data.program;
     let source = program.source;
+    let capture_count = program.compiled.capture_count;
+    let literal_source = program.literal_source;
     let legacy = if LITERAL {
         legacy::Update::Record
     } else {
@@ -803,8 +800,8 @@ fn fast_exec<const LITERAL: bool>(
         return Ok(Some(Value::NULL));
     }
     ctx.check_interrupt()?;
-    if program.compiled.capture_count == 1 {
-        let result = exec_single_match(ctx, &program.compiled, input, start, usize::MAX)?;
+    if capture_count == 1 {
+        let result = exec_match::<Single>(ctx, Program::Receiver(id), input, start, usize::MAX)?;
         if update {
             ctx.runtime.heap.objects.write(id).unwrap().props[0] =
                 index_value(result.map_or(0, |(_, end)| end));
@@ -812,14 +809,12 @@ fn fast_exec<const LITERAL: bool>(
         let Some((start, end)) = result else {
             return Ok(Some(Value::NULL));
         };
-        let array = if program.literal_source {
-            Value::object(alloc_result_array(
+        let array = if literal_source {
+            Value::object(alloc_literal_result(
                 ctx,
-                1,
-                Some(source),
+                source,
                 start,
                 Value::string(input),
-                Value::UNDEFINED,
             )?)
         } else {
             build_single_result(ctx, input, start, end)?
@@ -828,7 +823,7 @@ fn fast_exec<const LITERAL: bool>(
         return Ok(Some(array));
     }
     // Bytecode loaded from an image could match without capture 0.
-    let result = exec_spans_match(ctx, &program.compiled, input, start, usize::MAX)?
+    let result = exec_match::<Spans>(ctx, Program::Receiver(id), input, start, usize::MAX)?
         .filter(|spans| spans.as_slice()[0].is_some());
     if update {
         ctx.runtime.heap.objects.write(id).unwrap().props[0] = index_value(
@@ -858,71 +853,116 @@ fn index_value(index: usize) -> Value {
     i32::try_from(index).map_or(Value::number(index as f64), Value::int32)
 }
 
-/// Runs `program` on the flat string `input_id` from `start`, trying start
-/// positions up to `last` only, and retries once after a collection when the
-/// heap limit stopped it.
-fn exec_spans_match(
-    ctx: &mut ExecCtx<'_, '_>,
-    program: &CompiledRegExp,
-    input_id: StrId,
-    start: usize,
-    last: usize,
-) -> JsResult<Option<sandbolt_regexp::MatchSpans>> {
-    let (result, hit_limit) = {
-        let rt = &mut *ctx.runtime;
-        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
-        let mut host = DirectHost {
-            vm: &mut rt.vm,
-            ledger: &rt.heap.ledger,
-            hit_limit: false,
-        };
-        let result =
-            sandbolt_regexp::exec_spans_within(program, input_slice, start, last, &mut host);
-        (result, host.hit_limit)
-    };
-    match result {
-        Err(RegExpError::OutOfMemory) if hit_limit => {
-            ctx.collect();
-            let copied = units(ctx, Value::string(input_id))?;
-            sandbolt_regexp::exec_spans_within(
-                program,
-                RegExpInput::Utf16(&copied),
-                start,
-                last,
-                &mut Host(ctx),
-            )
-            .map_err(|e| re_error(ctx, e))
-        }
-        other => other.map_err(|e| re_error(ctx, e)),
+enum Program<'a> {
+    Held(&'a CompiledRegExp),
+    Receiver(ObjId),
+}
+
+trait Match {
+    type Value;
+
+    fn run<H: RegExpHost>(
+        program: &CompiledRegExp,
+        input: RegExpInput<'_>,
+        start: usize,
+        last: usize,
+        host: &mut H,
+    ) -> Result<Option<Self::Value>, RegExpError>;
+}
+
+struct Spans;
+impl Match for Spans {
+    type Value = sandbolt_regexp::MatchSpans;
+
+    fn run<H: RegExpHost>(
+        program: &CompiledRegExp,
+        input: RegExpInput<'_>,
+        start: usize,
+        last: usize,
+        host: &mut H,
+    ) -> Result<Option<Self::Value>, RegExpError> {
+        sandbolt_regexp::exec_spans_within(program, input, start, last, host)
     }
 }
 
-/// [`exec_spans_match`] for the span of the whole match only.
+struct Single;
+impl Match for Single {
+    type Value = (usize, usize);
+
+    fn run<H: RegExpHost>(
+        program: &CompiledRegExp,
+        input: RegExpInput<'_>,
+        start: usize,
+        last: usize,
+        host: &mut H,
+    ) -> Result<Option<Self::Value>, RegExpError> {
+        sandbolt_regexp::exec_single_within(program, input, start, last, host)
+    }
+}
+
+fn exec_spans_match(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    start: usize,
+    last: usize,
+) -> JsResult<Option<sandbolt_regexp::MatchSpans>> {
+    exec_match::<Spans>(ctx, Program::Held(program), input, start, last)
+}
+
 fn exec_single_match(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
-    input_id: StrId,
+    input: StrId,
     start: usize,
     last: usize,
 ) -> JsResult<Option<(usize, usize)>> {
+    exec_match::<Single>(ctx, Program::Held(program), input, start, last)
+}
+
+/// Matches a flat string without a collection. Take an owning reference only
+/// when a heap limit requires a retry that can collect.
+fn exec_match<M: Match>(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: Program<'_>,
+    input: StrId,
+    start: usize,
+    last: usize,
+) -> JsResult<Option<M::Value>> {
     let (result, hit_limit) = {
         let rt = &mut *ctx.runtime;
-        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
+        let compiled = match program {
+            Program::Held(compiled) => compiled,
+            Program::Receiver(id) => {
+                let ObjectData::RegExp(data) = &rt.heap.object(id).data else {
+                    unreachable!()
+                };
+                &data.program.compiled
+            }
+        };
+        let input_slice = flat_regexp_input(&rt.heap.strings, input);
         let mut host = DirectHost {
             vm: &mut rt.vm,
             ledger: &rt.heap.ledger,
             hit_limit: false,
         };
-        let result =
-            sandbolt_regexp::exec_single_within(program, input_slice, start, last, &mut host);
+        let result = M::run(compiled, input_slice, start, last, &mut host);
         (result, host.hit_limit)
     };
     match result {
         Err(RegExpError::OutOfMemory) if hit_limit => {
+            let owned;
+            let compiled = match program {
+                Program::Held(compiled) => compiled,
+                Program::Receiver(id) => {
+                    owned = Arc::clone(&regexp_data(ctx, id).program);
+                    &owned.compiled
+                }
+            };
             ctx.collect();
-            let copied = units(ctx, Value::string(input_id))?;
-            sandbolt_regexp::exec_single_within(
-                program,
+            let copied = units(ctx, Value::string(input))?;
+            M::run(
+                compiled,
                 RegExpInput::Utf16(&copied),
                 start,
                 last,
@@ -1030,6 +1070,43 @@ fn groups<'s>(
 }
 
 #[inline]
+fn alloc_literal_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    capture: Value,
+    start: usize,
+    input: Value,
+) -> JsResult<ObjId> {
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, true)?;
+    let realm = ctx.realm_id();
+    ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let array = TrackedBox::new(
+            &heap.ledger,
+            ArrayData {
+                elements: TrackedVec::new(),
+                length: 1,
+                length_writable: true,
+                realm,
+            },
+        )?;
+        let mut props = PropSlots::new();
+        props.try_reserve_exact(&heap.ledger, 4)?;
+        props.push_reserved(Value::int32(start as i32));
+        props.push_reserved(input);
+        props.push_reserved(Value::UNDEFINED);
+        props.push_reserved(capture);
+        heap.objects.insert(
+            &heap.ledger,
+            JsObject {
+                shape,
+                props,
+                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
+                data: ObjectData::Array(array),
+            },
+        )
+    })
+}
+
 fn alloc_result_array<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     len: usize,
@@ -1038,7 +1115,7 @@ fn alloc_result_array<'s>(
     input: Value,
     groups_val: Value,
 ) -> JsResult<ObjId> {
-    let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, false)?;
     let realm = ctx.realm_id();
     ctx.allocate(|rt| {
         let heap = &mut rt.heap;
@@ -1163,7 +1240,7 @@ fn build_spans_result(
     input_id: StrId,
     spans: &[Option<(usize, usize)>],
 ) -> JsResult<Value> {
-    let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, false)?;
     let realm = ctx.realm_id();
     let (start, _) = spans[0].expect("a match");
     let obj = ctx.allocate(|rt| {

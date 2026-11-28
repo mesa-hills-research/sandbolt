@@ -220,6 +220,7 @@ fn proto_from_target<'s>(
         match &ctx.heap().object(target).data {
             ObjectData::NativeFunction(data) => break data.realm,
             ObjectData::BytecodeFunction(data) => break data.realm,
+            ObjectData::HostFunction(data) => break data.realm,
             ObjectData::BoundFunction(data) => target = data.target,
             ObjectData::Proxy(data) => {
                 target = data

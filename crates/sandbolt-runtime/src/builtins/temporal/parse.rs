@@ -44,14 +44,7 @@ pub(super) fn read<T>(
         .string_units(id)
         .enumerate()
         .map_while(|(i, unit)| {
-            if i != 0
-                && i % 1024 == 0
-                && runtime
-                    .vm
-                    .interrupt_handler
-                    .as_mut()
-                    .is_some_and(|handler| handler())
-            {
+            if i != 0 && i % 1024 == 0 && runtime.vm.interrupts.poll() {
                 interrupted = true;
                 return None;
             }

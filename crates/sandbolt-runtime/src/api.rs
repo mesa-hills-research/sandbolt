@@ -1,11 +1,14 @@
 //! JavaScript embedding and host callbacks.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 use sandbolt_bytecode::ProgramImage;
 use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
+use crate::host::HostData;
 use crate::object::{ErrorKind, ObjectData, ObjectFlags};
 use crate::ops::{call, convert, property};
 use crate::root::{ExecCtx, Handle, Persistent};
@@ -59,7 +62,7 @@ pub enum ResolvedModule {
     },
 }
 
-pub trait ModuleLoader {
+pub trait ModuleLoader: Send {
     fn resolve(
         &mut self,
         referrer: &str,
@@ -68,8 +71,10 @@ pub trait ModuleLoader {
     ) -> Result<ResolvedModule, String>;
 }
 
-pub type HostCallback = Box<dyn FnMut(&str) -> String>;
-pub type PrintCallback = Box<dyn FnMut(&str)>;
+pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
+pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
+/// Polled while a script runs. Returning `true` stops it uncatchably.
+pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
@@ -86,10 +91,64 @@ pub struct EvalFailure {
     pub error_name: Option<String>,
 }
 
+/// A JavaScript engine with its heap, realms and callbacks. It can move to
+/// another thread between calls, but two threads can't use it at once.
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<sandbolt_runtime::api::JsEngine>();
+/// ```
 pub struct JsEngine {
     runtime: Runtime,
     print_installed: bool,
 }
+
+/// Asks the script an engine is running to stop. Any thread can hold one,
+/// and it can do nothing else.
+///
+/// A request stops the script the engine is running at its next poll, as
+/// the interrupt handler does. No `catch` or `finally` runs, and the call
+/// that ran the script returns [`EngineError::Interrupted`]. The request
+/// stands until [`JsEngine::clear_interrupt`], so it also stops every later
+/// call, the jobs a script left included. Clearing disarms every handle made
+/// before it, so a watchdog left over from one task can't stop the next.
+///
+/// ```
+/// use sandbolt_runtime::api::{EvalOptions, JsEngine};
+/// use sandbolt_runtime::{EngineError, EngineLimits};
+///
+/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let stop = engine.interrupt_handle();
+/// let watchdog = std::thread::spawn(move || {
+///     std::thread::sleep(std::time::Duration::from_millis(20));
+///     stop.interrupt();
+/// });
+/// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+/// assert_eq!(looped, Err(EngineError::Interrupted));
+/// watchdog.join().unwrap();
+/// ```
+#[derive(Clone, Debug)]
+pub struct InterruptHandle {
+    requests: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl InterruptHandle {
+    pub fn interrupt(&self) {
+        let armed = self.generation << 1;
+        // Fails once the engine has cleared requests since this handle was made.
+        let _ = self
+            .requests
+            .compare_exchange(armed, armed | 1, Relaxed, Relaxed);
+    }
+}
+
+const _: () = {
+    const fn send<T: Send>() {}
+    const fn send_and_sync<T: Send + Sync>() {}
+    send::<JsEngine>();
+    send_and_sync::<InterruptHandle>();
+};
 
 impl JsEngine {
     /// Sets the default time zone for every realm in this engine.
@@ -107,25 +166,42 @@ impl JsEngine {
     }
 
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
-        let ledger =
-            crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
-                .map_err(|_| EngineError::OutOfMemory)?;
-        Self::new_with_ledger(limits, ledger)
+        let ledger = crate::ledger::HeapLedger::new_local(
+            limits.heap_bytes,
+            (limits.heap_bytes / 32).min(4096),
+        )
+        .map_err(|_| EngineError::OutOfMemory)?;
+        Self::from_ledger(limits, ledger)
     }
 
     pub fn new_with_ledger(
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
     ) -> Result<Self, EngineError> {
-        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
-            .map_err(|_| EngineError::OutOfMemory)?;
-        let realm = runtime.default_realm();
-        runtime
-            .install_builtins(realm)
-            .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-        Ok(Self {
-            runtime,
-            print_installed: false,
+        if !ledger.is_shared() {
+            return Err(EngineError::Failed(
+                "A dedicated ledger belongs to one engine".into(),
+            ));
+        }
+        Self::from_ledger(limits, ledger)
+    }
+
+    fn from_ledger(
+        limits: EngineLimits,
+        ledger: crate::ledger::HeapLedger,
+    ) -> Result<Self, EngineError> {
+        let owner = ledger.clone();
+        owner.with_local_counts(|| {
+            let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
+                .map_err(|_| EngineError::OutOfMemory)?;
+            let realm = runtime.default_realm();
+            runtime
+                .install_builtins(realm)
+                .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
+            Ok(Self {
+                runtime,
+                print_installed: false,
+            })
         })
     }
 
@@ -180,8 +256,36 @@ impl JsEngine {
         self.runtime.default_realm()
     }
 
-    pub fn set_interrupt_handler(&mut self, handler: Option<Box<dyn FnMut() -> bool>>) {
+    pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
         self.runtime.set_interrupt_handler(handler);
+    }
+
+    /// A handle that another thread can use to stop the running script. The
+    /// engine polls for requests from the first call on, beside any
+    /// interrupt handler.
+    pub fn interrupt_handle(&mut self) -> InterruptHandle {
+        let (requests, generation) = self.runtime.vm.interrupts.requests();
+        InterruptHandle {
+            requests,
+            generation,
+        }
+    }
+
+    /// Drops a standing interrupt request, so the next call runs, and
+    /// disarms every [`InterruptHandle`] made before.
+    pub fn clear_interrupt(&mut self) {
+        self.runtime.vm.interrupts.clear_requests();
+    }
+
+    /// Runs one call from the host. A host panic that stopped the script
+    /// resumes here, after the VM has unwound, so the engine stays usable.
+    fn entry<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let ledger = self.runtime.heap.ledger.clone();
+        let result = ledger.with_local_counts(|| run(self));
+        if let Some(payload) = self.runtime.vm.interrupts.take_panic() {
+            std::panic::resume_unwind(payload);
+        }
+        result
     }
 
     pub fn set_host_callback(&mut self, callback: HostCallback) {
@@ -220,7 +324,7 @@ impl JsEngine {
     }
 
     pub fn eval_detailed(&mut self, source: &str, options: EvalOptions) -> Result<(), EvalFailure> {
-        self.eval_source(source, options, |_, _| Ok(()))
+        self.entry(|engine| engine.eval_source(source, options, |_, _| Ok(())))
     }
 
     pub fn eval_to_string(
@@ -228,9 +332,11 @@ impl JsEngine {
         source: &str,
         options: EvalOptions,
     ) -> Result<String, EngineError> {
-        self.eval_source(source, options, |ctx, value| {
-            let value = ctx.root(value)?;
-            display_value(ctx, value)
+        self.entry(|engine| {
+            engine.eval_source(source, options, |ctx, value| {
+                let value = ctx.root(value)?;
+                display_value(ctx, value)
+            })
         })
         .map_err(|e| e.error)
     }
@@ -273,18 +379,21 @@ impl JsEngine {
         image: &ProgramImage,
         source: Option<&SourceText>,
     ) -> Result<(), EngineError> {
-        self.begin_eval().map_err(|e| e.error)?;
-        let realm = self.default_realm();
-        let result = self.runtime.with_scope(realm, |ctx| {
-            exec::execute_image(ctx, image, source, exec::Origin::Caller)
-        });
-        self.runtime.clear_kept_objects();
-        result
-            .map(|_| ())
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime).error)
+        self.entry(|engine| {
+            engine.begin_eval().map_err(|e| e.error)?;
+            let realm = engine.default_realm();
+            let result = engine.runtime.with_scope(realm, |ctx| {
+                exec::execute_image(ctx, image, source, exec::Origin::Caller)
+            });
+            engine.runtime.clear_kept_objects();
+            result
+                .map(|_| ())
+                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })
     }
 
     fn begin_eval(&mut self) -> Result<(), EvalFailure> {
+        self.runtime.vm.interrupts.begin();
         self.runtime.vm.exception = None;
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();
@@ -303,21 +412,23 @@ impl JsEngine {
     }
 
     pub fn call_global(&mut self, function: &str, arg: &str) -> Result<(), EngineError> {
-        self.begin_eval().map_err(|e| e.error)?;
-        let realm = self.default_realm();
-        let result = self.runtime.with_scope(realm, |ctx| {
-            let global = ctx.root(Value::object(ctx.realm().global_object))?;
-            let name = ctx.intern_str(function)?;
-            let callee = property::get_property(ctx, global, name)?;
-            let callee = ctx.root(callee)?;
-            let this = ctx.root(Value::UNDEFINED)?;
-            let arg = ctx.new_string(arg)?;
-            let args = ctx.args(&[arg])?;
-            call::call(ctx, callee, this, args)?;
-            Ok(())
-        });
-        self.runtime.clear_kept_objects();
-        result.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime).error)
+        self.entry(|engine| {
+            engine.begin_eval().map_err(|e| e.error)?;
+            let realm = engine.default_realm();
+            let result = engine.runtime.with_scope(realm, |ctx| {
+                let global = ctx.root(Value::object(ctx.realm().global_object))?;
+                let name = ctx.intern_str(function)?;
+                let callee = property::get_property(ctx, global, name)?;
+                let callee = ctx.root(callee)?;
+                let this = ctx.root(Value::UNDEFINED)?;
+                let arg = ctx.new_string(arg)?;
+                let args = ctx.args(&[arg])?;
+                call::call(ctx, callee, this, args)?;
+                Ok(())
+            });
+            engine.runtime.clear_kept_objects();
+            result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })
     }
 
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
@@ -325,27 +436,60 @@ impl JsEngine {
     }
 
     pub fn run_jobs_detailed(&mut self) -> Result<(), EvalFailure> {
-        self.begin_eval()?;
-        self.runtime
-            .run_jobs()
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-        let realm = self.default_realm();
-        self.runtime
-            .with_scope(realm, exec::modules::check_host_modules)
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
+        self.entry(|engine| {
+            engine.begin_eval()?;
+            engine
+                .runtime
+                .run_jobs()
+                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime))?;
+            let realm = engine.default_realm();
+            engine
+                .runtime
+                .with_scope(realm, exec::modules::check_host_modules)
+                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime))
+        })
     }
 
     pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {
-        let realm = self.default_realm();
-        self.runtime
-            .with_scope(realm, crate::builtins::vm_internal::install_host)
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime).error)?;
+        self.entry(|engine| {
+            let realm = engine.default_realm();
+            engine
+                .runtime
+                .with_scope(realm, crate::builtins::vm_internal::install_host)
+                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })?;
         self.set_host_callback(callback);
         Ok(())
     }
 
     pub fn collect_garbage(&mut self) {
-        self.runtime.collect();
+        self.entry(|engine| engine.runtime.collect());
+    }
+
+    /// Sets the engine's state of type `T`, dropping any it had. Host
+    /// functions reach it with `ctx.state::<T>()` and `ctx.state_mut::<T>()`.
+    /// The collector traces it at every collection, and it drops with the
+    /// engine.
+    pub fn set_state<T: HostData>(&mut self, state: T) {
+        self.runtime.heap.state.set(state);
+    }
+
+    /// Runs `run` in the default realm, as the host's own entry into the
+    /// engine. It defines host functions and globals, and it can call into
+    /// JS. A throw becomes an [`EngineError`], a host panic kept while it ran
+    /// resumes here, and a standing interrupt request stops it as it does a
+    /// script.
+    pub fn scope<R>(
+        &mut self,
+        run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
+        self.entry(|engine| {
+            engine.begin_eval().map_err(|e| e.error)?;
+            let realm = engine.default_realm();
+            let result = engine.runtime.with_scope(realm, run);
+            engine.runtime.clear_kept_objects();
+            result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        })
     }
 
     pub fn new_shared_bytes(len: usize) -> Arc<Vec<std::sync::atomic::AtomicU8>> {
