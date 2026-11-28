@@ -15,16 +15,7 @@ use sandbolt_runtime::internal::ops::call::construct;
 use sandbolt_runtime::internal::ops::property::get_property;
 use sandbolt_runtime::internal::shape::Shape;
 use sandbolt_runtime::internal::string::JsString;
-use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, Value};
-
-const ARKO_PRELUDE: &str = include_str!("../tests/arko_code_mode.rs");
-
-fn extract_prelude() -> &'static str {
-    let marker = "const PRELUDE: &str = r#\"";
-    let start = ARKO_PRELUDE.find(marker).expect("PRELUDE marker") + marker.len();
-    let end = ARKO_PRELUDE[start..].find("\"#;").expect("PRELUDE end");
-    &ARKO_PRELUDE[start..start + end]
-}
+use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, SANDBOX_PRELUDE, Value};
 
 struct MicrobenchLoader;
 
@@ -267,7 +258,7 @@ fn bench_startup_and_memory() {
     fresh.collect_garbage();
     print_memory_breakdown("JsEngine::new (after GC)", &fresh);
 
-    let prelude = extract_prelude();
+    let prelude = SANDBOX_PRELUDE;
     fresh
         .eval(
             prelude,
@@ -278,9 +269,9 @@ fn bench_startup_and_memory() {
             },
         )
         .unwrap();
-    print_memory_breakdown("JsEngine::new + Arko prelude (before GC)", &fresh);
+    print_memory_breakdown("JsEngine::new + sandbox prelude (before GC)", &fresh);
     fresh.collect_garbage();
-    print_memory_breakdown("JsEngine::new + Arko prelude (after GC)", &fresh);
+    print_memory_breakdown("JsEngine::new + sandbox prelude (after GC)", &fresh);
     drop(fresh);
 
     // Measure JsEngine::new latency (median of 50)
@@ -320,7 +311,7 @@ fn bench_startup_and_memory() {
     }
     prelude_times.sort_unstable();
     println!(
-        "Startup JsEngine::new + Arko prelude (n=30): p50={:.3} ms, min={:.3} ms, p95={:.3} ms",
+        "Startup JsEngine::new + sandbox prelude (n=30): p50={:.3} ms, min={:.3} ms, p95={:.3} ms",
         prelude_times[15] as f64 / 1e6,
         prelude_times[0] as f64 / 1e6,
         prelude_times[28] as f64 / 1e6,

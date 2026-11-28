@@ -17,3 +17,6 @@ pub use crate::realm::{NativeFnId, Runtime};
 pub use crate::root::{Args, ExecCtx, Handle, Persistent};
 pub use crate::value::{Abrupt, JsResult, Value, ValueKind};
 pub use crate::{EngineError, EngineLimits, Frame};
+
+/// The prelude used by the sandboxed host integration suite and benchmark.
+pub const SANDBOX_PRELUDE: &str = include_str!("../fixtures/sandbox-prelude.js");
