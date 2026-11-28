@@ -542,7 +542,7 @@ fn requested_letter(field: Field, cycle: HourCycle, width: Width) -> (u8, u8) {
 }
 
 fn score(
-    skeleton: &str,
+    fields: impl Iterator<Item = (u8, u8)>,
     request: Components,
     cycle: HourCycle,
     wanted: u16,
@@ -551,12 +551,7 @@ fn score(
 ) -> Option<(i32, u16)> {
     let mut found = 0;
     let mut cost = 0;
-    let mut bytes = skeleton.bytes().peekable();
-    while let Some(letter) = bytes.next() {
-        let mut width = 1;
-        while bytes.next_if_eq(&letter).is_some() {
-            width += 1;
-        }
+    for (letter, mut width) in fields {
         let field = Field::of(letter)?;
         if field == Field::Era
             && calendar != Calendar::Gregorian
@@ -600,7 +595,7 @@ fn score(
         if letter == b'E' && width < 3 {
             width = 3;
         }
-        let distance = i32::from(length) - width;
+        let distance = i32::from(length) - i32::from(width);
         cost += if basic {
             match distance.clamp(-2, 2) {
                 -2 => 6,
@@ -660,7 +655,11 @@ fn choose<E>(
     let mut best = None;
     for (skeleton, pattern) in locale.patterns(calendar) {
         poll()?;
-        if let Some((cost, additions)) = score(skeleton, request, cycle, wanted, basic, calendar)
+        let fields = skeleton
+            .as_bytes()
+            .chunk_by(|a, b| a == b)
+            .map(|run| (run[0], run.len() as u8));
+        if let Some((cost, additions)) = score(fields, request, cycle, wanted, basic, calendar)
             && best.is_none_or(|(lowest, _)| cost < lowest)
         {
             best = Some((
@@ -673,6 +672,23 @@ fn choose<E>(
                     omit_zone: false,
                 },
             ));
+        }
+    }
+    // A locale may supply an exact date format only in its style patterns.
+    if fields == Field::DATE && best.is_none_or(|(cost, _)| cost != 0) {
+        for (_, style) in Style::OPTIONS {
+            poll()?;
+            let pattern = locale.style(calendar, "date", style);
+            let fields = pattern.ops().filter_map(|op| match op {
+                Op::Field(letter, width) => Some((letter, width)),
+                _ => None,
+            });
+            if score(fields, request, cycle, wanted, basic, calendar) == Some((0, 0)) {
+                return Ok(Layout {
+                    pattern,
+                    ..Layout::EMPTY
+                });
+            }
         }
     }
     Ok(best.map_or(

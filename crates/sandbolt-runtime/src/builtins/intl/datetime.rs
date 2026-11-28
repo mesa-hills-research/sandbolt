@@ -550,6 +550,29 @@ fn format_to_parts<'s>(
 
 #[cfg(test)]
 #[test]
+fn a_date_style_can_be_a_closer_component_match() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('ha', {
+            timeZone:'UTC', weekday:'long', year:'numeric', month:'long', day:'numeric',
+            hour:'2-digit', minute:'2-digit'
+        });
+        f.formatToParts(Date.UTC(2006,2,4,1,5)).map(p => p.type).join(' ');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "weekday literal day literal month literal year literal hour literal minute"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn numeric_months_use_the_short_date_time_join() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
