@@ -805,6 +805,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn standalone_unit_patterns_do_not_take_an_inflected_form() {
+        let locale = NumberLocale::lookup(&crate::Locale::parse("el-GR").unwrap()).unwrap();
+        assert_eq!(
+            locale.unit_field("second", Width::Long, "one"),
+            Some("\x01 \x06δευτερόλεπτο\x07")
+        );
+    }
+
+    #[test]
     fn a_plural_currency_name_can_reuse_the_unqualified_name() {
         let plural = named("fr", &["USD", "|", "one"]).unwrap();
         let base = currency_names::for_number("fr", "USD").unwrap();

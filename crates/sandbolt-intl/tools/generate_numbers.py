@@ -225,7 +225,8 @@ class NumberData:
                     width = dict(key[1][1]).get("type")
                     unit = dict(key[2][1]).get("type", "").partition("-")[2]
                     field, attrs = key[3][0], dict(key[3][1])
-                    if attrs.get("alt") or not width:
+                    # A stand-alone number or duration does not select a grammatical case.
+                    if attrs.get("alt") or "case" in attrs or not width:
                         continue
                     if key[2][0] == "compoundUnit" and dict(key[2][1]).get("type") == "per" and field == "compoundUnitPattern":
                         records[f"{tag(locale)}|{width[0]}|per"] = compile_pair(value)
