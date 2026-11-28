@@ -101,6 +101,19 @@ fn zoned_date_time_walks_transitions_without_rounding_away_offset_seconds() {
 }
 
 #[test]
+fn zoned_fields_use_the_calendar_slot_of_a_plain_year_month() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine.eval_to_string(r#"
+        const fields = new Temporal.PlainYearMonth(2024, 1);
+        fields.day = 2;
+        fields.timeZone = 'UTC';
+        Object.defineProperty(fields, 'calendar', { get() { throw Error('unexpected calendar read'); } });
+        Temporal.ZonedDateTime.from(fields).toString();
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(result, "2024-01-02T00:00:00+00:00[UTC]");
+}
+
+#[test]
 fn relative_duration_uses_the_length_of_a_day_in_its_zone() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let result = engine.eval_to_string(r#"

@@ -387,10 +387,7 @@ fn read_bag<'s>(
     bag: Handle<'s>,
     allow_missing_zone: bool,
 ) -> JsResult<ZonedFields> {
-    let cal = get(ctx, bag, "calendar")?;
-    if ctx.get(cal) != Value::UNDEFINED {
-        calendar(ctx, cal, true)?;
-    }
+    calendar_from_fields(ctx, bag)?;
     let mut given = None;
     let mut zone = None;
     let fields = Fields::read_with::<2>(ctx, bag, |ctx, name| {
