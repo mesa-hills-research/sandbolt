@@ -221,6 +221,7 @@ impl Heap {
             ValueKind::Module(id) => self.modules.get_weak(id).is_some(),
             ValueKind::VarRef(id) => self.var_refs.get_weak(id).is_some(),
             ValueKind::Accessor(id) => self.accessors.get_weak(id).is_some(),
+            ValueKind::BindingKey(_, _) => false,
             ValueKind::Float64(_)
             | ValueKind::Int32(_)
             | ValueKind::Bool(_)

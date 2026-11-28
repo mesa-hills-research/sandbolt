@@ -861,7 +861,7 @@ fn split_tries_no_match_at_the_end_of_the_subject() {
     // At the end, `$` holds and the loop after it runs 2^31 times. Split never
     // tries a match there, so the polls stay few.
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let polls = Rc::new(Cell::new(0));
+    let polls = Shared::new(0);
     engine.set_interrupt_handler(Some(Box::new({
         let polls = polls.clone();
         move || {

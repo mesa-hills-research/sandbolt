@@ -48,7 +48,7 @@ fn from_string(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<i128> {
         .string_units(id)
         .enumerate()
         .map_while(|(i, c)| {
-            if i % 1024 == 0 && runtime.vm.interrupt_handler.as_mut().is_some_and(|f| f()) {
+            if i % 1024 == 0 && runtime.vm.interrupts.poll() {
                 interrupted = true;
                 None
             } else {
