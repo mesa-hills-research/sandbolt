@@ -1,7 +1,8 @@
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{INLINE_INDEX_LIMIT, PropKey};
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
+use crate::heap::HeapBudget;
+use crate::ledger::{AllocError, AllocResult, TrackedVec};
 use crate::string::{JsString, StringUnits};
 use crate::value::{StrId, SymId};
 
@@ -124,7 +125,7 @@ impl SymbolRegistry {
     pub(crate) fn insert(
         &mut self,
         arena: &mut Arena<SymbolData>,
-        ledger: &HeapLedger,
+        ledger: &HeapBudget,
         description: SymbolDescription,
         is_registered: bool,
         is_private: bool,

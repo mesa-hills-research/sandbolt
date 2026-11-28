@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -135,8 +137,77 @@ impl HeapId {
     }
 }
 
+/// A heap's allocation account and collection schedule. Heaps may share the
+/// account, but each heap decides when to collect.
+pub struct HeapBudget {
+    ledger: HeapLedger,
+    ceiling: usize,
+    dedicated: bool,
+    gc_threshold: Cell<usize>,
+    gc_allocated: Cell<usize>,
+}
+
+impl HeapBudget {
+    pub(crate) fn new(ledger: HeapLedger) -> Self {
+        let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+        let dedicated = !ledger.is_shared();
+        let used = if dedicated { ledger.used_bytes() } else { 0 };
+        Self {
+            ledger,
+            ceiling,
+            dedicated,
+            gc_threshold: Cell::new(ceiling.min(2 * 1024 * 1024)),
+            gc_allocated: Cell::new(used),
+        }
+    }
+
+    pub fn gc_threshold(&self) -> usize {
+        self.gc_threshold.get()
+    }
+
+    pub fn set_gc_threshold(&self, bytes: usize) {
+        self.gc_threshold.set(bytes);
+    }
+
+    #[inline]
+    pub(crate) fn note_slot_allocation(&self, bytes: usize) {
+        self.gc_allocated
+            .set(self.gc_allocated.get().saturating_add(bytes));
+    }
+
+    #[inline]
+    pub(crate) fn should_collect(&self) -> bool {
+        let threshold = self.gc_threshold.get();
+        threshold < self.ceiling
+            && (self.gc_allocated.get() >= threshold
+                || self.dedicated && self.ledger.used_bytes() >= threshold)
+    }
+
+    pub(crate) fn after_collection(&self, slack: usize) {
+        // A shared account's byte count includes other heaps. Pace this heap
+        // from its arena churn; a failed charge still requests collection.
+        let used = if self.dedicated {
+            self.ledger.used_bytes()
+        } else {
+            0
+        };
+        let live = used.saturating_sub(slack);
+        self.gc_threshold
+            .set(used.saturating_add(live.max(512 * 1024)).min(self.ceiling));
+        self.gc_allocated.set(used);
+    }
+}
+
+impl Deref for HeapBudget {
+    type Target = HeapLedger;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ledger
+    }
+}
+
 pub struct Heap {
-    pub ledger: HeapLedger,
+    pub ledger: HeapBudget,
     pub(crate) id: HeapId,
     pub objects: Arena<JsObject>,
     pub strings: Arena<JsString>,
@@ -193,7 +264,7 @@ impl Heap {
 
     pub fn with_ledger(ledger: HeapLedger) -> AllocResult<Self> {
         let mut heap = Self {
-            ledger,
+            ledger: HeapBudget::new(ledger),
             id: HeapId::next(),
             objects: Arena::new(),
             strings: Arena::new(),

@@ -20,8 +20,6 @@ const DISARMED: usize = usize::MAX;
 struct Snapshot {
     used: usize,
     peak: usize,
-    gc_threshold: usize,
-    gc_allocated: usize,
     failpoint: usize,
 }
 
@@ -29,8 +27,6 @@ impl Snapshot {
     const EMPTY: Self = Self {
         used: 0,
         peak: 0,
-        gc_threshold: 0,
-        gc_allocated: 0,
         failpoint: DISARMED,
     };
 }
@@ -39,8 +35,6 @@ impl Snapshot {
 struct PlainCounts {
     used: Cell<usize>,
     peak: Cell<usize>,
-    gc_threshold: Cell<usize>,
-    gc_allocated: Cell<usize>,
     failpoint: Cell<usize>,
     // An armed failpoint sends all nonzero charges through the full check.
     fast_limit: Cell<usize>,
@@ -51,8 +45,6 @@ impl PlainCounts {
         Self {
             used: Cell::new(n.used),
             peak: Cell::new(n.peak),
-            gc_threshold: Cell::new(n.gc_threshold),
-            gc_allocated: Cell::new(n.gc_allocated),
             failpoint: Cell::new(n.failpoint),
             fast_limit: Cell::new(0),
         }
@@ -62,8 +54,6 @@ impl PlainCounts {
         Snapshot {
             used: self.used.replace(n.used),
             peak: self.peak.replace(n.peak),
-            gc_threshold: self.gc_threshold.replace(n.gc_threshold),
-            gc_allocated: self.gc_allocated.replace(n.gc_allocated),
             failpoint: self.failpoint.replace(n.failpoint),
         }
     }
@@ -72,8 +62,6 @@ impl PlainCounts {
         Snapshot {
             used: self.used.get(),
             peak: self.peak.get(),
-            gc_threshold: self.gc_threshold.get(),
-            gc_allocated: self.gc_allocated.get(),
             failpoint: self.failpoint.get(),
         }
     }
@@ -97,17 +85,6 @@ impl PlainCounts {
         self.used.set(used);
         self.peak.set(self.peak.get().max(used));
         true
-    }
-
-    fn should_collect(&self, ceiling: usize) -> bool {
-        let threshold = self.gc_threshold.get();
-        threshold < ceiling
-            && (self.used.get() >= threshold || self.gc_allocated.get() >= threshold)
-    }
-
-    fn note_slot_allocation(&self, bytes: usize) {
-        self.gc_allocated
-            .set(self.gc_allocated.get().saturating_add(bytes));
     }
 
     #[inline]
@@ -269,8 +246,6 @@ impl Dedicated {
 struct Shared {
     used: AtomicUsize,
     peak: AtomicUsize,
-    gc_threshold: AtomicUsize,
-    gc_allocated: AtomicUsize,
     failpoint: AtomicUsize,
 }
 
@@ -333,7 +308,6 @@ impl HeapLedger {
         if used > normal {
             return Err(AllocError::Limit);
         }
-        let gc_threshold = normal.min(2 * 1024 * 1024);
         let counts = if dedicated {
             Counts::Dedicated(Dedicated {
                 idle: Mutex::new(Idle {
@@ -341,8 +315,6 @@ impl HeapLedger {
                     counts: PlainCounts::new(Snapshot {
                         used,
                         peak: used,
-                        gc_threshold,
-                        gc_allocated: used,
                         failpoint: DISARMED,
                     }),
                 }),
@@ -352,8 +324,6 @@ impl HeapLedger {
             Counts::Shared(Shared {
                 used: AtomicUsize::new(used),
                 peak: AtomicUsize::new(used),
-                gc_threshold: AtomicUsize::new(gc_threshold),
-                gc_allocated: AtomicUsize::new(used),
                 failpoint: AtomicUsize::new(DISARMED),
             })
         };
@@ -429,9 +399,17 @@ impl HeapLedger {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    #[inline]
     pub fn used_bytes(&self) -> usize {
+        self.while_active(|counts| counts.used.get())
+            .unwrap_or_else(|| self.used_bytes_slow())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn used_bytes_slow(&self) -> usize {
         match &self.0.counts {
-            Counts::Dedicated(local) => self.read_local(local, |counts| counts.used.get()),
+            Counts::Dedicated(local) => local.read_idle(|counts| counts.used.get()),
             Counts::Shared(shared) => shared.used.load(Relaxed),
         }
     }
@@ -446,72 +424,6 @@ impl HeapLedger {
     }
     pub fn reserve_bytes(&self) -> usize {
         self.0.reserve
-    }
-    pub fn gc_threshold(&self) -> usize {
-        match &self.0.counts {
-            Counts::Dedicated(local) => self.read_local(local, |counts| counts.gc_threshold.get()),
-            Counts::Shared(shared) => shared.gc_threshold.load(Relaxed),
-        }
-    }
-    pub fn set_gc_threshold(&self, bytes: usize) {
-        match &self.0.counts {
-            Counts::Dedicated(local) => {
-                self.read_local(local, |counts| counts.gc_threshold.set(bytes))
-            }
-            Counts::Shared(shared) => shared.gc_threshold.store(bytes, Relaxed),
-        }
-    }
-    #[inline]
-    pub(crate) fn should_collect(&self) -> bool {
-        let ceiling = self.ceiling();
-        self.while_active(|counts| counts.should_collect(ceiling))
-            .unwrap_or_else(|| self.should_collect_slow(ceiling))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn should_collect_slow(&self, ceiling: usize) -> bool {
-        match &self.0.counts {
-            Counts::Dedicated(local) => local.read_idle(|counts| counts.should_collect(ceiling)),
-            Counts::Shared(shared) => {
-                let threshold = shared.gc_threshold.load(Relaxed);
-                threshold < ceiling
-                    && (shared.used.load(Relaxed) >= threshold
-                        || shared.gc_allocated.load(Relaxed) >= threshold)
-            }
-        }
-    }
-    #[inline]
-    pub(crate) fn reset_gc_allocated(&self, bytes: usize) {
-        match &self.0.counts {
-            Counts::Dedicated(local) => {
-                self.read_local(local, |counts| counts.gc_allocated.set(bytes))
-            }
-            Counts::Shared(shared) => shared.gc_allocated.store(bytes, Relaxed),
-        }
-    }
-    #[inline]
-    pub(crate) fn note_slot_allocation(&self, bytes: usize) {
-        if self
-            .while_active(|counts| counts.note_slot_allocation(bytes))
-            .is_none()
-        {
-            self.note_slot_allocation_slow(bytes);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn note_slot_allocation_slow(&self, bytes: usize) {
-        match &self.0.counts {
-            Counts::Dedicated(local) => {
-                local.read_idle(|counts| counts.note_slot_allocation(bytes))
-            }
-            Counts::Shared(shared) => {
-                let allocated = &shared.gc_allocated;
-                allocated.store(allocated.load(Relaxed).saturating_add(bytes), Relaxed);
-            }
-        }
     }
     /// Fails the charge after `successful_charges` more succeed, once.
     pub fn fail_after(&self, successful_charges: Option<usize>) {

@@ -13,6 +13,7 @@ use std::cell::Cell;
 use std::num::NonZeroU32;
 
 use crate::gc::Collecting;
+use crate::heap::HeapBudget;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::ArenaId;
 
@@ -91,7 +92,7 @@ impl<T: ArenaItem> Arena<T> {
         self.slots.capacity()
     }
 
-    pub fn try_reserve_slot(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
+    pub fn try_reserve_slot(&mut self, ledger: &HeapBudget) -> AllocResult<()> {
         if self.free.is_none() {
             if self.slots.len() >= (1 << 31) {
                 return Err(AllocError::Limit);
@@ -102,7 +103,7 @@ impl<T: ArenaItem> Arena<T> {
         Ok(())
     }
 
-    pub fn insert(&mut self, ledger: &HeapLedger, value: T) -> AllocResult<T::Id> {
+    pub fn insert(&mut self, ledger: &HeapBudget, value: T) -> AllocResult<T::Id> {
         self.try_reserve_slot(ledger)?;
         Ok(self.insert_reserved(value))
     }
@@ -509,7 +510,7 @@ mod tests {
 
     #[test]
     fn every_mutable_access_passes_the_write_barrier() {
-        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
         let mut arena = Arena::new();
         let ((first, second), inserted) = barrier_log::recording(|| {
             let first = arena.insert(&ledger, Item).unwrap();
@@ -542,7 +543,7 @@ mod tests {
             type Id = ObjId;
             const ROOTS: bool = true;
         }
-        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
         let mut arena = Arena::new();
         let (_, writes) = barrier_log::recording(|| {
             let id = arena.insert(&ledger, Root).unwrap();
@@ -556,7 +557,7 @@ mod tests {
     #[cfg(not(feature = "gc_stress"))]
     #[test]
     fn a_stale_handle_opens_nothing_and_skips_the_barrier() {
-        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
         let mut arena = Arena::new();
         let id = arena.insert(&ledger, Item).unwrap();
         arena.remove(id).unwrap();
@@ -567,7 +568,7 @@ mod tests {
 
     #[test]
     fn generations_retire_on_exhaustion() {
-        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
         let mut arena = Arena::new();
         let first = arena.insert(&ledger, Item).unwrap();
         assert_eq!(first.index(), 0);
@@ -589,7 +590,7 @@ mod tests {
 
     #[test]
     fn trims_dead_tail_and_reuses_holes_without_reviving_ids() {
-        let ledger = HeapLedger::new(65536, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(65536, 0).unwrap());
         let mut arena = Arena::new();
         let ids: Vec<_> = (0..1024)
             .map(|_| arena.insert(&ledger, Item).unwrap())
@@ -631,7 +632,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "USE-AFTER-GC: unrooted or stale handle")]
     fn stale_strong_access_panics() {
-        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
         let mut arena = Arena::new();
         let id = arena.insert(&ledger, Item).unwrap();
         arena.remove(id);

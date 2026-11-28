@@ -251,11 +251,7 @@ impl Runtime {
                 ($($arena:ident),+ $(,)?) => { $( heap.$arena.unmark_all(); )+ };
             }
             heap_arenas!(unmark_all);
-            let ceiling = heap.ledger.limit_bytes() - heap.ledger.reserve_bytes();
-            let used = heap.ledger.used_bytes();
-            heap.ledger
-                .set_gc_threshold(used.saturating_add(used.max(512 * 1024)).min(ceiling));
-            heap.ledger.reset_gc_allocated(used);
+            heap.ledger.after_collection(0);
             self.vm.interrupts.keep_panic(payload);
             return;
         }
@@ -339,12 +335,7 @@ impl Runtime {
         shrink_all!(persistent_roots);
         heap.collections += 1;
         heap.ledger.fold_releases();
-        let ceiling = heap.ledger.limit_bytes() - heap.ledger.reserve_bytes();
-        let used = heap.ledger.used_bytes();
-        let live = used.saturating_sub(slack);
-        heap.ledger
-            .set_gc_threshold(used.saturating_add(live.max(512 * 1024)).min(ceiling));
-        heap.ledger.reset_gc_allocated(used);
+        heap.ledger.after_collection(slack);
     }
 
     pub fn clear_kept_objects(&mut self) {
@@ -394,7 +385,7 @@ mod tests {
         let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
         let remaining = ceiling - ledger.used_bytes();
         ledger.charge_bytes(remaining).unwrap();
-        ledger.set_gc_threshold(ceiling);
+        runtime.heap.ledger.set_gc_threshold(ceiling);
 
         let before = runtime.heap.collections;
         assert_eq!(runtime.allocate(|_| Ok(())), Ok(()));

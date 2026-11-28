@@ -249,6 +249,31 @@ fn an_outer_engine_can_allocate_during_another_engine_scope() {
 }
 
 #[test]
+fn engines_sharing_a_ledger_pace_collections_separately() {
+    let limits = EngineLimits::default();
+    let ledger = HeapLedger::new(limits.heap_bytes, 4096).unwrap();
+    let mut a = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    let mut b = JsEngine::new_with_ledger(limits, ledger).unwrap();
+    #[cfg(feature = "gc_stress")]
+    for engine in [&mut a, &mut b] {
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    }
+    let _charge = a.scope(|ctx| ctx.charge_bytes(3 * 1024 * 1024)).unwrap();
+    let before = b.runtime().heap().collection_count();
+    b.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    assert_eq!(b.runtime().heap().collection_count(), before);
+
+    let b_threshold = b.runtime().heap().ledger.gc_threshold();
+    a.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    a.runtime().heap().ledger.set_gc_threshold(1);
+    assert_eq!(b.runtime().heap().ledger.gc_threshold(), b_threshold);
+    let a_before = a.runtime().heap().collection_count();
+    a.scope(|ctx| ctx.new_object().map(drop)).unwrap();
+    assert_eq!(a.runtime().heap().collection_count(), a_before + 1);
+    assert_eq!(b.runtime().heap().collection_count(), before);
+}
+
+#[test]
 fn engines_sharing_a_ledger_keep_their_roots_apart() {
     let limits = EngineLimits::default();
     let ledger = HeapLedger::new(limits.heap_bytes, 4096).unwrap();
