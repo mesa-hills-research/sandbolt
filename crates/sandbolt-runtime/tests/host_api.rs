@@ -1161,3 +1161,73 @@ fn installing_the_host_bridge_resumes_a_panic_from_its_collection() {
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
     assert_eq!(drops.count(), 1);
 }
+
+#[test]
+fn dropping_the_engine_resumes_a_finalizer_panic_unless_already_unwinding() {
+    let drops = Drops::default();
+    let never = Arc::new(AtomicBool::new(false));
+    let make = || {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        define_touchy(&mut engine, &drops, &never);
+        eval(
+            &mut engine,
+            "var kept = [touchy(false), touchy(true), touchy(false)]; 0",
+        );
+        engine
+    };
+    let engine = make();
+    let payload = catch_unwind(AssertUnwindSafe(move || drop(engine))).unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
+    assert_eq!(drops.count(), 3, "every finalizer runs");
+
+    // Dropped while the host is already unwinding, the engine drops the
+    // finalizer's panic rather than abort the process.
+    let engine = make();
+    let payload = catch_unwind(AssertUnwindSafe(move || {
+        let _engine = engine;
+        panic!("host panic");
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"host panic"));
+    assert_eq!(drops.count(), 6);
+}
+
+#[test]
+fn a_host_finalizer_runs_before_a_finalization_registry_callback() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    define_counter(&mut engine, &drops);
+    let seen = drops.clone();
+    define(&mut engine, move |ctx| {
+        let finalized = ctx.new_function("finalized", 0, move |ctx, _| {
+            ctx.root(Value::int32(seen.count() as i32))
+        })?;
+        ctx.define_global("finalized", finalized)
+    });
+    eval(
+        &mut engine,
+        "var seen = 'not yet'; var registry = new FinalizationRegistry(() => { seen = finalized(); });
+         registry.register(new Counter(), 0); 0",
+    );
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 1);
+    assert_eq!(eval(&mut engine, "seen"), "not yet");
+    engine.run_jobs().unwrap();
+    assert_eq!(eval(&mut engine, "seen"), "1");
+}
+
+#[test]
+fn a_heap_charge_dropped_on_another_thread_returns_its_bytes() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.collect_garbage();
+    let base = engine.heap_bytes();
+    let charge = engine.scope(|ctx| ctx.charge_bytes(1 << 20)).unwrap();
+    assert!(engine.heap_bytes() >= base + (1 << 20));
+    std::thread::spawn(move || drop(charge)).join().unwrap();
+    engine.collect_garbage();
+    assert!(
+        engine.heap_bytes() < base + (1 << 16),
+        "{base} {}",
+        engine.heap_bytes()
+    );
+}
