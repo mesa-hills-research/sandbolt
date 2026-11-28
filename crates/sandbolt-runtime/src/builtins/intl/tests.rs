@@ -396,6 +396,22 @@ fn date_locale_methods_use_the_host_locale_and_time_zone_without_reading_intl() 
 }
 
 #[test]
+fn date_formatter_keeps_explicit_zone_aliases() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_time_zone("Etc/UTC").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        [new Intl.DateTimeFormat().resolvedOptions().timeZone,
+         new Intl.DateTimeFormat('en', {timeZone: 'Etc/UTC'}).resolvedOptions().timeZone].join('|')
+    "#
+        ),
+        "UTC|Etc/UTC"
+    );
+}
+
+#[test]
 fn date_ranges_share_fields_and_use_the_zone_offset_at_each_instant() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

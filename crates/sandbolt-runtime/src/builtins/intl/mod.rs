@@ -87,7 +87,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 }
 
 pub(super) fn legacy_symbol(ctx: &mut ExecCtx<'_, '_>) -> JsResult<PropKey> {
-    let id = if let Some(id) = ctx.heap().symbol_registry.intl_legacy {
+    let id = if let Some(id) = ctx.realm().intl_legacy {
         id
     } else {
         let name = ctx.new_string("IntlLegacyConstructedSymbol")?;
@@ -95,7 +95,8 @@ pub(super) fn legacy_symbol(ctx: &mut ExecCtx<'_, '_>) -> JsResult<PropKey> {
         let ValueKind::Symbol(id) = ctx.get(symbol).decode() else {
             unreachable!()
         };
-        ctx.runtime.heap.symbol_registry.intl_legacy = Some(id);
+        let realm = ctx.realm_id();
+        ctx.runtime.heap.realms.write(realm).unwrap().intl_legacy = Some(id);
         id
     };
     Ok(ctx.heap().symbols.get(id).unwrap().key())

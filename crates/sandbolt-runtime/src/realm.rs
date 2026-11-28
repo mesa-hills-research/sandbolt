@@ -143,6 +143,8 @@ macro_rules! intrinsics {
             pub(crate) regexp_shape: Option<ShapeId>,
             pub(crate) regexp_result_shape: Option<ShapeId>,
             pub(crate) legacy_regexp: LegacyRegExpState,
+            #[cfg(feature = "intl")]
+            pub(crate) intl_legacy: Option<SymId>,
             pub(crate) null_proto_shape: Option<ShapeId>,
             uri_error: Option<(ShapeId, StrId)>,
             /// The objects of built-in families created on first use, indexed by
@@ -179,6 +181,8 @@ macro_rules! intrinsics {
                 self.regexp_shape.trace(tracer);
                 self.regexp_result_shape.trace(tracer);
                 self.legacy_regexp.trace(tracer);
+                #[cfg(feature = "intl")]
+                self.intl_legacy.trace(tracer);
                 self.null_proto_shape.trace(tracer);
                 if let Some((shape, message)) = self.uri_error {
                     shape.trace(tracer);
@@ -283,6 +287,8 @@ macro_rules! intrinsics {
                 native_fn_shape, ctor_proto_shape, ctor_shape,
                 regexp_shape: None, regexp_result_shape: None, null_proto_shape: None,
                 legacy_regexp: LegacyRegExpState::new(),
+                #[cfg(feature = "intl")]
+                intl_legacy: None,
                 uri_error: None,
                 lazy: TrackedVec::new(),
             });

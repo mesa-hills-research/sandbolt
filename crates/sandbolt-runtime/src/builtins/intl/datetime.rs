@@ -28,8 +28,19 @@ struct State {
     tag: StrId,
     calendar: &'static str,
     zone: time_zone::TimeZone,
+    explicit_zone: bool,
     date_style: Option<Style>,
     time_style: Option<Style>,
+}
+
+impl State {
+    fn zone_id(&self) -> time_zone::ZoneId {
+        if self.explicit_zone {
+            self.zone.id()
+        } else {
+            self.zone.primary_id()
+        }
+    }
 }
 
 pub(in crate::builtins) static DATE_TIME_FORMAT: [Native; 6] = [
@@ -261,10 +272,13 @@ fn create<'s>(
             HourCycle::parse,
         )
     };
-    let zone = if let Some(zone) = option_text(ctx, opts, "timeZone")? {
-        time_zone::load_name(ctx, &zone).map_err(|error| time_zone::zone_error(ctx, error))?
+    let (zone, explicit_zone) = if let Some(zone) = option_text(ctx, opts, "timeZone")? {
+        (
+            time_zone::load_name(ctx, &zone).map_err(|error| time_zone::zone_error(ctx, error))?,
+            true,
+        )
     } else {
-        time_zone::default_zone(ctx)?
+        (time_zone::default_zone(ctx)?, false)
     };
     let mut request = Components::default();
     for field in Field::ALL {
@@ -382,6 +396,7 @@ fn create<'s>(
         tag,
         calendar,
         zone,
+        explicit_zone,
         date_style,
         time_style,
     })
@@ -449,7 +464,7 @@ fn resolved_options<'s>(
     for (key, text) in [
         ("calendar", state.calendar),
         ("numberingSystem", state.format.digits.name()),
-        ("timeZone", state.zone.id().as_str()),
+        ("timeZone", state.zone_id().as_str()),
     ] {
         let value = ctx.new_string(text)?;
         define(ctx, result, key, value)?;
@@ -597,7 +612,7 @@ fn output<const PARTS: bool>(
     start: i64,
     end: Option<i64>,
 ) -> JsResult<Value> {
-    let id = state.zone.id();
+    let id = state.zone_id();
     let start = fields(&state.zone, id.as_str(), start);
     let range = end.map(|end| fields(&state.zone, id.as_str(), end));
     let result = if PARTS {

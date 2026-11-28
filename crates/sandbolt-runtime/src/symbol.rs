@@ -94,8 +94,6 @@ pub struct SymbolRegistry {
     issued: u32,
     registered: TrackedVec<(StrId, SymId)>,
     well_known: [Option<SymId>; WellKnown::ALL.len()],
-    #[cfg(feature = "intl")]
-    pub(crate) intl_legacy: Option<SymId>,
 }
 
 impl SymbolRegistry {
@@ -178,7 +176,5 @@ impl Trace for SymbolRegistry {
         for id in self.well_known {
             id.trace(tracer);
         }
-        #[cfg(feature = "intl")]
-        self.intl_legacy.trace(tracer);
     }
 }
