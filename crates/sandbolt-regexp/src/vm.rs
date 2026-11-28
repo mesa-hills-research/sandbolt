@@ -251,17 +251,17 @@ pub(crate) fn exec_single(
     let found = match re.plan.fast {
         FastMatch::LiteralLatin1 { bytes, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, host)?
+            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, last, host)?
         }
         FastMatch::LiteralUtf16 { units, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, host)?
+            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, last, host)?
         }
         FastMatch::None => {
             return run(re, input, start, last, host, |vm| Ok(vm.span())).map(Option::flatten);
         }
     };
-    Ok(found.filter(|&(s, _)| s <= last))
+    Ok(found)
 }
 
 pub(crate) fn exec_spans(
@@ -278,17 +278,15 @@ pub(crate) fn exec_spans(
     let found = match re.plan.fast {
         FastMatch::LiteralLatin1 { bytes, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, host)?
+            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, last, host)?
         }
         FastMatch::LiteralUtf16 { units, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, host)?
+            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, last, host)?
         }
         FastMatch::None => return run(re, input, start, last, host, |vm| vm.result()),
     };
-    Ok(found
-        .filter(|&(s, _)| s <= last)
-        .map(|(s, e)| MatchSpans::single(s, e)))
+    Ok(found.map(|(s, e)| MatchSpans::single(s, e)))
 }
 
 /// Runs the VM and reads what `output` takes from a match.
@@ -729,17 +727,26 @@ impl Vm<'_, '_> {
         if !self.program.search {
             return self.attempt(text, start);
         }
+        let len = text.len();
+        let last = last.min(len);
+        // Skip an unbounded needle if it could scan for matches we cannot try.
+        let needle = self.program.needle.filter(|needle| {
+            needle.max.is_some() || last >= len.saturating_sub(needle.len as usize)
+        });
         let mut pos = start;
         // With a needle, the last start its current occurrence allows.
         let mut window = None;
-        loop {
-            if let Some(needle) = self.program.needle
+        while pos <= last {
+            if let Some(needle) = needle
                 && window.is_none_or(|end| pos > end)
             {
                 let literal =
                     &self.program.units[needle.at as usize..(needle.at + needle.len) as usize];
                 let from = pos.saturating_add(needle.min as usize);
-                let Some(found) = self.find(text, from, literal)? else {
+                let through = needle
+                    .max
+                    .map_or(len, |max| last.saturating_add(max as usize));
+                let Some(found) = self.find(text, from, through, literal)? else {
                     return Ok(false);
                 };
                 let end = found - needle.min as usize;
@@ -749,16 +756,10 @@ impl Vm<'_, '_> {
                 window = Some(end);
             }
             let limit = window.map_or(last, |end| end.min(last));
-            let Some(at) = self.candidate(text, pos)? else {
-                return Ok(false);
-            };
-            if at > limit {
-                if limit == last {
-                    return Ok(false);
-                }
+            let Some(at) = self.candidate(text, pos, limit)? else {
                 pos = limit + 1;
                 continue;
-            }
+            };
             pos = at;
             self.tick()?;
             if self.attempt(text, pos)? {
@@ -770,19 +771,22 @@ impl Vm<'_, '_> {
                 None => return Ok(false),
             }
         }
+        Ok(false)
     }
 
-    /// The first position at or after `from` where `literal` occurs.
+    /// The first position in `from..=through` where `literal` occurs.
     fn find<T: Text>(
         &mut self,
         text: T,
         mut from: usize,
+        through: usize,
         literal: &[u16],
     ) -> Result<Option<usize>> {
         let len = text.len();
         let Some(last) = len.checked_sub(literal.len()) else {
             return Ok(None);
         };
+        let last = last.min(through);
         let mut polled = from;
         while from <= last {
             let end = (from + SCAN_POLL_CHUNK).min(last + 1);
@@ -801,15 +805,23 @@ impl Vm<'_, '_> {
         Ok(None)
     }
 
-    /// The first position at or after `pos` where a match may start.
-    fn candidate<T: Text>(&mut self, text: T, mut pos: usize) -> Result<Option<usize>> {
+    /// The first position in `pos..=last` where a match may start.
+    fn candidate<T: Text>(
+        &mut self,
+        text: T,
+        mut pos: usize,
+        last: usize,
+    ) -> Result<Option<usize>> {
+        if pos > last {
+            return Ok(None);
+        }
         let len = text.len();
         match &self.program.start {
             Start::Any => {
                 while text.mid_pair(pos) {
                     pos += 1;
                 }
-                Ok(Some(pos))
+                Ok((pos <= last).then_some(pos))
             }
             Start::Anchored => Ok((pos == 0).then_some(0)),
             Start::Units {
@@ -824,7 +836,7 @@ impl Vm<'_, '_> {
                 let (latin1, wide, at_end) = (*latin1, *wide, *at_end);
                 let mut polled = pos;
                 loop {
-                    while pos < len {
+                    while pos <= last && pos < len {
                         let unit = text.unit(pos);
                         if if unit < 256 {
                             latin1[(unit >> 6) as usize] & (1 << (unit & 63)) != 0
@@ -841,7 +853,10 @@ impl Vm<'_, '_> {
                             }
                         }
                     }
-                    if pos >= len {
+                    if pos > last {
+                        return Ok(None);
+                    }
+                    if pos == len {
                         return Ok(at_end.then_some(len));
                     }
                     if !text.mid_pair(pos) {
@@ -1172,6 +1187,7 @@ fn exec_literal_latin1_span(
     sticky: bool,
     input: RegExpInput<'_>,
     start: usize,
+    last: usize,
     host: &mut dyn RegExpHost,
 ) -> Result<Option<(usize, usize)>> {
     let pat_len = pat.len();
@@ -1188,7 +1204,7 @@ fn exec_literal_latin1_span(
             }
             let first = pat[0];
             let tail = &pat[1..];
-            let limit = hay.len() - pat_len;
+            let limit = (hay.len() - pat_len).min(last);
             let mut pos = start;
             let mut polled_until = start.saturating_add(SCAN_POLL_CHUNK);
             while pos <= limit {
@@ -1228,7 +1244,7 @@ fn exec_literal_latin1_span(
             }
             let first = u16::from(pat[0]);
             let tail = &pat[1..];
-            let limit = hay.len() - pat_len;
+            let limit = (hay.len() - pat_len).min(last);
             let mut pos = start;
             let mut polled_until = start.saturating_add(SCAN_POLL_CHUNK);
             while pos <= limit {
@@ -1262,6 +1278,7 @@ fn exec_literal_utf16_span(
     sticky: bool,
     input: RegExpInput<'_>,
     start: usize,
+    last: usize,
     host: &mut dyn RegExpHost,
 ) -> Result<Option<(usize, usize)>> {
     let RegExpInput::Utf16(hay) = input else {
@@ -1279,7 +1296,7 @@ fn exec_literal_utf16_span(
     }
     let first = pat[0];
     let tail = &pat[1..];
-    let limit = hay.len() - pat_len;
+    let limit = (hay.len() - pat_len).min(last);
     let mut pos = start;
     let mut polled_until = start.saturating_add(SCAN_POLL_CHUNK);
     while pos <= limit {

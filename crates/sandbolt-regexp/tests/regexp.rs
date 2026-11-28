@@ -1,6 +1,7 @@
 use sandbolt_regexp::{
     CompiledRegExp, EscapeError, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput,
-    UnlimitedRegExpHost, check_bytecode, compile, exec, parse_escape,
+    UnlimitedRegExpHost, check_bytecode, compile, exec, exec_single_within, exec_spans_within,
+    parse_escape,
 };
 
 type Span = Option<(usize, usize)>;
@@ -574,6 +575,67 @@ fn start_loops_and_scans_poll_the_host() {
         );
         assert_eq!(host.polls, 1, "{pattern:?}");
         assert_eq!(host.bytes, 0, "{pattern:?}");
+    }
+}
+
+#[test]
+fn bounded_searches_stop_scanning_for_start_positions_at_the_limit() {
+    let subject = "a".repeat(100_000);
+    let wide: Vec<_> = subject.encode_utf16().collect();
+    let latin1 = RegExpInput::Latin1(subject.as_bytes());
+    let utf16 = RegExpInput::Utf16(&wide);
+    for (pattern, input) in [
+        ("z", latin1),
+        ("z", utf16),
+        ("α", utf16),
+        ("z(a?)", latin1),
+        ("(?:a|b)?zq", latin1),
+        ("b+zq", latin1),
+    ] {
+        let re = compiled(pattern.as_bytes(), 0);
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            exec_spans_within(&re, input, 0, 10, &mut host),
+            Ok(None),
+            "{pattern}"
+        );
+        assert_eq!(
+            exec_single_within(&re, input, 0, 10, &mut host),
+            Ok(None),
+            "{pattern}"
+        );
+        assert_eq!(host.polls, 0, "{pattern}");
+    }
+}
+
+#[test]
+fn bounded_searches_may_match_past_the_last_start() {
+    for (pattern, subject, last, expected) in [
+        ("zq", "aazq", 2, Some((2, 4))),
+        ("z(q)", "aazq", 2, Some((2, 4))),
+        ("(?:a|b)?zq", "wwaazq", 3, Some((3, 6))),
+        ("(?:a|b)?zq", "wwaazq", 2, None),
+        ("a+zq", "wwaaaazq", 2, Some((2, 8))),
+        ("a$|$", "a", 0, Some((0, 1))),
+        ("z|$", "a", 0, None),
+        ("z|$", "a", 1, Some((1, 1))),
+    ] {
+        let re = compiled(pattern.as_bytes(), 0);
+        let input = RegExpInput::Latin1(subject.as_bytes());
+        assert_eq!(
+            exec_single_within(&re, input, 0, last, &mut UnlimitedRegExpHost),
+            Ok(expected),
+            "{pattern}"
+        );
+        assert_eq!(
+            exec_spans_within(&re, input, 0, last, &mut UnlimitedRegExpHost)
+                .map(|m| m.and_then(|spans| spans.as_slice()[0])),
+            Ok(expected),
+            "{pattern}"
+        );
     }
 }
 
