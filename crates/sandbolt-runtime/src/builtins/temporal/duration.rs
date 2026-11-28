@@ -22,6 +22,11 @@ impl Duration {
                 .is_some_and(|sum| sum.unsigned_abs() < LIMIT as u128)
     }
 
+    // Duration stores Number fields, even when balancing used exact integers.
+    fn number_fields(self) -> Self {
+        Self(self.0.map(|value| (value as f64) as i128))
+    }
+
     fn sign(self) -> i128 {
         self.0
             .iter()
@@ -110,6 +115,7 @@ pub(super) fn make_duration(
     target: Option<ObjId>,
     duration: Duration,
 ) -> JsResult<Value> {
+    let duration = duration.number_fields();
     if !duration.valid() {
         return Err(range(ctx));
     }
@@ -210,6 +216,7 @@ pub(super) fn extract<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsRes
     }
     let result = if let Some(id) = string_id(ctx.get(value)) {
         Duration(parse::read(ctx, id, |input| parse::duration(input))?.ok_or_else(|| range(ctx))?)
+            .number_fields()
     } else {
         read_fields(ctx, value, Duration([0; 10]))?
     };
@@ -274,6 +281,9 @@ fn destination(
     start: DateTime,
     duration: Duration,
 ) -> JsResult<DateTime> {
+    if duration.sign() == 0 {
+        return Ok(start);
+    }
     let [year, month, week, day, ..] = duration.0;
     let date = start
         .date
@@ -334,13 +344,13 @@ fn round_duration<'s>(
         (None, Some(smallest), 1, Mode::HalfExpand, None)
     } else {
         let opts = options(ctx, Some(value))?;
-        let largest = unit_option(ctx, opts, "largestUnit", true)?;
-        let has_largest = largest.is_some();
+        let largest_name = option_string(ctx, opts, "largestUnit")?;
+        let largest = read_unit(ctx, largest_name, true)?;
         let relative = relative_to(ctx, opts)?;
         let inc = increment(ctx, opts)?;
         let mode = rounding_mode(ctx, opts, Mode::HalfExpand)?;
         let smallest = unit_option(ctx, opts, "smallestUnit", false)?;
-        if !has_largest && smallest.is_none() {
+        if largest_name.is_none() && smallest.is_none() {
             return Err(range(ctx));
         }
         (largest, smallest, inc, mode, relative)
@@ -450,14 +460,23 @@ fn to_string<'s, const OPTIONS: bool>(
         return Err(range(ctx));
     }
     let precision = Precision::from_options(smallest, digits);
-    let seconds_ns = mode.round(duration.fixed_nanos(Unit::Second), precision.increment());
-    if seconds_ns.abs() >= LIMIT {
-        return Err(range(ctx));
-    }
+    let increment = precision.increment();
+    let duration = if increment > 1 {
+        let rounded = mode.round(duration.fixed_nanos(Unit::Day), increment);
+        if rounded.abs() >= LIMIT {
+            return Err(range(ctx));
+        }
+        let mut balanced =
+            Duration::from_time(rounded, duration.largest().clamp(Unit::Day, Unit::Second));
+        balanced.0[..3].copy_from_slice(&duration.0[..3]);
+        balanced
+    } else {
+        duration
+    };
+    let seconds_ns = duration.fixed_nanos(Unit::Second);
     let Duration([year, month, week, day, hour, minute, ..]) = duration;
     let mut text = Text::new();
-    if duration.sign() < 0 && ([year, month, week, day, hour, minute] != [0; 6] || seconds_ns != 0)
-    {
+    if duration.sign() < 0 {
         text.push(format_args!("-"));
     }
     text.push(format_args!("P"));
@@ -556,7 +575,10 @@ fn calendar_window(
     }
     let mut high = low;
     high.0[smallest as usize] += sign * increment;
-    let farther = anchor(start, high).ok_or_else(|| range(ctx))?.nanos();
+    let farther = anchor(start, high)
+        .filter(|dt| smallest == Unit::Day || dt.date.in_range())
+        .ok_or_else(|| range(ctx))?
+        .nanos();
     Ok((low, nearer, Some((farther, sign))))
 }
 
@@ -587,9 +609,6 @@ pub(super) fn date_difference(
             let scaled = index * width + end.nanos() - nearer;
             let rounded_index = mode.round(scaled, width) / width;
             if rounded_index != index {
-                if smallest <= Unit::Week && farther.abs() >= iso::EPOCH_LIMIT + DAY {
-                    return Err(range(ctx));
-                }
                 if smallest != largest {
                     let target = DateTime::from_nanos(farther).ok_or_else(|| range(ctx))?;
                     return Ok(difference_unrounded(

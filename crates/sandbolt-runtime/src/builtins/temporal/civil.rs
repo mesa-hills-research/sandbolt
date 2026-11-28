@@ -235,7 +235,12 @@ fn ctor_calendar<'s>(ctx: &mut ExecCtx<'_, 's>, value: Option<Handle<'s>>) -> Js
 fn ctor_time<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, start: usize) -> JsResult<[i64; 6]> {
     let mut fields = [0; 6];
     for (i, cell) in fields.iter_mut().enumerate() {
-        *cell = integer_arg(ctx, args, start + i)?;
+        if let Some(value) = args
+            .get(start + i)
+            .filter(|&value| ctx.get(value) != Value::UNDEFINED)
+        {
+            *cell = integer(ctx, value)?;
+        }
     }
     Ok(fields)
 }
@@ -752,7 +757,7 @@ fn difference<'s, const KIND: u8, const SINCE: bool>(
     } else {
         Unit::Nanosecond
     });
-    let largest = largest.unwrap_or(if KIND == 0 { Unit::Day } else { Unit::Hour }.min(smallest));
+    let largest = largest.unwrap_or(if KIND == 1 { Unit::Hour } else { Unit::Day }.min(smallest));
     if largest > smallest
         || KIND == 0 && smallest > Unit::Day
         || KIND == 1 && largest < Unit::Hour

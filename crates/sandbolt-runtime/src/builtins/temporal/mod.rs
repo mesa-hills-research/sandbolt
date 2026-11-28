@@ -129,20 +129,21 @@ fn get<'s>(ctx: &mut ExecCtx<'_, 's>, obj: Handle<'s>, key: &str) -> JsResult<Ha
     ctx.root(value)
 }
 
-fn integer<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<i64> {
-    let n = convert::to_integer_or_infinity(ctx, value)?;
+fn integer_truncation<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<f64> {
+    let n = convert::to_number(ctx, value)?;
     if !n.is_finite() {
         return Err(ctx.throw_range_error("Expected a finite number"));
     }
-    Ok(n as i64)
+    Ok(n.trunc())
+}
+
+fn integer<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<i64> {
+    Ok(integer_truncation(ctx, value)? as i64)
 }
 
 fn integer_arg<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, index: usize) -> JsResult<i64> {
-    if let Some(value) = args.get(index) {
-        integer(ctx, value)
-    } else {
-        Ok(0)
-    }
+    let value = arg(ctx, args, index)?;
+    integer(ctx, value)
 }
 
 fn string_id(value: Value) -> Option<StrId> {
@@ -163,15 +164,9 @@ fn string_option<'s, T: Copy>(
     name: &str,
     valid: &[(&str, T)],
 ) -> JsResult<Option<T>> {
-    let Some(options) = options else {
+    let Some(id) = option_string(ctx, options, name)? else {
         return Ok(None);
     };
-    let value = get(ctx, options, name)?;
-    if ctx.get(value) == Value::UNDEFINED {
-        return Ok(None);
-    }
-    let str = convert::to_string(ctx, value)?;
-    let id = string_id(ctx.get(str)).unwrap();
     valid
         .iter()
         .find_map(|&(key, value)| string_is(ctx, id, key).then_some(value))
@@ -269,12 +264,11 @@ fn unit(ctx: &ExecCtx<'_, '_>, id: StrId) -> Option<Unit> {
         })
 }
 
-fn unit_option<'s>(
+fn option_string<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     options: Option<Handle<'s>>,
     name: &str,
-    auto: bool,
-) -> JsResult<Option<Unit>> {
+) -> JsResult<Option<StrId>> {
     let Some(options) = options else {
         return Ok(None);
     };
@@ -283,7 +277,21 @@ fn unit_option<'s>(
         return Ok(None);
     }
     let s = convert::to_string(ctx, field)?;
-    let id = string_id(ctx.get(s)).unwrap();
+    Ok(string_id(ctx.get(s)))
+}
+
+fn unit_option<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    options: Option<Handle<'s>>,
+    name: &str,
+    auto: bool,
+) -> JsResult<Option<Unit>> {
+    let id = option_string(ctx, options, name)?;
+    read_unit(ctx, id, auto)
+}
+
+fn read_unit(ctx: &mut ExecCtx<'_, '_>, id: Option<StrId>, auto: bool) -> JsResult<Option<Unit>> {
+    let Some(id) = id else { return Ok(None) };
     if auto && string_is(ctx, id, "auto") {
         return Ok(None);
     }
