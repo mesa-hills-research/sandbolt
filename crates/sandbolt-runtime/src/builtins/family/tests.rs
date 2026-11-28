@@ -247,16 +247,38 @@ fn temporal_adds_one_property_at_bootstrap() {
     assert_eq!(
         eval(
             &mut with,
-            "Temporal.PlainDate.from('2024-02-29').toString()"
+            "Temporal.PlainMonthDay.from('--02-29').toString()"
         ),
-        "2024-02-29"
+        "02-29"
     );
-    assert!(
-        with.runtime()
-            .heap()
-            .realm(realm)
-            .created(TEMPORAL)
-            .is_some()
+    let realm = with.runtime().heap().realm(realm);
+    for id in [TEMPORAL, PLAIN_YEAR_MONTH, PLAIN_MONTH_DAY] {
+        assert!(realm.created(id).is_some());
+    }
+}
+
+#[test]
+fn temporal_partial_dates_keep_references_and_convert_without_time() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        "const { PlainDateTime, PlainMonthDay, PlainYearMonth } = Temporal;
+         const show = { calendarName: 'always' };
+         const ym = new PlainYearMonth(2024, 2, undefined, 29);
+         const md = new PlainMonthDay(2, 29, undefined, 2000);
+         const dateTime = new PlainDateTime(2024, 2, 29, 23, 59);
+         [PlainYearMonth.from(ym).toString(show),
+          PlainMonthDay.from(md).toString(show),
+          dateTime.toPlainYearMonth().toString(show),
+          dateTime.toPlainMonthDay().toString(show),
+          ym.toPlainDate({ day: 31 }).toString(),
+          md.toPlainDate({ year: 2023 }).toString(),
+          md.with({ year: 1e20 }, { overflow: 'reject' }).toString()].join('/')",
+    );
+    assert_eq!(
+        result,
+        "2024-02-29[u-ca=iso8601]/2000-02-29[u-ca=iso8601]/2024-02-01[u-ca=iso8601]/\
+         1972-02-29[u-ca=iso8601]/2024-02-29/2023-02-28/02-29"
     );
 }
 

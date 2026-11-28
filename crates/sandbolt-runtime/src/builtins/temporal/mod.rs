@@ -1,11 +1,16 @@
 mod civil;
 mod duration;
 pub(crate) mod iso;
+mod month_day;
 mod parse;
+mod partial_date;
 mod round;
+mod year_month;
 
 pub(super) use civil::{DATE, DATE_STATICS, DATE_TIME, DATE_TIME_STATICS, TIME, TIME_STATICS};
 pub(super) use duration::{DURATION, DURATION_STATICS};
+pub(super) use month_day::{MONTH_DAY, MONTH_DAY_STATICS};
+pub(super) use year_month::{YEAR_MONTH, YEAR_MONTH_STATICS};
 
 use std::fmt::{self, Write};
 use std::ops::Range;
@@ -29,6 +34,10 @@ pub struct PlainTimeData(iso::Time);
 pub struct PlainDateTimeData(iso::DateTime);
 #[derive(Clone, Copy, Debug)]
 pub struct DurationData(duration::Duration);
+#[derive(Clone, Copy, Debug)]
+pub struct PlainYearMonthData(iso::Date);
+#[derive(Clone, Copy, Debug)]
+pub struct PlainMonthDayData(iso::Date);
 
 macro_rules! no_references {
     ($($ty:ty),+) => {$ (
@@ -41,14 +50,18 @@ no_references!(
     PlainDateData,
     PlainTimeData,
     PlainDateTimeData,
-    DurationData
+    DurationData,
+    PlainYearMonthData,
+    PlainMonthDayData
 );
 
 pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let namespace = family::new_namespace(ctx, family::TEMPORAL)?;
     set_tag(ctx, namespace, "Temporal")?;
     civil::install(ctx, namespace)?;
-    duration::install(ctx, namespace)
+    duration::install(ctx, namespace)?;
+    year_month::install(ctx, namespace)?;
+    month_day::install(ctx, namespace)
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, name: &str) -> JsResult<()> {
@@ -210,15 +223,31 @@ fn calendar_is_iso(ctx: &ExecCtx<'_, '_>, id: StrId, span: Range<usize>) -> bool
             .all(|(unit, ch)| u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(ch)))
 }
 
+fn has_iso_calendar<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> bool {
+    matches!(
+        object_data(ctx, value),
+        Some(
+            ObjectData::PlainDate(_)
+                | ObjectData::PlainDateTime(_)
+                | ObjectData::PlainYearMonth(_)
+                | ObjectData::PlainMonthDay(_)
+        )
+    )
+}
+
+fn calendar_from_fields<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<()> {
+    if !has_iso_calendar(ctx, item) {
+        let cal = get(ctx, item, "calendar")?;
+        if ctx.get(cal) != Value::UNDEFINED {
+            calendar(ctx, cal, true)?;
+        }
+    }
+    Ok(())
+}
+
 fn calendar<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, allow_string: bool) -> JsResult<()> {
-    let value = ctx.get(value);
-    let Some(id) = string_id(value) else {
-        if allow_string
-            && matches!(
-                value.as_object().map(|id| &ctx.heap().object(id).data),
-                Some(ObjectData::PlainDate(_) | ObjectData::PlainDateTime(_))
-            )
-        {
+    let Some(id) = string_id(ctx.get(value)) else {
+        if allow_string && has_iso_calendar(ctx, value) {
             return Ok(());
         }
         return Err(ctx.throw_type_error("Expected a Temporal calendar identifier"));
@@ -228,7 +257,7 @@ fn calendar<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, allow_string: bool
     }
     if allow_string
         && let Some(parsed) =
-            parse::read(ctx, id, |input| parse::iso(parse::Goal::DateTime, input))?
+            parse::read(ctx, id, |input| parse::iso(parse::Goal::Calendar, input))?
         && parsed
             .calendar
             .is_none_or(|span| calendar_is_iso(ctx, id, span))
