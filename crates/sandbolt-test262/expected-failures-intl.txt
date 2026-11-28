@@ -272,8 +272,3 @@ test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js
 # test/annexB/language/function-code/block-decl-func-skip-arguments.js checks.
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
-
-# These tests expect SpiderMonkey's parsing of date strings outside the ISO format.
-# The spec leaves the parsing of such strings to the implementation.
-test/staging/sm/Date/non-iso.js
-test/staging/sm/Date/two-digit-years.js

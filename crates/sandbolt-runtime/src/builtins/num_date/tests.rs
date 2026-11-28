@@ -494,6 +494,36 @@ fn date_parses_iso_legacy_and_unicode_whitespace() {
 }
 
 #[test]
+fn date_parses_relaxed_fields_named_months_and_two_digit_years() {
+    runtime(|ctx, global| {
+        let date = get(ctx, global, "Date");
+        for (input, expected) in [
+            ("8 March 1997 1:1:1.01 GMT", 857782861010.0),
+            ("1997-3-8 1:1:1.01Z", 857782861010.0),
+            ("+001997-3-8 11:19:20Z", 857819960000.0),
+            ("1997-03-08 11:19:10-07", 857845150000.0),
+            ("2/3/49 00:00 GMT", 2495923200000.0),
+            ("2/3/50 00:00 GMT", -628300800000.0),
+            ("50/2/3 00:00 GMT", -628300800000.0),
+            ("49 3 February 00:00 GMT", 2495923200000.0),
+            ("3 february 50 00:00 GMT", -628300800000.0),
+            ("Sat, 08 Mar 1997 11:19:20 PST", 857848760000.0),
+            ("01 Jan 1970 00:00:00.123456789012345Z", 123.0),
+            ("13/1/50", f64::NAN),
+            ("1997-03-08T11:19:10-07", f64::NAN),
+            ("1997-3-8T11:19:20", f64::NAN),
+        ] {
+            let arg = ctx.new_string(input).unwrap();
+            assert_eq!(
+                invoke(ctx, date, "parse", &[arg]),
+                Ok(Value::number(expected)),
+                "{input}"
+            );
+        }
+    });
+}
+
+#[test]
 fn date_utc_uses_calendar_normalization_and_ieee_arithmetic_order() {
     runtime(|ctx, global| {
         let date = get(ctx, global, "Date");
