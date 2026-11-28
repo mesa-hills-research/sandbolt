@@ -9,6 +9,72 @@ use std::ops::RangeInclusive;
 
 const UNMATCHED: usize = usize::MAX;
 const COPY_POLL_CHUNK: usize = 1 << 16;
+const INLINE_SPANS: usize = 8;
+
+/// Most operations collect only a few spans. Keep them on the stack until a
+/// longer search or a pattern with more captures needs room on the heap.
+enum SpanBuffer {
+    Inline {
+        len: usize,
+        spans: [usize; INLINE_SPANS],
+    },
+    Heap(TrackedVec<usize>),
+}
+
+impl SpanBuffer {
+    fn new() -> Self {
+        Self::Inline {
+            len: 0,
+            spans: [0; INLINE_SPANS],
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { len, spans } => &spans[..*len],
+            Self::Heap(spans) => spans,
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(spans) => spans.clear(),
+        }
+    }
+
+    fn extend(
+        &mut self,
+        ctx: &mut ExecCtx<'_, '_>,
+        count: usize,
+        values: impl IntoIterator<Item = usize>,
+    ) -> JsResult<()> {
+        if let Self::Inline { len, spans } = self {
+            let end = *len + count;
+            if end <= INLINE_SPANS {
+                for (slot, value) in spans[*len..end].iter_mut().zip(values) {
+                    *slot = value;
+                }
+                *len = end;
+                return Ok(());
+            }
+            let mut heap = TrackedVec::new();
+            ctx.allocate(|rt| heap.try_reserve(&rt.heap.ledger, end))?;
+            heap.extend_from_slice_reserved(&spans[..*len]);
+            *self = Self::Heap(heap);
+        }
+        let Self::Heap(heap) = self else {
+            unreachable!()
+        };
+        if count > heap.capacity() - heap.len() {
+            ctx.allocate(|rt| heap.try_reserve(&rt.heap.ledger, count))?;
+        }
+        for value in values {
+            heap.push_reserved(value);
+        }
+        Ok(())
+    }
+}
 
 /// Whether `value` is a RegExp of the current realm whose spec steps no script
 /// can observe, as QuickJS-ng's `js_is_standard_regexp` asks. It has the shape
@@ -92,28 +158,28 @@ fn find(
     bounds: RangeInclusive<usize>,
     captures: bool,
     legacy: legacy::Update,
-    out: &mut TrackedVec<usize>,
+    out: &mut SpanBuffer,
 ) -> JsResult<Option<(usize, usize)>> {
     let (start, last) = bounds.into_inner();
     if !captures {
         let Some((s, e)) = exec_span(ctx, program, input, start, last, legacy)? else {
             return Ok(None);
         };
-        ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, 2))?;
-        out.push_reserved(s);
-        out.push_reserved(e);
+        out.extend(ctx, 2, [s, e])?;
         return Ok(Some((s, e)));
     }
     let Some(spans) = exec_spans_match(ctx, program, input, start, last)? else {
         return Ok(None);
     };
     let spans = spans.as_slice();
-    ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, spans.len() * 2))?;
-    for span in spans {
-        let (s, e) = span.unwrap_or((UNMATCHED, UNMATCHED));
-        out.push_reserved(s);
-        out.push_reserved(e);
-    }
+    out.extend(
+        ctx,
+        spans.len() * 2,
+        spans.iter().flat_map(|span| {
+            let (s, e) = span.unwrap_or((UNMATCHED, UNMATCHED));
+            [s, e]
+        }),
+    )?;
     if spans[0].is_some() {
         legacy.spans(ctx, input, spans);
     }
@@ -124,17 +190,17 @@ fn find(
 /// every match with `global`, else the first, leaving `lastIndex` as their exec
 /// loop would. Each match takes `width` entries of `spans`.
 struct Matches {
-    spans: TrackedVec<usize>,
+    spans: SpanBuffer,
     width: usize,
 }
 
 impl Matches {
     fn count(&self) -> usize {
-        self.spans.len() / self.width
+        self.spans.as_slice().len() / self.width
     }
 
     fn get(&self, index: usize) -> &[usize] {
-        &self.spans[index * self.width..(index + 1) * self.width]
+        &self.spans.as_slice()[index * self.width..(index + 1) * self.width]
     }
 }
 
@@ -155,7 +221,7 @@ fn collect(
     } else {
         2
     };
-    let mut spans = TrackedVec::new();
+    let mut spans = SpanBuffer::new();
     let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
     let mut index = if global {
         store_last_index(ctx, id, 0);
@@ -427,7 +493,7 @@ fn search(
     input: StrId,
     len: usize,
     from: usize,
-    out: &mut TrackedVec<usize>,
+    out: &mut SpanBuffer,
 ) -> JsResult<Option<(usize, usize)>> {
     let captures = program.capture_count > 1;
     let last = len - 1;
@@ -487,7 +553,7 @@ pub(super) fn split<'s>(
     }
     let (input, size) = flat(ctx, s)?;
     let subject = ctx.get(s);
-    let mut spans = TrackedVec::new();
+    let mut spans = SpanBuffer::new();
     if size == 0 {
         let captures = compiled.capture_count > 1;
         if find(
@@ -529,7 +595,7 @@ pub(super) fn split<'s>(
             return Ok(ctx.get(result));
         }
         p = e;
-        for pair in spans[2..].chunks_exact(2) {
+        for pair in spans.as_slice()[2..].chunks_exact(2) {
             ctx.with_scope(|ctx| {
                 let value = if pair[0] == UNMATCHED {
                     Value::UNDEFINED
