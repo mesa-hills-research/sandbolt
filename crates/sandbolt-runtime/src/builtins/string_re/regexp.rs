@@ -448,10 +448,12 @@ fn compile<'s>(
     ctx.check_interrupt()?;
     let compiled =
         sandbolt_regexp::compile(&bytes, flags, &mut Host(ctx)).map_err(|e| re_error(ctx, e))?;
+    let literal_source = compiled.matches_literal(RegExpInput::Utf16(&source));
     let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|rt| rt.heap.ledger.charge_bytes(bytes))?;
     Ok(Rc::new(RegExpProgram {
         compiled,
+        literal_source,
         ledger: ctx.heap().ledger.clone(),
         bytes,
     }))
@@ -759,6 +761,7 @@ pub(crate) fn fast_regexp_exec(
         _ => return Ok(None),
     };
     let program = Rc::clone(&data.program);
+    let source = data.source;
     // A fresh receiver starts at zero. Only an existing receiver can expose
     // the new lastIndex after the call.
     let update = !literal && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
@@ -775,6 +778,15 @@ pub(crate) fn fast_regexp_exec(
                 index_value(result.map_or(0, |(_, end)| end));
         }
         return match result {
+            Some((start, _)) if program.literal_source => alloc_result_array(
+                ctx,
+                1,
+                Some(source),
+                start,
+                Value::string(input),
+                Value::UNDEFINED,
+            )
+            .map(|id| Some(Value::object(id))),
             Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
             None => Ok(Some(Value::NULL)),
         };

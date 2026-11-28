@@ -234,6 +234,23 @@ pub fn check_bytecode(bytecode: &[u8]) -> Result<(), RegExpError> {
 }
 
 impl CompiledRegExp {
+    /// Whether this is a literal search and `text` is the whole literal.
+    pub fn matches_literal(&self, text: RegExpInput<'_>) -> bool {
+        match (self.plan.fast, text) {
+            (bytecode::FastMatch::LiteralLatin1 { bytes, len, .. }, RegExpInput::Latin1(text)) => {
+                text == &bytes[..usize::from(len)]
+            }
+            (bytecode::FastMatch::LiteralLatin1 { bytes, len, .. }, RegExpInput::Utf16(text)) => {
+                text.len() == usize::from(len)
+                    && text.iter().zip(bytes).all(|(&a, b)| a == u16::from(b))
+            }
+            (bytecode::FastMatch::LiteralUtf16 { units, len, .. }, RegExpInput::Utf16(text)) => {
+                text == &units[..usize::from(len)]
+            }
+            _ => false,
+        }
+    }
+
     /// Read the captures and flags from previously compiled bytecode.
     pub fn from_bytecode(
         bytecode: Vec<u8>,

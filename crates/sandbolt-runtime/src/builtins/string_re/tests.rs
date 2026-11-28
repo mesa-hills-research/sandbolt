@@ -918,6 +918,38 @@ fn exec_builds_every_capture_on_the_fast_path() {
 }
 
 #[test]
+fn exec_reuses_source_only_when_it_is_the_literal_match() {
+    use crate::object::ObjectData;
+
+    let mut rt = engine();
+    rt.with_scope(rt.default_realm(), |ctx| {
+        for (pattern, flags, text, expected, reuse) in [
+            ("literal text", "g", "x literal text", "literal text", true),
+            ("ᶠᵒˣ", "", "abᶠᵒˣc", "ᶠᵒˣ", true),
+            (r"\x61", "", "xa", "a", false),
+            ("A", "i", "xa", "a", false),
+            ("(?:a)", "", "xa", "a", false),
+        ] {
+            let source = ctx.new_string(pattern).unwrap();
+            let flags = ctx.new_string(flags).unwrap();
+            let re = regexp::create(ctx, source, flags).unwrap();
+            let _root = ctx.root(re).unwrap();
+            let id = re.as_object().unwrap();
+            let input = ctx.new_string(text).unwrap();
+            let result = regexp::fast_regexp_exec(ctx, id, val_as_string(ctx.get(input)), false)
+                .unwrap()
+                .unwrap();
+            let ObjectData::Array(result) = &ctx.heap().object(result.as_object().unwrap()).data
+            else {
+                panic!("expected a match array");
+            };
+            assert_text(ctx, result.elements[0], expected);
+            assert_eq!(result.elements[0] == ctx.get(source), reuse, "{pattern}");
+        }
+    });
+}
+
+#[test]
 fn literal_exec_creates_fresh_receivers_when_script_can_see_them() {
     assert_eq!(
         eval_fresh(
