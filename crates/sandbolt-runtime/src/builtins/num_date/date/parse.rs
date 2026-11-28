@@ -1,14 +1,16 @@
 use super::{MIN_MS, MONTHS, clip, make_time};
+use crate::root::ExecCtx;
+use crate::value::JsResult;
 
 struct Parsed {
     fields: [i32; 7],
     offset: Option<i32>,
 }
 
-pub(super) fn parse(text: &str) -> f64 {
+pub(super) fn parse(ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<f64> {
     let text = text.trim_matches(' ');
     let Some(date) = iso(text.as_bytes()).or_else(|| legacy(text.as_bytes())) else {
-        return f64::NAN;
+        return Ok(f64::NAN);
     };
     let [_, month, day, hour, minute, second, millisecond] = date.fields;
     if !(0..=11).contains(&month)
@@ -18,10 +20,12 @@ pub(super) fn parse(text: &str) -> f64 {
         || second > 59
         || hour == 24 && (minute | second | millisecond) != 0
     {
-        return f64::NAN;
+        return Ok(f64::NAN);
     }
-    let t = make_time(date.fields.map(f64::from), date.offset.is_none());
-    clip(t - f64::from(date.offset.unwrap_or(0)) * MIN_MS as f64)
+    let t = make_time(ctx, date.fields.map(f64::from), date.offset.is_none())?;
+    Ok(clip(
+        t - f64::from(date.offset.unwrap_or(0)) * MIN_MS as f64,
+    ))
 }
 
 fn iso(text: &[u8]) -> Option<Parsed> {

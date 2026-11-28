@@ -13,6 +13,8 @@ use crate::value::*;
 use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Frame, Runtime};
 
+pub use crate::builtins::time_zone::TimeZoneError;
+
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
     pub filename: String,
@@ -90,6 +92,20 @@ pub struct JsEngine {
 }
 
 impl JsEngine {
+    /// Sets the default time zone for every realm in this engine.
+    /// An error leaves the previous setting in place.
+    pub fn set_time_zone(&mut self, id: &str) -> Result<(), TimeZoneError> {
+        let zone =
+            crate::builtins::time_zone::TimeZone::get(id, &self.runtime.heap.ledger, || Ok(()))?;
+        self.runtime.time_zone = Some(zone);
+        Ok(())
+    }
+
+    /// Restores the platform time zone.
+    pub fn clear_time_zone(&mut self) {
+        self.runtime.time_zone = None;
+    }
+
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
         let ledger =
             crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))

@@ -23,6 +23,7 @@ pub mod num_date;
 pub mod promise_json_extras;
 pub mod string_re;
 pub(crate) mod temporal;
+pub(crate) use num_date::date::zone as time_zone;
 pub mod typed_atomics;
 pub mod vm_internal;
 

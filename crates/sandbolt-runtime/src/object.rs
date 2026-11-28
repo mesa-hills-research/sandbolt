@@ -1,7 +1,10 @@
 use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 
 use crate::arena::ArenaItem;
-use crate::builtins::temporal::{DurationData, PlainDateData, PlainDateTimeData, PlainTimeData};
+use crate::builtins::temporal::{
+    DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
+    PlainYearMonthData, ZonedDateTimeData,
+};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox};
 use crate::value::{AccId, ObjId, ShapeId, Value};
@@ -390,7 +393,11 @@ object_data!(
     PlainDate(PlainDateData),
     PlainTime(PlainTimeData),
     PlainDateTime(PlainDateTimeData),
+    PlainYearMonth(PlainYearMonthData),
+    PlainMonthDay(PlainMonthDayData),
     Duration(DurationData),
+    Instant(InstantData),
+    ZonedDateTime(ZonedDateTimeData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),

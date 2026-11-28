@@ -26,6 +26,9 @@ pub(super) struct Parsed {
 pub(super) enum Goal {
     DateTime,
     Time,
+    YearMonth,
+    MonthDay,
+    Calendar,
 }
 
 pub(super) fn read<T>(
@@ -65,29 +68,78 @@ pub(super) fn read<T>(
 pub(super) fn iso(goal: Goal, input: impl Iterator<Item = u8>) -> Option<Parsed> {
     let mut cursor = Cursor::new(input);
     // The date, time and offset have a fixed maximum width. Annotations do not.
-    let mut first = [0; 48];
+    let mut first = [0; 13 + 1 + 18 + 19];
     while let Some(b) = cursor.peek().filter(|&b| b != b'[') {
         *first.get_mut(cursor.position)? = b;
         cursor.next();
     }
     let core = &first[..cursor.position];
+    let full = date_and_time(core);
     let parsed = match goal {
-        Goal::DateTime => date_and_time(core),
-        Goal::Time => date_and_time(core)
+        Goal::DateTime => full,
+        Goal::Time => full
             .filter(|p| p.time.is_some())
             .or_else(|| time_only(core)),
+        Goal::YearMonth | Goal::MonthDay => full,
+        Goal::Calendar => full.or_else(|| time_only(core)),
+    };
+    if let Some(parsed) = parsed {
+        return annotations(&mut cursor, parsed);
+    }
+    let date = match goal {
+        Goal::YearMonth => year_month(core),
+        Goal::MonthDay => month_day(core),
+        Goal::Calendar => month_day(core).or_else(|| year_month(core)),
+        _ => None,
     }?;
-    annotations(&mut cursor, parsed)
+    annotations(
+        &mut cursor,
+        Parsed {
+            date: Some(date),
+            ..Parsed::default()
+        },
+    )
+}
+
+fn date_year(c: &mut Cursor<impl Iterator<Item = u8>>) -> Option<i64> {
+    let sign = c.sign();
+    let year = i64::from(c.digits(if sign.is_some() { 6 } else { 4 })?);
+    if sign == Some(-1) && year == 0 {
+        return None;
+    }
+    Some(year * i64::from(sign.unwrap_or(1)))
+}
+
+fn year_month(bytes: &[u8]) -> Option<Date> {
+    let mut c = Cursor::new(bytes.iter().copied());
+    let year = date_year(&mut c)?;
+    c.eat(b'-');
+    let month = i64::from(c.digits(2)?);
+    if c.peek().is_some() {
+        return None;
+    }
+    Date::new(year, month, 1, false)
+}
+
+fn month_day(bytes: &[u8]) -> Option<Date> {
+    let mut c = Cursor::new(bytes.strip_prefix(b"--").unwrap_or(bytes).iter().copied());
+    let month = i64::from(c.digits(2)?);
+    c.eat(b'-');
+    let day = i64::from(c.digits(2)?);
+    if c.peek().is_some() {
+        return None;
+    }
+    Date::new(
+        i64::from(super::month_day::REFERENCE_YEAR),
+        month,
+        day,
+        false,
+    )
 }
 
 fn date_and_time(bytes: &[u8]) -> Option<Parsed> {
     let mut c = Cursor::new(bytes.iter().copied());
-    let sign = c.sign();
-    let year = c.digits(if sign.is_some() { 6 } else { 4 })? as i64;
-    if sign == Some(-1) && year == 0 {
-        return None;
-    }
-    let year = year * i64::from(sign.unwrap_or(1));
+    let year = date_year(&mut c)?;
     let extended = c.eat(b'-');
     let month = c.digits(2)? as i64;
     if extended && !c.eat(b'-') {
@@ -133,8 +185,9 @@ fn resembles_calendar_date(bytes: &[u8]) -> bool {
                 return false;
             };
             (bytes.len() == 4 || bytes[2] == b'-')
-                && number(&bytes[bytes.len() - 2..])
-                    .is_some_and(|day| (1..=month_days(1972, month)).contains(&day))
+                && number(&bytes[bytes.len() - 2..]).is_some_and(|day| {
+                    (1..=month_days(super::month_day::REFERENCE_YEAR, month)).contains(&day)
+                })
         }
         6 | 7 => {
             bytes[..4].iter().all(u8::is_ascii_digit)
@@ -190,6 +243,15 @@ fn clock_digits(
         0
     };
     Some((hour, minute, second, fraction, has_seconds))
+}
+
+pub(super) fn numeric_offset(input: impl Iterator<Item = u8>) -> Option<Offset> {
+    let mut input = Cursor::new(input);
+    let value = offset(&mut input)??;
+    if !matches!(value, Offset::Numeric { .. }) || input.peek().is_some() {
+        return None;
+    }
+    Some(value)
 }
 
 fn offset(input: &mut Cursor<impl Iterator<Item = u8>>) -> Option<Option<Offset>> {

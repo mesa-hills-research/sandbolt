@@ -226,11 +226,19 @@ families! {
         PLAIN_TIME, PLAIN_TIME_PROTO,
         PLAIN_DATE_TIME, PLAIN_DATE_TIME_PROTO,
         DURATION, DURATION_PROTO,
+        PLAIN_YEAR_MONTH, PLAIN_YEAR_MONTH_PROTO,
+        PLAIN_MONTH_DAY, PLAIN_MONTH_DAY_PROTO,
+        INSTANT, INSTANT_PROTO,
+        ZONED_DATE_TIME, ZONED_DATE_TIME_PROTO, TEMPORAL_NOW,
     ] natives [
         super::temporal::DATE, super::temporal::DATE_STATICS,
         super::temporal::TIME, super::temporal::TIME_STATICS,
         super::temporal::DATE_TIME, super::temporal::DATE_TIME_STATICS,
         super::temporal::DURATION, super::temporal::DURATION_STATICS,
+        super::temporal::YEAR_MONTH, super::temporal::YEAR_MONTH_STATICS,
+        super::temporal::MONTH_DAY, super::temporal::MONTH_DAY_STATICS,
+        super::temporal::INSTANT, super::temporal::INSTANT_STATICS,
+        super::temporal::ZONED, super::temporal::ZONED_STATICS, super::temporal::NOW,
     ];
     AbstractModuleSource: super::module_source::create => [MODULE_SOURCE_CTOR, MODULE_SOURCE_PROTO]
         natives [super::module_source::NATIVES];
