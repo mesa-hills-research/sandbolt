@@ -169,7 +169,7 @@ pub(super) fn dispatch<'s>(
             };
             let val = item(ctx, args, 1)?;
             let bits = elements::encode(ctx, view.kind, val)?;
-            let current = length(ctx.heap(), view).ok_or_else(|| oob(ctx))?;
+            let current = length(ctx.heap(), view).unwrap_or(0);
             if index < 0.0 || index >= current as f64 {
                 return Err(ctx.throw_range_error("TypedArray index is out of bounds"));
             }

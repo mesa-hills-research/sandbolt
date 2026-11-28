@@ -742,7 +742,3 @@ test/staging/sm/Date/two-digit-years.js
 # Math.atanh(-0.9999983310699463) is 392 units in the last place from the exact result, where the
 # test allows 2. The spec leaves the accuracy of Math.atanh to the implementation.
 test/staging/sm/Math/atanh-approx.js
-
-# TypedArray.prototype.with throws a TypeError when the value's conversion detaches the buffer.
-# The spec throws a RangeError.
-test/staging/sm/TypedArray/with.js
