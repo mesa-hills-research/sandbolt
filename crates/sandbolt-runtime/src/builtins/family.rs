@@ -232,6 +232,8 @@ families! {
         super::temporal::DATE_TIME, super::temporal::DATE_TIME_STATICS,
         super::temporal::DURATION, super::temporal::DURATION_STATICS,
     ];
+    AbstractModuleSource: super::module_source::create => [MODULE_SOURCE_CTOR, MODULE_SOURCE_PROTO]
+        natives [super::module_source::NATIVES];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
@@ -552,22 +554,31 @@ pub(crate) fn define_lazy_global(
     which: Intrinsic,
     flags: PropFlags,
 ) -> JsResult<()> {
-    let global = ctx.realm().global_object;
+    define_lazy_property(ctx, ctx.realm().global_object, name, which, flags)
+}
+
+pub(crate) fn define_lazy_property(
+    ctx: &mut ExecCtx<'_, '_>,
+    target: ObjId,
+    name: &str,
+    which: Intrinsic,
+    flags: PropFlags,
+) -> JsResult<()> {
     let key = ctx.intern_str(name)?;
     let fresh = {
         let heap = ctx.heap();
-        let object = heap.object(global);
+        let object = heap.object(target);
         object.flags.contains(ObjectFlags::EXTENSIBLE)
             && !matches!(object.data, ObjectData::Proxy(_))
             && heap.shape(object.shape).find(key).is_none()
     };
     if fresh && let Some(sentinel) = Value::lazy_intrinsic(which.index, ctx.realm_id().index()) {
-        return crate::ops::property::define_auto_native(ctx, global, key, flags, sentinel);
+        return crate::ops::property::define_auto_native(ctx, target, key, flags, sentinel);
     }
     let object = ctx.intrinsic(which)?;
-    let global = ctx.root(Value::object(global))?;
+    let target = ctx.root(Value::object(target))?;
     let object = ctx.root(Value::object(object))?;
-    super::define_data(ctx, global, key, object, flags)
+    super::define_data(ctx, target, key, object, flags)
 }
 
 /// The object a lazy intrinsic sentinel stands for, creating its family.

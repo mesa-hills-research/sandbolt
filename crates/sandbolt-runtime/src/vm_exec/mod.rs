@@ -5015,9 +5015,20 @@ fn slow_op(
         InitialYield | Yield | YieldStar | AsyncYieldStar | Await => {
             return coroutines::suspend(ctx, index, op).map(Some);
         }
-        Import => {
+        Import | ImportSource => {
+            let phase = if op == ImportSource {
+                sandbolt_bytecode::ImportPhase::Source
+            } else {
+                sandbolt_bytecode::ImportPhase::Evaluation
+            };
             let resolution = ctx.with_scope(|ctx| {
-                modules::dynamic_import(ctx, code, Handle::at(tail - 2), Handle::at(tail - 1))
+                modules::dynamic_import(
+                    ctx,
+                    code,
+                    Handle::at(tail - 2),
+                    Handle::at(tail - 1),
+                    phase,
+                )
             })?;
             replace(ctx, 2, &[resolution]);
         }

@@ -209,8 +209,16 @@ pub struct ImportAttribute {
     pub value: UnitAtom,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportPhase {
+    #[default]
+    Evaluation,
+    Source,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedModule {
+    pub phase: ImportPhase,
     pub name: UnitAtom,
     pub attributes: Vec<ImportAttribute>,
 }

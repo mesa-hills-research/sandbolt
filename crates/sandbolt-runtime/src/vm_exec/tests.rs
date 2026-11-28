@@ -1075,6 +1075,55 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
 }
 
 #[test]
+fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
+    use crate::api::{ModuleLoader, ResolvedModule};
+    struct Loader;
+    impl ModuleLoader for Loader {
+        fn resolve(
+            &mut self,
+            _referrer: &str,
+            specifier: &str,
+            _module_type: Option<&str>,
+        ) -> Result<ResolvedModule, String> {
+            match specifier {
+                "source" | "./source" => Ok(ResolvedModule::SourceObject {
+                    name: "source".into(),
+                    class_name: "ExampleModule".into(),
+                }),
+                _ => Err(format!("unknown module {specifier}")),
+            }
+        }
+    }
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_module_loader(Box::new(Loader));
+    engine
+        .eval(
+            "import source x from 'source'; globalThis.sourceObject = x;",
+            EvalOptions {
+                module: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    engine.collect_garbage();
+    engine
+        .eval(
+            "import.source('./source').then(x => {
+            globalThis.answer = [sourceObject === x, Object.prototype.toString.call(x)].join(',');
+        });",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string("answer", EvalOptions::default())
+            .unwrap(),
+        "true,[object ExampleModule]"
+    );
+}
+
+#[test]
 fn direct_eval_shares_lexical_bindings_and_sloppy_variables() {
     assert_eq!(
         run(r#"

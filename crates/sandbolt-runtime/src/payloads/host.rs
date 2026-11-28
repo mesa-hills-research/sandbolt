@@ -4,6 +4,7 @@ use crate::gc::{Trace, Tracer};
 use crate::value::{ModId, Value};
 
 payloads!(ModuleNamespaceData { module: Option<ModId> });
+payloads!(ModuleSourceData { class_name: Value });
 
 #[derive(Debug, Default)]
 pub struct DomExceptionData {

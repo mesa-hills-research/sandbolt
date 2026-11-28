@@ -4,7 +4,16 @@ impl Parser<'_> {
     pub(super) fn import(&mut self) -> Result<ImportDeclaration> {
         self.expect_word("import")?;
         let mut bindings = Vec::new();
-        if !matches!(self.current.kind, TokenKind::String(_)) {
+        let phase = if self.word("source") && self.source_phase_import()? {
+            self.next()?;
+            let local = self.ident()?;
+            self.push(&mut bindings, ImportBinding::Namespace(local))?;
+            self.expect_word("from")?;
+            ImportPhase::Source
+        } else {
+            ImportPhase::Evaluation
+        };
+        if phase == ImportPhase::Evaluation && !matches!(self.current.kind, TokenKind::String(_)) {
             let mut more = true;
             if matches!(self.current.kind, TokenKind::Word(_)) {
                 let local = self.ident()?;
@@ -42,9 +51,18 @@ impl Parser<'_> {
             }
             self.expect_word("from")?;
         }
-        let request = self.module_request()?;
+        let request = self.module_request(phase)?;
         self.asi()?;
         Ok(ImportDeclaration { bindings, request })
+    }
+
+    fn source_phase_import(&self) -> Result<bool> {
+        let mut look = self.lexer;
+        let binding = look.next(LexicalGoal::Div)?;
+        if word_is(&binding, "from") {
+            return Ok(word_is(&look.next(LexicalGoal::Div)?, "from"));
+        }
+        Ok(matches!(binding.kind, TokenKind::Word(_)))
     }
 
     pub(super) fn export(&mut self) -> Result<ExportDeclaration> {
@@ -75,7 +93,7 @@ impl Parser<'_> {
                 None
             };
             self.expect_word("from")?;
-            let request = self.module_request()?;
+            let request = self.module_request(ImportPhase::Evaluation)?;
             self.asi()?;
             return Ok(ExportDeclaration::All { alias, request });
         }
@@ -95,7 +113,7 @@ impl Parser<'_> {
             }
             self.expect("}")?;
             let request = if self.eat_word("from")? {
-                Some(self.module_request()?)
+                Some(self.module_request(ImportPhase::Evaluation)?)
             } else {
                 None
             };
@@ -133,10 +151,10 @@ impl Parser<'_> {
         Ok(ExportDeclaration::Declaration(self.stmt(start, kind)?))
     }
 
-    fn module_request(&mut self) -> Result<ModuleRequest> {
+    fn module_request(&mut self, phase: ImportPhase) -> Result<ModuleRequest> {
         let specifier = self.module_string()?;
         let mut attributes = Vec::new();
-        if self.eat_word("with")? {
+        if phase != ImportPhase::Source && self.eat_word("with")? {
             self.expect("{")?;
             while !self.punct("}") {
                 let key = self.module_name(false)?;
@@ -150,6 +168,7 @@ impl Parser<'_> {
             self.expect("}")?;
         }
         Ok(ModuleRequest {
+            phase,
             specifier,
             attributes,
         })

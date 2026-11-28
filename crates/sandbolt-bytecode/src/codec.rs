@@ -1,5 +1,5 @@
 //! Versioned Rust image format. The payload uses QuickJS-ng v0.17.0 opcode
-//! bytes, but the container is separate from `JS_WriteObject`.
+//! bytes with Sandbolt extensions. The container is separate from `JS_WriteObject`.
 //!
 //! The magic and version precede the entry function, atom table, functions
 //! and modules in that order. Counts and indices use unsigned LEB128. Signed
@@ -11,7 +11,7 @@ use crate::{ImageVerifyError, UnitAtom, verify_image};
 use std::fmt;
 
 pub const IMAGE_MAGIC: &[u8; 8] = b"QJSRBC\0\0";
-pub const IMAGE_VERSION: u32 = 2;
+pub const IMAGE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecError {
@@ -95,14 +95,14 @@ pub fn decode_image(bytes: &[u8]) -> Result<ProgramImage> {
         });
     }
     let version = r.uint()?;
-    if version != IMAGE_VERSION {
+    if !matches!(version, 2 | IMAGE_VERSION) {
         return Err(r.error(CodecErrorKind::UnsupportedVersion(version)));
     }
     let image = ProgramImage {
         entry_function: r.uint()?,
         atoms: r.list(2, read_const_string)?,
         functions: r.list(1, read_function)?,
-        modules: r.list(1, read_module)?,
+        modules: r.list(1, |r| read_module(r, version))?,
     };
     if !r.remaining.is_empty() {
         return Err(r.error(CodecErrorKind::TrailingBytes));
@@ -664,6 +664,10 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
     w.byte(u8::from(module.has_top_level_await))?;
     w.list(&module.requested_modules, |w, request| {
         w.atom(request.name)?;
+        w.byte(match request.phase {
+            ImportPhase::Evaluation => 0,
+            ImportPhase::Source => 1,
+        })?;
         w.list(&request.attributes, |w, attr| {
             w.atom(attr.key)?;
             w.atom(attr.value)
@@ -700,14 +704,21 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
     })
 }
 
-fn read_module(r: &mut Reader<'_>) -> Result<ModuleRecord> {
+fn read_module(r: &mut Reader<'_>, version: u32) -> Result<ModuleRecord> {
     Ok(ModuleRecord {
         name: r.atom()?,
         function: r.uint()?,
         has_top_level_await: r.boolean()?,
-        requested_modules: r.list(2, |r| {
+        requested_modules: r.list(if version == 2 { 2 } else { 3 }, |r| {
+            let name = r.atom()?;
+            let phase = match if version == 2 { 0 } else { r.byte()? } {
+                0 => ImportPhase::Evaluation,
+                1 => ImportPhase::Source,
+                tag => return Err(r.error(CodecErrorKind::InvalidTag("import phase", tag))),
+            };
             Ok(RequestedModule {
-                name: r.atom()?,
+                name,
+                phase,
                 attributes: r.list(2, |r| {
                     Ok(ImportAttribute {
                         key: r.atom()?,

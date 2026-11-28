@@ -357,24 +357,33 @@ impl Parser<'_> {
             }
             TokenKind::Word(_) if self.word("import") => {
                 self.next()?;
-                if self.eat(".")? {
-                    self.expect_word("meta")?;
-                    Expr::ImportMeta
-                } else {
-                    if !calls {
-                        return Err(self.error("Dynamic import cannot be a constructor"));
+                let phase = if self.eat(".")? {
+                    if self.eat_word("meta")? {
+                        return self.expr(start, Expr::ImportMeta);
                     }
-                    self.expect("(")?;
-                    let specifier = self.assignment(true)?;
-                    let options = if self.eat(",")? && !self.punct(")") {
-                        let options = self.assignment(true)?;
-                        self.eat(",")?;
-                        Some(options)
-                    } else {
-                        None
-                    };
-                    self.expect(")")?;
-                    Expr::ImportCall { specifier, options }
+                    self.expect_word("source")?;
+                    ImportPhase::Source
+                } else {
+                    ImportPhase::Evaluation
+                };
+                if !calls {
+                    return Err(self.error("Dynamic import cannot be a constructor"));
+                }
+                self.expect("(")?;
+                let specifier = self.assignment(true)?;
+                let options = if phase != ImportPhase::Source && self.eat(",")? && !self.punct(")")
+                {
+                    let options = self.assignment(true)?;
+                    self.eat(",")?;
+                    Some(options)
+                } else {
+                    None
+                };
+                self.expect(")")?;
+                Expr::ImportCall {
+                    phase,
+                    specifier,
+                    options,
                 }
             }
             TokenKind::Word(_) => {

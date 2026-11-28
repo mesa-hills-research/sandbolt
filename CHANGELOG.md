@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Modules
+
+- `import source` and `import.source()` load a module's source object without evaluating it.
+
 ### Embedding
+
+- A module loader can return `ResolvedModule::SourceObject` to supply a source-only module. Embedders can expose `%AbstractModuleSource%` on a host object with `ExecCtx::define_abstract_module_source`.
 
 - `Runtime::set_native_dispatch` takes at most 4,096 functions, for `NativeFnId`s `0x0000` to `0x0FFF` (`realm::HOST_NATIVE_LIMIT`), and panics on a longer table. The ids above belong to the built-ins. Before, an id from `0x2000` up reached the embedder's table.
 

@@ -34,10 +34,27 @@ impl Default for EvalOptions {
 
 #[derive(Debug, Clone)]
 pub enum ResolvedModule {
-    Source { name: String, source: String },
-    Json { name: String, source: String },
-    Text { name: String, text: String },
-    Bytes { name: String, bytes: Vec<u8> },
+    Source {
+        name: String,
+        source: String,
+    },
+    Json {
+        name: String,
+        source: String,
+    },
+    Text {
+        name: String,
+        text: String,
+    },
+    Bytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    /// A source object with the given `Symbol.toStringTag` and no evaluation phase.
+    SourceObject {
+        name: String,
+        class_name: String,
+    },
 }
 
 pub trait ModuleLoader {
@@ -313,6 +330,18 @@ impl JsEngine {
 }
 
 impl<'s> ExecCtx<'_, 's> {
+    /// Exposes the current realm's `%AbstractModuleSource%` on a host object.
+    pub fn define_abstract_module_source(&mut self, target: Handle<'s>) -> JsResult<()> {
+        let target = self.object_id(target)?;
+        crate::builtins::family::define_lazy_property(
+            self,
+            target,
+            "AbstractModuleSource",
+            crate::builtins::family::MODULE_SOURCE_CTOR,
+            crate::shape::PropFlags::WRITABLE | crate::shape::PropFlags::CONFIGURABLE,
+        )
+    }
+
     pub fn create_realm_with_builtins(&mut self) -> JsResult<RealmId> {
         let realm = self
             .runtime

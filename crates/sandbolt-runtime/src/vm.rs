@@ -369,6 +369,7 @@ pub struct ModuleRecord {
     pub(crate) export_bindings: TrackedVec<ModuleExport>,
     pub(crate) namespace_bindings: TrackedVec<(PropKey, VarRefId)>,
     pub(crate) namespace_ref: Option<VarRefId>,
+    pub(crate) source_ref: Option<VarRefId>,
     pub(crate) meta: Option<ObjId>,
     pub(crate) status: ModuleStatus,
     pub(crate) has_await: bool,
@@ -398,6 +399,7 @@ pub(crate) enum ModuleStatus {
 pub(crate) struct ModuleRequest {
     pub name: PropKey,
     pub attributes: u8,
+    pub phase: sandbolt_bytecode::ImportPhase,
 }
 impl Trace for ModuleRequest {
     fn trace(&self, tracer: &Tracer<'_>) {
@@ -460,6 +462,7 @@ impl Trace for ModuleRecord {
         self.export_bindings.trace(tracer);
         self.namespace_bindings.trace(tracer);
         self.namespace_ref.trace(tracer);
+        self.source_ref.trace(tracer);
         self.meta.trace(tracer);
         self.capability.trace(tracer);
         self.evaluation_error.trace(tracer);

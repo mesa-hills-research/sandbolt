@@ -251,14 +251,21 @@ impl Emitter<'_> {
                 self.call(*callee, arguments, false, None, true, false)?
             }
             Expr::ImportMeta => self.unsigned(SpecialObject, 6),
-            Expr::ImportCall { specifier, options } => {
+            Expr::ImportCall {
+                phase,
+                specifier,
+                options,
+            } => {
                 self.expression(*specifier)?;
                 if let Some(options) = options {
                     self.expression(*options)?;
                 } else {
                     self.plain(Undefined);
                 }
-                self.plain(Import);
+                self.plain(match phase {
+                    sandbolt_syntax::ImportPhase::Evaluation => Import,
+                    sandbolt_syntax::ImportPhase::Source => ImportSource,
+                });
             }
             Expr::Yield { argument, delegate } => self.yield_expression(*argument, *delegate)?,
         }

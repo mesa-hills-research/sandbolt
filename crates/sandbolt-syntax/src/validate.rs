@@ -779,7 +779,9 @@ impl<'a> Validator<'a> {
                     return Err(self.error(span, "'import.meta' requires a module"));
                 }
             }
-            Expr::ImportCall { specifier, options } => {
+            Expr::ImportCall {
+                specifier, options, ..
+            } => {
                 self.expression(*specifier)?;
                 if let Some(options) = options {
                     self.expression(*options)?;

@@ -1,5 +1,6 @@
 use sandbolt_bytecode::{
-    ClosureKind, ExportEntry, FunctionKind, Instruction, Opcode, Operands, ProgramImage, VarKind,
+    ClosureKind, ExportEntry, FunctionKind, ImportPhase, Instruction, Opcode, Operands,
+    ProgramImage, VarKind,
 };
 use sandbolt_syntax::SourceText;
 
@@ -114,12 +115,14 @@ fn register_image(
                         attributes = parse_type(ctx, &v)?;
                     }
                     ctx.allocate(|rt| {
-                        rt.heap
-                            .modules
-                            .write(id)
-                            .unwrap()
-                            .requests
-                            .push(&rt.heap.ledger, ModuleRequest { name, attributes })
+                        rt.heap.modules.write(id).unwrap().requests.push(
+                            &rt.heap.ledger,
+                            ModuleRequest {
+                                name,
+                                attributes,
+                                phase: request.phase,
+                            },
+                        )
                     })?;
                 }
                 for &import in &module.imports {
@@ -330,7 +333,7 @@ fn resolve_request(
     };
     if ctx.runtime.vm.module_loader.is_none() {
         if let Some(id) = cached(ctx, request.name, request.attributes) {
-            return Ok(id);
+            return check_request_phase(ctx, request, id);
         }
         return Err(ctx.throw_error(ErrorKind::Reference, "module loader is not installed"));
     }
@@ -346,10 +349,23 @@ fn resolve_request(
         ResolvedModule::Source { name, .. }
         | ResolvedModule::Json { name, .. }
         | ResolvedModule::Text { name, .. }
-        | ResolvedModule::Bytes { name, .. } => name,
+        | ResolvedModule::Bytes { name, .. }
+        | ResolvedModule::SourceObject { name, .. } => name,
     };
     let key = ctx.intern_str(name)?;
     if let Some(id) = cached(ctx, key, request.attributes) {
+        return check_request_phase(ctx, request, id);
+    }
+    if let ResolvedModule::SourceObject { class_name, .. } = loaded {
+        if request.phase != ImportPhase::Source {
+            return Err(ctx.throw_type_error("module has no evaluation phase"));
+        }
+        let value = crate::builtins::module_source::new_source(ctx, &class_name)?;
+        ctx.root(value)?;
+        let cell = new_cell(ctx, value)?;
+        ctx.root(Value::var_ref(cell))?;
+        let id = register(ctx, key, request.attributes, None, false)?;
+        record_mut(ctx, id).source_ref = Some(cell);
         return Ok(id);
     }
     if let ResolvedModule::Source { name, source } = loaded {
@@ -389,7 +405,7 @@ fn resolve_request(
             ctx.get(text)
         }
         ResolvedModule::Bytes { bytes, .. } => bytes_module(ctx, &bytes)?,
-        ResolvedModule::Source { .. } => unreachable!(),
+        ResolvedModule::Source { .. } | ResolvedModule::SourceObject { .. } => unreachable!(),
     };
     ctx.root(value)?;
     let saved_modules = ctx.runtime.modules.len();
@@ -414,6 +430,23 @@ fn resolve_request(
         ctx.runtime.modules.truncate(saved_modules);
     }
     result
+}
+
+fn check_request_phase(
+    ctx: &mut ExecCtx<'_, '_>,
+    request: ModuleRequest,
+    id: ModId,
+) -> JsResult<ModId> {
+    if request.phase != ImportPhase::Source && record(ctx, id).source_ref.is_some() {
+        return Err(ctx.throw_type_error("module has no evaluation phase"));
+    }
+    Ok(id)
+}
+
+fn module_source(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<VarRefId> {
+    record(ctx, id)
+        .source_ref
+        .ok_or_else(|| ctx.throw_error(ErrorKind::Syntax, "module has no source object"))
 }
 
 fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
@@ -597,7 +630,9 @@ fn discover(ctx: &mut ExecCtx<'_, '_>, id: ModId, graph: &mut TrackedVec<ModId>)
         let request = record(ctx, id).requests[index];
         let dependency = with_graph_depth(ctx, |ctx| {
             let dependency = resolve_request(ctx, &referrer, request)?;
-            discover(ctx, dependency, graph)?;
+            if request.phase != ImportPhase::Source {
+                discover(ctx, dependency, graph)?;
+            }
             Ok(dependency)
         })?;
         ctx.allocate(|rt| {
@@ -653,7 +688,13 @@ fn resolve_export(
                 }
                 if let Some(import) = module.imports.iter().find(|i| i.slot == slot) {
                     let target = module.dependencies[import.dependency];
-                    return resolve_from(ctx, target, import.name, visited);
+                    return resolve_import(
+                        ctx,
+                        target,
+                        import.name,
+                        module.requests[import.dependency].phase,
+                        visited,
+                    );
                 }
                 return Ok(Resolution::Missing);
             }
@@ -704,12 +745,26 @@ fn resolve_from(
     }
 }
 
+fn resolve_import(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ModId,
+    name: Option<PropKey>,
+    phase: ImportPhase,
+    visited: &mut TrackedVec<(ModId, PropKey)>,
+) -> JsResult<Resolution> {
+    if phase == ImportPhase::Source {
+        return Ok(Resolution::Binding(module_source(ctx, id)?));
+    }
+    resolve_from(ctx, id, name, visited)
+}
+
 fn require_export(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
     name: Option<PropKey>,
+    phase: ImportPhase,
 ) -> JsResult<VarRefId> {
-    match resolve_from(ctx, id, name, &mut TrackedVec::new())? {
+    match resolve_import(ctx, id, name, phase, &mut TrackedVec::new())? {
         Resolution::Binding(id) => Ok(id),
         error => {
             let name = atom_text(ctx, name.unwrap())?;
@@ -728,7 +783,8 @@ fn link_imports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         let module = record(ctx, id);
         let import = module.imports[index];
         let target = module.dependencies[import.dependency];
-        let binding = require_export(ctx, target, import.name)?;
+        let phase = module.requests[import.dependency].phase;
+        let binding = require_export(ctx, target, import.name, phase)?;
         record_mut(ctx, id).exports[import.slot] = Value::var_ref(binding);
     }
     for index in 0..record(ctx, id).export_bindings.len() {
@@ -739,7 +795,12 @@ fn link_imports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
             ..
         } = module.export_bindings[index]
         {
-            require_export(ctx, module.dependencies[dependency], import_name)?;
+            require_export(
+                ctx,
+                module.dependencies[dependency],
+                import_name,
+                ImportPhase::Evaluation,
+            )?;
         }
     }
     Ok(())
@@ -854,6 +915,9 @@ fn evaluate_inner(
     module.eval_index = Some(entered);
     module.eval_ancestor = entered;
     for index in 0..record(ctx, id).dependencies.len() {
+        if record(ctx, id).requests[index].phase == ImportPhase::Source {
+            continue;
+        }
         let dependency = record(ctx, id).dependencies[index];
         let result = with_graph_depth(ctx, |ctx| evaluate_inner(ctx, dependency, stack));
         let result = match result {
@@ -1081,6 +1145,7 @@ pub(super) fn dynamic_import<'s>(
     code: BcId,
     specifier: Handle<'s>,
     options: Handle<'s>,
+    phase: ImportPhase,
 ) -> JsResult<Value> {
     let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
     let capability = new_promise_capability(ctx, constructor)?;
@@ -1122,7 +1187,15 @@ pub(super) fn dynamic_import<'s>(
         let source = String::from_utf8_lossy(&compiled(ctx, code).filename).into_owned();
         let name = ctx.new_string(&source)?;
         let kind = ctx.root(Value::int32(i32::from(attributes)))?;
-        let args = ctx.args(&[name, specifier, kind, capability.resolve, capability.reject])?;
+        let phase = ctx.root(Value::bool(phase == ImportPhase::Source))?;
+        let args = ctx.args(&[
+            name,
+            specifier,
+            kind,
+            capability.resolve,
+            capability.reject,
+            phase,
+        ])?;
         let callback = ctx.new_native(DYNAMIC_IMPORT_JOB, false)?;
         let this = ctx.root(Value::UNDEFINED)?;
         let callback = ctx.bind_function(callback, this, args)?;
@@ -1149,17 +1222,28 @@ pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsRe
         let name = utf16_lossy(ctx.heap(), name);
         let specifier = ctx.intern(args.get(1).unwrap())?;
         let attributes = ctx.get(args.get(2).unwrap()).as_number().unwrap() as u8;
+        let phase = if ctx.get(args.get(5).unwrap()) == Value::bool(true) {
+            ImportPhase::Source
+        } else {
+            ImportPhase::Evaluation
+        };
         let id = resolve_request(
             ctx,
             &name,
             ModuleRequest {
                 name: specifier,
                 attributes,
+                phase,
             },
         )?;
-        link(ctx, id)?;
-        let result = evaluate(ctx, id)?;
-        let object = Value::object(record(ctx, id).namespace.unwrap());
+        let (result, object) = if phase == ImportPhase::Source {
+            let cell = module_source(ctx, id)?;
+            (Value::UNDEFINED, super::bindings::read_ref(ctx, cell))
+        } else {
+            link(ctx, id)?;
+            let result = evaluate(ctx, id)?;
+            (result, Value::object(record(ctx, id).namespace.unwrap()))
+        };
         let namespace = ctx.root(object)?;
         if result == Value::UNDEFINED {
             let undefined = ctx.root(Value::UNDEFINED)?;

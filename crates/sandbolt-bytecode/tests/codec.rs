@@ -139,6 +139,7 @@ fn unit() -> ProgramImage {
         modules: vec![ModuleRecord {
             name: dynamic(0),
             requested_modules: vec![RequestedModule {
+                phase: ImportPhase::Source,
                 name: dynamic(2),
                 attributes: vec![ImportAttribute {
                     key: dynamic(1),
@@ -221,13 +222,15 @@ fn minimal_image_has_stable_wire_bytes() {
         ..ProgramImage::default()
     };
     let mut expected = IMAGE_MAGIC.to_vec();
-    expected.extend([2, 0, 0, 1]); // version, entry, atoms, functions
+    expected.extend([3, 0, 0, 1]); // version, entry, atoms, functions
     expected.extend([0; 14]); // function header and empty tables
     expected.extend([1, 0x29]); // code length and return_undef
     expected.extend([0; 5]); // empty debug info and module table
     assert_eq!(encode_image(&image).unwrap(), expected);
     assert_eq!(decode_image(&expected).unwrap(), image);
-    assert_eq!(IMAGE_VERSION, 2);
+    assert_eq!(IMAGE_VERSION, 3);
+    expected[IMAGE_MAGIC.len()] = 2;
+    assert_eq!(decode_image(&expected).unwrap(), image);
 }
 
 #[test]
