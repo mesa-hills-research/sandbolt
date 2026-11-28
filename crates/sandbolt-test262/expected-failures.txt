@@ -721,13 +721,6 @@ test/staging/sm/class/strictExecution.js non-strict
 test/staging/sm/class/derivedConstructorArrowEvalNestedSuperCall.js
 test/staging/sm/class/derivedConstructorArrowEvalSuperCall.js
 
-# Function.prototype.toString writes a bound function as function bound name() { [native code] }.
-# That lacks the NativeFunction syntax the spec requires. function-toString-builtin-name.js also
-# expects no name for an anonymous bound function, which the spec allows but doesn't require.
-test/staging/sm/Function/function-bind.js
-test/staging/sm/Function/function-toString-builtin-name.js
-test/staging/sm/Function/function-toString-builtin.js
-
 # The Function constructor parses its parameters and body as one text.
 # So it accepts parameters that open a comment the body closes, as in new Function("/*", "*/) {").
 # The spec parses them apart.
