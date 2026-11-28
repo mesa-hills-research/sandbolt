@@ -112,11 +112,15 @@ fn compiled_key_parts(
     function: &CompiledFunc,
     atom: sandbolt_bytecode::UnitAtom,
 ) -> PropKey {
+    use crate::symbol::WellKnown;
+
     let index = atom
         .raw()
         .wrapping_sub(sandbolt_bytecode::BuiltinAtom::SymbolToPrimitive as u32)
         as usize;
-    if let Some(&symbol) = crate::symbol::WellKnown::ALL.get(index) {
+    // The bytecode atom table ends at Symbol.asyncDispose. Dynamic atoms follow it.
+    let bytecode_symbols = &WellKnown::ALL[..=WellKnown::AsyncDispose as usize];
+    if let Some(&symbol) = bytecode_symbols.get(index) {
         let id = symbol_registry.well_known(symbol);
         symbols.get(id).unwrap().key()
     } else {
