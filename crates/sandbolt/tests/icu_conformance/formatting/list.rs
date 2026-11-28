@@ -2,7 +2,7 @@
 
 use sandbolt::{JsEngine, Persistent};
 
-use super::source::{Row, Source, columns, from, literal, literals, table};
+use super::source::{Row, Source, columns, from, literal, literals, table, uchars};
 use crate::runner::{Group, Release, Suite, call, engine, function};
 
 pub(super) fn register(suite: &mut Suite) {
@@ -466,25 +466,7 @@ fn c(group: &mut Group) {
     let input: Vec<_> = (0..5)
         .map(|i| {
             let row = src.from(&format!("UChar str{i}[] ="))[0];
-            let initializer = row
-                .text
-                .split_once('{')
-                .unwrap()
-                .1
-                .split_once('}')
-                .unwrap()
-                .0;
-            let chars = initializer
-                .split(',')
-                .map(str::trim)
-                .map(|unit| {
-                    unit.strip_prefix("0x")
-                        .map_or_else(|| unit.parse::<u16>(), |unit| u16::from_str_radix(unit, 16))
-                        .unwrap()
-                })
-                .take_while(|&unit| unit != 0)
-                .collect::<Vec<_>>();
-            String::from_utf16(&chars).unwrap()
+            uchars(row.text)
         })
         .collect();
     for row in src.table("listFmtTestEntries[] =") {

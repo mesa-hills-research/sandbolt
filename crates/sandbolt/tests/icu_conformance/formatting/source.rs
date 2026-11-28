@@ -1,5 +1,36 @@
 // The resource reader follows Ekuma's 0BSD ICU fixture adapters.
 
+#[derive(Default)]
+pub(super) struct Options(pub(super) std::collections::BTreeMap<&'static str, String>);
+
+impl Options {
+    pub(super) fn text(&mut self, key: &'static str, value: &str) {
+        self.0.insert(key, format!("{value:?}"));
+    }
+
+    pub(super) fn raw(&mut self, key: &'static str, value: impl ToString) {
+        self.0.insert(key, value.to_string());
+    }
+
+    pub(super) fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub(super) fn json(&self) -> String {
+        use std::fmt::Write;
+
+        let mut json = String::from("{");
+        for (i, (key, value)) in self.0.iter().enumerate() {
+            if i != 0 {
+                json.push(',');
+            }
+            write!(json, "{key:?}:{value}").unwrap();
+        }
+        json.push('}');
+        json
+    }
+}
+
 pub(super) fn lines(source: &str) -> impl Iterator<Item = (usize, &str)> {
     source
         .trim_start_matches('\u{feff}')
@@ -242,6 +273,21 @@ pub(super) fn literals(text: &str) -> Vec<String> {
         values.push(String::from_utf16(&units).unwrap());
     });
     values
+}
+
+pub(super) fn uchars(text: &str) -> String {
+    let initializer = text.split_once('{').unwrap().1.split_once('}').unwrap().0;
+    let chars = initializer
+        .split(',')
+        .map(str::trim)
+        .map(|unit| {
+            unit.strip_prefix("0x")
+                .map_or_else(|| unit.parse::<u16>(), |unit| u16::from_str_radix(unit, 16))
+                .unwrap()
+        })
+        .take_while(|&unit| unit != 0)
+        .collect::<Vec<_>>();
+    String::from_utf16(&chars).unwrap()
 }
 
 pub(super) fn literal(text: &str) -> String {

@@ -1,9 +1,8 @@
 // ICU pattern and skeleton mappings follow Ekuma's 0BSD adapters.
 
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
-use super::source::{Source, columns, from, lines, literal, literals, table};
+use super::source::{Options, Source, columns, from, lines, literal, literals, table};
 use crate::runner::{Group, Release, Suite, call, engine, function};
 use sandbolt::{JsEngine, Persistent};
 
@@ -50,22 +49,7 @@ pub(super) fn register(suite: &mut Suite) {
     );
 }
 
-#[derive(Default)]
-pub(super) struct Options(BTreeMap<&'static str, String>);
-
 impl Options {
-    fn text(&mut self, key: &'static str, value: &str) {
-        self.0.insert(key, format!("{value:?}"));
-    }
-
-    fn raw(&mut self, key: &'static str, value: impl ToString) {
-        self.0.insert(key, value.to_string());
-    }
-
-    fn has(&self, key: &str) -> bool {
-        self.0.contains_key(key)
-    }
-
     fn precision(&mut self, kind: Precision, min: usize, max: usize) {
         let (min_key, max_key) = match kind {
             Precision::Fraction => ("minimumFractionDigits", "maximumFractionDigits"),
@@ -73,18 +57,6 @@ impl Options {
         };
         self.raw(min_key, min);
         self.raw(max_key, max);
-    }
-
-    pub(super) fn json(&self) -> String {
-        let mut json = String::from("{");
-        for (i, (key, value)) in self.0.iter().enumerate() {
-            if i != 0 {
-                json.push(',');
-            }
-            write!(json, "{key:?}:{value}").unwrap();
-        }
-        json.push('}');
-        json
     }
 }
 

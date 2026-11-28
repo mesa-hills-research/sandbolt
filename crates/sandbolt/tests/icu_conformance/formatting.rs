@@ -1,4 +1,5 @@
 mod date;
+mod date_pattern;
 mod duration;
 mod list;
 mod number;
@@ -11,6 +12,7 @@ mod source;
 use super::runner::{Release, Suite};
 
 pub(super) fn register(suite: &mut Suite) {
+    date_pattern::register(suite);
     duration::register(suite);
     list::register(suite);
     relative::register(suite);
