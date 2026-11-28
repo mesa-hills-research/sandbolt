@@ -97,7 +97,7 @@ pub(super) fn load_functions(
                     if scope.strict
                         && scope
                             .parent
-                            .is_none_or(|p| !function.scopes[usize::from(p)].strict)
+                            .is_none_or(|p| !function.scopes[p as usize].strict)
                     {
                         strict_ranges.push(ledger, (scope.start_pc, scope.end_pc))?;
                     }

@@ -28,7 +28,7 @@ impl Emitter<'_> {
         let mut scope = name.scope;
         loop {
             let draft = &self.functions[function];
-            let block = &draft.scopes[usize::from(scope)];
+            let block = &draft.scopes[scope as usize];
             if let Some(slot) = block.names.get(&name.name) {
                 return !matches!(slot, Slot::Global(_));
             }
@@ -64,7 +64,7 @@ impl Emitter<'_> {
         }
         let mut scope = name.scope;
         loop {
-            let block = &draft.scopes[usize::from(scope)];
+            let block = &draft.scopes[scope as usize];
             if block.names.contains_key(&name.name) {
                 return false;
             }
@@ -92,7 +92,7 @@ impl Emitter<'_> {
         let mut scope = name.scope;
         loop {
             let draft = &self.functions[function];
-            let block = &draft.scopes[usize::from(scope)];
+            let block = &draft.scopes[scope as usize];
             if let Some(slot) = block.names.get(&name.name) {
                 if !matches!(slot, Slot::Global(_)) {
                     return None;
@@ -208,7 +208,7 @@ impl Emitter<'_> {
         let mut scope = name.scope;
         let mut with = Vec::new();
         loop {
-            let block = &self.functions[function].scopes[usize::from(scope)];
+            let block = &self.functions[function].scopes[scope as usize];
             if let Some(&slot) = block.names.get(&name.name) {
                 return Ok((self.carry(function, self.current, slot)?, with));
             }
@@ -397,7 +397,7 @@ impl Emitter<'_> {
         let args = usize::from(f.bytecode.arg_count);
         for scope in &f.scopes {
             let mut next = if let Some(parent) = scope.info.parent {
-                match heads[usize::from(parent)] {
+                match heads[parent as usize] {
                     0 => ScopeLink::End,
                     u16::MAX => ScopeLink::ParameterEnd,
                     n => ScopeLink::Local(n - 1),
@@ -447,7 +447,7 @@ impl Emitter<'_> {
             function = parent;
             let mut scope = enclosing;
             loop {
-                let block = &self.functions[function].scopes[usize::from(scope)];
+                let block = &self.functions[function].scopes[scope as usize];
                 let mut bindings: Vec<_> = block
                     .names
                     .iter()
@@ -490,7 +490,7 @@ impl Emitter<'_> {
                 .scopes
                 .iter()
                 .position(|scope| scope.parameter_end)
-                .map(|i| i as u16);
+                .map(|i| i as u32);
             let body = f.vars_scope;
             for (scope, name) in [
                 (Some(body), BuiltinAtom::InternalVar),
@@ -498,7 +498,7 @@ impl Emitter<'_> {
             ] {
                 if let Some(scope) = scope {
                     let slot = self.local(name.id(), VarKind::Var, scope, false)?;
-                    self.fm().scopes[usize::from(scope)].eval_object = Some(slot);
+                    self.fm().scopes[scope as usize].eval_object = Some(slot);
                     self.fm().prologue.extend([
                         resolved(Opcode::SpecialObject, Operands::Unsigned(5)),
                         resolved(Opcode::PutLoc, Operands::Local(slot)),
@@ -590,20 +590,20 @@ impl Emitter<'_> {
                             Eval,
                             Operands::Eval {
                                 arguments,
-                                scope: heads[usize::from(scope)],
+                                scope: heads[scope as usize],
                             },
                         ));
                     }
                     IrOp::ApplyEval { scope } => {
                         out.push(resolved(
                             ApplyEval,
-                            Operands::Unsigned(u32::from(heads[usize::from(scope)])),
+                            Operands::Unsigned(u32::from(heads[scope as usize])),
                         ));
                     }
                     IrOp::EnterScope(scope) => {
                         out.push(op);
                         if scope != 0 {
-                            for &slot in &self.f().scopes[usize::from(scope)].lexical {
+                            for &slot in &self.f().scopes[scope as usize].lexical {
                                 out.push(resolved(SetLocUninitialized, Operands::Local(slot)));
                             }
                         }
@@ -641,7 +641,7 @@ impl Emitter<'_> {
                         }
                     }
                     IrOp::LeaveScope(scope) => {
-                        for &slot in &self.f().scopes[usize::from(scope)].lexical {
+                        for &slot in &self.f().scopes[scope as usize].lexical {
                             out.push(resolved(CloseLoc, Operands::Local(slot)));
                         }
                         out.push(op);

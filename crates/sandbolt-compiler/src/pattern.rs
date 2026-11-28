@@ -14,7 +14,7 @@ struct Target {
 }
 
 impl Emitter<'_> {
-    pub(crate) fn bind_pattern(&mut self, id: PatternId, kind: VarKind, scope: u16) -> Result {
+    pub(crate) fn bind_pattern(&mut self, id: PatternId, kind: VarKind, scope: u32) -> Result {
         self.descent(|e| match &e.ast().pattern(id).kind {
             Pattern::Identifier(ident) => {
                 let atom = e.atom(&ident.name)?;
@@ -280,7 +280,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    pub(crate) fn declare(&mut self, decl: &Declaration, scope: u16) -> Result {
+    pub(crate) fn declare(&mut self, decl: &Declaration, scope: u32) -> Result {
         let kind = match decl.kind {
             DeclKind::Var => VarKind::Var,
             DeclKind::Let => VarKind::Let,
@@ -309,7 +309,7 @@ impl Emitter<'_> {
                         .disposed
                         .insert((scope, name), (resource, kind == VarKind::AwaitUsing));
                 }
-                let info = &mut self.fm().scopes[usize::from(scope)].info;
+                let info = &mut self.fm().scopes[scope as usize].info;
                 info.has_using |= kind == VarKind::Using;
                 info.has_await_using |= kind == VarKind::AwaitUsing;
             }
@@ -361,15 +361,15 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    pub(crate) fn close_bindings(&mut self, scope: u16) {
-        let locals = self.f().scopes[usize::from(scope)].lexical.clone();
+    pub(crate) fn close_bindings(&mut self, scope: u32) {
+        let locals = self.f().scopes[scope as usize].lexical.clone();
         for local in locals {
             self.op(Opcode::CloseLoc, Operands::Local(local));
         }
     }
 
-    pub(crate) fn copy_iteration(&mut self, scope: u16) {
-        let locals = self.f().scopes[usize::from(scope)].lexical.clone();
+    pub(crate) fn copy_iteration(&mut self, scope: u32) {
+        let locals = self.f().scopes[scope as usize].lexical.clone();
         for local in locals {
             self.get(local);
             self.op(Opcode::CloseLoc, Operands::Local(local));
@@ -377,10 +377,7 @@ impl Emitter<'_> {
         }
     }
 
-    pub(crate) fn declaration_slot(&self, scope: u16, name: UnitAtom) -> Option<Slot> {
-        self.f().scopes[usize::from(scope)]
-            .names
-            .get(&name)
-            .copied()
+    pub(crate) fn declaration_slot(&self, scope: u32, name: UnitAtom) -> Option<Slot> {
+        self.f().scopes[scope as usize].names.get(&name).copied()
     }
 }

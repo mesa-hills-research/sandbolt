@@ -2234,10 +2234,6 @@ test/intl402/supportedLocalesOf-test-option-localeMatcher.js
 test/intl402/supportedLocalesOf-throws-if-element-not-string-or-object.js
 test/intl402/supportedLocalesOf-unicode-extensions-ignored.js
 
-# The compiler gives up on more than 65,535 blocks in one function body.
-# It reports them as running out of memory. This test evals 2^21 empty blocks.
-test/staging/sm/regress/regress-610026.js
-
 # A block function named arguments replaces the arguments object in these SpiderMonkey tests.
 # The spec leaves such a function out when it hoists block functions, as
 # test/annexB/language/function-code/block-decl-func-skip-arguments.js checks.

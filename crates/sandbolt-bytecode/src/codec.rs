@@ -518,7 +518,7 @@ fn write_var(w: &mut Writer, var: &VarDef) -> Result<()> {
 fn read_var(r: &mut Reader<'_>) -> Result<VarDef> {
     let name = r.atom()?;
     let kind = read_var_kind(r)?;
-    let scope_level = r.uint16()?;
+    let scope_level = r.uint()?;
     let scope_next = match r.uint()? {
         0 => ScopeLink::End,
         1 => ScopeLink::ParameterEnd,
@@ -631,7 +631,7 @@ fn read_function(r: &mut Reader<'_>) -> Result<FunctionBytecode> {
             })
         })?,
         scopes: r.list(4, |r| {
-            let parent = r.option(Reader::uint16)?;
+            let parent = r.option(Reader::uint)?;
             let start_pc = r.uint()?;
             let end_pc = r.uint()?;
             let flags = r.flags(7, "scope")?;

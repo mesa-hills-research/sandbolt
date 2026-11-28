@@ -6,14 +6,14 @@ use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
 
 impl<'a> Emitter<'a> {
-    pub(crate) fn predeclare_vars(&mut self, body: &[StmtId], scope: u16) -> Result {
+    pub(crate) fn predeclare_vars(&mut self, body: &[StmtId], scope: u32) -> Result {
         for &id in body {
             self.scan_var(id, scope)?;
         }
         Ok(())
     }
 
-    fn scan_var(&mut self, id: StmtId, scope: u16) -> Result {
+    fn scan_var(&mut self, id: StmtId, scope: u32) -> Result {
         self.descent(|e| {
             let node = e.ast().stmt(id);
             match &node.kind {
@@ -193,9 +193,9 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn annex_mirror(&mut self, name: UnitAtom, scope: u16) -> Result {
+    fn annex_mirror(&mut self, name: UnitAtom, scope: u32) -> Result {
         let variable = self.f().vars_scope;
-        let mut parent = self.f().scopes[usize::from(scope)].info.parent;
+        let mut parent = self.f().scopes[scope as usize].info.parent;
         while let Some(index) = parent {
             if let Some(binding) = self.declaration_slot(index, name) {
                 let conflict = match binding {
@@ -216,7 +216,7 @@ impl<'a> Emitter<'a> {
                     return Ok(());
                 }
             }
-            parent = self.f().scopes[usize::from(index)].info.parent;
+            parent = self.f().scopes[index as usize].info.parent;
         }
         let new = self.declaration_slot(variable, name).is_none();
         let slot = self.bind(name, VarKind::Var, variable)?;
@@ -234,7 +234,7 @@ impl<'a> Emitter<'a> {
     pub(crate) fn scoped_body(&mut self, body: &[StmtId], top: bool) -> Result {
         let scope = self.f().scope;
         self.hoist(body, top)?;
-        let info = &self.f().scopes[usize::from(scope)].info;
+        let info = &self.f().scopes[scope as usize].info;
         let first_using = if info.has_using || info.has_await_using {
             body.iter()
                 .position(|&id| self.is_using_declaration(id))
@@ -269,9 +269,9 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn disposal_scope(&mut self, scope: u16, body: impl FnOnce(&mut Self) -> Result) -> Result {
+    fn disposal_scope(&mut self, scope: u32, body: impl FnOnce(&mut Self) -> Result) -> Result {
         use Opcode::*;
-        let info = &self.f().scopes[usize::from(scope)].info;
+        let info = &self.f().scopes[scope as usize].info;
         if !info.has_using && !info.has_await_using {
             return body(self);
         }
@@ -298,7 +298,7 @@ impl<'a> Emitter<'a> {
         self.mark(cleanup);
         self.get(error);
         self.ir(IrOp::DisposeScope(scope));
-        if self.f().scopes[usize::from(scope)].info.has_await_using && self.f().module.is_some() {
+        if self.f().scopes[scope as usize].info.has_await_using && self.f().module.is_some() {
             self.fm().module_await = true;
         }
         self.plain(UsingDisposeEnd);
@@ -417,7 +417,7 @@ impl<'a> Emitter<'a> {
                 self.plain(ToObject);
                 let scope = self.start_scope(Some(self.f().scope))?;
                 let with = self.local(BuiltinAtom::InternalWith.id(), VarKind::Let, scope, true)?;
-                self.fm().scopes[usize::from(scope)].with_object = Some(with);
+                self.fm().scopes[scope as usize].with_object = Some(with);
                 self.put(with);
                 self.fm().cleanup.push(Cleanup::Scope(scope));
                 self.statement(*body)?;
@@ -711,7 +711,7 @@ impl<'a> Emitter<'a> {
             self.named(GetField, BuiltinAtom::Value.id());
         }
         if lexical {
-            let vars = self.f().scopes[usize::from(scope)].lexical.clone();
+            let vars = self.f().scopes[scope as usize].lexical.clone();
             for slot in vars {
                 self.op(SetLocUninitialized, Operands::Local(slot));
             }

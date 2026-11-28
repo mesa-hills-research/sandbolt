@@ -29,6 +29,35 @@ fn has_op(insns: &[Instruction], expected: Opcode) -> bool {
 }
 
 #[test]
+fn scopes_after_u16_max_keep_their_bindings_and_parent() {
+    let text = format!(
+        "function f() {{ {} {{ let x = 41; {{ return eval('x + 1'); }} }} }}",
+        "{;}".repeat(66_000),
+    );
+    let source = SourceText::from_utf8("example.js", &text);
+    let options = ParseOptions {
+        max_bytes: 128 * 1024 * 1024,
+        ..ParseOptions::default()
+    };
+    let image = compile_source(&source, options).unwrap();
+    verify_image(&image).unwrap();
+    let function = &image.functions[1];
+    let inner = function.scopes.last().unwrap();
+    let outer = inner.parent.unwrap() as usize;
+    assert!(outer > usize::from(u16::MAX));
+    assert!(
+        function
+            .vars
+            .iter()
+            .any(|var| var.scope_level as usize == outer)
+    );
+    let small = script("function f() { { let x = 41; { return eval('x + 1'); } } }");
+    assert_eq!(function.code, small.functions[1].code);
+    let bytes = sandbolt_bytecode::encode_image(&image).unwrap();
+    assert_eq!(sandbolt_bytecode::decode_image(&bytes).unwrap(), image);
+}
+
+#[test]
 fn computed_reference_order() {
     for (js, before_value, after_value, conversions) in [
         (
