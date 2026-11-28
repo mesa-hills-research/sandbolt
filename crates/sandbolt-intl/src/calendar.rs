@@ -1,11 +1,18 @@
 //! Calendar fields and arithmetic on days since 1970-01-01.
 
+mod alexandrian;
+
 /// Calendar identifiers supported by Temporal.
-pub const SUPPORTED_CALENDARS: &[&str] = &["buddhist", "gregory", "iso8601", "japanese", "roc"];
+pub const SUPPORTED_CALENDARS: &[&str] = &[
+    "buddhist", "coptic", "ethioaa", "ethiopic", "gregory", "iso8601", "japanese", "roc",
+];
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Calendar {
     Buddhist,
+    Coptic,
+    Ethioaa,
+    Ethiopic,
     Gregorian,
     #[default]
     Iso,
@@ -53,8 +60,14 @@ const JAPANESE_ERAS: &[(&str, i32, u8, u8, i32)] = &[
 
 impl Calendar {
     pub fn parse(id: &str) -> Option<Self> {
+        if id.eq_ignore_ascii_case("ethiopic-amete-alem") {
+            return Some(Self::Ethioaa);
+        }
         [
             Self::Buddhist,
+            Self::Coptic,
+            Self::Ethioaa,
+            Self::Ethiopic,
             Self::Gregorian,
             Self::Iso,
             Self::Japanese,
@@ -67,6 +80,9 @@ impl Calendar {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Buddhist => "buddhist",
+            Self::Coptic => "coptic",
+            Self::Ethioaa => "ethioaa",
+            Self::Ethiopic => "ethiopic",
             Self::Gregorian => "gregory",
             Self::Iso => "iso8601",
             Self::Japanese => "japanese",
@@ -82,10 +98,13 @@ impl Calendar {
         match (self, era) {
             (Self::Gregorian | Self::Japanese, "ce" | "ad")
             | (Self::Buddhist, "be")
+            | (Self::Coptic | Self::Ethiopic, "am")
+            | (Self::Ethioaa, "aa")
             | (Self::Roc, "roc") => Some(era_year),
             (Self::Gregorian | Self::Japanese, "bce" | "bc") | (Self::Roc, "broc") => {
                 1_i64.checked_sub(era_year)
             }
+            (Self::Ethiopic, "aa") => era_year.checked_sub(5500),
             (Self::Japanese, _) => JAPANESE_ERAS
                 .iter()
                 .find(|entry| entry.0 == era)
@@ -98,6 +117,10 @@ impl Calendar {
         let (era, y) = match self {
             Self::Iso => return (None, None),
             Self::Buddhist => ("be", year),
+            Self::Coptic => ("am", year),
+            Self::Ethioaa => ("aa", year),
+            Self::Ethiopic if year > 0 => ("am", year),
+            Self::Ethiopic => ("aa", year + 5500),
             Self::Roc if year > 0 => ("roc", year),
             Self::Roc => ("broc", 1 - year),
             Self::Gregorian | Self::Japanese => {
@@ -119,8 +142,15 @@ impl Calendar {
 
     /// Reads a calendar date from an ISO epoch day within Temporal's range.
     pub fn fields(self, day: i64) -> Fields {
-        let (iso_year, month, date) = gregorian_fields(day);
-        let year = (iso_year + self.year_offset()) as i32;
+        let (year, month, date) = match self {
+            Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
+                alexandrian::fields(day, self != Self::Coptic, self == Self::Ethioaa)
+            }
+            _ => {
+                let (iso_year, month, date) = gregorian_fields(day);
+                ((iso_year + self.year_offset()) as i32, month, date)
+            }
+        };
         let (era, era_year) = self.era(year, month, date);
         let year_start = self.month_start(year, 1);
         let days_in_year = (self.month_start(year + 1, 1) - year_start) as u16;
@@ -209,8 +239,16 @@ impl Calendar {
         i64::try_from(i128::from(result) + days).ok()
     }
 
+    fn fixed_months(self) -> i64 {
+        if matches!(self, Self::Coptic | Self::Ethioaa | Self::Ethiopic) {
+            13
+        } else {
+            12
+        }
+    }
+
     pub fn months_in_year(self, _year: i32) -> u8 {
-        12
+        self.fixed_months() as u8
     }
 
     pub fn month_code(self, _year: i32, month: u8) -> MonthCode {
@@ -218,13 +256,14 @@ impl Calendar {
     }
 
     fn months_before_year(self, year: i32) -> i64 {
-        i64::from(year) * 12
+        i64::from(year) * self.fixed_months()
     }
 
     fn year_month_at(self, index: i64) -> Option<(i32, u8)> {
+        let count = self.fixed_months();
         Some((
-            i32::try_from(index.div_euclid(12)).ok()?,
-            index.rem_euclid(12) as u8 + 1,
+            i32::try_from(index.div_euclid(count)).ok()?,
+            index.rem_euclid(count) as u8 + 1,
         ))
     }
 
@@ -237,7 +276,12 @@ impl Calendar {
     }
 
     fn month_start(self, year: i32, month: u8) -> i64 {
-        gregorian_day(i64::from(year) - self.year_offset(), i64::from(month), 1)
+        match self {
+            Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
+                alexandrian::month_start(year, month, self != Self::Coptic, self == Self::Ethioaa)
+            }
+            _ => gregorian_day(i64::from(year) - self.year_offset(), i64::from(month), 1),
+        }
     }
 
     fn month_length(self, year: i32, month: u8) -> u8 {

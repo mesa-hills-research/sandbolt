@@ -63,16 +63,8 @@ fn reference_date(
 
 fn checked<const YEAR_MONTH: bool>(ctx: &mut ExecCtx<'_, '_>, date: Date) -> JsResult<Date> {
     let valid = if YEAR_MONTH {
-        let first = date.first_of_month().days();
-        #[cfg(feature = "intl")]
-        let length = if date.calendar == Calendar::Iso {
-            iso::month_days(date.year, date.month)
-        } else {
-            date.calendar.fields(date.days()).days_in_month
-        };
-        #[cfg(not(feature = "intl"))]
-        let length = iso::month_days(date.year, date.month);
-        let last = first + i64::from(length) - 1;
+        let first = Date { day: 1, ..date }.days();
+        let last = first + i64::from(iso::month_days(date.year, date.month)) - 1;
         first <= iso::DATE_MAX && last >= iso::DATE_MIN
     } else {
         date.in_range()
