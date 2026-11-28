@@ -814,6 +814,25 @@ fn date_range_matches_patterns_for_date_components_from_a_style() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_uses_flexible_day_period_interval_patterns() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('zh-HK', {
+            timeZone:'UTC', hour:'numeric', hour12:true, dayPeriod:'short'
+        });
+        f.formatRange(Date.UTC(2010,8,27,10),Date.UTC(2010,8,27,13));
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "上午10時 – 下午1時");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,

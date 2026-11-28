@@ -1031,11 +1031,13 @@ impl Format {
         let mut used = 0;
         let mut changed = 0;
         let mut smallest_clock = None;
+        let mut flexible_period = false;
         self.ops(|op| {
             if let Op::Field(letter, _) = op
                 && let Some(field) = Field::of(letter)
             {
                 used |= field.bit();
+                flexible_period |= letter == b'B';
                 if matches!(
                     field,
                     Field::Hour | Field::Minute | Field::Second | Field::Fraction
@@ -1097,10 +1099,11 @@ impl Format {
             if layout.additions != 0 || layout.skeleton.is_empty() && !layout.adjusted {
                 return None;
             }
-            let mut difference = difference?;
-            if difference == b'h' && !self.cycle.twelve() {
-                difference = b'H';
-            }
+            let difference = match difference? {
+                b'h' if !self.cycle.twelve() => b'H',
+                b'a' if flexible_period => b'B',
+                letter => letter,
+            };
             let usable = |p: Pattern, reverse| {
                 let mut fields = 0;
                 let mut repeated = 0;
