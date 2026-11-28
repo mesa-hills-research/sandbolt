@@ -17,11 +17,14 @@ const INDEX_END: usize = 12 + length(0);
 const ROW_END: usize = INDEX_END + length(4);
 const REF_END: usize = ROW_END + length(8);
 
-fn locales() -> &'static [[u8; 12]] {
+const PARENT_ONLY: u16 = 0x8000;
+const NO_PARENT: u16 = 0x7fff;
+
+fn locales() -> &'static [[u8; 14]] {
     DATA[12..INDEX_END].as_chunks().0
 }
 
-fn locale_name(row: &[u8; 12]) -> &'static str {
+fn locale_name(row: &[u8; 14]) -> &'static str {
     text(&DATA[REF_END..], &row[..4])
 }
 
@@ -54,7 +57,7 @@ impl DateLocale {
 
     pub fn lookup(locale: &Locale) -> Option<Self> {
         crate::loop_lookup(&locale.base_name().to_ascii_lowercase(), |key| {
-            Self::find(key).filter(|l| l.local_value("#parent-only").is_none())
+            Self::find(key).filter(|l| !l.parent_only())
         })
     }
 
@@ -63,13 +66,26 @@ impl DateLocale {
     }
 
     pub fn name(self) -> &'static str {
-        locale_name(&locales()[usize::from(self.0)])
+        locale_name(self.entry())
+    }
+
+    fn entry(self) -> &'static [u8; 14] {
+        &locales()[usize::from(self.0)]
+    }
+
+    fn parent_field(self) -> u16 {
+        let row = self.entry();
+        u16::from_le_bytes([row[12], row[13]])
+    }
+
+    fn parent_only(self) -> bool {
+        self.parent_field() & PARENT_ONLY != 0
     }
 
     fn rows(self) -> &'static [[u8; 4]] {
-        let row = &locales()[usize::from(self.0)];
+        let row = self.entry();
         let start = read_u32(&row[4..8]) as usize;
-        let end = read_u32(&row[8..]) as usize;
+        let end = read_u32(&row[8..12]) as usize;
         DATA[INDEX_END..ROW_END][start..end].as_chunks().0
     }
 
@@ -81,7 +97,8 @@ impl DateLocale {
 
     fn ancestors(self) -> impl Iterator<Item = Self> {
         std::iter::successors(Some(self), |l| {
-            l.local_value("#parent").and_then(Self::find)
+            let parent = l.parent_field() & !PARENT_ONLY;
+            (parent != NO_PARENT).then_some(Self(parent))
         })
     }
 
@@ -1473,6 +1490,21 @@ mod tests {
     }
 
     #[test]
+    fn parent_only_locales_are_not_resolved() {
+        let parent_only = DateLocale::find("zh-latn").unwrap();
+        assert!(parent_only.parent_only());
+        assert_eq!(
+            parent_only
+                .ancestors()
+                .map(DateLocale::name)
+                .collect::<Vec<_>>(),
+            ["zh-latn", "zh", "root"]
+        );
+        let request = Locale::parse("zh-Latn").unwrap();
+        assert_eq!(DateLocale::lookup(&request).unwrap().name(), "zh");
+    }
+
+    #[test]
     fn formats_styles_for_every_covered_locale() {
         for row in locales() {
             let name = locale_name(row);
@@ -1480,7 +1512,7 @@ mod tests {
                 continue;
             }
             let date_locale = DateLocale::find(name).unwrap();
-            if date_locale.local_value("#parent-only").is_some() {
+            if date_locale.parent_only() {
                 continue;
             }
             let locale = Locale::parse(name).unwrap();
