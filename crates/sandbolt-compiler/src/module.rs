@@ -26,7 +26,16 @@ impl Emitter<'_> {
         }
         attributes.sort_unstable_by_key(|a| a.key.raw());
         let module = self.fm().module.as_mut().expect("module entry function");
-        let request = RequestedModule { name, attributes };
+        let phase = match request.phase {
+            sandbolt_syntax::ImportPhase::Evaluation => sandbolt_bytecode::ImportPhase::Evaluation,
+            sandbolt_syntax::ImportPhase::Source => sandbolt_bytecode::ImportPhase::Source,
+            sandbolt_syntax::ImportPhase::Defer => sandbolt_bytecode::ImportPhase::Defer,
+        };
+        let request = RequestedModule {
+            name,
+            attributes,
+            phase,
+        };
         if let Some(i) = module.requested_modules.iter().position(|m| *m == request) {
             return Ok(i as u32);
         }

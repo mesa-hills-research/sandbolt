@@ -245,6 +245,7 @@ fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<Value> {
     let _ = dda;
     property(ctx, host, "agent", agent, true)?;
     property(ctx, host, "global", global, true)?;
+    ctx.define_abstract_module_source(host)?;
     method(ctx, global, "print", Id::Print, 1, true)?;
     method(ctx, global, "gc", Id::Gc, 0, true)?;
     property(ctx, global, "$262", host, true)?;

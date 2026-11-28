@@ -1,8 +1,8 @@
 //! Instruction, operand and control-flow checks for compiled code.
 
 use crate::{
-    ClosureKind, ConstEntry, ExportEntry, FunctionBytecode, Instruction, Opcode, Operands,
-    ProgramImage, ScopeLink, UnitAtom, VarDef,
+    ClosureKind, ConstEntry, ExportEntry, FunctionBytecode, ImportPhase, Instruction, Opcode,
+    Operands, ProgramImage, ScopeLink, UnitAtom, VarDef,
 };
 use std::fmt;
 
@@ -142,16 +142,27 @@ fn check_image(image: &ProgramImage, functions: bool) -> Result<(), ImageVerifyE
             {
                 return Err(metadata("module request atom is out of bounds"));
             }
+            if request.phase == ImportPhase::Source && !request.attributes.is_empty() {
+                return Err(metadata("source request has import attributes"));
+            }
         }
-        let valid_request = |index: u32| (index as usize) < module.requested_modules.len();
+        let request_phase = |index: u32| {
+            module
+                .requested_modules
+                .get(index as usize)
+                .map(|request| request.phase)
+        };
         let valid_slot = |slot: u16| usize::from(slot) < func.closure_vars.len();
         let valid_name = |name: Option<UnitAtom>| name.is_none_or(valid_atom);
         for import in &module.imports {
-            if !valid_request(import.requested_module)
-                || !valid_name(import.import_name)
-                || !valid_slot(import.closure_var)
-            {
+            let Some(phase) = request_phase(import.requested_module) else {
                 return Err(metadata("module import reference is out of bounds"));
+            };
+            if !valid_name(import.import_name) || !valid_slot(import.closure_var) {
+                return Err(metadata("module import reference is out of bounds"));
+            }
+            if phase != ImportPhase::Evaluation && import.import_name.is_some() {
+                return Err(metadata("module import phase cannot name an export"));
             }
         }
         for export in &module.exports {
@@ -166,10 +177,12 @@ fn check_image(image: &ProgramImage, functions: bool) -> Result<(), ImageVerifyE
                     import_name,
                 } => {
                     valid_atom(export_name)
-                        && valid_request(requested_module)
+                        && request_phase(requested_module) == Some(ImportPhase::Evaluation)
                         && valid_name(import_name)
                 }
-                ExportEntry::Star { requested_module } => valid_request(requested_module),
+                ExportEntry::Star { requested_module } => {
+                    request_phase(requested_module) == Some(ImportPhase::Evaluation)
+                }
             };
             if !valid {
                 return Err(metadata("module export reference is out of bounds"));

@@ -414,6 +414,7 @@ object_data!(
     DisposableStack(DisposableStackData),
     AsyncDisposableStack(AsyncDisposableStackData),
     ModuleNamespace(ModuleNamespaceData),
+    ModuleSource(ModuleSourceData),
     DomException(DomExceptionData),
     Performance(PerformanceData),
     HostObject(HostObjectData),

@@ -139,6 +139,7 @@ fn unit() -> ProgramImage {
         modules: vec![ModuleRecord {
             name: dynamic(0),
             requested_modules: vec![RequestedModule {
+                phase: ImportPhase::Evaluation,
                 name: dynamic(2),
                 attributes: vec![ImportAttribute {
                     key: dynamic(1),
@@ -190,6 +191,37 @@ fn round_trips_every_image_record() {
 }
 
 #[test]
+fn round_trips_source_and_deferred_requests() {
+    let mut image = unit();
+    for phase in [ImportPhase::Source, ImportPhase::Defer] {
+        image.modules[0].requested_modules.push(RequestedModule {
+            phase,
+            name: BuiltinAtom::Name.id(),
+            attributes: vec![],
+        });
+    }
+    assert_eq!(decode_image(&encode_image(&image).unwrap()).unwrap(), image);
+}
+
+#[test]
+fn rejects_a_namespace_reexport_of_a_source_request() {
+    let mut image = unit();
+    let request = &mut image.modules[0].requested_modules[0];
+    request.phase = ImportPhase::Source;
+    request.attributes.clear();
+    image.modules[0].exports.retain(|entry| {
+        matches!(
+            entry,
+            ExportEntry::Indirect {
+                import_name: None,
+                ..
+            }
+        )
+    });
+    assert!(encode_image(&image).is_err());
+}
+
+#[test]
 fn preserves_exact_float_bits() {
     let mut image = unit();
     let bits = [
@@ -221,13 +253,15 @@ fn minimal_image_has_stable_wire_bytes() {
         ..ProgramImage::default()
     };
     let mut expected = IMAGE_MAGIC.to_vec();
-    expected.extend([2, 0, 0, 1]); // version, entry, atoms, functions
+    expected.extend([3, 0, 0, 1]); // version, entry, atoms, functions
     expected.extend([0; 14]); // function header and empty tables
     expected.extend([1, 0x29]); // code length and return_undef
     expected.extend([0; 5]); // empty debug info and module table
     assert_eq!(encode_image(&image).unwrap(), expected);
     assert_eq!(decode_image(&expected).unwrap(), image);
-    assert_eq!(IMAGE_VERSION, 2);
+    assert_eq!(IMAGE_VERSION, 3);
+    expected[IMAGE_MAGIC.len()] = 2;
+    assert_eq!(decode_image(&expected).unwrap(), image);
 }
 
 #[test]

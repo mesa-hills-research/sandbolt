@@ -666,9 +666,22 @@ fn describe(engine: &mut JsEngine, name: &str) -> String {
     eval(engine, &source)
 }
 
+fn engine_with_module_source() -> JsEngine {
+    let mut engine = engine();
+    let realm = engine.default_realm();
+    engine
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object))?;
+            ctx.define_abstract_module_source(global)
+        })
+        .unwrap();
+    engine
+}
+
 /// The globals of a new engine that hold a family not created yet.
 fn lazy_globals() -> Vec<String> {
-    let mut engine = engine();
+    let mut engine = engine_with_module_source();
     let realm = engine.default_realm();
     engine.runtime_mut().with_scope(realm, |ctx| {
         let global = ctx.realm().global_object;
@@ -687,10 +700,10 @@ fn every_family_survives_running_out_of_memory_while_it_is_created() {
     let names = lazy_globals();
     assert!(names.len() >= FAMILIES.len() - 1, "{names:?}");
     for name in names {
-        let expected = describe(&mut engine(), &name);
+        let expected = describe(&mut engine_with_module_source(), &name);
         let mut fired_any = false;
         for k in 0.. {
-            let mut engine = engine();
+            let mut engine = engine_with_module_source();
             let ledger = engine.runtime().heap().ledger.clone();
             ledger.fail_after(Some(k));
             let result = engine.eval_to_string(&format!("typeof {name}"), EvalOptions::default());

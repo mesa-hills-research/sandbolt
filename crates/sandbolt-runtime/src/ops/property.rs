@@ -510,11 +510,39 @@ fn module_namespace(heap: &Heap, id: ObjId) -> Option<&crate::vm::ModuleRecord> 
     data.module.and_then(|id| heap.modules.get(id))
 }
 
-fn namespace_binding(heap: &Heap, id: ObjId, key: PropKey) -> Option<VarRefId> {
-    module_namespace(heap, id)?
+fn namespace_binding(heap: &Heap, module: ModId, key: PropKey) -> Option<VarRefId> {
+    heap.modules
+        .get(module)?
         .namespace_bindings
         .iter()
         .find_map(|&(name, cell)| (name == key).then_some(cell))
+}
+
+fn deferred_export_key(key: PropKey) -> bool {
+    !matches!(key.decode(), KeyKind::Symbol(_)) && key != Atom::get("then")
+}
+
+fn query_namespace_binding(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ObjId,
+    key: PropKey,
+) -> JsResult<Option<VarRefId>> {
+    let ObjectData::ModuleNamespace(data) = &ctx.heap().object(id).data else {
+        return Ok(None);
+    };
+    let Some(module) = data.module else {
+        return Ok(None);
+    };
+    if data.deferred {
+        if !deferred_export_key(key) {
+            return Ok(None);
+        }
+        ctx.with_scope(|ctx| {
+            root_key(ctx, key)?;
+            crate::vm::exec::modules::evaluate_deferred_namespace(ctx, module)
+        })?;
+    }
+    Ok(namespace_binding(ctx.heap(), module, key))
 }
 
 fn namespace_value(ctx: &mut ExecCtx<'_, '_>, key: PropKey, cell: VarRefId) -> JsResult<Value> {
@@ -534,7 +562,7 @@ fn own_descriptor(
     id: ObjId,
     key: PropKey,
 ) -> JsResult<Option<PropertyDescriptor>> {
-    if let Some(cell) = namespace_binding(ctx.heap(), id, key) {
+    if let Some(cell) = query_namespace_binding(ctx, id, key)? {
         let value = namespace_value(ctx, key, cell)?;
         return Ok(Some(PropertyDescriptor {
             configurable: Some(false),
@@ -713,11 +741,21 @@ impl From<PropertyDescriptor> for OwnAttributes {
 /// `None` when `[[GetOwnProperty]]` has to run.
 fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnAttributes>> {
     let object = heap.object(id);
-    if (matches!(object.data, ObjectData::Proxy(_)) && !is_private(heap, key))
-        || namespace_binding(heap, id, key).is_some()
-        || typed_index(heap, id, key).is_some()
-    {
-        return None;
+    match &object.data {
+        ObjectData::Proxy(_) if !is_private(heap, key) => return None,
+        ObjectData::ModuleNamespace(data)
+            if data.module.is_some_and(|module| {
+                if data.deferred {
+                    deferred_export_key(key)
+                } else {
+                    namespace_binding(heap, module, key).is_some()
+                }
+            }) =>
+        {
+            return None;
+        }
+        ObjectData::TypedArray(_) if typed_index(heap, id, key).is_some() => return None,
+        _ => {}
     }
     match own(heap, id, key) {
         Some((value, flags)) => Some(Some(OwnAttributes::of(value, flags))),
@@ -957,7 +995,7 @@ fn get_from<'s>(
             id = target;
             continue;
         }
-        if let Some(cell) = namespace_binding(ctx.heap(), id, key) {
+        if let Some(cell) = query_namespace_binding(ctx, id, key)? {
             return namespace_value(ctx, key, cell);
         }
         if let Some(index) = typed_index(ctx.heap(), id, key) {
@@ -1024,8 +1062,8 @@ pub fn has_property<'s>(
         if let Some(index) = typed_index(ctx.heap(), id, key) {
             return Ok(typed_has(ctx.heap(), id, index));
         }
-        if own(ctx.heap(), id, key).is_some()
-            || namespace_binding(ctx.heap(), id, key).is_some()
+        if query_namespace_binding(ctx, id, key)?.is_some()
+            || own(ctx.heap(), id, key).is_some()
             || string_property(ctx.heap(), id, key).is_some()
         {
             return Ok(true);
@@ -1679,7 +1717,7 @@ fn define_raw(
     if is_proxy(ctx, id) && !is_private(ctx.heap(), key) {
         return proxy_define(ctx, id, key, desc);
     }
-    if let Some(cell) = namespace_binding(ctx.heap(), id, key) {
+    if let Some(cell) = query_namespace_binding(ctx, id, key)? {
         let value = namespace_value(ctx, key, cell)?;
         return Ok(!desc.is_accessor()
             && desc.configurable != Some(true)
@@ -2226,7 +2264,7 @@ pub fn delete_property<'s>(
             Ok(true)
         });
     }
-    if namespace_binding(ctx.heap(), id, key).is_some() {
+    if query_namespace_binding(ctx, id, key)?.is_some() {
         return Ok(false);
     }
     if let Some(index) = typed_index(ctx.heap(), id, key) {
@@ -2302,6 +2340,15 @@ pub fn own_property_keys<'s>(
     if is_proxy(ctx, id) {
         return proxy_own_keys(ctx, id);
     }
+    let deferred = if let ObjectData::ModuleNamespace(data) = &ctx.heap().object(id).data
+        && data.deferred
+        && let Some(module) = data.module
+    {
+        crate::vm::exec::modules::evaluate_deferred_namespace(ctx, module)?;
+        true
+    } else {
+        false
+    };
     let keys = ctx.allocate(|runtime| {
         let heap = &runtime.heap;
         let object = heap.object(id);
@@ -2309,7 +2356,9 @@ pub fn own_property_keys<'s>(
         let mut keys = TrackedVec::new();
         if let Some(module) = module_namespace(heap, id) {
             for &(key, _) in module.namespace_bindings.iter() {
-                keys.push(&heap.ledger, key)?;
+                if !deferred || deferred_export_key(key) {
+                    keys.push(&heap.ledger, key)?;
+                }
             }
             for (_, prop) in shape.live_props() {
                 keys.push(&heap.ledger, prop.key)?;

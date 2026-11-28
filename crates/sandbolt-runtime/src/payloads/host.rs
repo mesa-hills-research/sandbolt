@@ -3,7 +3,19 @@ use std::time::Instant;
 use crate::gc::{Trace, Tracer};
 use crate::value::{ModId, Value};
 
-payloads!(ModuleNamespaceData { module: Option<ModId> });
+#[derive(Debug, Default)]
+pub struct ModuleNamespaceData {
+    pub module: Option<ModId>,
+    pub deferred: bool,
+}
+
+impl Trace for ModuleNamespaceData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.module.trace(tracer);
+    }
+}
+
+payloads!(ModuleSourceData { class_name: Value });
 
 #[derive(Debug, Default)]
 pub struct DomExceptionData {
@@ -57,6 +69,10 @@ pub enum HostObjectData {
         settle: Value,
         remaining: u64,
     },
+    ModuleImportWait {
+        promise: Value,
+        remaining: usize,
+    },
     AggregateElement {
         state: Value,
         index: u64,
@@ -73,7 +89,9 @@ pub enum HostObjectData {
 impl Trace for HostObjectData {
     fn trace(&self, tracer: &Tracer<'_>) {
         match *self {
-            Self::ResolvingPair { promise, .. } => promise.trace(tracer),
+            Self::ResolvingPair { promise, .. } | Self::ModuleImportWait { promise, .. } => {
+                promise.trace(tracer);
+            }
             Self::CapabilityExecutor { resolve, reject } => {
                 resolve.trace(tracer);
                 reject.trace(tracer);

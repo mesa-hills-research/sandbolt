@@ -332,6 +332,7 @@ pub enum Expr {
     NewTarget,
     ImportMeta,
     ImportCall {
+        phase: ImportPhase,
         specifier: ExprId,
         options: Option<ExprId>,
     },
@@ -465,8 +466,16 @@ pub enum ModuleName {
     String(JsStrLit),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportPhase {
+    Evaluation,
+    Source,
+    Defer,
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleRequest {
+    pub phase: ImportPhase,
     pub specifier: JsStrLit,
     pub attributes: Vec<ImportAttribute>,
 }

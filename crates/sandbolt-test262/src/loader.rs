@@ -43,6 +43,12 @@ impl ModuleLoader for Fixtures {
                         .into(),
             });
         }
+        if module_type.is_none() && specifier == "<module source>" {
+            return Ok(ResolvedModule::SourceObject {
+                name: specifier.into(),
+                class_name: "TestModuleSource".into(),
+            });
+        }
         let kind = match module_type {
             None if specifier.ends_with(".json") => Some("json"),
             None => None,
