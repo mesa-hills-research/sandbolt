@@ -5,6 +5,9 @@ use crate::{
 use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
 
+mod decorated;
+use decorated::ClassDefinition;
+
 #[derive(Clone, Copy)]
 pub(crate) enum PrivateMember {
     Field,
@@ -20,7 +23,9 @@ enum FieldKey {
 }
 
 enum Init<'a> {
-    Field(FieldKey, Option<ExprId>),
+    Field(FieldKey, Option<ExprId>, Option<UnitAtom>),
+    AutoAccessor(FieldKey, UnitAtom, Option<ExprId>, Option<UnitAtom>),
+    Extra(UnitAtom),
     PrivateMethod(UnitAtom, UnitAtom),
     StaticBlock(&'a [StmtId]),
 }
@@ -55,6 +60,13 @@ impl Emitter<'_> {
         let name = identity
             .or(inferred)
             .unwrap_or(BuiltinAtom::EmptyString.id());
+        let class_decorators = self.evaluate_decorators(&class.decorators)?;
+        let decorated = !class_decorators.is_empty()
+            || class.elements.iter().any(|element| match element {
+                ClassElement::Field { decorators, .. }
+                | ClassElement::Method { decorators, .. } => !decorators.is_empty(),
+                ClassElement::StaticBlock(_) => false,
+            });
         let outer = self.start_scope(Some(self.f().scope))?;
         self.fm().scopes[usize::from(outer)].info.strict = true;
         if let Some(identity) = identity {
@@ -68,13 +80,20 @@ impl Emitter<'_> {
         } else {
             self.plain(Undefined);
         }
+        let superclass = if decorated {
+            self.plain(Dup);
+            Some(self.stash()?)
+        } else {
+            None
+        };
         let scope = self.start_scope(Some(outer))?;
         for e in &class.elements {
             let (id, method_kind) = match e {
                 ClassElement::Field {
                     key: Name::Private(id),
+                    is_accessor,
                     ..
-                } => (id, None),
+                } => (id, is_accessor.then_some(MethodKind::Getter)),
                 ClassElement::Method {
                     key: Name::Private(id),
                     kind,
@@ -134,6 +153,31 @@ impl Emitter<'_> {
         );
         let prototype = self.stash()?;
         let constructor = self.stash()?;
+        if let Some(superclass) = superclass {
+            let name = if computed {
+                let name = self.atom("<decorated-class-name>")?;
+                self.bind(name, VarKind::Const, scope)?;
+                self.ir(IrOp::ScopePutVarInit(self.scoped(name)));
+                FieldKey::Computed(name)
+            } else {
+                FieldKey::Atom(name)
+            };
+            self.decorated_class(
+                class,
+                span,
+                ClassDefinition {
+                    identity,
+                    name,
+                    superclass,
+                    constructor,
+                    prototype,
+                    decorators: class_decorators,
+                },
+            )?;
+            self.end_scope(scope);
+            self.end_scope(outer);
+            return Ok(());
+        }
         if computed {
             self.plain(Drop);
         }
@@ -152,22 +196,14 @@ impl Emitter<'_> {
                     kind,
                     function,
                     is_static,
+                    ..
                 } => {
                     let key = self.private_atom(id)?;
                     let symbol = match self.private_member(key) {
                         PrivateMember::Accessor { setter } if *kind == MethodKind::Setter => setter,
                         _ => key,
                     };
-                    let display = if matches!(kind, MethodKind::Getter | MethodKind::Setter) {
-                        let prefix = if *kind == MethodKind::Getter {
-                            "get"
-                        } else {
-                            "set"
-                        };
-                        self.atom(&format!("{prefix} #{}", id.name.trim_start_matches('#')))?
-                    } else {
-                        key
-                    };
+                    let display = self.private_method_name(key, *kind, id)?;
                     let local = self.atom(&format!("<private-method:{}:{index}>", span.start))?;
                     self.bind(local, VarKind::Const, scope)?;
                     self.get(if *is_static { constructor } else { prototype });
@@ -187,6 +223,7 @@ impl Emitter<'_> {
                     kind,
                     function,
                     is_static,
+                    ..
                 } => {
                     self.get(if *is_static { constructor } else { prototype });
                     let key = self.property_key(key)?;
@@ -202,28 +239,97 @@ impl Emitter<'_> {
                     key,
                     initializer,
                     is_static,
+                    is_accessor,
+                    ..
                 } => {
-                    let key = if let Name::Private(i) = key {
-                        FieldKey::Private(self.private_atom(i)?)
-                    } else if let Some(key) = self.property_key(key)? {
-                        FieldKey::Atom(key)
-                    } else {
-                        let atom =
-                            self.atom(&format!("<computed-field:{}:{index}>", span.start))?;
-                        self.bind(atom, VarKind::Const, scope)?;
-                        self.ir(IrOp::ScopePutVarInit(self.scoped(atom)));
-                        FieldKey::Computed(atom)
-                    };
+                    let source_key = key;
+                    let key = self.field_key(key, span, index, scope)?;
                     let plan = if *is_static {
                         &mut static_init
                     } else {
                         &mut instance_init
                     };
-                    plan.push(Init::Field(key, *initializer));
+                    if *is_accessor {
+                        let home = if *is_static { constructor } else { prototype };
+                        let private = if *is_static {
+                            &mut static_private
+                        } else {
+                            &mut instance_private
+                        };
+                        let storage =
+                            self.atom(&format!("<accessor-storage:{}:{index}>", span.start))?;
+                        self.private_symbol(storage, scope, VarKind::Const)?;
+                        for kind in [MethodKind::Getter, MethodKind::Setter] {
+                            match key {
+                                FieldKey::Private(name) => {
+                                    let PrivateMember::Accessor { setter } =
+                                        self.private_member(name)
+                                    else {
+                                        unreachable!()
+                                    };
+                                    let symbol = if kind == MethodKind::Setter {
+                                        setter
+                                    } else {
+                                        name
+                                    };
+                                    let local = self.atom(&format!(
+                                        "<auto-accessor:{}:{index}:{}>",
+                                        span.start,
+                                        method_flags(kind)
+                                    ))?;
+                                    let Name::Private(id) = source_key else {
+                                        unreachable!()
+                                    };
+                                    let display = self.private_method_name(name, kind, id)?;
+                                    self.bind(local, VarKind::Const, scope)?;
+                                    self.auto_accessor(span, storage, display, kind)?;
+                                    self.ir(IrOp::ScopePutVarInit(self.scoped(local)));
+                                    private.push(Init::PrivateMethod(symbol, local));
+                                }
+                                _ => {
+                                    self.get(home);
+                                    if let FieldKey::Computed(key) = key {
+                                        self.read(key);
+                                    }
+                                    self.auto_accessor(
+                                        span,
+                                        storage,
+                                        BuiltinAtom::EmptyString.id(),
+                                        kind,
+                                    )?;
+                                    self.define_method(key, kind);
+                                }
+                            }
+                        }
+                        plan.push(Init::AutoAccessor(key, storage, *initializer, None));
+                    } else {
+                        plan.push(Init::Field(key, *initializer, None));
+                    }
                 }
                 ClassElement::StaticBlock(body) => static_init.push(Init::StaticBlock(body)),
             }
         }
+        self.complete_private_accessors(&mut instance_private, &mut static_private);
+        instance_private.append(&mut instance_init);
+        static_private.append(&mut static_init);
+        if let Some(identity) = identity {
+            self.get(constructor);
+            self.ir(IrOp::ScopePutVarInit(self.scoped(identity)));
+        }
+        self.set_instance_initializer(span, prototype, &instance_private)?;
+        self.run_static_initializer(span, constructor, constructor, &static_private, false)?;
+        self.get(constructor);
+        self.end_scope(scope);
+        self.end_scope(outer);
+        Ok(())
+    }
+
+    fn complete_private_accessors<'a>(
+        &mut self,
+        instance: &mut Vec<Init<'a>>,
+        statics: &mut Vec<Init<'a>>,
+    ) {
+        let scope = self.f().scope;
         let mut accessors: Vec<_> = self
             .f()
             .private_members
@@ -240,7 +346,7 @@ impl Emitter<'_> {
             .collect();
         accessors.sort_unstable_by_key(|&(name, _)| name.raw());
         for (key, setter) in accessors {
-            for plan in [&mut instance_private, &mut static_private] {
+            for plan in [&mut *instance, &mut *statics] {
                 let has_getter = plan
                     .iter()
                     .any(|op| matches!(op, Init::PrivateMethod(symbol, _) if *symbol == key));
@@ -248,39 +354,130 @@ impl Emitter<'_> {
                     .iter()
                     .any(|op| matches!(op, Init::PrivateMethod(symbol, _) if *symbol == setter));
                 if has_getter && !has_setter {
-                    plan.push(Init::Field(FieldKey::Private(setter), None));
+                    plan.push(Init::Field(FieldKey::Private(setter), None, None));
                 }
                 if has_setter && !has_getter {
-                    plan.push(Init::Field(FieldKey::Private(key), None));
+                    plan.push(Init::Field(FieldKey::Private(key), None, None));
                 }
             }
         }
-        instance_private.append(&mut instance_init);
-        static_private.append(&mut static_init);
-        if let Some(identity) = identity {
-            self.get(constructor);
-            self.ir(IrOp::ScopePutVarInit(self.scoped(identity)));
-        }
-        if instance_private.is_empty() {
+    }
+
+    fn set_instance_initializer(
+        &mut self,
+        span: Span,
+        prototype: u16,
+        init: &[Init<'_>],
+    ) -> Result {
+        use Opcode::*;
+        if init.is_empty() {
             self.plain(Undefined);
         } else {
             self.get(prototype);
-            self.initializer(span, &instance_private)?;
+            self.initializer(span, init, false)?;
             self.plain(SetHomeObject);
             self.plain(Nip);
         }
-        self.ir(IrOp::ScopePutVarInit(self.scoped(instance)));
-        if !static_private.is_empty() {
-            self.get(constructor);
-            self.initializer(span, &static_private)?;
+        self.ir(IrOp::ScopePutVarInit(
+            self.scoped(BuiltinAtom::ClassFieldsInit.id()),
+        ));
+        Ok(())
+    }
+
+    fn run_static_initializer(
+        &mut self,
+        span: Span,
+        receiver: u16,
+        home: u16,
+        init: &[Init<'_>],
+        decorated: bool,
+    ) -> Result {
+        use Opcode::*;
+        if !init.is_empty() {
+            self.get(receiver);
+            if receiver != home {
+                self.get(home);
+            }
+            self.initializer(span, init, decorated)?;
             self.plain(SetHomeObject);
+            if receiver != home {
+                self.plain(Nip);
+            }
             self.op(CallMethod, Operands::Call(0));
             self.plain(Drop);
         }
-        self.get(constructor);
-        self.end_scope(scope);
-        self.end_scope(outer);
         Ok(())
+    }
+
+    fn field_key(&mut self, key: &Name, span: Span, index: usize, scope: u16) -> Result<FieldKey> {
+        if let Name::Private(id) = key {
+            Ok(FieldKey::Private(self.private_atom(id)?))
+        } else if let Some(key) = self.property_key(key)? {
+            Ok(FieldKey::Atom(key))
+        } else {
+            let atom = self.atom(&format!("<computed-element:{}:{index}>", span.start))?;
+            self.bind(atom, VarKind::Const, scope)?;
+            self.ir(IrOp::ScopePutVarInit(self.scoped(atom)));
+            Ok(FieldKey::Computed(atom))
+        }
+    }
+
+    fn define_method(&mut self, key: FieldKey, kind: MethodKind) {
+        let flags = method_flags(kind);
+        match key {
+            FieldKey::Atom(name) => self.flag(Opcode::DefineMethod, name, flags),
+            FieldKey::Computed(_) => self.unsigned(Opcode::DefineMethodComputed, u32::from(flags)),
+            FieldKey::Private(_) => unreachable!(),
+        }
+        self.plain(Opcode::Drop);
+    }
+
+    fn private_method_name(
+        &mut self,
+        name: UnitAtom,
+        kind: MethodKind,
+        id: &Ident,
+    ) -> Result<UnitAtom> {
+        let prefix = match kind {
+            MethodKind::Getter => "get",
+            MethodKind::Setter => "set",
+            _ => return Ok(name),
+        };
+        self.atom(&format!("{prefix} #{}", id.name.trim_start_matches('#')))
+    }
+
+    fn auto_accessor(
+        &mut self,
+        span: Span,
+        storage: UnitAtom,
+        name: UnitAtom,
+        kind: MethodKind,
+    ) -> Result {
+        use Opcode::*;
+        let parent = self.current;
+        self.draft(span, name, true, Some((parent, self.f().scope)))?;
+        self.start_scope(None)?;
+        self.fm().bytecode.flags.has_simple_parameter_list = true;
+        if kind == MethodKind::Setter {
+            self.fm().bytecode.arg_count = 1;
+            self.fm().bytecode.defined_arg_count = 1;
+            self.fm().bytecode.vars.push(VarDef::default());
+        }
+        self.plain(PushThis);
+        if kind == MethodKind::Setter {
+            self.op(GetArg, Operands::Argument(0));
+            self.read(storage);
+            self.plain(PutPrivateField);
+            self.plain(ReturnUndef);
+        } else {
+            self.read(storage);
+            self.plain(GetPrivateField);
+            self.plain(Return);
+        }
+        self.end_scope(0);
+        let child = self.current;
+        self.current = parent;
+        self.closure_constant(child, false)
     }
 
     fn private_symbol(&mut self, name: UnitAtom, scope: u16, kind: VarKind) -> Result {
@@ -382,7 +579,34 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn initializer(&mut self, span: Span, plan: &[Init<'_>]) -> Result {
+    fn field_value(&mut self, key: FieldKey, value: Option<ExprId>) -> Result {
+        match (key, value) {
+            (FieldKey::Computed(key), Some(value)) => {
+                self.read(key);
+                self.computed_value(value)?;
+                self.plain(Opcode::Nip);
+            }
+            (FieldKey::Atom(name) | FieldKey::Private(name), Some(value)) => {
+                self.expression_named(value, Some(name))?;
+            }
+            (_, None) => self.plain(Opcode::Undefined),
+        }
+        Ok(())
+    }
+
+    fn transform_field(&mut self, initializers: Option<UnitAtom>) -> Result {
+        if let Some(initializers) = initializers {
+            self.read_internal("<this>")?;
+            self.read(initializers);
+            self.unsigned(
+                Opcode::DecoratorOperation,
+                u32::from(decoration::TRANSFORM_VALUE),
+            );
+        }
+        Ok(())
+    }
+
+    fn initializer(&mut self, span: Span, plan: &[Init<'_>], decorated_static: bool) -> Result {
         use Opcode::*;
         let parent = self.current;
         let child = self.draft(
@@ -398,13 +622,14 @@ impl Emitter<'_> {
         for item in plan {
             self.read_internal("<this>")?;
             match item {
-                Init::Field(key, value) => match key {
+                Init::Field(key, value, initializers) => match key {
                     FieldKey::Atom(name) => {
                         if let Some(value) = value {
                             self.expression_named(*value, Some(*name))?;
                         } else {
                             self.plain(Undefined);
                         }
+                        self.transform_field(*initializers)?;
                         self.named(DefineField, *name);
                     }
                     FieldKey::Computed(key) => {
@@ -414,6 +639,7 @@ impl Emitter<'_> {
                         } else {
                             self.plain(Undefined);
                         }
+                        self.transform_field(*initializers)?;
                         self.plain(DefineArrayEl);
                         self.plain(Drop);
                     }
@@ -424,15 +650,30 @@ impl Emitter<'_> {
                         } else {
                             self.plain(Undefined);
                         }
+                        self.transform_field(*initializers)?;
                         self.plain(DefinePrivateField);
                     }
                 },
+                Init::AutoAccessor(key, storage, value, initializers) => {
+                    self.read(*storage);
+                    self.field_value(*key, *value)?;
+                    self.transform_field(*initializers)?;
+                    self.plain(DefinePrivateField);
+                }
+                Init::Extra(initializers) => {
+                    self.plain(Dup);
+                    self.read(*initializers);
+                    self.unsigned(DecoratorOperation, u32::from(decoration::INITIALIZE_EXTRAS));
+                }
                 Init::PrivateMethod(symbol, method) => {
                     self.read(*symbol);
                     self.read(*method);
                     self.plain(DefinePrivateField);
                 }
                 Init::StaticBlock(body) => {
+                    if decorated_static {
+                        self.read_internal("<home_object>")?;
+                    }
                     let function = Function {
                         span,
                         name: None,
@@ -452,6 +693,9 @@ impl Emitter<'_> {
                         None,
                     )?;
                     self.plain(SetHomeObject);
+                    if decorated_static {
+                        self.plain(Nip);
+                    }
                     self.op(CallMethod, Operands::Call(0));
                 }
             }

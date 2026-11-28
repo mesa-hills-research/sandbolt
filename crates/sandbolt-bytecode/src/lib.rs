@@ -4,6 +4,7 @@
 
 pub mod atoms;
 pub mod codec;
+pub mod decoration;
 pub mod disasm;
 pub mod image;
 pub mod ir;

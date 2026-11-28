@@ -1455,6 +1455,155 @@ fn classes_use_super_and_private_brands() {
 }
 
 #[test]
+fn class_decorator_evaluation_and_initializer_order() {
+    assert_eq!(
+        run(r#"
+        const log = [];
+        const mark = text => log.push(text);
+        function decorator(label) {
+            mark('eval ' + label);
+            return (value, context) => {
+                mark('apply ' + label);
+                context.addInitializer(function () { mark('extra ' + label); });
+                function init(n) { mark('init ' + label); return n * 10 + 1; }
+                if (context.kind === 'field') return init;
+                if (context.kind === 'accessor') return {init};
+            };
+        }
+        const box = {
+            get inner() {
+                mark('eval class-inner');
+                return function (v, c) {
+                    if (this !== box) throw new Error('wrong decorator receiver');
+                    mark('apply class-inner');
+                    c.addInitializer(() => mark('extra class-inner'));
+                };
+            }
+        };
+        @decorator('class-outer') @box.inner
+        class C extends (mark('heritage'), Object) {
+            @decorator('instance-method') [(mark('key'), 'm')]() {}
+            @decorator('static-field') static n = (mark('value static-field'), 0);
+            @decorator('static-method') static m() {}
+            @decorator('instance-outer') @decorator('instance-inner')
+            f = (mark('value instance-field'), 0);
+            @decorator('accessor') accessor a = (mark('value accessor'), 0);
+            static { mark('block'); }
+        }
+        const c = new C();
+        log.push(c.f + ':' + c.a + ':' + C.n);
+        log.join(',')
+    "#),
+        concat!(
+            "eval class-outer,eval class-inner,heritage,eval instance-method,key,",
+            "eval static-field,eval static-method,eval instance-outer,eval instance-inner,eval accessor,",
+            "apply static-method,apply instance-method,apply accessor,apply static-field,",
+            "apply instance-inner,apply instance-outer,apply class-inner,apply class-outer,",
+            "extra static-method,value static-field,init static-field,extra static-field,block,",
+            "extra class-inner,extra class-outer,extra instance-method,value instance-field,",
+            "init instance-outer,init instance-inner,extra instance-inner,extra instance-outer,",
+            "value accessor,init accessor,extra accessor,11:1:1"
+        )
+    );
+}
+
+#[test]
+fn class_decorator_replacements_share_context_metadata() {
+    assert_eq!(
+        run(r#"
+        const names = [];
+        function base(value, ctx) { ctx.metadata.base = 1; }
+        @base class Base { static who() { return 'base'; } }
+        let original;
+        function replacement(value, ctx) {
+            original = value;
+            if (new value().field !== 4) throw new Error('missing instance fields');
+            if (ctx.metadata.kind !== 'method') throw new Error('missing element metadata');
+            names.push(ctx.kind, ctx.name, 'access' in ctx, ctx.metadata.base);
+            names.push(Object.getPrototypeOf(ctx.metadata) === Base[Symbol.metadata]);
+            ctx.addInitializer(function () { names.push(this.name, this.result, this.n); });
+            return class Replacement extends value {};
+        }
+        function change(method, ctx) {
+            ctx.metadata.kind = ctx.kind;
+            return function replacementMethod() { return method.call(this) + 1; };
+        }
+        @replacement class C extends Base {
+            field = 4;
+            @change m() { return this.field; }
+            static who() { return 'original'; }
+            static { this.result = super.who(); }
+            static n = C === this;
+        }
+        const c = new C();
+        names.push(c.m(), c.m.name, C.name, original.n, C[Symbol.metadata].kind);
+        names.push(Object.getOwnPropertyDescriptor(C, Symbol.metadata).enumerable);
+        names.join(',')
+    "#),
+        "class,C,false,1,true,Replacement,base,true,5,replacementMethod,Replacement,,method,false"
+    );
+}
+
+#[test]
+fn decorator_access_uses_the_final_element_and_private_brand() {
+    assert_eq!(
+        run(r#"
+        const access = Object.create(null);
+        const key = Symbol('method');
+        let last;
+        function decorate(value, c) {
+            last = c.addInitializer;
+            access[c.name] = c.access;
+            if (c.kind === 'method') return () => 7;
+            if (c.kind === 'getter') return function () { return value.call(this) + 1; };
+            if (c.kind === 'setter') return function (n) { value.call(this, n * 2); };
+            if (c.kind === 'accessor') return {
+                get() { return value.get.call(this) + 4; },
+                set(n) { value.set.call(this, n - 1); },
+                init(n) { return n + 2; }
+            };
+        }
+        class C {
+            @decorate #field = 1;
+            @decorate [key]() { return 2; }
+            @decorate #method() { return 3; }
+            @decorate accessor #a = 5;
+            @decorate get read() { return this.#field; }
+            @decorate set write(n) { this.#field = n; }
+        }
+        const c = new C();
+        const fail = f => { try { f(); return false; } catch(e) { return e instanceof TypeError; } };
+        const f = access['#field'], a = access['#a'];
+        const results = [f.has(c), f.has({}), fail(() => f.get({})), f.get(c), a.get(c)];
+        access.write.set(c, 5); a.set(c, 20);
+        results.push(access.read.get(c), a.get(c), f.get(c), access[key].get(c)(), access['#method'].get(c)());
+        results.push('get' in access.write, 'set' in access.read, fail(() => last(() => {})));
+        results.join(',')
+    "#),
+        "true,false,true,1,11,11,23,10,7,7,false,false,true"
+    );
+}
+
+#[test]
+fn decorator_initializers_close_when_calls_throw() {
+    assert_eq!(
+        run(r#"
+        let add;
+        function bad(value, context) { add = context.addInitializer; throw 42; }
+        const result = [];
+        try { @bad class C {} } catch (e) { result.push(e); }
+        try { add(() => {}); } catch (e) { result.push(e.name); }
+        function returnsInvalid() { return null; }
+        try { class C { @returnsInvalid accessor a; } } catch (e) { result.push(e.name); }
+        try { class C { @returnsInvalid #a; } } catch (e) { result.push(e.name); }
+        try { @(1) class C {} } catch (e) { result.push(e.name); }
+        result.join(',')
+    "#),
+        "42,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
 fn class_strictness_covers_computed_names_without_changing_the_caller() {
     assert_eq!(
         run(r#"

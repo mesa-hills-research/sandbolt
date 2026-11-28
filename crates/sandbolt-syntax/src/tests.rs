@@ -536,6 +536,34 @@ fn annex_b_call_targets() {
 }
 
 #[test]
+fn class_decorator_and_accessor_syntax() {
+    valid(&[
+        "@yield @ns.dec @ns.make(1) class C { @dec static accessor [key] = 1; }",
+        "class Outer { static #dec() {} static { let C = @(f = ns.dec) class { @Outer.#dec accessor #y; }; } }",
+        "class C { accessor; accessor() {} accessor\nx = 1; acc\\u0065ssor = 2; }",
+    ]);
+    for text in [
+        "@d export class C {}",
+        "export @d class C {}",
+        "@d export default class {}",
+        "export default @d class {}",
+    ] {
+        module(text).unwrap_or_else(|e| panic!("{text}\n{e}"));
+    }
+    invalid(&[
+        "@ns[key] class C {}",
+        "@ns.make()() class C {}",
+        "class C { @d constructor() {} }",
+        "class C { @d static {} }",
+        "class C { accessor #x; get #x() {} }",
+        "class C { accessor x() {} }",
+        "class C { acc\\u0065ssor x; }",
+        "class C { static accessor prototype; }",
+    ]);
+    assert!(module("@d export default @e class {}").is_err());
+}
+
+#[test]
 fn class_elements_private_scopes_and_contexts() {
     valid(&[
         "class C extends Base { constructor(){ super(); } static { super.x; new.target; var a; } static #x=1; #y; f(o){ return o.#y ?? (super.foo + new.target); } get #z(){ return this.#y; } set #z(v){ this.#y = v; } ['computed'](){} async *g(){ yield await x; } }",

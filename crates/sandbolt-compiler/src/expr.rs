@@ -722,7 +722,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn callee(&mut self, id: ExprId, chain: Option<u32>) -> Result<bool> {
+    pub(crate) fn callee(&mut self, id: ExprId, chain: Option<u32>) -> Result<bool> {
         let id = self.unparen(id);
         match &self.ast().expr(id).kind {
             Expr::Member {

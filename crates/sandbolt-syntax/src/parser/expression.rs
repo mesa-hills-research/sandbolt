@@ -260,6 +260,58 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn decorators(&mut self) -> Result<Vec<ExprId>> {
+        let mut decorators = Vec::new();
+        while self.punct("@") {
+            let at = self.next()?.span;
+            let start = self.start();
+            let expr = if self.punct("(") {
+                let inner = self.paren_expression()?;
+                self.expr(start, Expr::Parenthesized(inner))?
+            } else {
+                if !matches!(self.current.kind, TokenKind::Word(_)) {
+                    return Err(self.error_at(at, "unexpected token: '@'"));
+                }
+                let ident = self.ident()?;
+                let mut base = self.expr(start, Expr::Identifier(ident))?;
+                while self.eat(".")? {
+                    let key = if matches!(self.current.kind, TokenKind::Private(_)) {
+                        Name::Private(self.private()?)
+                    } else {
+                        Name::Ident(self.ident()?)
+                    };
+                    base = self.expr(
+                        start,
+                        Expr::Member {
+                            object: base,
+                            key,
+                            optional: false,
+                        },
+                    )?;
+                }
+                if self.punct("(") {
+                    let (items, _) = self.cover_items()?;
+                    let mut arguments = Vec::new();
+                    for (item, _) in items {
+                        self.push(&mut arguments, item)?;
+                    }
+                    self.expr(
+                        start,
+                        Expr::Call {
+                            callee: base,
+                            arguments,
+                            optional: false,
+                        },
+                    )?
+                } else {
+                    base
+                }
+            };
+            self.push(&mut decorators, expr)?;
+        }
+        Ok(decorators)
+    }
+
     fn primary(&mut self, calls: bool) -> Result<ExprId> {
         let start = self.start();
         let kind = match &self.current.kind {
@@ -318,7 +370,11 @@ impl Parser<'_> {
             TokenKind::Word(_) if self.word("function") || self.is_async_function()? => {
                 Expr::Function(self.function(false)?)
             }
-            TokenKind::Word(_) if self.word("class") => Expr::Class(self.class(false)?),
+            TokenKind::Word(_) if self.word("class") => Expr::Class(self.class(false, Vec::new())?),
+            TokenKind::Punct("@") => {
+                let decorators = self.decorators()?;
+                Expr::Class(self.class(false, decorators)?)
+            }
             TokenKind::Word(_) if self.word("this") => {
                 self.next()?;
                 Expr::This

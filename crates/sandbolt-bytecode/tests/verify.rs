@@ -39,7 +39,7 @@ fn function_length_is_independent_of_argument_slots() {
 
 #[test]
 fn rejects_invalid_and_truncated_unreachable_instructions() {
-    for byte in std::iter::once(0).chain(Opcode::ALL.len() as u8..=u8::MAX) {
+    for byte in (u8::MIN..=u8::MAX).filter(|&b| Opcode::from_u8(b).is_none()) {
         let error = verify(&function(&[ReturnUndef as u8, byte], 0)).unwrap_err();
         assert_eq!(error.pc, 1);
         assert!(error.message.contains("invalid opcode"));

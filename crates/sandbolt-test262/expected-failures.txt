@@ -2234,14 +2234,6 @@ test/intl402/supportedLocalesOf-test-option-localeMatcher.js
 test/intl402/supportedLocalesOf-throws-if-element-not-string-or-object.js
 test/intl402/supportedLocalesOf-unicode-extensions-ignored.js
 
-# Decorators and auto-accessors (the accessor keyword) are not implemented.
-test/language/expressions/class/decorator/
-test/language/expressions/class/elements/syntax/valid/grammar-field-accessor.js
-test/language/statements/class/decorator/
-test/language/statements/class/elements/syntax/valid/grammar-field-accessor.js
-test/staging/decorators/private-auto-accessor.js
-test/staging/decorators/public-auto-accessor.js
-
 # The legacy RegExp static properties are missing.
 # These are RegExp.$1 to $9, input, lastMatch, lastParen, leftContext and rightContext. Also,
 # RegExp.prototype.compile doesn't reject a receiver from another realm or of a subclass.

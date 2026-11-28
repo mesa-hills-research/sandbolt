@@ -297,6 +297,7 @@ impl<'a> Lexer<'a> {
             b',' => &[","],
             b':' => &[":"],
             b'~' => &["~"],
+            b'@' => &["@"],
             _ => return None,
         };
         for &p in candidates {
