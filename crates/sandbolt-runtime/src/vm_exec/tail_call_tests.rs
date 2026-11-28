@@ -216,6 +216,46 @@ fn other_positions_keep_the_frame() {
     }
 }
 
+#[test]
+fn a_later_using_declaration_does_not_hold_the_frame() {
+    assert_eq!(
+        run("
+            'use strict';
+            function recurse(n) {
+                if (n === 0) return 42;
+                return recurse(n - 1);
+                using later = null;
+            }
+            function block(n) {
+                if (n === 0) return 42;
+                { return block(...[n - 1]); using later = null; }
+            }
+            [recurse(DEPTH), block(DEPTH)].join();
+        ")
+        .as_deref(),
+        Ok("42,42")
+    );
+    assert_eq!(
+        run("
+            'use strict';
+            const log = [];
+            function target() { log.push('callee'); }
+            function after() {
+                using resource = { [Symbol.dispose]() { log.push('dispose'); } };
+                return target();
+            }
+            function fail() {
+                using first = { [Symbol.dispose]() { log.push('first'); } }, second = missing;
+            }
+            after();
+            try { fail(); } catch (e) { log.push(e.name); }
+            log.join();
+        ")
+        .as_deref(),
+        Ok("callee,dispose,first,ReferenceError")
+    );
+}
+
 /// When the replaced frame's variables are captured, the closures keep
 /// their values after the frame's slots are reused.
 #[test]

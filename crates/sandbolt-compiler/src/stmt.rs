@@ -222,12 +222,39 @@ impl Emitter<'_> {
     pub(crate) fn scoped_body(&mut self, body: &[StmtId], top: bool) -> Result {
         let scope = self.f().scope;
         self.hoist(body, top)?;
+        let info = &self.f().scopes[usize::from(scope)].info;
+        let first_using = if info.has_using || info.has_await_using {
+            body.iter()
+                .position(|&id| self.is_using_declaration(id))
+                .unwrap_or(body.len())
+        } else {
+            body.len()
+        };
+        let (before, remaining) = body.split_at(first_using);
+        for &id in before {
+            self.statement(id)?;
+        }
+        if remaining.is_empty() {
+            return Ok(());
+        }
         self.disposal_scope(scope, |e| {
-            for &id in body {
+            for &id in remaining {
                 e.statement(id)?;
             }
             Ok(())
         })
+    }
+
+    fn is_using_declaration(&self, mut id: StmtId) -> bool {
+        loop {
+            match &self.ast().stmt(id).kind {
+                Stmt::Declaration(decl) => {
+                    return matches!(decl.kind, DeclKind::Using | DeclKind::AwaitUsing);
+                }
+                Stmt::Export(ExportDeclaration::Declaration(decl)) => id = *decl,
+                _ => return false,
+            }
+        }
     }
 
     fn disposal_scope(&mut self, scope: u16, body: impl FnOnce(&mut Self) -> Result) -> Result {
