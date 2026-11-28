@@ -793,6 +793,15 @@ impl Format {
     fn layout<E>(self, layout: Layout, mut emit: impl FnMut(Op) -> Result<(), E>) -> Result<(), E> {
         let mut empty = true;
         let mut remaining = layout.additions;
+        let mut emit_field = |op, remaining: &mut u16| {
+            emit(op)?;
+            if matches!(op, Op::Field(b's', _)) && *remaining & Field::Fraction.bit() != 0 {
+                emit(Op::Literal(self.decimal))?;
+                emit(Op::Field(b'S', self.request.fraction))?;
+                *remaining &= !Field::Fraction.bit();
+            }
+            Ok(())
+        };
         let mut ops = layout.pattern.ops().peekable();
         let is_zone =
             |op| matches!(op, Op::Field(letter, _) if Field::of(letter) == Some(Field::Zone));
@@ -815,29 +824,22 @@ impl Format {
                 op = Op::Literal(text);
             }
             let op = self.adjust(op, layout);
-            emit(op)?;
+            emit_field(op, &mut remaining)?;
             empty = false;
-            if matches!(op, Op::Field(b's', _)) && remaining & Field::Fraction.bit() != 0 {
-                emit(Op::Literal(self.decimal))?;
-                emit(Op::Field(b'S', self.request.fraction))?;
-                remaining &= !Field::Fraction.bit();
-            }
         }
         for field in Field::ALL {
             if remaining & field.bit() != 0 {
                 if !empty {
-                    emit(Op::Literal(" "))?;
+                    emit_field(Op::Literal(" "), &mut remaining)?;
                 }
                 let (letter, width) =
                     requested_letter(field, self.cycle, self.request.get(field).unwrap());
-                emit(Op::Field(
-                    letter,
-                    if field == Field::Fraction {
-                        self.request.fraction
-                    } else {
-                        width
-                    },
-                ))?;
+                let width = if field == Field::Fraction {
+                    self.request.fraction
+                } else {
+                    width
+                };
+                emit_field(Op::Field(letter, width), &mut remaining)?;
                 empty = false;
             }
         }
@@ -1569,6 +1571,44 @@ mod tests {
         );
         assert_eq!(metazone("Asia/Calcutta", 0), metazone("Asia/Kolkata", 0));
         assert_eq!(metazone("Africa/Bissau", 0), None);
+    }
+
+    #[test]
+    fn fraction_uses_decimal_separator_when_seconds_are_added() {
+        let mut request = Components::default();
+        request.set(Field::Second, Width::Numeric);
+        request.set(Field::Fraction, Width::Numeric);
+        request.fraction = 3;
+        let format = Format::new(
+            FormatOptions {
+                locale: DateLocale::lookup(&Locale::parse("fr").unwrap()).unwrap(),
+                calendar: Calendar::Gregorian,
+                digits: NumberingSystem::lookup("latn").unwrap(),
+                decimal: ",",
+                cycle: HourCycle::H23,
+                request,
+                date_style: None,
+                time_style: None,
+                basic: false,
+            },
+            || Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap();
+        let mut parts = Vec::new();
+        format
+            .parts(example(), |kind, value, _| {
+                parts.push((kind, value.to_owned()));
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap();
+        assert_eq!(
+            parts,
+            [
+                ("second", "20".into()),
+                ("literal", ",".into()),
+                ("fractionalSecond", "875".into())
+            ]
+        );
     }
 
     #[test]
