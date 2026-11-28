@@ -722,6 +722,29 @@ fn date_range_keeps_cldr_numeric_day_and_month_widths() {
     assert_eq!(actual, "12/06/14|11/20/14\u{2009}–\u{2009}12/6/14");
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_checks_clock_fields_above_the_displayed_precision() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const a = Date.UTC(2019,2,10,1,23,45,321);
+        const seconds = new Intl.DateTimeFormat('en', {timeZone:'UTC', second:'numeric'});
+        const fraction = new Intl.DateTimeFormat('en', {timeZone:'UTC', fractionalSecondDigits:1});
+        [seconds.formatRange(a, a + 100), seconds.formatRange(a, a + 3660000),
+         fraction.formatRange(a, a + 1000), fraction.formatRange(a, a + 1)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "45|45\u{2009}–\u{2009}45|3\u{2009}–\u{2009}3|3\u{2009}–\u{2009}3"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,

@@ -999,10 +999,17 @@ impl Format {
             return self.fallback_range(self.calendar, None, start, end, &mut emit);
         }
         let mut changed = 0;
+        let mut smallest_clock = None;
         self.ops(|op| {
             if let Op::Field(letter, _) = op
                 && let Some(field) = Field::of(letter)
             {
+                if matches!(
+                    field,
+                    Field::Hour | Field::Minute | Field::Second | Field::Fraction
+                ) {
+                    smallest_clock = smallest_clock.max(Some(field));
+                }
                 let mut text = Text::<384>::default();
                 self.part(op, start, Source::Shared, &mut |_, value, _| {
                     text.write_str(value)
@@ -1019,7 +1026,11 @@ impl Format {
             Ok::<(), std::convert::Infallible>(())
         })
         .unwrap();
-        if changed == 0 {
+        // Equal clock text need not mean equal times: a finer displayed
+        // field can repeat after an unreported hour, minute or second changes.
+        let clock_changed =
+            smallest_clock.is_some_and(|field| start.clock_at(field) != end.clock_at(field));
+        if changed == 0 && !clock_changed {
             return self.parts(start, emit);
         }
         let date_changed = changed
@@ -1465,6 +1476,16 @@ pub struct DateFields<'a> {
 }
 
 impl DateFields<'_> {
+    fn clock_at(self, field: Field) -> u32 {
+        match field {
+            Field::Hour => self.hour,
+            Field::Minute => self.hour * 60 + self.minute,
+            Field::Second => (self.hour * 60 + self.minute) * 60 + self.second,
+            Field::Fraction => self.clock_at(Field::Second) * 1_000 + self.nanosecond / 1_000_000,
+            _ => unreachable!(),
+        }
+    }
+
     fn same_day(self, other: Self) -> bool {
         (self.era, self.year, self.month, self.month_leap, self.day)
             == (
