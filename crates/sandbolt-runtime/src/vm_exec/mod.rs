@@ -347,6 +347,7 @@ enum FastBreak {
         re_id: ObjId,
         input_id: StrId,
         at: u32,
+        literal_pc: Option<u32>,
         next_pc: u32,
         next_ip: usize,
     },
@@ -743,6 +744,35 @@ pub(crate) fn run_frame(
                         FastOp::PushConst(idx) => {
                             stack[sp] = constants[idx as usize];
                             sp += 1;
+                        }
+                        FastOp::RegExpConstExec {
+                            literal,
+                            input,
+                            source,
+                            call_offset,
+                        } => {
+                            let input = usize::from(input);
+                            let value = match source {
+                                fast::RegExpExecSource::Local => stack[var_base + input],
+                                fast::RegExpExecSource::Argument => stack[arg_base + input],
+                                fast::RegExpExecSource::Constant => constants[input],
+                            };
+                            let literal_pc = orig_pcs[cur_ip];
+                            let ValueKind::String(input_id) = value.decode() else {
+                                break FastBreak::Slow(literal_pc);
+                            };
+                            if !heap.realm(frame.realm).std_regexp_intact {
+                                break FastBreak::Slow(literal_pc);
+                            }
+                            break FastBreak::RegExpExec {
+                                base: sp,
+                                re_id: constants[usize::from(literal)].as_object().unwrap(),
+                                input_id,
+                                at: literal_pc + u32::from(call_offset),
+                                literal_pc: Some(literal_pc),
+                                next_pc: orig_pcs[cur_ip + 1],
+                                next_ip: ip,
+                            };
                         }
                         FastOp::PushRegExpConst(idx) => {
                             break FastBreak::CloneRegExp {
@@ -2796,6 +2826,7 @@ pub(crate) fn run_frame(
                                                     re_id,
                                                     input_id,
                                                     at: call_pc,
+                                                    literal_pc: None,
                                                     next_pc: orig_pcs[cur_ip + 1],
                                                     next_ip: ip,
                                                 };
@@ -4047,22 +4078,29 @@ fn handle_fast_break(
             re_id,
             input_id,
             at,
+            literal_pc,
             next_pc,
             next_ip,
         } => {
             ctx.runtime.vm.stack.truncate(*sp);
             ctx.runtime.vm.frames[index].last_pc = at;
             ctx.runtime.vm.frames[index].pc = next_pc;
-            if let Some(matched) = string_re::fast_regexp_exec(ctx, re_id, input_id)? {
-                ctx.runtime.vm.stack[base] = matched;
-                ctx.runtime.vm.stack.truncate(base + 1);
+            if let Some(matched) =
+                string_re::fast_regexp_exec(ctx, re_id, input_id, literal_pc.is_some())?
+            {
+                if literal_pc.is_some() {
+                    ctx.runtime.vm.stack.push_reserved(matched);
+                } else {
+                    ctx.runtime.vm.stack[base] = matched;
+                    ctx.runtime.vm.stack.truncate(base + 1);
+                }
                 *sp = base + 1;
                 return Ok(BreakOutcome::Resume {
                     next_pc,
                     next_ip: Some(next_ip),
                 });
             }
-            let result = run_raw_step(ctx, index, code, at)?;
+            let result = run_raw_step(ctx, index, code, literal_pc.unwrap_or(at))?;
             if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
                 return Ok(BreakOutcome::Return(result));
             }

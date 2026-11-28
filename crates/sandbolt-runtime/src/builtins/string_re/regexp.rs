@@ -16,6 +16,14 @@ use crate::vm::VmState;
 
 use super::*;
 
+mod plain;
+
+/// Whether `value` is a RegExp no script can tell apart from a built-in one, so
+/// its Symbol methods are the RegExp builtins.
+pub(super) fn plain_regexp(ctx: &ExecCtx<'_, '_>, value: Value) -> bool {
+    plain::plain(ctx, value).is_some()
+}
+
 const LAST_INDEX: PropKey = PropKey::atom(Atom(sandbolt_bytecode::BuiltinAtom::LastIndex as u32));
 
 const FLAGS: [(u8, u16, &str); 8] = [
@@ -31,6 +39,10 @@ const FLAGS: [(u8, u16, &str); 8] = [
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let ctor = super::super::configure_ctor(ctx, ctx.realm().regexp_ctor, REGEXP, "RegExp", 2)?;
+    // Writes to %RegExp% (its species getter) then reach invalidate_array_prototypes,
+    // which turns off the native paths for plain RegExps.
+    let ctor_id = ctx.realm().regexp_ctor;
+    ctx.runtime.heap.objects.write(ctor_id).unwrap().flags |= ObjectFlags::IS_PROTOTYPE;
     global(ctx, "RegExp", ctor)?;
     methods(ctx, ctor, REGEXP.0, &[(1, "escape", 1)])?;
     let species = sym(ctx, WellKnown::Species);
@@ -123,27 +135,17 @@ pub(super) fn dispatch<'s>(
             ctx.object_id(this)?;
             let s = arg(ctx, args, 0)?;
             let s = to_string(ctx, s)?;
+            if let Some(id) = plain::plain(ctx, ctx.get(this)) {
+                return plain::test(ctx, id, s).map(Value::bool);
+            }
             Ok(Value::bool(regexp_exec(ctx, this, s)? != Value::NULL))
         }
         5 => to_text(ctx, this),
         6 => compile_method(ctx, this, args),
         7..=11 => {
-            ctx.object_id(this)?;
             let s = arg(ctx, args, 0)?;
-            let s = to_string(ctx, s)?;
-            match op {
-                7 => match_method(ctx, this, s),
-                8 => match_all(ctx, this, s),
-                9 => {
-                    let replace = arg(ctx, args, 1)?;
-                    replace_method(ctx, this, s, replace)
-                }
-                10 => search(ctx, this, s),
-                _ => {
-                    let limit = arg(ctx, args, 1)?;
-                    split(ctx, this, s, limit)
-                }
-            }
+            let extra = arg(ctx, args, 1)?;
+            symbol_dispatch(op, ctx, this, s, extra)
         }
         12 => iterator_next(ctx, this),
         13 => flags_getter(ctx, this),
@@ -446,19 +448,12 @@ fn compile<'s>(
     ctx.check_interrupt()?;
     let compiled =
         sandbolt_regexp::compile(&bytes, flags, &mut Host(ctx)).map_err(|e| re_error(ctx, e))?;
-    let bytes = compiled.bytecode.capacity()
-        + compiled.group_names.capacity() * size_of::<Option<String>>()
-        + compiled
-            .group_names
-            .iter()
-            .flatten()
-            .map(String::capacity)
-            .sum::<usize>()
-        + size_of::<RegExpProgram>()
-        + 2 * size_of::<usize>();
+    let literal_source = compiled.matches_literal(RegExpInput::Utf16(&source));
+    let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|rt| rt.heap.ledger.charge_bytes(bytes))?;
     Ok(Rc::new(RegExpProgram {
         compiled,
+        literal_source,
         ledger: ctx.heap().ledger.clone(),
         bytes,
     }))
@@ -467,6 +462,15 @@ fn compile<'s>(
 fn flags_getter<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
     ctx.object_id(this)?;
     let mut flags = Builder::new();
+    if let Some(id) = plain::plain(ctx, ctx.get(this)) {
+        let bits = regexp_data(ctx, id).program.compiled.flags;
+        for (flag, bit, _) in FLAGS {
+            if bits.contains(bit) {
+                flags.unit(ctx, flag.into())?;
+            }
+        }
+        return flags.value(ctx);
+    }
     for (flag, _, prop) in FLAGS {
         let value = named(ctx, this, prop)?;
         if to_boolean(ctx, value) {
@@ -615,7 +619,13 @@ fn set_last_index<'s>(ctx: &mut ExecCtx<'_, 's>, obj: Handle<'s>, index: f64) ->
     if let Some(id) = ctx.get(obj).as_object()
         && Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape
     {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(index);
+        let value =
+            if index.fract() == 0.0 && index.is_sign_positive() && index <= f64::from(i32::MAX) {
+                Value::int32(index as i32)
+            } else {
+                Value::number(index)
+            };
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = value;
         return Ok(());
     }
     let val = ctx.root(Value::number(index))?;
@@ -686,7 +696,31 @@ fn flat_regexp_input<'a>(strings: &'a Arena<JsString>, id: StrId) -> RegExpInput
     }
 }
 
+/// `RegExp.prototype[Symbol.match]`, `[Symbol.matchAll]`, `[Symbol.replace]`,
+/// `[Symbol.search]` and `[Symbol.split]` (`op` 7 to 11) on `this`, with the
+/// string argument `s` and the replace value or limit `extra`.
+pub(super) fn symbol_dispatch<'s>(
+    op: u16,
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+    s: Handle<'s>,
+    extra: Handle<'s>,
+) -> JsResult<Value> {
+    ctx.object_id(this)?;
+    let s = to_string(ctx, s)?;
+    match op {
+        7 => match_method(ctx, this, s),
+        8 => match_all(ctx, this, s),
+        9 => replace_method(ctx, this, s, extra),
+        10 => search(ctx, this, s),
+        _ => split(ctx, this, s, extra),
+    }
+}
+
 fn regexp_exec<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if plain::plain(ctx, ctx.get(re)).is_some() {
+        return builtin_exec(ctx, re, s);
+    }
     let exec = named(ctx, re, "exec")?;
     if callable(ctx, ctx.get(exec)) {
         let result = call_with(ctx, exec, re, &[s])?;
@@ -698,11 +732,14 @@ fn regexp_exec<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> 
     builtin_exec(ctx, re, s)
 }
 
-// The caller keeps both ids rooted. None asks the caller to use the general builtin.
+/// Runs the builtin with both ids rooted by the caller. When `literal` is
+/// true, `id` holds the compiled literal and the fresh receiver is unused.
+/// `None` asks the caller to run the original bytecode.
 pub(crate) fn fast_regexp_exec(
     ctx: &mut ExecCtx<'_, '_>,
     id: ObjId,
     input: StrId,
+    literal: bool,
 ) -> JsResult<Option<Value>> {
     let heap = ctx.heap();
     let object = heap.object(id);
@@ -710,7 +747,6 @@ pub(crate) fn fast_regexp_exec(
         return Ok(None);
     };
     if Some(object.shape) != ctx.realm().regexp_shape
-        || data.program.compiled.capture_count != 1
         || data
             .program
             .compiled
@@ -724,63 +760,111 @@ pub(crate) fn fast_regexp_exec(
         ValueKind::Int32(index) if index >= 0 => index as usize,
         _ => return Ok(None),
     };
-    let update = data.program.compiled.flags.contains(F::GLOBAL | F::STICKY);
+    let program = Rc::clone(&data.program);
+    let source = data.source;
+    // A fresh receiver starts at zero. Only an existing receiver can expose
+    // the new lastIndex after the call.
+    let update = !literal && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > heap.string(input).len() as usize {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(0.0);
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::int32(0);
         return Ok(Some(Value::NULL));
     }
     ctx.check_interrupt()?;
+    if program.compiled.capture_count == 1 {
+        let result = exec_single_match(ctx, &program.compiled, input, start, usize::MAX)?;
+        if update {
+            ctx.runtime.heap.objects.write(id).unwrap().props[0] =
+                index_value(result.map_or(0, |(_, end)| end));
+        }
+        return match result {
+            Some((start, _)) if program.literal_source => alloc_result_array(
+                ctx,
+                1,
+                Some(source),
+                start,
+                Value::string(input),
+                Value::UNDEFINED,
+            )
+            .map(|id| Some(Value::object(id))),
+            Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
+            None => Ok(Some(Value::NULL)),
+        };
+    }
+    // Bytecode loaded from an image could match without capture 0.
+    let result = exec_spans_match(ctx, &program.compiled, input, start, usize::MAX)?
+        .filter(|spans| spans.as_slice()[0].is_some());
+    if update {
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = index_value(
+            result
+                .as_ref()
+                .and_then(|spans| spans.as_slice()[0])
+                .map_or(0, |(_, end)| end),
+        );
+    }
+    let Some(spans) = result else {
+        return Ok(Some(Value::NULL));
+    };
+    let heap_bytes = spans.heap_bytes();
+    let _charge = if heap_bytes > 0 {
+        Some(Charge::new(ctx, heap_bytes)?)
+    } else {
+        None
+    };
+    build_spans_result(ctx, input, spans.as_slice()).map(Some)
+}
+
+/// A `lastIndex` value: an int32 when it fits, as the fast paths read it.
+fn index_value(index: usize) -> Value {
+    i32::try_from(index).map_or(Value::number(index as f64), Value::int32)
+}
+
+/// Runs `program` on the flat string `input_id` from `start`, trying start
+/// positions up to `last` only, and retries once after a collection when the
+/// heap limit stopped it.
+fn exec_spans_match(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input_id: StrId,
+    start: usize,
+    last: usize,
+) -> JsResult<Option<sandbolt_regexp::MatchSpans>> {
     let (result, hit_limit) = {
         let rt = &mut *ctx.runtime;
-        let ObjectData::RegExp(data) = &rt.heap.objects.get(id).unwrap().data else {
-            unreachable!()
-        };
-        let input_slice = flat_regexp_input(&rt.heap.strings, input);
+        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
         let mut host = DirectHost {
             vm: &mut rt.vm,
             ledger: &rt.heap.ledger,
             hit_limit: false,
         };
         let result =
-            sandbolt_regexp::exec_single(&data.program.compiled, input_slice, start, &mut host);
+            sandbolt_regexp::exec_spans_within(program, input_slice, start, last, &mut host);
         (result, host.hit_limit)
     };
-    let result = match result {
+    match result {
         Err(RegExpError::OutOfMemory) if hit_limit => {
-            let program = {
-                let ObjectData::RegExp(data) = &ctx.heap().object(id).data else {
-                    unreachable!()
-                };
-                Rc::clone(&data.program)
-            };
             ctx.collect();
-            let copied = units(ctx, Value::string(input))?;
-            sandbolt_regexp::exec_single(
-                &program.compiled,
+            let copied = units(ctx, Value::string(input_id))?;
+            sandbolt_regexp::exec_spans_within(
+                program,
                 RegExpInput::Utf16(&copied),
                 start,
+                last,
                 &mut Host(ctx),
             )
-            .map_err(|e| re_error(ctx, e))?
+            .map_err(|e| re_error(ctx, e))
         }
-        other => other.map_err(|e| re_error(ctx, e))?,
-    };
-    if update {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] =
-            Value::number(result.map_or(0.0, |(_, end)| end as f64));
-    }
-    match result {
-        Some((start, end)) => build_single_result(ctx, input, start, end).map(Some),
-        None => Ok(Some(Value::NULL)),
+        other => other.map_err(|e| re_error(ctx, e)),
     }
 }
 
+/// [`exec_spans_match`] for the span of the whole match only.
 fn exec_single_match(
     ctx: &mut ExecCtx<'_, '_>,
     program: &CompiledRegExp,
     input_id: StrId,
     start: usize,
+    last: usize,
 ) -> JsResult<Option<(usize, usize)>> {
     let (result, hit_limit) = {
         let rt = &mut *ctx.runtime;
@@ -790,17 +874,19 @@ fn exec_single_match(
             ledger: &rt.heap.ledger,
             hit_limit: false,
         };
-        let result = sandbolt_regexp::exec_single(program, input_slice, start, &mut host);
+        let result =
+            sandbolt_regexp::exec_single_within(program, input_slice, start, last, &mut host);
         (result, host.hit_limit)
     };
     match result {
         Err(RegExpError::OutOfMemory) if hit_limit => {
             ctx.collect();
             let copied = units(ctx, Value::string(input_id))?;
-            sandbolt_regexp::exec_single(
+            sandbolt_regexp::exec_single_within(
                 program,
                 RegExpInput::Utf16(&copied),
                 start,
+                last,
                 &mut Host(ctx),
             )
             .map_err(|e| re_error(ctx, e))
@@ -821,7 +907,7 @@ fn builtin_exec<'s>(
         to_string(ctx, input)?
     };
     let input_id = string_id(ctx.get(input));
-    if let Some(result) = fast_regexp_exec(ctx, id, input_id)? {
+    if let Some(result) = fast_regexp_exec(ctx, id, input_id, false)? {
         return Ok(result);
     }
     let index = if Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape {
@@ -850,7 +936,8 @@ fn builtin_exec<'s>(
     ctx.check_interrupt()?;
     let flags = program.compiled.flags;
     if program.compiled.capture_count == 1 && !flags.contains(F::NAMED_GROUPS | F::INDICES) {
-        let result = exec_single_match(ctx, &program.compiled, input_id, start as usize)?;
+        let result =
+            exec_single_match(ctx, &program.compiled, input_id, start as usize, usize::MAX)?;
         let Some((m_start, m_end)) = result else {
             if update {
                 set_last_index(ctx, this, 0.0)?;
@@ -862,32 +949,7 @@ fn builtin_exec<'s>(
         }
         return build_single_result(ctx, input_id, m_start, m_end);
     }
-    let (result, hit_limit) = {
-        let rt = &mut *ctx.runtime;
-        let input_slice = flat_regexp_input(&rt.heap.strings, input_id);
-        let mut host = DirectHost {
-            vm: &mut rt.vm,
-            ledger: &rt.heap.ledger,
-            hit_limit: false,
-        };
-        let res =
-            sandbolt_regexp::exec_spans(&program.compiled, input_slice, start as usize, &mut host);
-        (res, host.hit_limit)
-    };
-    let result = match result {
-        Err(RegExpError::OutOfMemory) if hit_limit => {
-            ctx.collect();
-            let copied = units(ctx, ctx.get(input))?;
-            sandbolt_regexp::exec_spans(
-                &program.compiled,
-                RegExpInput::Utf16(&copied),
-                start as usize,
-                &mut Host(ctx),
-            )
-            .map_err(|e| re_error(ctx, e))?
-        }
-        other => other.map_err(|e| re_error(ctx, e))?,
-    };
+    let result = exec_spans_match(ctx, &program.compiled, input_id, start as usize, usize::MAX)?;
     let Some(result) = result else {
         if update {
             set_last_index(ctx, this, 0.0)?;
@@ -979,73 +1041,103 @@ fn build_single_result(
     start: usize,
     end: usize,
 ) -> JsResult<Value> {
-    let input_len = ctx.heap().string(input_id).len() as usize;
-    let slice_len = end - start;
-    let input_val = Value::string(input_id);
-    if slice_len <= 1 || slice_len == input_len {
-        let cap0 = if slice_len == input_len {
-            input_val
-        } else if slice_len == 0 {
-            let empty = ctx.new_latin1(&[])?;
-            ctx.get(empty)
-        } else {
-            let unit = JsString::unit_at(&ctx.heap().strings, input_id, start as u32).unwrap();
-            let unit = ctx.new_utf16(&[unit])?;
-            ctx.get(unit)
-        };
-        let obj = alloc_result_array(ctx, 1, Some(cap0), start, input_val, Value::UNDEFINED)?;
-        return Ok(Value::object(obj));
+    build_spans_result(ctx, input_id, &[Some((start, end))])
+}
+
+/// The string `input[start..end]`, made in place: the input itself, a cached
+/// one-unit string, a slice of a wide or large backing string, or a copy.
+fn substring(
+    heap: &mut crate::heap::Heap,
+    input_id: StrId,
+    start: usize,
+    end: usize,
+) -> crate::ledger::AllocResult<StrId> {
+    let len = end - start;
+    if start == 0 && len == heap.string(input_id).len() as usize {
+        return Ok(input_id);
     }
+    let (base, offset) = match heap.string(input_id) {
+        JsString::Slice { base, start, .. } => (*base, *start as usize),
+        _ => (input_id, 0),
+    };
+    let backing = heap.string(base);
+    let range = offset + start..offset + end;
+    if len <= 1 {
+        let slot = match backing.as_latin1() {
+            _ if len == 0 => Some(128),
+            Some(bytes) => bytes[range.start]
+                .is_ascii()
+                .then(|| usize::from(bytes[range.start])),
+            None => {
+                let unit = backing.as_utf16().unwrap()[range.start];
+                (unit < 128).then_some(usize::from(unit))
+            }
+        };
+        if let Some(id) = slot.and_then(|slot| heap.atoms.ascii_string(slot)) {
+            return Ok(id);
+        }
+    }
+    let string = if (len >= 4096 || backing.is_wide())
+        && backing.len() as usize <= len.saturating_mul(4)
+        && len > 1
+    {
+        JsString::Slice {
+            base,
+            start: (offset + start) as u32,
+            len: len as u32,
+            is_wide: backing.is_wide(),
+        }
+    } else if let Some(bytes) = backing.as_latin1() {
+        let slice = &bytes[range];
+        let is_ascii = backing.is_ascii() || slice.is_ascii();
+        if len <= crate::string::INLINE_LATIN1_CAPACITY {
+            let mut data = [0u8; crate::string::INLINE_LATIN1_CAPACITY];
+            data[..len].copy_from_slice(slice);
+            JsString::InlineLatin1 {
+                len: len as u8,
+                is_ascii,
+                data,
+            }
+        } else {
+            JsString::Latin1 {
+                data: TrackedVec::from_slice(&heap.ledger, slice)?,
+                is_ascii,
+            }
+        }
+    } else {
+        JsString::from_utf16(&heap.ledger, &backing.as_utf16().unwrap()[range])?
+    };
+    heap.strings.insert(&heap.ledger, string)
+}
+
+/// exec's result for a match without named groups or indices: an array of
+/// the captures of the flat string `input_id`, with `index`, `input` and
+/// `groups`, built in one allocation step.
+fn build_spans_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    input_id: StrId,
+    spans: &[Option<(usize, usize)>],
+) -> JsResult<Value> {
     let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
     let realm = ctx.realm_id();
+    let (start, _) = spans[0].expect("a match");
     let obj = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let (base, offset) = match heap.string(input_id) {
-            JsString::Slice { base, start, .. } => (*base, *start as usize),
-            _ => (input_id, 0),
-        };
-        let backing = heap.string(base);
-        let matched_string = if (slice_len >= 4096 || backing.is_wide())
-            && backing.len() as usize <= slice_len.saturating_mul(4)
-        {
-            JsString::Slice {
-                base,
-                start: (offset + start) as u32,
-                len: slice_len as u32,
-                is_wide: backing.is_wide(),
-            }
-        } else {
-            let range = offset + start..offset + end;
-            if let Some(bytes) = backing.as_latin1() {
-                let slice = &bytes[range];
-                let is_ascii = backing.is_ascii() || slice.is_ascii();
-                if slice_len <= crate::string::INLINE_LATIN1_CAPACITY {
-                    let mut data = [0u8; crate::string::INLINE_LATIN1_CAPACITY];
-                    data[..slice_len].copy_from_slice(slice);
-                    JsString::InlineLatin1 {
-                        len: slice_len as u8,
-                        is_ascii,
-                        data,
-                    }
-                } else {
-                    JsString::Latin1 {
-                        data: TrackedVec::from_slice(&heap.ledger, slice)?,
-                        is_ascii,
-                    }
-                }
-            } else {
-                JsString::from_utf16(&heap.ledger, &backing.as_utf16().unwrap()[range])?
-            }
-        };
-        let cap0_id = heap.strings.insert(&heap.ledger, matched_string)?;
         let mut elements = TrackedVec::new();
-        elements.try_reserve_exact(&heap.ledger, 1)?;
-        elements.push_reserved(Value::string(cap0_id));
+        elements.try_reserve_exact(&heap.ledger, spans.len())?;
+        for span in spans {
+            // A failure here leaves the strings made so far unreachable, for
+            // the collection before the retry.
+            elements.push_reserved(match *span {
+                Some((s, e)) => Value::string(substring(heap, input_id, s, e)?),
+                None => Value::UNDEFINED,
+            });
+        }
         let array = TrackedBox::new(
             &heap.ledger,
             ArrayData {
                 elements,
-                length: 1,
+                length: spans.len() as u32,
                 length_writable: true,
                 realm,
             },
@@ -1053,7 +1145,7 @@ fn build_single_result(
         let mut props = PropSlots::new();
         props.try_reserve_exact(&heap.ledger, 3)?;
         props.push_reserved(Value::int32(start as i32));
-        props.push_reserved(input_val);
+        props.push_reserved(Value::string(input_id));
         props.push_reserved(Value::UNDEFINED);
         heap.objects.insert(
             &heap.ledger,
@@ -1253,6 +1345,17 @@ fn advance_last<'s>(
 }
 
 fn match_method<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if let Some(id) = plain::plain(ctx, ctx.get(re)) {
+        if regexp_data(ctx, id)
+            .program
+            .compiled
+            .flags
+            .contains(F::GLOBAL)
+        {
+            return plain::match_all_strings(ctx, id, s);
+        }
+        return builtin_exec(ctx, re, s);
+    }
     let flags = read_flags(ctx, re)?;
     let flags = units(ctx, ctx.get(flags))?;
     if !flags.contains(&103) {
@@ -1359,6 +1462,9 @@ fn iterator_next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Va
 }
 
 fn search<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> JsResult<Value> {
+    if let Some(id) = plain::plain(ctx, ctx.get(re)) {
+        return plain::search_index(ctx, id, s);
+    }
     let previous = named(ctx, re, "lastIndex")?;
     let zero = ctx.root(Value::int32(0))?;
     let key = ctx.intern_str("lastIndex")?;
@@ -1385,6 +1491,11 @@ fn split<'s>(
     s: Handle<'s>,
     limit: Handle<'s>,
 ) -> JsResult<Value> {
+    if ctx.get(limit).as_object().is_none()
+        && let Some(id) = plain::plain(ctx, ctx.get(re))
+    {
+        return plain::split(ctx, id, s, limit);
+    }
     let ctor = species(ctx, re)?;
     let flags = read_flags(ctx, re)?;
     let flag_units = units(ctx, ctx.get(flags))?;
@@ -1483,6 +1594,15 @@ fn replace_method<'s>(
     } else {
         Some(text(ctx, replace)?)
     };
+    if let Some(id) = plain::plain(ctx, ctx.get(re))
+        && !regexp_data(ctx, id)
+            .program
+            .compiled
+            .flags
+            .contains(F::NAMED_GROUPS)
+    {
+        return plain::replace(ctx, id, s, replace, replacement.as_deref());
+    }
     let flags = read_flags(ctx, re)?;
     let flags = units(ctx, ctx.get(flags))?;
     let global = flags.contains(&103);

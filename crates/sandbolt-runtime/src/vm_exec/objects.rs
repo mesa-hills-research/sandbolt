@@ -10,7 +10,7 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::*;
 use crate::vm::CallFrame;
-use sandbolt_regexp::{CompiledRegExp, RegExpError, RegExpHost};
+use sandbolt_regexp::{CompiledRegExp, RegExpError, RegExpHost, RegExpInput};
 use std::rc::Rc;
 
 use super::{bindings, compiled, define_default, define_flags, key, replace, well_known};
@@ -133,19 +133,22 @@ fn regexp_opcode<'s>(
             ctx.throw_error(ErrorKind::Syntax, "invalid RegExp bytecode")
         }
     })?;
-    let bytes = compiled.bytecode.capacity()
-        + compiled.group_names.capacity() * size_of::<Option<String>>()
-        + compiled
-            .group_names
-            .iter()
-            .flatten()
-            .map(String::capacity)
-            .sum::<usize>()
-        + size_of::<RegExpProgram>()
-        + 2 * size_of::<usize>();
+    let ValueKind::String(source) = ctx.get(pattern).decode() else {
+        unreachable!("pattern was converted to a string")
+    };
+    let source = ctx.heap().string(source);
+    let literal_source = if let Some(bytes) = source.as_latin1() {
+        compiled.matches_literal(RegExpInput::Latin1(bytes))
+    } else if let Some(units) = source.as_utf16() {
+        compiled.matches_literal(RegExpInput::Utf16(units))
+    } else {
+        false
+    };
+    let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|_| ledger.charge_bytes(bytes))?;
     let program = Rc::new(RegExpProgram {
         compiled,
+        literal_source,
         ledger,
         bytes,
     });

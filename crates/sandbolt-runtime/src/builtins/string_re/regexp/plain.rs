@@ -1,0 +1,555 @@
+//! Native forms of the RegExp methods for RegExps no script can tell apart from
+//! the built-in ones. They run the matcher on the flat subject and build only
+//! what the caller sees, skipping the property reads, calls, result arrays and
+//! copies of the spec's steps, none of which such a RegExp lets a script observe.
+
+use super::*;
+use crate::string::UnitBuffer;
+
+const UNMATCHED: usize = usize::MAX;
+const COPY_POLL_CHUNK: usize = 1 << 16;
+
+/// Whether `value` is a RegExp of the current realm whose spec steps no script
+/// can observe, as QuickJS-ng's `js_is_standard_regexp` asks. It has the shape
+/// every new RegExp gets (`lastIndex` its only own property, %RegExp.prototype%
+/// its prototype), nothing has written to %RegExp.prototype% or %RegExp% since
+/// the realm was built, and its `lastIndex` holds a number, so reading it calls
+/// nothing.
+pub(super) fn plain(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<ObjId> {
+    let id = value.as_object()?;
+    let realm = ctx.realm();
+    let object = ctx.heap().object(id);
+    (realm.std_regexp_intact
+        && Some(object.shape) == realm.regexp_shape
+        && matches!(object.data, ObjectData::RegExp(_))
+        && matches!(
+            object.props[0].decode(),
+            ValueKind::Int32(_) | ValueKind::Float64(_)
+        ))
+    .then_some(id)
+}
+
+fn program(ctx: &ExecCtx<'_, '_>, id: ObjId) -> Rc<RegExpProgram> {
+    Rc::clone(&regexp_data(ctx, id).program)
+}
+
+/// `ToLength(lastIndex)` of a plain RegExp, which holds a number.
+fn last_index(ctx: &ExecCtx<'_, '_>, id: ObjId) -> u64 {
+    match ctx.heap().object(id).props[0].decode() {
+        ValueKind::Int32(n) => n.max(0) as u64,
+        ValueKind::Float64(f) if f > 0.0 => f.min(9_007_199_254_740_991.0) as u64,
+        _ => 0,
+    }
+}
+
+fn store_last_index(ctx: &mut ExecCtx<'_, '_>, id: ObjId, index: usize) {
+    let value = i32::try_from(index).map_or(Value::number(index as f64), Value::int32);
+    ctx.runtime.heap.objects.write(id).unwrap().props[0] = value;
+}
+
+fn flat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>) -> JsResult<(StrId, usize)> {
+    let id = string_id(ctx.get(s));
+    if matches!(ctx.heap().string(id), JsString::Rope { .. }) {
+        ctx.flatten_string(s)?;
+    }
+    Ok((id, ctx.heap().string(id).len() as usize))
+}
+
+/// `AdvanceStringIndex` on the flat string `input`.
+fn advance_flat(ctx: &ExecCtx<'_, '_>, input: StrId, index: usize, unicode: bool) -> usize {
+    match flat_regexp_input(&ctx.heap().strings, input) {
+        RegExpInput::Utf16(units) if unicode => advance(units, index, true),
+        _ => index + 1,
+    }
+}
+
+/// Runs `program` on `input` from `start`, as the builtin exec does but trying
+/// start positions up to `last` only, and adds the span of the match (and of
+/// its captures, with `captures`) to `out`.
+fn find(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    start: usize,
+    last: usize,
+    captures: bool,
+    out: &mut TrackedVec<usize>,
+) -> JsResult<Option<(usize, usize)>> {
+    if !captures {
+        let Some((s, e)) = exec_single_match(ctx, program, input, start, last)? else {
+            return Ok(None);
+        };
+        ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, 2))?;
+        out.push_reserved(s);
+        out.push_reserved(e);
+        return Ok(Some((s, e)));
+    }
+    let Some(spans) = exec_spans_match(ctx, program, input, start, last)? else {
+        return Ok(None);
+    };
+    let spans = spans.as_slice();
+    ctx.allocate(|rt| out.try_reserve(&rt.heap.ledger, spans.len() * 2))?;
+    for span in spans {
+        let (s, e) = span.unwrap_or((UNMATCHED, UNMATCHED));
+        out.push_reserved(s);
+        out.push_reserved(e);
+    }
+    Ok(spans[0])
+}
+
+/// The matches `RegExp.prototype[Symbol.replace]` and `[Symbol.match]` collect:
+/// every match with `global`, else the first, leaving `lastIndex` as their exec
+/// loop would. Each match takes `width` entries of `spans`.
+struct Matches {
+    spans: TrackedVec<usize>,
+    width: usize,
+}
+
+impl Matches {
+    fn count(&self) -> usize {
+        self.spans.len() / self.width
+    }
+
+    fn get(&self, index: usize) -> &[usize] {
+        &self.spans[index * self.width..(index + 1) * self.width]
+    }
+}
+
+fn collect(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ObjId,
+    program: &CompiledRegExp,
+    input: StrId,
+    len: usize,
+    captures: bool,
+) -> JsResult<Matches> {
+    let flags = program.flags;
+    let global = flags.contains(F::GLOBAL);
+    let update = flags.contains(F::GLOBAL | F::STICKY);
+    let unicode = flags.contains(F::UNICODE | F::UNICODE_SETS);
+    let width = if captures {
+        usize::from(program.capture_count) * 2
+    } else {
+        2
+    };
+    let mut spans = TrackedVec::new();
+    let mut index = if global {
+        store_last_index(ctx, id, 0);
+        0
+    } else if update {
+        usize::try_from(last_index(ctx, id)).unwrap_or(usize::MAX)
+    } else {
+        0
+    };
+    loop {
+        ctx.check_interrupt()?;
+        let found = if index > len {
+            None
+        } else {
+            find(ctx, program, input, index, usize::MAX, captures, &mut spans)?
+        };
+        let Some((start, end)) = found else {
+            if update {
+                store_last_index(ctx, id, 0);
+            }
+            break;
+        };
+        if update {
+            store_last_index(ctx, id, end);
+        }
+        if !global {
+            break;
+        }
+        index = if start == end {
+            let next = advance_flat(ctx, input, end, unicode);
+            store_last_index(ctx, id, next);
+            next
+        } else {
+            end
+        };
+    }
+    Ok(Matches { spans, width })
+}
+
+fn push_units(
+    ctx: &mut ExecCtx<'_, '_>,
+    out: &mut UnitBuffer,
+    input: StrId,
+    range: std::ops::Range<usize>,
+) -> JsResult<()> {
+    let mut at = range.start;
+    while at < range.end {
+        let end = range.end.min(at.saturating_add(COPY_POLL_CHUNK));
+        if at != range.start {
+            ctx.check_interrupt()?;
+        }
+        if end - at > MAX_STRING_LEN - out.len() {
+            return Err(string_error(ctx));
+        }
+        let wide = matches!(
+            flat_regexp_input(&ctx.heap().strings, input),
+            RegExpInput::Utf16(units) if units[at..end].iter().any(|&u| u > 0xff)
+        );
+        ctx.allocate(|rt| out.reserve(&rt.heap.ledger, end - at, wide))?;
+        match flat_regexp_input(&ctx.heap().strings, input) {
+            RegExpInput::Latin1(bytes) => out.push_latin1_reserved(&bytes[at..end]),
+            RegExpInput::Utf16(units) => out.push_utf16_reserved(&units[at..end]),
+        }
+        at = end;
+    }
+    Ok(())
+}
+
+fn push_unit(ctx: &mut ExecCtx<'_, '_>, out: &mut UnitBuffer, unit: u16) -> JsResult<()> {
+    if out.len() >= MAX_STRING_LEN {
+        return Err(string_error(ctx));
+    }
+    ctx.allocate(|rt| out.reserve(&rt.heap.ledger, 1, unit > 0xff))?;
+    out.push_reserved(unit);
+    Ok(())
+}
+
+fn push_template(
+    ctx: &mut ExecCtx<'_, '_>,
+    out: &mut UnitBuffer,
+    template: &[u16],
+) -> JsResult<()> {
+    if template.len() > MAX_STRING_LEN - out.len() {
+        return Err(string_error(ctx));
+    }
+    let wide = template.iter().any(|&u| u > 0xff);
+    ctx.allocate(|rt| out.reserve(&rt.heap.ledger, template.len(), wide))?;
+    out.push_utf16_reserved(template);
+    Ok(())
+}
+
+/// Appends `GetSubstitution` of `template` for the match `spans` of `input`,
+/// as `Substitution::append` does for a RegExp without named groups.
+fn substitute(
+    ctx: &mut ExecCtx<'_, '_>,
+    out: &mut UnitBuffer,
+    template: &[u16],
+    input: StrId,
+    len: usize,
+    spans: &[usize],
+) -> JsResult<()> {
+    let (position, end) = (spans[0], spans[1]);
+    let captures = spans.len() / 2 - 1;
+    let mut pos = 0;
+    while pos < template.len() {
+        ctx.check_interrupt()?;
+        let tail = &template[pos..];
+        let prefix = tail.iter().position(|&u| u == 36).unwrap_or(tail.len());
+        push_template(ctx, out, &tail[..prefix])?;
+        pos += prefix;
+        let tail = &tail[prefix..];
+        if tail.is_empty() {
+            break;
+        }
+        match tail.get(1).copied() {
+            Some(36) => {
+                push_unit(ctx, out, 36)?;
+                pos += 2;
+            }
+            Some(38) => {
+                push_units(ctx, out, input, position..end)?;
+                pos += 2;
+            }
+            Some(96) => {
+                push_units(ctx, out, input, 0..position)?;
+                pos += 2;
+            }
+            Some(39) => {
+                push_units(ctx, out, input, end.min(len)..len)?;
+                pos += 2;
+            }
+            Some(first @ 48..=57) => {
+                let one = usize::from(first - 48);
+                let (index, consumed) = match tail.get(2).copied() {
+                    Some(second @ 48..=57) if one * 10 + usize::from(second - 48) <= captures => {
+                        (one * 10 + usize::from(second - 48), 3)
+                    }
+                    _ => (one, 2),
+                };
+                if index != 0 && index <= captures {
+                    let (s, e) = (spans[index * 2], spans[index * 2 + 1]);
+                    if s != UNMATCHED {
+                        push_units(ctx, out, input, s..e)?;
+                    }
+                    pos += consumed;
+                } else {
+                    push_unit(ctx, out, 36)?;
+                    pos += 1;
+                }
+            }
+            _ => {
+                push_unit(ctx, out, 36)?;
+                pos += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `GetSubstitution` of `template` reads a capture.
+fn reads_captures(template: &[u16]) -> bool {
+    template
+        .windows(2)
+        .any(|pair| pair[0] == 36 && (48..=57).contains(&pair[1]))
+}
+
+/// `RegExp.prototype[Symbol.replace]` for a plain RegExp `id` without named
+/// groups, after the replace value's conversion. A replacement function is
+/// called once all matches are found, as the spec's order has it.
+pub(super) fn replace<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: ObjId,
+    s: Handle<'s>,
+    replace: Handle<'s>,
+    template: Option<&[u16]>,
+) -> JsResult<Value> {
+    let program = program(ctx, id);
+    let (input, len) = flat(ctx, s)?;
+    let (subject, function) = (ctx.get(s), ctx.get(replace));
+    let captures = template.is_none_or(reads_captures);
+    let matches = collect(ctx, id, &program.compiled, input, len, captures)?;
+    if matches.count() == 0 {
+        return Ok(ctx.get(s));
+    }
+    let mut out = UnitBuffer::default();
+    let mut next = 0;
+    for i in 0..matches.count() {
+        ctx.check_interrupt()?;
+        let spans = matches.get(i);
+        let (position, end) = (spans[0], spans[1]);
+        push_units(ctx, &mut out, input, next..position)?;
+        match template {
+            Some(template) => substitute(ctx, &mut out, template, input, len, spans)?,
+            None => {
+                ctx.with_scope(|ctx| {
+                    let s = ctx.root(subject)?;
+                    let mut args = TrackedVec::new();
+                    for pair in spans.chunks_exact(2) {
+                        let value = if pair[0] == UNMATCHED {
+                            ctx.root(Value::UNDEFINED)?
+                        } else {
+                            ctx.string_slice(s, pair[0], pair[1])?
+                        };
+                        append_handle(ctx, &mut args, value)?;
+                    }
+                    let position = ctx.root(Value::int32(position as i32))?;
+                    append_handle(ctx, &mut args, position)?;
+                    append_handle(ctx, &mut args, s)?;
+                    let f = ctx.root(function)?;
+                    let this = ctx.root(Value::UNDEFINED)?;
+                    let part = call_with(ctx, f, this, &args)?;
+                    let part = ctx.root(part)?;
+                    let part = to_string(ctx, part)?;
+                    ctx.flatten_string(part)?;
+                    // The part stays rooted in this scope while it is copied.
+                    let part = string_id(ctx.get(part));
+                    let part_len = ctx.heap().string(part).len() as usize;
+                    push_units(ctx, &mut out, part, 0..part_len)
+                })?;
+            }
+        }
+        next = end;
+    }
+    push_units(ctx, &mut out, input, next.min(len)..len)?;
+    let result = ctx.new_string_from_units(out)?;
+    Ok(ctx.get(result))
+}
+
+/// `RegExp.prototype[Symbol.match]` for a plain RegExp `id` with the global flag.
+pub(super) fn match_all_strings<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: ObjId,
+    s: Handle<'s>,
+) -> JsResult<Value> {
+    let program = program(ctx, id);
+    let (input, len) = flat(ctx, s)?;
+    let matches = collect(ctx, id, &program.compiled, input, len, false)?;
+    if matches.count() == 0 {
+        return Ok(Value::NULL);
+    }
+    let subject = ctx.get(s);
+    let array = ctx.new_array()?;
+    let array_id = ctx.get(array).as_object().unwrap();
+    for i in 0..matches.count() {
+        let spans = matches.get(i);
+        ctx.with_scope(|ctx| {
+            let s = ctx.root(subject)?;
+            let value = ctx.string_slice(s, spans[0], spans[1])?;
+            push_element(ctx, array_id, ctx.get(value))
+        })?;
+    }
+    Ok(ctx.get(array))
+}
+
+/// The leftmost match that starts at or after `from` and before the end of the
+/// input, with its spans in `out`, as the sticky splitter of
+/// `RegExp.prototype[Symbol.split]` finds it trying one position after another.
+fn search(
+    ctx: &mut ExecCtx<'_, '_>,
+    program: &CompiledRegExp,
+    input: StrId,
+    len: usize,
+    from: usize,
+    out: &mut TrackedVec<usize>,
+) -> JsResult<Option<(usize, usize)>> {
+    let captures = program.capture_count > 1;
+    let last = len - 1;
+    if !program.flags.contains(F::STICKY) {
+        return find(ctx, program, input, from, last, captures, out);
+    }
+    let unicode = program.flags.contains(F::UNICODE | F::UNICODE_SETS);
+    let mut at = from;
+    while at < len {
+        if let Some(found) = find(ctx, program, input, at, at, captures, out)? {
+            return Ok(Some(found));
+        }
+        ctx.check_interrupt()?;
+        at = advance_flat(ctx, input, at, unicode);
+    }
+    Ok(None)
+}
+
+/// `RegExp.prototype[Symbol.split]` for a plain RegExp `id`, with a `limit`
+/// that isn't an object. The splitter the spec constructs would run this
+/// RegExp's pattern with the sticky flag at each position in turn, so a search
+/// for the next match finds the same splits.
+pub(super) fn split<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: ObjId,
+    s: Handle<'s>,
+    limit: Handle<'s>,
+) -> JsResult<Value> {
+    let program = program(ctx, id);
+    let compiled = &program.compiled;
+    let unicode = compiled.flags.contains(F::UNICODE | F::UNICODE_SETS);
+    let result = ctx.new_array()?;
+    let array = ctx.get(result).as_object().unwrap();
+    let limit = if ctx.get(limit) == Value::UNDEFINED {
+        u32::MAX
+    } else {
+        to_uint32(ctx, limit)?
+    } as usize;
+    if limit == 0 {
+        return Ok(ctx.get(result));
+    }
+    let (input, size) = flat(ctx, s)?;
+    let subject = ctx.get(s);
+    let mut spans = TrackedVec::new();
+    if size == 0 {
+        let captures = compiled.capture_count > 1;
+        if find(ctx, compiled, input, 0, 0, captures, &mut spans)?.is_none() {
+            push_element(ctx, array, ctx.get(s))?;
+        }
+        return Ok(ctx.get(result));
+    }
+    let mut pieces = 0;
+    let mut p = 0;
+    let mut q = 0;
+    while q < size {
+        ctx.check_interrupt()?;
+        spans.clear();
+        let Some((start, end)) = search(ctx, compiled, input, size, q, &mut spans)? else {
+            break;
+        };
+        let e = end.min(size);
+        if e == p {
+            q = advance_flat(ctx, input, start, unicode);
+            continue;
+        }
+        ctx.with_scope(|ctx| {
+            let s = ctx.root(subject)?;
+            let piece = ctx.string_slice(s, p, start)?;
+            push_element(ctx, array, ctx.get(piece))
+        })?;
+        pieces += 1;
+        if pieces == limit {
+            return Ok(ctx.get(result));
+        }
+        p = e;
+        for pair in spans[2..].chunks_exact(2) {
+            ctx.with_scope(|ctx| {
+                let value = if pair[0] == UNMATCHED {
+                    Value::UNDEFINED
+                } else {
+                    let s = ctx.root(subject)?;
+                    let capture = ctx.string_slice(s, pair[0], pair[1])?;
+                    ctx.get(capture)
+                };
+                push_element(ctx, array, value)
+            })?;
+            pieces += 1;
+            if pieces == limit {
+                return Ok(ctx.get(result));
+            }
+        }
+        q = p;
+    }
+    ctx.with_scope(|ctx| {
+        let s = ctx.root(subject)?;
+        let piece = ctx.string_slice(s, p, size)?;
+        push_element(ctx, array, ctx.get(piece))
+    })?;
+    Ok(ctx.get(result))
+}
+
+/// `RegExp.prototype[Symbol.search]` for a plain RegExp `id`. The spec's steps
+/// set `lastIndex` to zero for the exec and back afterwards.
+pub(super) fn search_index<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: ObjId,
+    s: Handle<'s>,
+) -> JsResult<Value> {
+    let program = program(ctx, id);
+    let (input, _) = flat(ctx, s)?;
+    let previous = ctx.heap().object(id).props[0];
+    if previous != Value::int32(0) && previous != Value::number(0.0) {
+        store_last_index(ctx, id, 0);
+    }
+    ctx.check_interrupt()?;
+    let found = exec_single_match(ctx, &program.compiled, input, 0, usize::MAX)?;
+    ctx.runtime.heap.objects.write(id).unwrap().props[0] = previous;
+    Ok(match found {
+        Some((start, _)) => Value::int32(start as i32),
+        None => Value::int32(-1),
+    })
+}
+
+/// `RegExp.prototype.test` for a plain RegExp `id`: its exec without the result.
+pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> JsResult<bool> {
+    let program = program(ctx, id);
+    let (input, len) = flat(ctx, s)?;
+    let update = program.compiled.flags.contains(F::GLOBAL | F::STICKY);
+    let start = if update { last_index(ctx, id) } else { 0 };
+    if start > len as u64 {
+        store_last_index(ctx, id, 0);
+        return Ok(false);
+    }
+    ctx.check_interrupt()?;
+    let found = exec_single_match(ctx, &program.compiled, input, start as usize, usize::MAX)?;
+    if update {
+        store_last_index(ctx, id, found.map_or(0, |(_, end)| end));
+    }
+    Ok(found.is_some())
+}
+
+/// Appends `value` to the fast array `array`, which only the caller holds.
+fn push_element(ctx: &mut ExecCtx<'_, '_>, array: ObjId, value: Value) -> JsResult<()> {
+    ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let ObjectData::Array(data) = &mut heap.objects.write(array).unwrap().data else {
+            unreachable!()
+        };
+        data.elements.try_reserve(&heap.ledger, 1)
+    })?;
+    let ObjectData::Array(data) = &mut ctx.runtime.heap.objects.write(array).unwrap().data else {
+        unreachable!()
+    };
+    data.elements.push_reserved(value);
+    data.length += 1;
+    Ok(())
+}

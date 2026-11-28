@@ -1206,6 +1206,16 @@ fn pattern_method<'s>(
     };
     let key = sym(ctx, symbol);
     if ctx.get(pattern).as_object().is_some() {
+        if regexp::plain_regexp(ctx, ctx.get(pattern)) && !matches!(op, 16 | 22) {
+            // The method is the RegExp builtin, which a plain RegExp can't override.
+            let method = match op {
+                15 => 7,
+                21 => 9,
+                23 => 10,
+                _ => 11,
+            };
+            return regexp::symbol_dispatch(method, ctx, pattern, receiver, extra);
+        }
         if matches!(op, 16 | 22) {
             regexp::check_global(ctx, pattern)?;
         }

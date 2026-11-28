@@ -1765,7 +1765,7 @@ fn regexp_literals_share_code_but_not_last_index() {
         functions: vec![FunctionBytecode {
             code,
             stack_size: 2,
-            constants: vec![text(vec![b'a']), text(compiled.bytecode)],
+            constants: vec![text(vec![b'a']), text(compiled.bytecode().to_vec())],
             ..Default::default()
         }],
         ..Default::default()
@@ -1948,6 +1948,45 @@ fn fast_ops(script: &str, name: &str) -> Vec<super::fast::FastOp> {
         let fast = compiled.compiled.as_ref().unwrap().fast.as_ref();
         fast.expect("the function ran").ops.to_vec()
     })
+}
+
+#[test]
+fn fast_program_fuses_exec_of_a_regexp_literal() {
+    use super::fast::{FastOp, RegExpExecSource};
+    let ops = fast_ops(
+        "function f(s) { var t = s; return /a/.exec(t)[0] + /b/.exec(s)[0] + /c/.exec('c')[0]; } f('ab');",
+        "f",
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Local,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Argument,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            FastOp::RegExpConstExec {
+                source: RegExpExecSource::Constant,
+                ..
+            }
+        )),
+        "{ops:?}"
+    );
 }
 
 /// Loads and stores of `let` bindings that can't be in their temporal dead

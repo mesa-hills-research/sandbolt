@@ -98,12 +98,9 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     result?;
     ctx.allocate(|runtime| runtime.heap.ensure_bootstrap_lookups())?;
     let realm = ctx.realm_id();
-    ctx.runtime
-        .heap
-        .realms
-        .write(realm)
-        .unwrap()
-        .std_array_prototype_intact = true;
+    let record = ctx.runtime.heap.realms.write(realm).unwrap();
+    record.std_array_prototype_intact = true;
+    record.std_regexp_intact = true;
     Ok(())
 }
 

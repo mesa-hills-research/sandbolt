@@ -1,13 +1,14 @@
 use sandbolt_regexp::{
     CompiledRegExp, EscapeError, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput,
-    UnlimitedRegExpHost, check_bytecode, compile, exec, parse_escape,
+    UnlimitedRegExpHost, check_bytecode, compile, exec, exec_single_within, exec_spans_within,
+    parse_escape,
 };
 
 type Span = Option<(usize, usize)>;
 
 fn compiled(pattern: &[u8], flags: u16) -> CompiledRegExp {
     let re = compile(pattern, F(flags), &mut UnlimitedRegExpHost).unwrap();
-    check_bytecode(&re.bytecode).unwrap();
+    check_bytecode(re.bytecode()).unwrap();
     re
 }
 
@@ -157,7 +158,7 @@ fn backreferences_and_group_names() {
     );
     assert_eq!(re.flags.0, F::INDICES | F::NAMED_GROUPS);
     assert_eq!(
-        CompiledRegExp::from_bytecode(re.bytecode.clone(), &mut UnlimitedRegExpHost).unwrap(),
+        CompiledRegExp::from_bytecode(re.bytecode().to_vec(), &mut UnlimitedRegExpHost).unwrap(),
         re
     );
 }
@@ -497,6 +498,148 @@ fn long_character_repeats_use_bounded_backtracking_space() {
 }
 
 #[test]
+fn long_character_repeats_with_assertions_use_bounded_backtracking_space() {
+    let word = format!("{}b", "a".repeat(30_000));
+    let lines = format!("{}b", "\n".repeat(30_000));
+    let pairs: Vec<_> = format!("{}b", "😀".repeat(30_000)).encode_utf16().collect();
+    for (pattern, flags, input, expected) in [
+        (
+            br"(?:\Ba)*b".as_slice(),
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (1, word.len()),
+        ),
+        (
+            br"(?:\Ba)+b",
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (1, word.len()),
+        ),
+        (
+            br"(?:a\B)*b",
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (0, word.len()),
+        ),
+        (
+            br"(?:^\n)*b",
+            F::MULTILINE,
+            RegExpInput::Latin1(lines.as_bytes()),
+            (0, lines.len()),
+        ),
+        (
+            br"^(?:\B\u{1f600})*\u{1f600}b$",
+            F::UNICODE,
+            RegExpInput::Utf16(&pairs),
+            (0, pairs.len()),
+        ),
+    ] {
+        let mut host = Host {
+            stack_limit: Some(1024),
+            limit: Some(1024),
+            ..Default::default()
+        };
+        assert_eq!(
+            exec(&compiled(pattern, flags), input, 0, &mut host).map(|m| m.map(|m| m.captures)),
+            Ok(Some(vec![Some(expected)])),
+            "{pattern:?}"
+        );
+        assert_eq!(host.bytes, 0);
+    }
+}
+
+#[test]
+fn start_loops_and_scans_poll_the_host() {
+    // Each of these runs long without backtracking: a scan for a first
+    // character, a run of one character, a lazy run, a start loop and a scan
+    // for a string every match contains.
+    let subject = "a".repeat(100_000);
+    let input = RegExpInput::Latin1(subject.as_bytes());
+    for pattern in [
+        br"z(a?)".as_slice(),
+        br"^a+$",
+        br"^a+?$",
+        br"(?:a|b)c",
+        br"\bz",
+        br"(?:a|b)?zq",
+    ] {
+        let re = compiled(pattern, 0);
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            exec(&re, input, 0, &mut host),
+            Err(RegExpError::Interrupted),
+            "{pattern:?}"
+        );
+        assert_eq!(host.polls, 1, "{pattern:?}");
+        assert_eq!(host.bytes, 0, "{pattern:?}");
+    }
+}
+
+#[test]
+fn bounded_searches_stop_scanning_for_start_positions_at_the_limit() {
+    let subject = "a".repeat(100_000);
+    let wide: Vec<_> = subject.encode_utf16().collect();
+    let latin1 = RegExpInput::Latin1(subject.as_bytes());
+    let utf16 = RegExpInput::Utf16(&wide);
+    for (pattern, input) in [
+        ("z", latin1),
+        ("z", utf16),
+        ("α", utf16),
+        ("z(a?)", latin1),
+        ("(?:a|b)?zq", latin1),
+        ("b+zq", latin1),
+    ] {
+        let re = compiled(pattern.as_bytes(), 0);
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            exec_spans_within(&re, input, 0, 10, &mut host),
+            Ok(None),
+            "{pattern}"
+        );
+        assert_eq!(
+            exec_single_within(&re, input, 0, 10, &mut host),
+            Ok(None),
+            "{pattern}"
+        );
+        assert_eq!(host.polls, 0, "{pattern}");
+    }
+}
+
+#[test]
+fn bounded_searches_may_match_past_the_last_start() {
+    for (pattern, subject, last, expected) in [
+        ("zq", "aazq", 2, Some((2, 4))),
+        ("z(q)", "aazq", 2, Some((2, 4))),
+        ("(?:a|b)?zq", "wwaazq", 3, Some((3, 6))),
+        ("(?:a|b)?zq", "wwaazq", 2, None),
+        ("a+zq", "wwaaaazq", 2, Some((2, 8))),
+        ("a$|$", "a", 0, Some((0, 1))),
+        ("z|$", "a", 0, None),
+        ("z|$", "a", 1, Some((1, 1))),
+    ] {
+        let re = compiled(pattern.as_bytes(), 0);
+        let input = RegExpInput::Latin1(subject.as_bytes());
+        assert_eq!(
+            exec_single_within(&re, input, 0, last, &mut UnlimitedRegExpHost),
+            Ok(expected),
+            "{pattern}"
+        );
+        assert_eq!(
+            exec_spans_within(&re, input, 0, last, &mut UnlimitedRegExpHost)
+                .map(|m| m.and_then(|spans| spans.as_slice()[0])),
+            Ok(expected),
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
 fn split_runs_rewind_at_code_point_boundaries() {
     let input = RegExpInput::Utf16(&[0xdc00, 0x3b1, 0xd83d, 0xde00, 0xd800, 0x3b2, 0xde00]);
     for flags in [F::UNICODE, F::UNICODE_SETS] {
@@ -588,9 +731,14 @@ fn character_sets_respect_allocation_limits() {
 #[test]
 fn rejects_malformed_bytecode() {
     let re = compiled(br"(?<a>\d{2,3}|b)\k<a>", F::STICKY);
-    for truncated in 0..re.bytecode.len() {
+    let bytecode = re.bytecode();
+    for truncated in 0..bytecode.len() {
         assert_eq!(
-            check_bytecode(&re.bytecode[..truncated]),
+            check_bytecode(&bytecode[..truncated]),
+            Err(RegExpError::InvalidBytecode)
+        );
+        assert_eq!(
+            CompiledRegExp::from_bytecode(bytecode[..truncated].to_vec(), &mut UnlimitedRegExpHost),
             Err(RegExpError::InvalidBytecode)
         );
     }
@@ -602,27 +750,32 @@ fn rejects_malformed_bytecode() {
         (9, 100),
         (11, 255),
         (13, 1),
-        (re.bytecode.len() - 3, 0xff),
+        (bytecode.len() - 3, 0xff),
     ] {
-        let mut damaged = re.clone();
-        damaged.bytecode[pos] = byte;
+        let mut damaged = bytecode.to_vec();
+        damaged[pos] = byte;
         assert_eq!(
-            check_bytecode(&damaged.bytecode),
+            check_bytecode(&damaged),
             Err(RegExpError::InvalidBytecode),
             "byte {pos}"
         );
         assert_eq!(
-            exec(
-                &damaged,
-                RegExpInput::Latin1(b"b"),
-                0,
-                &mut UnlimitedRegExpHost
-            ),
-            Err(RegExpError::InvalidBytecode)
+            CompiledRegExp::from_bytecode(damaged, &mut UnlimitedRegExpHost),
+            Err(RegExpError::InvalidBytecode),
+            "byte {pos}"
         );
     }
-    let mut damaged = compiled(b"(?=a)a", F::STICKY);
-    damaged.bytecode[10] = 17;
+    let mut damaged = compiled(b"(?=a)a", F::STICKY).bytecode().to_vec();
+    damaged[10] = 17;
+    assert_eq!(
+        CompiledRegExp::from_bytecode(damaged.clone(), &mut UnlimitedRegExpHost),
+        Err(RegExpError::InvalidBytecode)
+    );
+    // A lookahead's end without its start passes the structural checks and
+    // fails when exec reaches it: `LookMatch` and four `Any` in place of `Look`.
+    damaged[11..15].fill(6);
+    check_bytecode(&damaged).unwrap();
+    let damaged = CompiledRegExp::from_bytecode(damaged, &mut UnlimitedRegExpHost).unwrap();
     assert_eq!(
         exec(
             &damaged,

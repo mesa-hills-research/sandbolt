@@ -9,6 +9,7 @@ mod bytecode;
 mod class;
 mod compiler;
 mod escape;
+mod program;
 mod vm;
 
 pub use escape::{EscapeError, parse_escape};
@@ -90,10 +91,11 @@ impl<'a> RegExpInput<'a> {
     }
 }
 
-/// Compiled RegExp bytecode.
+/// A compiled RegExp: its bytecode, in libregexp's format, and the program
+/// lowered from it that exec runs.
 #[derive(Debug, Clone)]
 pub struct CompiledRegExp {
-    pub bytecode: Vec<u8>,
+    bytecode: Vec<u8>,
     pub flags: RegExpFlags,
     /// Number of captures, including capture zero for the whole match.
     pub capture_count: u16,
@@ -119,10 +121,14 @@ pub struct MatchResult {
     pub captures: Vec<Option<(usize, usize)>>,
 }
 
-pub(crate) const INLINE_CAPTURES: usize = 8;
+pub(crate) const INLINE_CAPTURES: usize = 16;
 
-/// Capture spans stored inline for common patterns with at most 8 captures.
+/// Capture spans stored inline for common patterns with at most 16 captures.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "spans live briefly on the stack, and inline they need no allocation"
+)]
 pub enum MatchSpans {
     Inline {
         len: u8,
@@ -185,7 +191,7 @@ pub fn exec_spans(
     start_index: usize,
     host: &mut dyn RegExpHost,
 ) -> Result<Option<MatchSpans>, RegExpError> {
-    vm::exec_spans(re, input, start_index, host)
+    vm::exec_spans(re, input, start_index, usize::MAX, host)
 }
 
 /// Execute a compiled RegExp and return only capture 0 `(start, end)`.
@@ -195,7 +201,31 @@ pub fn exec_single(
     start_index: usize,
     host: &mut dyn RegExpHost,
 ) -> Result<Option<(usize, usize)>, RegExpError> {
-    vm::exec_single(re, input, start_index, host)
+    vm::exec_single(re, input, start_index, usize::MAX, host)
+}
+
+/// Like [`exec_spans`], trying start positions up to `last_start` only, as a
+/// caller that retries a sticky RegExp at each position up to there would.
+/// Without `g`, `y` or a start-position loop it tries `start_index` only.
+pub fn exec_spans_within(
+    re: &CompiledRegExp,
+    input: RegExpInput<'_>,
+    start_index: usize,
+    last_start: usize,
+    host: &mut dyn RegExpHost,
+) -> Result<Option<MatchSpans>, RegExpError> {
+    vm::exec_spans(re, input, start_index, last_start, host)
+}
+
+/// Like [`exec_single`], trying start positions up to `last_start` only.
+pub fn exec_single_within(
+    re: &CompiledRegExp,
+    input: RegExpInput<'_>,
+    start_index: usize,
+    last_start: usize,
+    host: &mut dyn RegExpHost,
+) -> Result<Option<(usize, usize)>, RegExpError> {
+    vm::exec_single(re, input, start_index, last_start, host)
 }
 
 /// Validate the header, instructions, branch targets and group-name records.
@@ -204,6 +234,23 @@ pub fn check_bytecode(bytecode: &[u8]) -> Result<(), RegExpError> {
 }
 
 impl CompiledRegExp {
+    /// Whether this is a literal search and `text` is the whole literal.
+    pub fn matches_literal(&self, text: RegExpInput<'_>) -> bool {
+        match (self.plan.fast, text) {
+            (bytecode::FastMatch::LiteralLatin1 { bytes, len, .. }, RegExpInput::Latin1(text)) => {
+                text == &bytes[..usize::from(len)]
+            }
+            (bytecode::FastMatch::LiteralLatin1 { bytes, len, .. }, RegExpInput::Utf16(text)) => {
+                text.len() == usize::from(len)
+                    && text.iter().zip(bytes).all(|(&a, b)| a == u16::from(b))
+            }
+            (bytecode::FastMatch::LiteralUtf16 { units, len, .. }, RegExpInput::Utf16(text)) => {
+                text == &units[..usize::from(len)]
+            }
+            _ => false,
+        }
+    }
+
     /// Read the captures and flags from previously compiled bytecode.
     pub fn from_bytecode(
         bytecode: Vec<u8>,
@@ -214,7 +261,7 @@ impl CompiledRegExp {
         let group_names = compiler::collect_names(&header, &mut budget)?;
         let flags = header.flags;
         let capture_count = header.captures as u16;
-        let plan = bytecode::CompiledPlan::from_validated(&bytecode, &header);
+        let plan = bytecode::CompiledPlan::from_validated(&header, &mut budget)?;
         Ok(Self {
             bytecode,
             flags,
@@ -222,6 +269,24 @@ impl CompiledRegExp {
             group_names,
             plan,
         })
+    }
+
+    /// The bytecode, in libregexp's format, as script images store it.
+    pub fn bytecode(&self) -> &[u8] {
+        &self.bytecode
+    }
+
+    /// The heap memory this RegExp holds, for its owner to account for.
+    pub fn heap_bytes(&self) -> usize {
+        self.bytecode.capacity()
+            + self.group_names.capacity() * std::mem::size_of::<Option<String>>()
+            + self
+                .group_names
+                .iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>()
+            + self.plan.program.heap_bytes()
     }
 }
 

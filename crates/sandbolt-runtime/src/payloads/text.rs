@@ -23,6 +23,8 @@ impl Trace for RegExpData {
 #[derive(Debug)]
 pub(crate) struct RegExpProgram {
     pub compiled: CompiledRegExp,
+    /// The source string is also the text of each match.
+    pub literal_source: bool,
     pub ledger: HeapLedger,
     pub bytes: usize,
 }

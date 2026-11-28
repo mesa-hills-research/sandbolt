@@ -702,3 +702,276 @@ fn uri_encoders_and_decoders_preserve_their_distinct_sets() {
         assert_units(ctx, actual, &[0xd800]);
     });
 }
+
+fn eval_fresh(source: &str) -> String {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval_to_string(source, EvalOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn plain_regexp_paths_match_the_spec_steps() {
+    // The same call sites run first on plain RegExps, then on ones whose
+    // overrides the spec's steps would observe.
+    let common = r#"
+        const log = [];
+        const ops = {
+            replace: (r, s) => s.replace(r, '<$&>'),
+            replaceFn: (r, s) => s.replace(r, (m, ...rest) => '(' + m + ':' + rest.length + ')'),
+            split: (r, s) => s.split(r).join('|'),
+            match: (r, s) => String(s.match(r)),
+            search: (r, s) => s.search(r),
+            test: (r, s) => r.test(s),
+            symbolReplace: (r, s) => r[Symbol.replace](s, '-'),
+        };
+        function run(r, s) {
+            const out = [];
+            for (const name of Object.keys(ops)) {
+                r.lastIndex = 0;
+                out.push(name + '=' + ops[name](r, s) + '@' + r.lastIndex);
+            }
+            return out.join(' ');
+        }
+        const before = run(/b/g, 'abcb');
+    "#;
+    let plain = eval_fresh(&format!("{common} before"));
+    assert_eq!(
+        plain,
+        "replace=a<b>c<b>@0 replaceFn=a(b:2)c(b:2)@0 split=a|c|@0 match=b,b@0 search=1@0 \
+         test=true@2 symbolReplace=a-c-@0"
+    );
+    let patched_exec = eval_fresh(&format!(
+        "{common}
+        const exec = RegExp.prototype.exec;
+        RegExp.prototype.exec = function (s) {{ log.push('exec'); return exec.call(this, s); }};
+        const after = run(/b/g, 'abcb');
+        [after === before, log.length > 0].join()"
+    ));
+    assert_eq!(patched_exec, "true,true");
+    let flags = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp.prototype, 'flags', {{ get() {{ log.push('flags'); return 'y'; }} }});
+        [run(/b/g, 'abcb'), log.length].join(' ')"
+    ));
+    assert_eq!(
+        flags,
+        "replace=a<b>cb@2 replaceFn=a(b:2)cb@2 split=a|c|@0 match=b@2 search=1@0 test=true@2 \
+         symbolReplace=a-cb@2 5"
+    );
+    let global = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp.prototype, 'global', {{ get() {{ return false; }} }});
+        run(/b/g, 'abcb')"
+    ));
+    assert_eq!(
+        global,
+        "replace=a<b>cb@2 replaceFn=a(b:2)cb@2 split=a|c|@0 match=b@2 search=1@0 test=true@2 \
+         symbolReplace=a-cb@2"
+    );
+    let species = eval_fresh(&format!(
+        "{common}
+        Object.defineProperty(RegExp, Symbol.species, {{ get() {{ log.push('species'); return RegExp; }} }});
+        [run(/b/g, 'abcb') === before, log.join()].join(' ')"
+    ));
+    assert_eq!(species, "true species");
+    let own = eval_fresh(&format!(
+        "{common}
+        const r = /b/g;
+        r.exec = function () {{ log.push('own'); return null; }};
+        [run(r, 'abcb'), log.length].join(' ')"
+    ));
+    assert_eq!(
+        own,
+        "replace=abcb@0 replaceFn=abcb@0 split=a|c|@0 match=null@0 search=-1@0 test=false@0 \
+         symbolReplace=abcb@0 6"
+    );
+    let last_index = eval_fresh(
+        r#"
+        const log = [];
+        const r = /b/y;
+        r.lastIndex = { valueOf() { log.push('valueOf'); return 1; } };
+        const replaced = 'abcb'.replace(r, '-');
+        r.lastIndex = { valueOf() { log.push('valueOf'); return 3; } };
+        const tested = r.test('abcb');
+        [replaced, tested, r.lastIndex, log.join()].join(' ')
+    "#,
+    );
+    assert_eq!(last_index, "a-cb true 4 valueOf,valueOf");
+    let conversions = eval_fresh(
+        r#"
+        const log = [];
+        const exec = RegExp.prototype.exec;
+        const replacement = { toString() {
+            RegExp.prototype.exec = function (s) { log.push('exec'); return exec.call(this, s); };
+            return '-';
+        } };
+        ['abcb'.replace(/b/g, replacement), log.join()].join(' ')
+    "#,
+    );
+    assert_eq!(conversions, "a-c- exec,exec,exec");
+    let callback = eval_fresh(
+        r#"
+        const log = [];
+        const exec = RegExp.prototype.exec;
+        const out = 'abcb'.replace(/b/g, (m, i) => {
+            RegExp.prototype.exec = function () { log.push('late'); return null; };
+            return i;
+        });
+        [out, log.length, 'abcb'.replace(/b/g, '-'), log.length].join(' ')
+    "#,
+    );
+    assert_eq!(callback, "a1c3 0 abcb 1");
+}
+
+#[cfg(feature = "gc_stress")]
+#[test]
+fn plain_regexp_paths_keep_their_strings_rooted() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.runtime_mut().set_gc_stress_interval(1);
+    let result = engine
+        .eval_to_string(
+            r#"
+            const s = 'abcb'.repeat(3);
+            [
+                s.replace(/b/g, (m, i) => '(' + m + ':' + i + ')'),
+                s.replace(/(b)(x)?/g, '[$1$2$&]'),
+                s.split(/(b)/).join(','),
+                s.match(/c./g).join(','),
+            ].join(' ')
+        "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "a(b:1)c(b:3)a(b:5)c(b:7)a(b:9)c(b:11) a[bb]c[bb]a[bb]c[bb]a[bb]c[bb] \
+         a,b,c,b,a,b,c,b,a,b,c,b, cb,cb,cb"
+    );
+}
+
+#[test]
+fn split_tries_no_match_at_the_end_of_the_subject() {
+    use crate::EngineError;
+    use crate::api::{EvalOptions, JsEngine};
+
+    // At the end, `$` holds and the loop after it runs 2^31 times. Split never
+    // tries a match there, so the polls stay few.
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = Rc::new(Cell::new(0));
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() > 1000
+        }
+    })));
+    let result = engine.eval_to_string(
+        "['a', 'ab'].map((s) => s.split(/$(?:){2147483647}/).join()).join('|')",
+        EvalOptions::default(),
+    );
+    assert_eq!(
+        result.map_err(|e| e == EngineError::Interrupted),
+        Ok("a|ab".into())
+    );
+}
+
+#[test]
+fn exec_builds_every_capture_on_the_fast_path() {
+    // `re.exec(s)` in a function takes the interpreter's direct call to exec.
+    let result = eval_fresh(
+        r#"
+        function run() {
+            const out = [];
+            const show = (m) => m === null ? null : [Array.from(m), m.index, m.groups, Object.keys(m).length];
+            const url = /(((\w+):\/\/)([^\/:]*)(:(\d+))?)?([^#?]*)(\?([^#]*))?(#(.*))?/;
+            for (const s of ['http://a.b:80/p?q=1#f', '', '\u0100x://y']) out.push(show(url.exec(s)));
+            const g = /(a)(b)?/g;
+            let m;
+            while ((m = g.exec('abaab'))) out.push([show(m), g.lastIndex]);
+            const y = /(x)|(y)/y;
+            y.lastIndex = 1;
+            for (let i = 0; i < 3; i++) out.push([show(y.exec('axy')), y.lastIndex]);
+            out.push(show(/(.)(.)/u.exec('\ud83d\ude00\ud83d\ude01x')));
+            out.push(show(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)(q)(r)/.exec('xabcdefghijklmnopqrz')));
+            return JSON.stringify(out);
+        }
+        run()
+    "#,
+    );
+    assert_eq!(
+        result,
+        concat!(
+            r##"[[["http://a.b:80/p?q=1#f","http://a.b:80","http://","http","a.b",":80","80","/p","?q=1","q=1","#f","f"],0,null,15],"##,
+            r##"[["",null,null,null,null,null,null,"",null,null,null,null],0,null,15],"##,
+            r##"[["Āx://y",null,null,null,null,null,null,"Āx://y",null,null,null,null],0,null,15],"##,
+            r##"[[["ab","a","b"],0,null,6],2],[[["a","a",null],2,null,6],3],[[["ab","a","b"],3,null,6],5],"##,
+            r##"[[["x","x",null],1,null,6],2],[[["y",null,"y"],2,null,6],3],[null,0],"##,
+            r##"[["😀😁","😀","😁"],0,null,6],"##,
+            r##"[["abcdefghijklmnopqr","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r"],1,null,22]]"##,
+        )
+    );
+}
+
+#[test]
+fn exec_reuses_source_only_when_it_is_the_literal_match() {
+    use crate::object::ObjectData;
+
+    let mut rt = engine();
+    rt.with_scope(rt.default_realm(), |ctx| {
+        for (pattern, flags, text, expected, reuse) in [
+            ("literal text", "g", "x literal text", "literal text", true),
+            ("ᶠᵒˣ", "", "abᶠᵒˣc", "ᶠᵒˣ", true),
+            (r"\x61", "", "xa", "a", false),
+            ("A", "i", "xa", "a", false),
+            ("(?:a)", "", "xa", "a", false),
+        ] {
+            let source = ctx.new_string(pattern).unwrap();
+            let flags = ctx.new_string(flags).unwrap();
+            let re = regexp::create(ctx, source, flags).unwrap();
+            let _root = ctx.root(re).unwrap();
+            let id = re.as_object().unwrap();
+            let input = ctx.new_string(text).unwrap();
+            let result = regexp::fast_regexp_exec(ctx, id, val_as_string(ctx.get(input)), false)
+                .unwrap()
+                .unwrap();
+            let ObjectData::Array(result) = &ctx.heap().object(result.as_object().unwrap()).data
+            else {
+                panic!("expected a match array");
+            };
+            assert_text(ctx, result.elements[0], expected);
+            assert_eq!(result.elements[0] == ctx.get(source), reuse, "{pattern}");
+        }
+    });
+}
+
+#[test]
+fn literal_exec_creates_fresh_receivers_when_script_can_see_them() {
+    assert_eq!(
+        eval_fresh(
+            r#"
+            function scan(s) {
+                const m = /a(y)?/g.exec(s);
+                return [m.index, m[0], m[1]];
+            }
+            function sticky(s) { return /a/y.exec(s).index; }
+            const out = [scan('xay'), scan('xay'), sticky('a'), sticky('a')];
+            out.push(scan({ toString() { out.push('string'); return 'xay'; } }));
+            const seen = [];
+            const exec = RegExp.prototype.exec;
+            RegExp.prototype.exec = function (s) {
+                seen.push(this);
+                out.push(this.lastIndex);
+                return exec.call(this, s);
+            };
+            out.push(scan('xay'), scan('xay'), seen[0] !== seen[1], seen[0].lastIndex);
+            JSON.stringify(out);
+            "#,
+        ),
+        r#"[[1,"ay","y"],[1,"ay","y"],0,0,"string",[1,"ay","y"],0,0,[1,"ay","y"],[1,"ay","y"],true,3]"#,
+    );
+}
