@@ -363,7 +363,7 @@ fn function_constructor<'s>(
     ctx.runtime
         .heap
         .bytecode
-        .get_mut(code)
+        .write(code)
         .unwrap()
         .compiled
         .as_mut()

@@ -221,10 +221,10 @@ fn fields(data: &mut ObjectData) -> (&mut TrackedVec<DisposableResource>, &mut b
 
 fn transfer(ctx: &mut ExecCtx<'_, '_>, source: ObjId, target: ObjId) {
     let objects = &mut ctx.runtime.heap.objects;
-    let (resources, disposed) = fields(&mut objects.get_mut(source).unwrap().data);
+    let (resources, disposed) = fields(&mut objects.write(source).unwrap().data);
     *disposed = true;
     let resources = std::mem::take(resources);
-    *fields(&mut objects.get_mut(target).unwrap().data).0 = resources;
+    *fields(&mut objects.write(target).unwrap().data).0 = resources;
 }
 
 fn add<'s>(
@@ -280,7 +280,7 @@ fn add<'s>(
         };
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
-            let (entries, _) = fields(&mut heap.objects.get_mut(stack).unwrap().data);
+            let (entries, _) = fields(&mut heap.objects.write(stack).unwrap().data);
             entries.push(&heap.ledger, item)
         })?;
     }
@@ -333,12 +333,12 @@ fn record_error(
 }
 
 fn dispose(ctx: &mut ExecCtx<'_, '_>, stack: ObjId) -> JsResult<Value> {
-    *fields(&mut ctx.runtime.heap.objects.get_mut(stack).unwrap().data).1 = true;
+    *fields(&mut ctx.runtime.heap.objects.write(stack).unwrap().data).1 = true;
     let error = ctx.mut_root(Value::UNDEFINED)?;
     let mut has_error = false;
     loop {
         let previous = has_error.then_some(ctx.get(error.handle()));
-        let Some(resource) = fields(&mut ctx.runtime.heap.objects.get_mut(stack).unwrap().data)
+        let Some(resource) = fields(&mut ctx.runtime.heap.objects.write(stack).unwrap().data)
             .0
             .last()
             .copied()
@@ -348,7 +348,7 @@ fn dispose(ctx: &mut ExecCtx<'_, '_>, stack: ObjId) -> JsResult<Value> {
         let outcome = ctx.with_scope(|ctx| {
             ctx.check_interrupt()?;
             let result = invoke(ctx, resource);
-            fields(&mut ctx.runtime.heap.objects.get_mut(stack).unwrap().data)
+            fields(&mut ctx.runtime.heap.objects.write(stack).unwrap().data)
                 .0
                 .pop();
             match result {
@@ -365,7 +365,7 @@ fn dispose(ctx: &mut ExecCtx<'_, '_>, stack: ObjId) -> JsResult<Value> {
             ctx.set(&error, outcome);
         }
     }
-    *fields(&mut ctx.runtime.heap.objects.get_mut(stack).unwrap().data).0 = TrackedVec::new();
+    *fields(&mut ctx.runtime.heap.objects.write(stack).unwrap().data).0 = TrackedVec::new();
     if has_error {
         Err(ctx.throw(error.handle()))
     } else {
@@ -385,7 +385,7 @@ fn async_state_mut<'a>(
     id: ObjId,
 ) -> &'a mut AsyncDisposableStackData {
     let ObjectData::AsyncDisposableStack(data) =
-        &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
+        &mut ctx.runtime.heap.objects.write(id).unwrap().data
     else {
         unreachable!()
     };

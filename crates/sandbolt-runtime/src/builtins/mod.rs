@@ -88,7 +88,7 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     ctx.runtime
         .heap
         .realms
-        .get_mut(realm)
+        .write(realm)
         .unwrap()
         .std_array_prototype_intact = true;
     Ok(())
@@ -223,11 +223,11 @@ pub fn configure_ctor<'s>(
     length: u32,
 ) -> JsResult<Handle<'s>> {
     if let ObjectData::NativeFunction(data) =
-        &mut ctx.runtime.heap.objects.get_mut(ctor_id).unwrap().data
+        &mut ctx.runtime.heap.objects.write(ctor_id).unwrap().data
     {
         data.function = fn_id;
     }
-    ctx.runtime.heap.objects.get_mut(ctor_id).unwrap().flags |= ObjectFlags::IS_CONSTRUCTOR;
+    ctx.runtime.heap.objects.write(ctor_id).unwrap().flags |= ObjectFlags::IS_CONSTRUCTOR;
     let ctor = ctx.root(Value::object(ctor_id))?;
     let realm = ctx.realm_id();
     let shape = ctx.heap().object(ctor_id).shape;
@@ -237,7 +237,7 @@ pub fn configure_ctor<'s>(
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let name_id = alloc_fn_name(heap, name, true)?;
-            let obj = heap.objects.get_mut(ctor_id).unwrap();
+            let obj = heap.objects.write(ctor_id).unwrap();
             obj.props[1] = Value::int32(length as i32);
             obj.props[2] = Value::string(name_id);
             Ok(())
@@ -248,7 +248,7 @@ pub fn configure_ctor<'s>(
         ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let name_id = alloc_fn_name(heap, name, true)?;
-            let obj = heap.objects.get_mut(ctor_id).unwrap();
+            let obj = heap.objects.write(ctor_id).unwrap();
             obj.props.try_reserve_exact(&heap.ledger, 2)?;
             obj.props.push_reserved(Value::int32(length as i32));
             obj.props.push_reserved(Value::string(name_id));

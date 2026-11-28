@@ -144,7 +144,7 @@ pub(super) fn read(heap: &Heap, buffer: ObjId, offset: usize, out: &mut [u8]) {
 }
 
 pub(super) fn write(ctx: &mut ExecCtx<'_, '_>, buffer: ObjId, offset: usize, input: &[u8]) {
-    match &mut ctx.runtime.heap.objects.get_mut(buffer).unwrap().data {
+    match &mut ctx.runtime.heap.objects.write(buffer).unwrap().data {
         ObjectData::ArrayBuffer(b) => {
             debug_assert!(!b.immutable);
             b.bytes[offset..][..input.len()].copy_from_slice(input);
@@ -167,7 +167,7 @@ pub(super) fn copy(
     }
     if source == target
         && let ObjectData::ArrayBuffer(b) =
-            &mut ctx.runtime.heap.objects.get_mut(source).unwrap().data
+            &mut ctx.runtime.heap.objects.write(source).unwrap().data
     {
         debug_assert!(!b.immutable);
         b.bytes.copy_within(from..from + len, to);
@@ -200,7 +200,7 @@ fn resize_data(bytes: &mut TrackedVec<u8>, len: usize, ledger: &HeapLedger) -> A
 }
 
 pub(super) fn detach(ctx: &mut ExecCtx<'_, '_>, obj: ObjId) -> JsResult<()> {
-    let ObjectData::ArrayBuffer(data) = &mut ctx.runtime.heap.objects.get_mut(obj).unwrap().data
+    let ObjectData::ArrayBuffer(data) = &mut ctx.runtime.heap.objects.write(obj).unwrap().data
     else {
         return Err(ctx.throw_type_error("Expected an ArrayBuffer"));
     };
@@ -366,14 +366,14 @@ pub(super) fn dispatch<'s>(
             let dest = ctx.object_id(result)?;
             let mut bytes = TrackedVec::new();
             let ObjectData::ArrayBuffer(src) =
-                &mut ctx.runtime.heap.objects.get_mut(obj).unwrap().data
+                &mut ctx.runtime.heap.objects.write(obj).unwrap().data
             else {
                 unreachable!()
             };
             std::mem::swap(&mut src.bytes, &mut bytes);
             src.detached = true;
             let ObjectData::ArrayBuffer(dst) =
-                &mut ctx.runtime.heap.objects.get_mut(dest).unwrap().data
+                &mut ctx.runtime.heap.objects.write(dest).unwrap().data
             else {
                 unreachable!()
             };
@@ -389,7 +389,7 @@ fn resize(ctx: &mut ExecCtx<'_, '_>, obj: ObjId, len: usize) -> JsResult<()> {
     check_size(ctx, len)?;
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::ArrayBuffer(data) = &mut heap.objects.get_mut(obj).unwrap().data else {
+        let ObjectData::ArrayBuffer(data) = &mut heap.objects.write(obj).unwrap().data else {
             unreachable!()
         };
         resize_data(&mut data.bytes, len, &heap.ledger)
@@ -454,7 +454,7 @@ fn slice<'s>(
     );
     if immutable {
         let ObjectData::ArrayBuffer(data) =
-            &mut ctx.runtime.heap.objects.get_mut(target).unwrap().data
+            &mut ctx.runtime.heap.objects.write(target).unwrap().data
         else {
             unreachable!()
         };

@@ -683,7 +683,7 @@ impl<'s> ExecCtx<'_, 's> {
                 let is_ascii = data.is_ascii();
                 JsString::Latin1 { data, is_ascii }
             };
-            *heap.strings.get_mut(id).unwrap() = flat;
+            *heap.strings.write(id).unwrap() = flat;
             Ok(())
         })
     }

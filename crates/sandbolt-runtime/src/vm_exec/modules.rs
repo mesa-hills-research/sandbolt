@@ -64,7 +64,7 @@ fn record<'a>(ctx: &'a ExecCtx<'_, '_>, id: ModId) -> &'a ModuleRecord {
     ctx.heap().modules.get(id).unwrap()
 }
 fn record_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>, id: ModId) -> &'a mut ModuleRecord {
-    ctx.runtime.heap.modules.get_mut(id).unwrap()
+    ctx.runtime.heap.modules.write(id).unwrap()
 }
 
 fn cached(ctx: &ExecCtx<'_, '_>, name: PropKey, attributes: u8) -> Option<ModId> {
@@ -116,7 +116,7 @@ fn register_image(
                     ctx.allocate(|rt| {
                         rt.heap
                             .modules
-                            .get_mut(id)
+                            .write(id)
                             .unwrap()
                             .requests
                             .push(&rt.heap.ledger, ModuleRequest { name, attributes })
@@ -132,7 +132,7 @@ fn register_image(
                     ctx.allocate(|rt| {
                         rt.heap
                             .modules
-                            .get_mut(id)
+                            .write(id)
                             .unwrap()
                             .imports
                             .push(&rt.heap.ledger, import)
@@ -164,7 +164,7 @@ fn register_image(
                     ctx.allocate(|rt| {
                         rt.heap
                             .modules
-                            .get_mut(id)
+                            .write(id)
                             .unwrap()
                             .export_bindings
                             .push(&rt.heap.ledger, entry)
@@ -174,7 +174,7 @@ fn register_image(
                 ctx.allocate(|rt| {
                     rt.heap
                         .modules
-                        .get_mut(id)
+                        .write(id)
                         .unwrap()
                         .exports
                         .try_reserve_exact(&rt.heap.ledger, count)
@@ -212,7 +212,7 @@ fn mark_unit(ctx: &mut ExecCtx<'_, '_>, root: BcId, id: ModId) -> JsResult<()> {
     let mut queue = TrackedVec::new();
     ctx.allocate(|rt| queue.push(&rt.heap.ledger, root))?;
     while let Some(code) = queue.pop() {
-        let code_data = ctx.runtime.heap.bytecode.get_mut(code).unwrap();
+        let code_data = ctx.runtime.heap.bytecode.write(code).unwrap();
         let function = code_data.compiled.as_mut().unwrap();
         if function.module.is_some() {
             continue;
@@ -290,7 +290,7 @@ fn namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<ObjId> {
     record.namespace = Some(object);
     record.namespace_ref = Some(cell);
     let ObjectData::ModuleNamespace(data) =
-        &mut ctx.runtime.heap.objects.get_mut(object).unwrap().data
+        &mut ctx.runtime.heap.objects.write(object).unwrap().data
     else {
         unreachable!()
     };
@@ -398,7 +398,7 @@ fn resolve_request(
         let binding = new_cell(ctx, value)?;
         ctx.root(Value::var_ref(binding))?;
         ctx.allocate(|rt| {
-            let record = rt.heap.modules.get_mut(id).unwrap();
+            let record = rt.heap.modules.write(id).unwrap();
             record.exports.try_reserve(&rt.heap.ledger, 1)?;
             record.export_bindings.try_reserve(&rt.heap.ledger, 1)?;
             record.exports.push_reserved(Value::var_ref(binding));
@@ -487,7 +487,7 @@ fn link(ctx: &mut ExecCtx<'_, '_>, root: ModId) -> JsResult<()> {
                     .runtime
                     .heap
                     .bytecode
-                    .get_mut(code)
+                    .write(code)
                     .and_then(|entry| entry.compiled.as_mut())
             {
                 compiled.hoisted.clear();
@@ -564,7 +564,7 @@ fn instantiate_functions(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         let code = rt
             .heap
             .bytecode
-            .get_mut(code)
+            .write(code)
             .unwrap()
             .compiled
             .as_mut()
@@ -603,7 +603,7 @@ fn discover(ctx: &mut ExecCtx<'_, '_>, id: ModId, graph: &mut TrackedVec<ModId>)
         ctx.allocate(|rt| {
             rt.heap
                 .modules
-                .get_mut(id)
+                .write(id)
                 .unwrap()
                 .dependencies
                 .push(&rt.heap.ledger, dependency)
@@ -792,7 +792,7 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         ctx.heap().string_units(a).cmp(ctx.heap().string_units(b))
     });
     ctx.allocate(|rt| {
-        let names = &mut rt.heap.modules.get_mut(id).unwrap().namespace_bindings;
+        let names = &mut rt.heap.modules.write(id).unwrap().namespace_bindings;
         names.try_reserve_exact(&rt.heap.ledger, sorted.len())?;
         for &(_, key, binding) in sorted.iter() {
             names.push_reserved((key, binding));

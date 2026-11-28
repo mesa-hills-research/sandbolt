@@ -305,7 +305,7 @@ fn data<'a>(ctx: &'a ExecCtx<'_, '_>, id: ObjId) -> Option<&'a IteratorKind> {
 }
 
 fn data_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>, id: ObjId) -> &'a mut IteratorKind {
-    let ObjectData::Iterator(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::Iterator(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     &mut data.kind
@@ -543,7 +543,7 @@ fn concat<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let id = ctx.object_id(result)?;
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::Iterator(data) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::Iterator(data) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         let IteratorKind::Helper(data) = &mut data.kind else {

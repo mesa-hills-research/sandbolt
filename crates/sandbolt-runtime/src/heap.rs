@@ -82,6 +82,7 @@ impl From<TrackedVec<u32>> for BigIntLimbs {
 pub(crate) struct PersistentRoot(pub Value);
 impl ArenaItem for PersistentRoot {
     type Id = PersistentId;
+    const ROOTS: bool = true;
 }
 impl Trace for PersistentRoot {
     fn trace(&self, tracer: &Tracer<'_>) {

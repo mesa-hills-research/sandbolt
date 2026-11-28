@@ -80,7 +80,7 @@ impl EmergencyError {
     }
 
     pub(crate) fn prepare(self, heap: &mut Heap) -> Value {
-        let object = heap.objects.get_mut(self.object).unwrap();
+        let object = heap.objects.write(self.object).unwrap();
         let ObjectData::Error(error) = &mut object.data else {
             unreachable!()
         };
@@ -281,15 +281,15 @@ macro_rules! intrinsics {
             heap.building_shapes = true;
             let constructors = (|| {
                 let data = native_payload(realm, NativeFnId::EMPTY);
-                heap.objects.get_mut(function_proto).unwrap().data = data;
+                heap.objects.write(function_proto).unwrap().data = data;
                 let data = native_payload(realm, crate::builtins::core::THROW_TYPE_ERROR);
-                heap.objects.get_mut(throw_type_error).unwrap().data = data;
+                heap.objects.write(throw_type_error).unwrap().data = data;
                 let empty = JsString::from_str(&heap.ledger, "")?;
                 let empty = Value::string(heap.strings.insert(&heap.ledger, empty)?);
                 install_property(heap, throw_type_error, PropKey::atom(Atom::LENGTH), PropFlags::default(), Value::int32(0))?;
                 install_property(heap, throw_type_error, PropKey::atom(Atom::NAME), PropFlags::default(), empty)?;
                 let data = TrackedBox::new(&heap.ledger, ArrayData { elements: TrackedVec::new(), length: 0, length_writable: true, realm })?;
-                let array = heap.objects.get_mut($array).unwrap();
+                let array = heap.objects.write($array).unwrap();
                 array.flags |= ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY;
                 array.data = ObjectData::Array(data);
                 let ctor_init_shape = ctor_proto_shape.unwrap_or(ctor_shape);
@@ -297,7 +297,7 @@ macro_rules! intrinsics {
                 let object_ctor = bootstrap_ctor(heap, realm, ctor_init_shape, init_empty, $object)?;
                 let function_ctor = bootstrap_ctor(heap, realm, ctor_init_shape, init_empty, function_proto)?;
                 $( let $ctor = bootstrap_ctor(heap, realm, ctor_init_shape, init_empty, $proto)?; )+
-                let record = heap.realms.get_mut(realm).unwrap();
+                let record = heap.realms.write(realm).unwrap();
                 record.object_ctor = object_ctor;
                 record.function_ctor = function_ctor;
                 $( record.$ctor = $ctor; )+
@@ -381,7 +381,7 @@ pub(crate) fn ensure_regexp_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<ShapeId
         )?;
         heap.shapes.insert(&heap.ledger, shape)
     })?;
-    ctx.runtime.heap.realms.get_mut(realm).unwrap().regexp_shape = Some(shape);
+    ctx.runtime.heap.realms.write(realm).unwrap().regexp_shape = Some(shape);
     Ok(shape)
 }
 
@@ -420,7 +420,7 @@ pub(crate) fn ensure_regexp_result_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<
     ctx.runtime
         .heap
         .realms
-        .get_mut(realm)
+        .write(realm)
         .unwrap()
         .regexp_result_shape = Some(shape);
     Ok(shape)
@@ -435,7 +435,7 @@ pub(crate) fn ensure_null_proto_shape(ctx: &mut ExecCtx<'_, '_>) -> JsResult<Sha
     ctx.runtime
         .heap
         .realms
-        .get_mut(realm)
+        .write(realm)
         .unwrap()
         .null_proto_shape = Some(shape);
     Ok(shape)
@@ -597,15 +597,15 @@ fn install_property(
     let change = ShapeProp { key, flags };
     if heap.shape(id).is_building() {
         let ledger = heap.ledger.clone();
-        let shape = heap.shapes.get_mut(id).unwrap();
-        let obj = heap.objects.get_mut(object).unwrap();
+        let shape = heap.shapes.write(id).unwrap();
+        let obj = heap.objects.write(object).unwrap();
         return shape.push_building_prop(&ledger, &mut obj.props, change, value);
     }
     if heap.building_shapes {
         // Room for the value first, so a failure leaves no shape that no
         // object holds.
         heap.objects
-            .get_mut(object)
+            .write(object)
             .unwrap()
             .props
             .try_reserve(&heap.ledger, 1)?;
@@ -618,7 +618,7 @@ fn install_property(
             shape.churn,
         )?;
         let new_id = heap.shapes.insert(&heap.ledger, next)?;
-        let obj = heap.objects.get_mut(object).unwrap();
+        let obj = heap.objects.write(object).unwrap();
         obj.props.push_reserved(value);
         obj.shape = new_id;
         return Ok(());
@@ -644,13 +644,13 @@ fn install_property(
         let new_id = heap.shapes.insert(&heap.ledger, next)?;
         if shared {
             heap.shapes
-                .get_mut(id)
+                .write(id)
                 .unwrap()
                 .add_transition(&heap.ledger, change, new_id)?;
         }
         new_id
     };
-    let obj = heap.objects.get_mut(object).unwrap();
+    let obj = heap.objects.write(object).unwrap();
     obj.props.push(&heap.ledger, value)?;
     obj.shape = new_id;
     Ok(())
@@ -676,7 +676,7 @@ pub(crate) fn new_uri_error(heap: &mut Heap, realm: RealmId) -> AllocResult<ObjI
             let message = JsString::from_str(&heap.ledger, "malformed URI")?;
             let message = heap.strings.insert(&heap.ledger, message)?;
             let shape = heap.shapes.insert(&heap.ledger, shape)?;
-            heap.realms.get_mut(realm).unwrap().uri_error = Some((shape, message));
+            heap.realms.write(realm).unwrap().uri_error = Some((shape, message));
             (shape, message)
         }
     };

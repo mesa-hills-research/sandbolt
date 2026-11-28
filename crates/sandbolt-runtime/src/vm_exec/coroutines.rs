@@ -97,7 +97,7 @@ fn state<'a>(ctx: &'a ExecCtx<'_, '_>, id: CoroId) -> &'a CoroutineState {
     ctx.heap().coroutines.get(id).unwrap()
 }
 fn state_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>, id: CoroId) -> &'a mut CoroutineState {
-    ctx.runtime.heap.coroutines.get_mut(id).unwrap()
+    ctx.runtime.heap.coroutines.write(id).unwrap()
 }
 
 fn scoped_frame(
@@ -110,13 +110,13 @@ fn scoped_frame(
     let len = ctx.runtime.vm.stack.len() - start;
     ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let state = heap.coroutines.get_mut(id).unwrap();
+        let state = heap.coroutines.write(id).unwrap();
         state.stack.try_reserve_exact(&heap.ledger, len)?;
         state.frames.try_reserve_exact(&heap.ledger, 1)?;
         Ok(())
     })?;
     let rt = &mut ctx.runtime;
-    let state = rt.heap.coroutines.get_mut(id).unwrap();
+    let state = rt.heap.coroutines.write(id).unwrap();
     for &value in &rt.vm.stack[start..] {
         state.stack.push_reserved(value);
     }
@@ -134,7 +134,7 @@ fn scoped_frame(
         .enumerate()
     {
         if let ValueKind::VarRef(reference) = value.decode() {
-            rt.heap.var_refs.get_mut(reference).unwrap().state = VarRefState::OpenCoro {
+            rt.heap.var_refs.write(reference).unwrap().state = VarRefState::OpenCoro {
                 coro: id,
                 local: i as u32 + 2,
             };
@@ -172,7 +172,7 @@ pub(super) fn suspend(ctx: &mut ExecCtx<'_, '_>, index: usize, opcode: Opcode) -
             let len = ctx.runtime.vm.stack.len() - start;
             ctx.allocate(|rt| {
                 let heap = &mut rt.heap;
-                let state = heap.coroutines.get_mut(id).unwrap();
+                let state = heap.coroutines.write(id).unwrap();
                 state.stack.try_reserve_exact(&heap.ledger, len)?;
                 state.frames.try_reserve_exact(&heap.ledger, 1)?;
                 Ok(())
@@ -302,10 +302,10 @@ fn abandon(ctx: &mut ExecCtx<'_, '_>, id: CoroId) {
         (frame.capture_base as usize, frame.floor as usize)
     });
     let heap = &mut ctx.runtime.heap;
-    let c = heap.coroutines.get_mut(id).unwrap();
+    let c = heap.coroutines.write(id).unwrap();
     for (i, value) in c.stack[base..floor].iter().copied().enumerate() {
         if let ValueKind::VarRef(reference) = value.decode() {
-            heap.var_refs.get_mut(reference).unwrap().state = VarRefState::Closed(c.stack[2 + i]);
+            heap.var_refs.write(reference).unwrap().state = VarRefState::Closed(c.stack[2 + i]);
         }
     }
     c.status = CoroStatus::Done;
@@ -332,7 +332,7 @@ fn resume(ctx: &mut ExecCtx<'_, '_>, id: CoroId, mode: u16, input: Value) -> JsR
     ctx.allocate(|rt| rt.vm.frames.push(&rt.heap.ledger, frame))?;
     ctx.runtime.vm.reentry_depth += 1;
     let rt = &mut ctx.runtime;
-    let c = rt.heap.coroutines.get_mut(id).unwrap();
+    let c = rt.heap.coroutines.write(id).unwrap();
     // Restore the live frame before switching its cells back to stack indices.
     for &value in c.stack.iter() {
         rt.vm.stack.push_reserved(value);
@@ -343,7 +343,7 @@ fn resume(ctx: &mut ExecCtx<'_, '_>, id: CoroId, mode: u16, input: Value) -> JsR
         .enumerate()
     {
         if let ValueKind::VarRef(reference) = value.decode() {
-            rt.heap.var_refs.get_mut(reference).unwrap().state =
+            rt.heap.var_refs.write(reference).unwrap().state =
                 VarRefState::OpenStack((start + 2 + i) as u32);
         }
     }
@@ -449,7 +449,7 @@ fn enqueue<'s>(
     ctx.allocate(|rt| {
         rt.heap
             .coroutines
-            .get_mut(id)
+            .write(id)
             .unwrap()
             .requests
             .push(&rt.heap.ledger, request)

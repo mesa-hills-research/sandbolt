@@ -297,7 +297,7 @@ fn this_time<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<f64> {
 
 fn set_time<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, time: f64) -> Value {
     let id = ctx.get(this).as_object().unwrap();
-    let ObjectData::Date(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::Date(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
     data.time = Value::number(time);

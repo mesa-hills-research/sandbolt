@@ -212,18 +212,18 @@ pub(crate) fn fast_map_set(
     let data = entries(ctx, id);
     let hash = data.hash(ctx.heap(), key);
     if let Some(row) = data.locate(ctx.heap(), key, hash) {
-        collection_mut(&mut ctx.runtime.heap.objects.get_mut(id).unwrap().data).update(row, value);
+        collection_mut(&mut ctx.runtime.heap.objects.write(id).unwrap().data).update(row, value);
         return Ok(());
     }
     if data.has_spare_capacity() {
         let heap = &mut ctx.runtime.heap;
-        return collection_mut(&mut heap.objects.get_mut(id).unwrap().data)
+        return collection_mut(&mut heap.objects.write(id).unwrap().data)
             .insert_reserved(hash, key, value)
             .map_err(|_| ctx.throw_oom());
     }
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let data = &mut heap.objects.get_mut(id).unwrap().data;
+        let data = &mut heap.objects.write(id).unwrap().data;
         collection_mut(data).insert(&heap.ledger, hash, key, value)
     })
 }
@@ -239,7 +239,7 @@ pub(crate) fn fast_map_delete(ctx: &mut ExecCtx<'_, '_>, id: ObjId, key: Value) 
     let Some(bucket) = data.locate_bucket(ctx.heap(), key, hash) else {
         return false;
     };
-    collection_mut(&mut ctx.runtime.heap.objects.get_mut(id).unwrap().data).remove_bucket(bucket);
+    collection_mut(&mut ctx.runtime.heap.objects.write(id).unwrap().data).remove_bucket(bucket);
     true
 }
 
@@ -262,7 +262,7 @@ pub(super) fn method<'s>(
     match op {
         MAP_SIZE | SET_SIZE => Ok(Value::number(entries(ctx, id).len() as f64)),
         MAP_CLEAR | SET_CLEAR => {
-            collection_mut(&mut ctx.runtime.heap.objects.get_mut(id).unwrap().data).clear();
+            collection_mut(&mut ctx.runtime.heap.objects.write(id).unwrap().data).clear();
             Ok(Value::UNDEFINED)
         }
         MAP_KEYS | MAP_VALUES | MAP_ENTRIES | SET_VALUES | SET_ENTRIES => {
@@ -359,7 +359,7 @@ pub(super) fn next<'s>(
         .target
         .and_then(|target| entries(ctx, target).next(&mut cursor));
     let ObjectData::CollectionIterator(iter) =
-        &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
+        &mut ctx.runtime.heap.objects.write(id).unwrap().data
     else {
         unreachable!()
     };

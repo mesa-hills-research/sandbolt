@@ -46,7 +46,7 @@ pub(crate) fn execute_indirect<'s>(
         .runtime
         .heap
         .bytecode
-        .get_mut(code)
+        .write(code)
         .unwrap()
         .compiled
         .as_mut()
@@ -141,7 +141,7 @@ pub(super) fn execute(
             .runtime
             .heap
             .bytecode
-            .get_mut(function)
+            .write(function)
             .unwrap()
             .compiled
             .as_mut()

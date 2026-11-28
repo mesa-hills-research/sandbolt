@@ -26,11 +26,11 @@ pub(crate) fn read_ref(ctx: &ExecCtx<'_, '_>, id: VarRefId) -> Value {
 
 pub(crate) fn write_ref(ctx: &mut ExecCtx<'_, '_>, id: VarRefId, value: Value) {
     let heap = &mut ctx.runtime.heap;
-    let reference = heap.var_refs.get_mut(id).unwrap();
+    let reference = heap.var_refs.write(id).unwrap();
     match reference.state {
         VarRefState::OpenStack(index) => ctx.runtime.vm.stack[index as usize] = value,
         VarRefState::OpenCoro { coro, local } => {
-            heap.coroutines.get_mut(coro).unwrap().stack[local as usize] = value
+            heap.coroutines.write(coro).unwrap().stack[local as usize] = value
         }
         VarRefState::Closed(_) => reference.state = VarRefState::Closed(value),
     }
@@ -69,7 +69,7 @@ pub(super) fn close_local(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame, slot: usi
 #[inline]
 fn close_slot(var_refs: &mut Arena<VarRef>, stack: &mut [Value], slot: usize, cell: usize) {
     if let ValueKind::VarRef(reference) = stack[cell].decode() {
-        var_refs.get_mut(reference).unwrap().state = VarRefState::Closed(stack[slot]);
+        var_refs.write(reference).unwrap().state = VarRefState::Closed(stack[slot]);
         stack[cell] = Value::UNDEFINED;
     }
 }
@@ -115,7 +115,7 @@ pub(super) fn closure(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame, child: BcId) 
             .runtime
             .heap
             .bytecode
-            .get_mut(child)
+            .write(child)
             .unwrap()
             .compiled
             .as_mut()
@@ -301,7 +301,7 @@ fn define_lexical(ctx: &mut ExecCtx<'_, '_>, key: PropKey, writable: bool) -> Js
     };
     ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let scope = heap.modules.get_mut(scope).unwrap();
+        let scope = heap.modules.write(scope).unwrap();
         scope.lexical.try_reserve(&heap.ledger, 1)?;
         let id = heap.var_refs.insert(
             &heap.ledger,
@@ -450,7 +450,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.runtime.vm.stack[tail - 1];
-                    ctx.runtime.heap.objects.get_mut(id).unwrap().props[slot_index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props[slot_index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     ctx.runtime.vm.stack.truncate(tail - 1);
                     return Ok(());
@@ -487,7 +487,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.runtime.vm.stack[tail - 1];
-                    ctx.runtime.heap.objects.get_mut(id).unwrap().props[slot_index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props[slot_index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     ctx.runtime.vm.stack.truncate(tail - 3);
                     return Ok(());
@@ -530,7 +530,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.get(h(1));
-                    ctx.runtime.heap.objects.get_mut(id).unwrap().props[index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props[index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     return Ok((1, [Value::EMPTY; 2], None));
                 }

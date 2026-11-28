@@ -112,7 +112,7 @@ fn init_wrapper<'s>(
     let payload =
         ctx.allocate(|rt| TrackedBox::new(&rt.heap.ledger, StringObjectData { value }))?;
     let id = ctx.object_id(target)?;
-    let object = ctx.runtime.heap.objects.get_mut(id).unwrap();
+    let object = ctx.runtime.heap.objects.write(id).unwrap();
     object.data = ObjectData::StringObject(payload);
     object.flags |= ObjectFlags::IS_EXOTIC;
     let len = ctx.heap().string(string_id(value)).len();
@@ -1172,7 +1172,7 @@ fn next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Value> {
             result[..len].copy_from_slice(&data[i..i + len]);
         }
     }
-    let ObjectData::StringIterator(data) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
+    let ObjectData::StringIterator(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data
     else {
         unreachable!()
     };

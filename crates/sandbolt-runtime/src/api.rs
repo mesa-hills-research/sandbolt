@@ -337,7 +337,7 @@ impl<'s> ExecCtx<'_, 's> {
 
     pub fn set_is_html_dda(&mut self, object: Handle<'s>) -> JsResult<()> {
         let id = self.object_id(object)?;
-        self.runtime.heap.objects.get_mut(id).unwrap().flags |= ObjectFlags::IS_HTML_DDA;
+        self.runtime.heap.objects.write(id).unwrap().flags |= ObjectFlags::IS_HTML_DDA;
         Ok(())
     }
 

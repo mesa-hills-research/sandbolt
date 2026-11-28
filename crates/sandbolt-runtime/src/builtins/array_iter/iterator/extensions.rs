@@ -167,7 +167,7 @@ pub(super) fn chunk_step(
             } else {
                 ctx.allocate(|runtime| {
                     let heap = &mut runtime.heap;
-                    let ObjectData::Iterator(data) = &mut heap.objects.get_mut(id).unwrap().data
+                    let ObjectData::Iterator(data) = &mut heap.objects.write(id).unwrap().data
                     else {
                         unreachable!()
                     };

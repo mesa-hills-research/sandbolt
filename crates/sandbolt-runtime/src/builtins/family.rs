@@ -289,7 +289,7 @@ fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) ->
     ctx.check_interrupt()?;
     ctx.allocate(|runtime| {
         let ledger = &runtime.heap.ledger;
-        let lazy = &mut runtime.heap.realms.get_mut(realm).unwrap().lazy;
+        let lazy = &mut runtime.heap.realms.write(realm).unwrap().lazy;
         if lazy.len() < slots.end {
             lazy.try_reserve_exact(ledger, slots.end - lazy.len())?;
             while lazy.len() < slots.end {
@@ -298,14 +298,14 @@ fn create_family(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, which: Intrinsic) ->
         }
         Ok(())
     })?;
-    let lazy = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy;
+    let lazy = &mut ctx.runtime.heap.realms.write(realm).unwrap().lazy;
     lazy[slots.clone()].fill(CREATING);
     let building = std::mem::replace(&mut ctx.runtime.heap.building_shapes, true);
     let created = ctx.with_realm(realm, |ctx| (family.create)(ctx));
     ctx.runtime.heap.building_shapes = building;
     let finished = finish_shapes(ctx, realm, slots.clone(), created.is_ok());
     if let Err(error) = created.and(finished) {
-        let lazy = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy;
+        let lazy = &mut ctx.runtime.heap.realms.write(realm).unwrap().lazy;
         lazy[slots].fill(Value::UNDEFINED);
         return Err(error);
     }
@@ -350,11 +350,11 @@ fn finish_shapes(
         let Some(id) = heap.realm(realm).lazy[slot].as_object() else {
             continue;
         };
-        let object = heap.objects.get_mut(id).unwrap();
+        let object = heap.objects.write(id).unwrap();
         let len = object.props.len();
         object.props.shrink_to(&ledger, len);
         let shape = object.shape;
-        heap.shapes.get_mut(shape).unwrap().clear_building(&ledger);
+        heap.shapes.write(shape).unwrap().clear_building(&ledger);
     }
     if !done {
         return Ok(());
@@ -365,7 +365,7 @@ fn finish_shapes(
             let id = heap.realm(realm).lazy[slot].as_object().unwrap();
             let shape = heap.objects.get(id).unwrap().shape;
             heap.shapes
-                .get_mut(shape)
+                .write(shape)
                 .unwrap()
                 .ensure_lookup(&heap.ledger)?;
         }
@@ -376,7 +376,7 @@ fn finish_shapes(
 /// Records `object` as the current realm's `which`, during its family's `create`.
 pub(crate) fn set_intrinsic(ctx: &mut ExecCtx<'_, '_>, which: Intrinsic, object: ObjId) {
     let realm = ctx.realm_id();
-    let slot = &mut ctx.runtime.heap.realms.get_mut(realm).unwrap().lazy[usize::from(which.index)];
+    let slot = &mut ctx.runtime.heap.realms.write(realm).unwrap().lazy[usize::from(which.index)];
     debug_assert_eq!(*slot, CREATING, "an intrinsic is made once, by its family");
     *slot = Value::object(object);
 }

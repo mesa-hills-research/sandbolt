@@ -258,7 +258,7 @@ pub(super) fn put_field(
     };
     match cell.get() {
         InlineCache::Own { shape, slot, flags } => {
-            let object = objects.get_mut(id).unwrap();
+            let object = objects.write(id).unwrap();
             if object.shape == shape && flags.contains(PropFlags::WRITABLE) {
                 object.props[slot as usize] = value;
                 return PutFieldResult::Done;
@@ -288,7 +288,7 @@ pub(super) fn put_field(
                             .is_some_and(|p| p.shape == proto_shape)
                     })
                 {
-                    let object = objects.get_mut(id).unwrap();
+                    let object = objects.write(id).unwrap();
                     if object.props.len() < object.props.capacity() {
                         object.props.push_reserved(value);
                         object.shape = to_shape;
@@ -302,7 +302,7 @@ pub(super) fn put_field(
             if let ValueKind::Int32(n) = value.decode()
                 && n >= 0
             {
-                let object = objects.get_mut(id).unwrap();
+                let object = objects.write(id).unwrap();
                 if object.flags.contains(ObjectFlags::FAST_ARRAY)
                     && !object.flags.contains(ObjectFlags::IS_PROTOTYPE)
                     && let ObjectData::Array(array) = &mut object.data
@@ -355,7 +355,7 @@ fn fill_put_field(
         if let ValueKind::Int32(n) = value.decode()
             && n >= 0
         {
-            let object = objects.get_mut(id).unwrap();
+            let object = objects.write(id).unwrap();
             if object.flags.contains(ObjectFlags::FAST_ARRAY)
                 && !object.flags.contains(ObjectFlags::IS_PROTOTYPE)
                 && let ObjectData::Array(array) = &mut object.data
@@ -425,7 +425,7 @@ fn fill_put_field(
                         proto,
                         proto_shape,
                     });
-                    let obj = objects.get_mut(id).unwrap();
+                    let obj = objects.write(id).unwrap();
                     if obj.props.len() == slot as usize {
                         if obj.props.len() < obj.props.capacity() {
                             obj.props.push_reserved(value);
@@ -447,7 +447,7 @@ fn fill_put_field(
         slot: slot as u32,
         flags,
     });
-    objects.get_mut(id).unwrap().props[slot] = value;
+    objects.write(id).unwrap().props[slot] = value;
     PutFieldResult::Done
 }
 

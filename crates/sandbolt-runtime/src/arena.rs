@@ -1,11 +1,39 @@
+//! Typed arenas that hold every heap cell, and the write barrier that guards them.
+//!
+//! A store that can put a GC reference into heap data, whether a property slot, an array element,
+//! a built-in's payload, a closed-over variable, a shape's prototype or a realm's intrinsic, needs
+//! a `&mut` to the cell that holds it. Slots are private to this module, and the arena hands out
+//! mutable access only after calling `Arena::write_barrier` for the cell. [`Arena::write`] opens
+//! one cell, `for_each_live_mut` walks them all, and `insert` writes a new cell's first contents.
+//! Code elsewhere has no other way to change a cell, so the compiler keeps every store on this
+//! path. The one exception is the collector, which drops dead references while it has the heap to
+//! itself, through visitors that take a `Collecting` token only the `gc` module can make.
+
 use std::cell::Cell;
 use std::num::NonZeroU32;
 
+use crate::gc::Collecting;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::ArenaId;
 
 pub trait ArenaItem {
     type Id: ArenaId;
+    /// Whether the arena is a table of roots, which every collection scans whole, so that its
+    /// cells need no write barrier. Heap cells, found by tracing from roots, leave it false.
+    const ROOTS: bool = false;
+}
+
+/// What the write barrier is told about a store.
+///
+/// A collector handles the two differently. A generational one needn't remember a cell it has
+/// just allocated in the young generation, and an incremental one marks a new cell live instead
+/// of re-scanning it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Store {
+    /// A new cell's first contents, written as the arena inserts it.
+    Initial,
+    /// A later store into a cell that already exists.
+    Update,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -81,7 +109,7 @@ impl<T: ArenaItem> Arena<T> {
 
     pub(crate) fn insert_reserved(&mut self, value: T) -> T::Id {
         self.live += 1;
-        if let Some(free) = self.free {
+        let id = if let Some(free) = self.free {
             let i = index(free);
             let slot = &mut self.slots[i];
             self.free = slot.next.take();
@@ -97,7 +125,37 @@ impl<T: ArenaItem> Arena<T> {
                 mark: Cell::new(Mark::White),
             });
             T::Id::from_parts(index, generation)
+        };
+        Self::write_barrier(id.index(), id.generation(), Store::Initial);
+        id
+    }
+
+    /// The write barrier. Every store into a cell passes through here before it happens.
+    ///
+    /// It runs for a cell before the arena hands out `&mut` access to it, so it learns which cell
+    /// is written and whether the cell is new, but not what goes in. That is what an
+    /// object-granular remembered set (generational) or a backward barrier that re-scans the cell
+    /// (incremental) needs. The collector can't run while that `&mut` lives, since it needs the
+    /// whole heap, so nothing comes between the barrier and the stores it covers. A later borrow
+    /// calls it again.
+    ///
+    /// It borrows nothing, so opening a cell takes one lookup, as reading it does. A collector
+    /// that keeps state here, such as a remembered set, gives it a field of the arena of its own,
+    /// which borrows apart from the slots.
+    ///
+    /// An arena of roots skips it, since every collection scans roots whole. Every collection
+    /// marks the whole heap today, so the barrier does nothing outside tests and compiles to
+    /// nothing. Traced data must never sit behind interior mutability (`Cell`, `RefCell`), which
+    /// would let a store skip it.
+    #[inline(always)]
+    fn write_barrier(slot: u32, generation: u16, store: Store) {
+        if T::ROOTS {
+            return;
         }
+        #[cfg(test)]
+        barrier_log::record(std::any::type_name::<T>(), slot, generation, store);
+        #[cfg(not(test))]
+        let _ = (slot, generation, store);
     }
 
     fn slot(&self, id: T::Id) -> Option<&Slot<T>> {
@@ -117,7 +175,8 @@ impl<T: ArenaItem> Arena<T> {
         self.slot(id)?.value.as_ref()
     }
 
-    pub fn get_mut(&mut self, id: T::Id) -> Option<&mut T> {
+    /// Opens a live cell for writing, after the write barrier has seen it.
+    pub fn write(&mut self, id: T::Id) -> Option<&mut T> {
         let value = self
             .slots
             .get_mut(id.index() as usize)
@@ -125,7 +184,7 @@ impl<T: ArenaItem> Arena<T> {
             .and_then(|slot| slot.value.as_mut());
         #[cfg(feature = "gc_stress")]
         assert!(value.is_some(), "USE-AFTER-GC: unrooted or stale handle");
-        value
+        value.inspect(|_| Self::write_barrier(id.index(), id.generation(), Store::Update))
     }
 
     pub fn remove(&mut self, id: T::Id) -> Option<T> {
@@ -156,36 +215,55 @@ impl<T: ArenaItem> Arena<T> {
         })
     }
 
+    /// Opens every live cell for writing in turn, each after the write barrier has seen it.
     pub(crate) fn for_each_live_mut(
         &mut self,
         mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         for index in 0..self.slots.len() {
-            self.visit_index_mut(index, &mut visit);
+            self.visit_index_mut(index, true, &mut visit);
         }
     }
 
-    pub(crate) fn for_each_linked_mut(
+    /// Lets the collector drop dead references from every live cell. It has the heap to itself
+    /// and adds no references, so the barrier has nothing to see. `Collecting` keeps this to it.
+    pub(crate) fn sweep_live_mut(
         &mut self,
+        _: &Collecting,
+        mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
+    ) {
+        for index in 0..self.slots.len() {
+            self.visit_index_mut(index, false, &mut visit);
+        }
+    }
+
+    /// Lets the collector drop dead references from the cells on a list it linked while marking.
+    pub(crate) fn sweep_linked_mut(
+        &mut self,
+        _: &Collecting,
         mut head: SlotLink,
         mut visit: impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         while let Some(entry) = head {
             let i = index(entry);
             head = self.slots[i].next.take();
-            self.visit_index_mut(i, &mut visit);
+            self.visit_index_mut(i, false, &mut visit);
         }
     }
 
     fn visit_index_mut(
         &mut self,
         index: usize,
+        barrier: bool,
         visit: &mut impl FnMut(&mut T, &dyn Fn(T::Id) -> bool),
     ) {
         let (before, rest) = self.slots.split_at_mut(index);
         let (slot, after) = rest.split_first_mut().unwrap();
         let generation = slot.generation;
         if let Some(value) = slot.value.as_mut() {
+            if barrier {
+                Self::write_barrier(index as u32, generation, Store::Update);
+            }
             visit(value, &|id| {
                 let i = id.index() as usize;
                 if i == index {
@@ -304,6 +382,77 @@ impl<T: ArenaItem> Default for Arena<T> {
 }
 
 #[cfg(test)]
+mod barrier_tests;
+
+/// Test builds record the write barrier's calls, so tests can show that a store reaches it.
+#[cfg(test)]
+pub(crate) mod barrier_log {
+    use std::cell::RefCell;
+
+    use super::{ArenaItem, Store};
+    use crate::value::ArenaId;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Write {
+        item: &'static str,
+        index: u32,
+        generation: u16,
+        store: Store,
+    }
+
+    thread_local! {
+        static LOG: RefCell<Option<Vec<Write>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(item: &'static str, index: u32, generation: u16, store: Store) {
+        LOG.with_borrow_mut(|log| {
+            if let Some(log) = log {
+                log.push(Write {
+                    item,
+                    index,
+                    generation,
+                    store,
+                });
+            }
+        });
+    }
+
+    /// The barrier calls made on this thread while `run` ran.
+    pub(crate) fn recording<R>(run: impl FnOnce() -> R) -> (R, Writes) {
+        let outer = LOG.with_borrow_mut(|log| log.replace(Vec::new()));
+        let result = run();
+        let writes = LOG.with_borrow_mut(|log| std::mem::replace(log, outer));
+        (result, Writes(writes.unwrap_or_default()))
+    }
+
+    pub(crate) struct Writes(Vec<Write>);
+
+    impl Writes {
+        /// Whether the barrier saw a store of this kind into the cell `id` of the arena of `T`.
+        ///
+        /// A cell made while recording is seen first as it's inserted. Only `Store::Update`
+        /// shows that a store made after that, into the existing cell, reached the barrier too.
+        pub(crate) fn saw<T: ArenaItem>(&self, store: Store, id: T::Id) -> bool {
+            self.of::<T>().any(|write| {
+                write.store == store
+                    && write.index == id.index()
+                    && write.generation == id.generation()
+            })
+        }
+
+        /// How many stores of this kind the barrier saw into cells of the arena of `T`.
+        pub(crate) fn count<T: ArenaItem>(&self, store: Store) -> usize {
+            self.of::<T>().filter(|write| write.store == store).count()
+        }
+
+        fn of<T: ArenaItem>(&self) -> impl Iterator<Item = &Write> {
+            let item = std::any::type_name::<T>();
+            self.0.iter().filter(move |write| write.item == item)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::value::ObjId;
@@ -311,6 +460,64 @@ mod tests {
     struct Item;
     impl ArenaItem for Item {
         type Id = ObjId;
+    }
+
+    #[test]
+    fn every_mutable_access_passes_the_write_barrier() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let ((first, second), inserted) = barrier_log::recording(|| {
+            let first = arena.insert(&ledger, Item).unwrap();
+            arena.try_reserve_slot(&ledger).unwrap();
+            (first, arena.insert_reserved(Item))
+        });
+        assert!(inserted.saw::<Item>(Store::Initial, first));
+        assert!(inserted.saw::<Item>(Store::Initial, second));
+        assert_eq!(inserted.count::<Item>(Store::Initial), 2);
+        assert_eq!(inserted.count::<Item>(Store::Update), 0);
+
+        let (_, written) = barrier_log::recording(|| {
+            arena.write(second).unwrap();
+        });
+        assert!(written.saw::<Item>(Store::Update, second));
+        assert_eq!(written.count::<Item>(Store::Update), 1);
+        assert_eq!(written.count::<Item>(Store::Initial), 0);
+
+        arena.remove(first).unwrap();
+        let (_, visited) = barrier_log::recording(|| arena.for_each_live_mut(|_, _| {}));
+        assert!(visited.saw::<Item>(Store::Update, second));
+        assert_eq!(visited.count::<Item>(Store::Update), 1);
+        assert_eq!(visited.count::<Item>(Store::Initial), 0);
+    }
+
+    #[test]
+    fn a_table_of_roots_skips_the_barrier() {
+        struct Root;
+        impl ArenaItem for Root {
+            type Id = ObjId;
+            const ROOTS: bool = true;
+        }
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let (_, writes) = barrier_log::recording(|| {
+            let id = arena.insert(&ledger, Root).unwrap();
+            arena.write(id).unwrap();
+            arena.for_each_live_mut(|_, _| {});
+        });
+        assert_eq!(writes.count::<Root>(Store::Initial), 0);
+        assert_eq!(writes.count::<Root>(Store::Update), 0);
+    }
+
+    #[cfg(not(feature = "gc_stress"))]
+    #[test]
+    fn a_stale_handle_opens_nothing_and_skips_the_barrier() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let mut arena = Arena::new();
+        let id = arena.insert(&ledger, Item).unwrap();
+        arena.remove(id).unwrap();
+        let (opened, writes) = barrier_log::recording(|| arena.write(id).is_some());
+        assert!(!opened);
+        assert_eq!(writes.count::<Item>(Store::Update), 0);
     }
 
     #[test]

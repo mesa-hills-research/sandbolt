@@ -41,7 +41,7 @@ pub(crate) fn fast_weak_map_set(
         return Err(ctx.throw_type_error("expected a WeakMap"));
     }
     let key = weak_key(ctx, key)?;
-    let ObjectData::WeakMap(data) = &mut ctx.runtime.heap.objects.get_mut(map).unwrap().data else {
+    let ObjectData::WeakMap(data) = &mut ctx.runtime.heap.objects.write(map).unwrap().data else {
         unreachable!()
     };
     if data.entries.try_insert_reserved((key, value)).is_ok() {
@@ -49,7 +49,7 @@ pub(crate) fn fast_weak_map_set(
     }
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::WeakMap(map) = &mut heap.objects.get_mut(map).unwrap().data else {
+        let ObjectData::WeakMap(map) = &mut heap.objects.write(map).unwrap().data else {
             unreachable!()
         };
         map.entries.insert(&heap.ledger, (key, value))
@@ -134,7 +134,7 @@ pub fn weak_set_add<'s>(
     let key = require_weak_key(ctx, key)?;
     ctx.allocate(|runtime| {
         let heap = &mut runtime.heap;
-        let ObjectData::WeakSet(set) = &mut heap.objects.get_mut(id).unwrap().data else {
+        let ObjectData::WeakSet(set) = &mut heap.objects.write(id).unwrap().data else {
             unreachable!()
         };
         set.entries.insert(&heap.ledger, key)
@@ -167,7 +167,7 @@ pub(crate) fn weak_delete<'s>(
         return fast_weak_map_delete(ctx, id, ctx.get(key));
     }
     let key = ctx.heap().weak_key(ctx.get(key));
-    let ObjectData::WeakSet(set) = &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data else {
+    let ObjectData::WeakSet(set) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         return Err(ctx.throw_type_error("expected a WeakSet"));
     };
     Ok(key.is_some_and(|key| set.entries.remove(key)))
@@ -179,7 +179,7 @@ pub(crate) fn fast_weak_map_delete(
     key: Value,
 ) -> JsResult<bool> {
     let key = ctx.heap().weak_key(key);
-    let ObjectData::WeakMap(map) = &mut ctx.runtime.heap.objects.get_mut(map).unwrap().data else {
+    let ObjectData::WeakMap(map) = &mut ctx.runtime.heap.objects.write(map).unwrap().data else {
         return Err(ctx.throw_type_error("expected a WeakMap"));
     };
     Ok(key.is_some_and(|key| map.entries.remove(key)))
@@ -308,8 +308,7 @@ pub fn finalization_register<'s>(
     ctx.allocate(|runtime| {
         runtime.reserve_jobs(1)?;
         let heap = &mut runtime.heap;
-        let ObjectData::FinalizationRegistry(registry) =
-            &mut heap.objects.get_mut(id).unwrap().data
+        let ObjectData::FinalizationRegistry(registry) = &mut heap.objects.write(id).unwrap().data
         else {
             unreachable!()
         };
@@ -331,7 +330,7 @@ pub fn finalization_unregister<'s>(
 ) -> JsResult<bool> {
     let id = require_registry(ctx, registry)?;
     let token = require_weak_key(ctx, token)?;
-    let object = ctx.runtime.heap.objects.get_mut(id).unwrap();
+    let object = ctx.runtime.heap.objects.write(id).unwrap();
     let ObjectData::FinalizationRegistry(registry) = &mut object.data else {
         unreachable!()
     };

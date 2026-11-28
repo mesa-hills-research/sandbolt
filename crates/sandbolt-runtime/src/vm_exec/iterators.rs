@@ -428,7 +428,7 @@ pub(super) fn dense_for_in_next(
     {
         return DenseForInStep::Slow;
     }
-    let ObjectData::ForInIterator(data) = &mut objects.get_mut(iterator).unwrap().data else {
+    let ObjectData::ForInIterator(data) = &mut objects.write(iterator).unwrap().data else {
         unreachable!()
     };
     data.index += 1;
@@ -547,7 +547,7 @@ pub(super) fn dense_array_next(
             (value, false)
         }
     };
-    let ObjectData::Iterator(data) = &mut objects.get_mut(id).unwrap().data else {
+    let ObjectData::Iterator(data) = &mut objects.write(id).unwrap().data else {
         unreachable!()
     };
     let IteratorKind::Array { target, index, .. } = &mut data.kind else {
@@ -673,7 +673,7 @@ fn for_in_data(heap: &Heap, iterator: ObjId) -> &ForInIteratorData {
 }
 
 fn for_in_data_mut(heap: &mut Heap, iterator: ObjId) -> &mut ForInIteratorData {
-    let ObjectData::ForInIterator(data) = &mut heap.objects.get_mut(iterator).unwrap().data else {
+    let ObjectData::ForInIterator(data) = &mut heap.objects.write(iterator).unwrap().data else {
         unreachable!()
     };
     data

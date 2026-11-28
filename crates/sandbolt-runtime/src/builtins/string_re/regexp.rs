@@ -306,7 +306,7 @@ fn initialize<'s>(
     };
     let source = ctx.get(source);
     let id = ctx.object_id(obj)?;
-    let object = ctx.runtime.heap.objects.get_mut(id).unwrap();
+    let object = ctx.runtime.heap.objects.write(id).unwrap();
     let existing = matches!(object.data, ObjectData::RegExp(_));
     object.data = ObjectData::RegExp(RegExpData {
         source,
@@ -615,7 +615,7 @@ fn set_last_index<'s>(ctx: &mut ExecCtx<'_, 's>, obj: Handle<'s>, index: f64) ->
     if let Some(id) = ctx.get(obj).as_object()
         && Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape
     {
-        ctx.runtime.heap.objects.get_mut(id).unwrap().props[0] = Value::number(index);
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(index);
         return Ok(());
     }
     let val = ctx.root(Value::number(index))?;
@@ -727,7 +727,7 @@ pub(crate) fn fast_regexp_exec(
     let update = data.program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > heap.string(input).len() as usize {
-        ctx.runtime.heap.objects.get_mut(id).unwrap().props[0] = Value::number(0.0);
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::number(0.0);
         return Ok(Some(Value::NULL));
     }
     ctx.check_interrupt()?;
@@ -767,7 +767,7 @@ pub(crate) fn fast_regexp_exec(
         other => other.map_err(|e| re_error(ctx, e))?,
     };
     if update {
-        ctx.runtime.heap.objects.get_mut(id).unwrap().props[0] =
+        ctx.runtime.heap.objects.write(id).unwrap().props[0] =
             Value::number(result.map_or(0.0, |(_, end)| end as f64));
     }
     match result {
@@ -1111,7 +1111,7 @@ fn build_result<'s>(
                     Ok(ctx.get(slice))
                 })?;
                 let ObjectData::Array(array) =
-                    &mut ctx.runtime.heap.objects.get_mut(obj).unwrap().data
+                    &mut ctx.runtime.heap.objects.write(obj).unwrap().data
                 else {
                     unreachable!()
                 };
@@ -1156,7 +1156,7 @@ fn build_result<'s>(
             let val = ctx.get(value);
             {
                 let ObjectData::Array(array) =
-                    &mut ctx.runtime.heap.objects.get_mut(obj).unwrap().data
+                    &mut ctx.runtime.heap.objects.write(obj).unwrap().data
                 else {
                     unreachable!()
                 };
@@ -1340,7 +1340,7 @@ fn iterator_next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Va
     let value = ctx.root(if empty { Value::UNDEFINED } else { m })?;
     if empty || !global {
         let ObjectData::RegExpStringIterator(data) =
-            &mut ctx.runtime.heap.objects.get_mut(id).unwrap().data
+            &mut ctx.runtime.heap.objects.write(id).unwrap().data
         else {
             unreachable!()
         };
