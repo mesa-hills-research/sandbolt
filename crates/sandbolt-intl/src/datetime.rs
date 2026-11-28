@@ -614,8 +614,8 @@ fn score(
     ))
 }
 
-// CLDR range skeletons may use a different width from the single-date pattern.
-// A text width can change without changing the layout or adding a field.
+// CLDR range skeletons may use different widths from the single-date pattern.
+// Keep the same fields, and never match a numeric month to a month name.
 fn interval_distance(origin: &str, candidate: &str) -> Option<usize> {
     let mut candidate = candidate.as_bytes().chunk_by(|a, b| a == b);
     let mut cost = 0;
@@ -625,8 +625,10 @@ fn interval_distance(origin: &str, candidate: &str) -> Option<usize> {
             return None;
         }
         if a.len() != b.len() {
-            if !matches!(a[0], b'M' | b'L' | b'E') || a.len().min(b.len()) < 3 {
-                return None;
+            match a[0] {
+                b'M' | b'L' if (a.len() <= 2) == (b.len() <= 2) => (),
+                b'd' | b'y' | b'E' | b'G' => (),
+                _ => return None,
             }
             cost += a.len().abs_diff(b.len());
         }
@@ -1203,7 +1205,13 @@ impl Format {
                     )?;
                 }
                 let date = if source == Source::End { end } else { start };
-                self.part(self.adjust(op, layout), date, source, emit)?;
+                // Numeric months and days keep the interval pattern's
+                // padding, which can differ from a single endpoint's.
+                let op = match op {
+                    Op::Field(b'M' | b'L', 1 | 2) | Op::Field(b'd', _) => op,
+                    _ => self.adjust(op, layout),
+                };
+                self.part(op, date, source, emit)?;
                 previous = source;
             } else if let Op::Literal(text) = op {
                 literal = Some(text);

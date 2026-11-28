@@ -702,6 +702,26 @@ fn date_range_marks_literals_outside_endpoint_spans_as_shared() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_keeps_cldr_numeric_day_and_month_widths() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('en', {
+            timeZone:'UTC', day:'2-digit', month:'2-digit', year:'2-digit'
+        });
+        const start = Date.UTC(2014,10,20), end = Date.UTC(2014,11,6);
+        [f.format(end), f.formatRange(start, end)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "12/06/14|11/20/14\u{2009}–\u{2009}12/6/14");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
