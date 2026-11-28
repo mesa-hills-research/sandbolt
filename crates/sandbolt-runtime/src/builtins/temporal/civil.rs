@@ -29,8 +29,8 @@ pub(in crate::builtins) static DATE: [Native; 32] = [
     Native::method("until", 1, difference::<0, false>),
     Native::method("since", 1, difference::<0, true>),
     Native::method("equals", 1, equals::<0>),
-    Native::method("toPlainYearMonth", 0, to_partial_date::<false, true>),
-    Native::method("toPlainMonthDay", 0, to_partial_date::<false, false>),
+    Native::method("toPlainYearMonth", 0, to_partial_date::<true>),
+    Native::method("toPlainMonthDay", 0, to_partial_date::<false>),
     Native::method("toPlainDateTime", 0, to_date_time),
     Native::method("toZonedDateTime", 1, date_to_zoned),
     Native::method("toString", 0, to_string::<0, true>),
@@ -74,7 +74,7 @@ pub(in crate::builtins) static TIME: [Native; 18] = [
     Native::method("valueOf", 0, value_of),
 ];
 
-pub(in crate::builtins) static DATE_TIME: [Native; 41] = [
+pub(in crate::builtins) static DATE_TIME: [Native; 39] = [
     Native::constructor("PlainDateTime", 3, construct_date_time),
     Native::getter("calendarId", date_get::<0, true>),
     Native::getter("era", date_get::<1, true>),
@@ -120,8 +120,6 @@ pub(in crate::builtins) static DATE_TIME: [Native; 41] = [
     Native::method("valueOf", 0, value_of),
     Native::method("toPlainDate", 0, to_date),
     Native::method("toPlainTime", 0, to_time),
-    Native::method("toPlainYearMonth", 0, to_partial_date::<true, true>),
-    Native::method("toPlainMonthDay", 0, to_partial_date::<true, false>),
     Native::method("toZonedDateTime", 1, date_time_to_zoned),
 ];
 
@@ -1008,17 +1006,12 @@ fn to_time<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsRe
     make_time(ctx, None, time)
 }
 
-fn to_partial_date<'s, const DATETIME: bool, const YEAR_MONTH: bool>(
+fn to_partial_date<'s, const YEAR_MONTH: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
     _: Args<'s>,
 ) -> JsResult<Value> {
-    let date = if DATETIME {
-        receiver::<2>(ctx, this)?
-    } else {
-        receiver::<0>(ctx, this)?
-    }
-    .date();
+    let date = receiver::<0>(ctx, this)?.date();
     let date = partial_date::canonical::<YEAR_MONTH>(ctx, date, true)?;
     partial_date::make::<YEAR_MONTH>(ctx, None, date)
 }

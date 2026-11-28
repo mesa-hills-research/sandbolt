@@ -245,15 +245,13 @@ impl Locale {
     }
 
     pub fn collations(&self) -> impl Iterator<Item = &str> {
-        let key = self.base_name().to_ascii_lowercase();
-        let local = lookup_prefix(tables::COLLATIONS, &key).map_or(&[][..], |r| r.1);
-        let mut values = if let Some(value) = self.keyword("co") {
-            vec![value]
-        } else {
-            [local, &["emoji", "eor"]].concat()
+        let values = match self.keyword("co") {
+            Some(value) => vec![value],
+            None => collation::CollationLocale::lookup(self).map_or_else(
+                || vec!["emoji", "eor"],
+                |locale| locale.sort_collations().collect(),
+            ),
         };
-        values.sort_unstable();
-        values.dedup();
         values.into_iter()
     }
 

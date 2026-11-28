@@ -711,7 +711,9 @@ fn round_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) 
         base.ns
     } else if unit == Unit::Day {
         let (start, end) = base.day_bounds(ctx)?;
-        start + mode.round(base.ns - start, end - start)
+        // A backward shift across midnight can put the instant after the next day's first start.
+        let progress = base.ns.min(end - 1) - start;
+        start + mode.round(progress, end - start)
     } else {
         let local = base.local();
         let rounded = mode.round(i128::from(local.time.0), unit.nanos().unwrap() * inc);

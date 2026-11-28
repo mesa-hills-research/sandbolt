@@ -69,6 +69,10 @@ impl CollationLocale {
         tables::LOCALE_DATA[usize::from(tables::LOCALES[self.0].1)]
     }
 
+    pub(crate) fn sort_collations(self) -> impl Iterator<Item = &'static str> {
+        self.data().2.iter().map(|&(name, _)| name)
+    }
+
     pub fn collation(self, name: &str) -> Option<(&'static str, Tailoring)> {
         let variants = self.data().2;
         let index = variants.binary_search_by_key(&name, |r| r.0).ok()?;

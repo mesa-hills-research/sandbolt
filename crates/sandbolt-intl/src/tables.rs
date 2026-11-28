@@ -3169,27 +3169,6 @@ pub(crate) static SCRIPT_DIRECTIONS: &[(&str, &str)] = &[
 ];
 
 #[rustfmt::skip]
-pub(crate) static COLLATIONS: &[(&str, &[&str])] = &[
-    ("ar", &["compat"]),
-    ("bn", &["traditional"]),
-    ("cs", &["digits-after"]),
-    ("de", &["eor", "phonebook"]),
-    ("de-at", &["phonebook"]),
-    ("es", &["traditional"]),
-    ("fi", &["traditional"]),
-    ("ja", &["unihan"]),
-    ("kn", &["traditional"]),
-    ("ko", &["searchjl", "unihan"]),
-    ("ln", &["phonetic"]),
-    ("root", &["emoji", "eor"]),
-    ("sa", &["traditional"]),
-    ("si", &["dictionary"]),
-    ("sv", &["traditional"]),
-    ("vi", &["traditional"]),
-    ("zh", &["pinyin", "stroke", "unihan", "zhuyin"]),
-];
-
-#[rustfmt::skip]
 pub(crate) static ZONES: &[(&str, &[&str])] = &[
     ("ad", &["Europe/Andorra"]),
     ("ae", &["Asia/Dubai"]),

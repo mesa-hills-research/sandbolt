@@ -8,11 +8,6 @@
 # Temporal support is incomplete.
 # The files under intl402/ may also need Intl.
 test/intl402/Temporal/ZonedDateTime/links.js
-test/intl402/Temporal/ZonedDateTime/prototype/round/same-date-starts-twice.js
-test/staging/Temporal/removed-methods.js
-
-# Intl constructors and locale-aware methods are incomplete.
-test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js
 
 # A block function named arguments replaces the arguments object in these SpiderMonkey tests.
 # The spec leaves such a function out when it hoists block functions, as
