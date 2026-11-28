@@ -704,11 +704,6 @@ test/staging/sm/regress/regress-602621.js
 # So a write that strict code rejects goes through. Class bodies are strict code.
 test/staging/sm/class/strictExecution.js non-strict
 
-# The Function constructor parses its parameters and body as one text.
-# So it accepts parameters that open a comment the body closes, as in new Function("/*", "*/) {").
-# The spec parses them apart.
-test/staging/sm/Function/invalid-parameter-list.js
-
 # These tests expect SpiderMonkey's parsing of date strings outside the ISO format.
 # The spec leaves the parsing of such strings to the implementation.
 test/staging/sm/Date/non-iso.js

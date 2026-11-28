@@ -85,6 +85,53 @@ impl<'a> Parser<'a> {
         })
     }
 
+    pub(crate) fn dynamic_function(mut self, parts: DynamicFunction) -> Result<ParsedProgram> {
+        let strict = self.ctx.strict;
+        self.open_segment(parts.parameters, false)?;
+        let (items, trailing) = self.cover_list(None)?;
+        if !self.eof() {
+            return Err(self.error("Unexpected token after the parameter list"));
+        }
+        let params = self.parameters(items, trailing)?;
+
+        self.open_segment(parts.body, true)?;
+        self.ctx.await_expr = parts.is_async;
+        self.ctx.yield_expr = parts.is_generator;
+        let (body, use_strict) = self.stmt_list(true, true)?;
+        if !self.eof() {
+            return Err(self.error("Unexpected token after the function body"));
+        }
+
+        let end = self.source.as_bytes().len() as u32;
+        let function = Function {
+            span: Span::new(1, end - 1),
+            name: None,
+            params,
+            body: FunctionBody::Block(body),
+            is_async: parts.is_async,
+            is_generator: parts.is_generator,
+            is_arrow: false,
+            strict: self.ctx.strict,
+            use_strict,
+        };
+        let expression = self.expr_at(function.span, Expr::Function(function))?;
+        self.end = end;
+        let statement = self.stmt(0, Stmt::Expression(expression))?;
+        Ok(ParsedProgram {
+            strict,
+            span: Span::new(0, end),
+            body: vec![statement],
+            arena: self.arena,
+        })
+    }
+
+    fn open_segment(&mut self, span: Span, line_head: bool) -> Result<()> {
+        self.lexer = Lexer::segment(self.source, span, self.opts.annex_b, line_head);
+        self.current = self.lexer.next(LexicalGoal::Div)?;
+        self.end = span.start;
+        Ok(())
+    }
+
     fn start(&self) -> u32 {
         self.current.span.start
     }
