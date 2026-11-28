@@ -751,37 +751,54 @@ pub(crate) fn fast_regexp_exec(
     input: StrId,
     literal: bool,
 ) -> JsResult<Option<Value>> {
+    if literal {
+        fast_exec::<true>(ctx, id, input)
+    } else {
+        fast_exec::<false>(ctx, id, input)
+    }
+}
+
+fn fast_exec<const LITERAL: bool>(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ObjId,
+    input: StrId,
+) -> JsResult<Option<Value>> {
     let heap = ctx.heap();
     let object = heap.object(id);
     let ObjectData::RegExp(data) = &object.data else {
         return Ok(None);
     };
-    if Some(object.shape) != ctx.realm().regexp_shape
+    let subject = heap.string(input);
+    if (!LITERAL && Some(object.shape) != ctx.realm().regexp_shape)
         || data
             .program
             .compiled
             .flags
             .contains(F::NAMED_GROUPS | F::INDICES)
-        || matches!(heap.string(input), JsString::Rope { .. })
+        || matches!(subject, JsString::Rope { .. })
     {
         return Ok(None);
     }
-    let index = match object.props[0].decode() {
-        ValueKind::Int32(index) if index >= 0 => index as usize,
-        _ => return Ok(None),
+    let index = if LITERAL {
+        0
+    } else {
+        match object.props[0].decode() {
+            ValueKind::Int32(index) if index >= 0 => index as usize,
+            _ => return Ok(None),
+        }
     };
     let program = Rc::clone(&data.program);
-    let source = data.program.source;
-    let legacy = if literal {
+    let source = program.source;
+    let legacy = if LITERAL {
         legacy::Update::Record
     } else {
         legacy::Update::for_receiver(ctx, object)
     };
     // A fresh receiver starts at zero. Only an existing receiver can expose
     // the new lastIndex after the call.
-    let update = !literal && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
+    let update = !LITERAL && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
-    if start > heap.string(input).len() as usize {
+    if start > subject.len() as usize {
         ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::int32(0);
         return Ok(Some(Value::NULL));
     }
@@ -1012,6 +1029,7 @@ fn groups<'s>(
     Ok(groups)
 }
 
+#[inline]
 fn alloc_result_array<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     len: usize,

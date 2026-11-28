@@ -216,6 +216,7 @@ fn collect(
     let global = flags.contains(F::GLOBAL);
     let update = flags.contains(F::GLOBAL | F::STICKY);
     let unicode = flags.contains(F::UNICODE | F::UNICODE_SETS);
+    let captures = captures && program.capture_count > 1;
     let width = if captures {
         usize::from(program.capture_count) * 2
     } else {
