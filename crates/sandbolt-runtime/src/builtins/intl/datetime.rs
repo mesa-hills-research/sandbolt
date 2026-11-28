@@ -792,6 +792,28 @@ fn date_range_checks_calendar_fields_before_rendering() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_matches_patterns_for_date_components_from_a_style() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('en', {
+            timeZone:'UTC', year:'numeric', month:'long', day:'numeric', weekday:'long'
+        });
+        f.formatRange(Date.UTC(2007,9,10),Date.UTC(2007,10,10));
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "Wednesday, October 10\u{2009}–\u{2009}Saturday, November 10, 2007"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,

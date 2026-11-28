@@ -616,6 +616,17 @@ fn score(
 
 // CLDR range skeletons may use different widths from the single-date pattern.
 // Keep the same fields, and never match a numeric month to a month name.
+fn interval_width_distance(letter: u8, a: usize, b: usize) -> Option<usize> {
+    if a != b {
+        match letter {
+            b'M' | b'L' if (a <= 2) == (b <= 2) => (),
+            b'd' | b'y' | b'E' | b'G' => (),
+            _ => return None,
+        }
+    }
+    Some(a.abs_diff(b))
+}
+
 fn interval_distance(origin: &str, candidate: &str) -> Option<usize> {
     let mut candidate = candidate.as_bytes().chunk_by(|a, b| a == b);
     let mut cost = 0;
@@ -624,16 +635,34 @@ fn interval_distance(origin: &str, candidate: &str) -> Option<usize> {
         if a[0] != b[0] {
             return None;
         }
-        if a.len() != b.len() {
-            match a[0] {
-                b'M' | b'L' if (a.len() <= 2) == (b.len() <= 2) => (),
-                b'd' | b'y' | b'E' | b'G' => (),
-                _ => return None,
-            }
-            cost += a.len().abs_diff(b.len());
-        }
+        cost += interval_width_distance(a[0], a.len(), b.len())?;
     }
     candidate.next().is_none().then_some(cost)
+}
+
+fn interval_pattern_distance(pattern: Pattern, skeleton: &str) -> Option<usize> {
+    let mut fields = [None; Field::ALL.len()];
+    for op in pattern.ops() {
+        if let Op::Field(letter, width) = op {
+            let field = Field::of(letter)?;
+            if fields[field as usize].replace((letter, width)).is_some() {
+                return None;
+            }
+        }
+    }
+    let mut cost = 0;
+    for run in skeleton.as_bytes().chunk_by(|a, b| a == b) {
+        let field = Field::of(run[0])?;
+        let (letter, width) = fields[field as usize].take()?;
+        if letter != run[0] {
+            return None;
+        }
+        cost += interval_width_distance(letter, usize::from(width), run.len())?;
+    }
+    fields
+        .into_iter()
+        .all(|field| field.is_none())
+        .then_some(cost)
 }
 
 fn choose<E>(
@@ -688,6 +717,7 @@ fn choose<E>(
             if score(fields, request, cycle, wanted, basic, calendar) == Some((0, 0)) {
                 return Ok(Layout {
                     pattern,
+                    adjusted: true,
                     ..Layout::EMPTY
                 });
             }
@@ -1064,7 +1094,7 @@ impl Format {
             .iter()
             .find_map(|(f, letter)| (changed & f.bit() != 0).then_some(*letter));
         let candidate = |calendar, layout: Layout| {
-            if layout.additions != 0 || layout.skeleton.is_empty() {
+            if layout.additions != 0 || layout.skeleton.is_empty() && !layout.adjusted {
                 return None;
             }
             let mut difference = difference?;
@@ -1097,7 +1127,11 @@ impl Format {
                     self.locale
                         .intervals(calendar, difference)
                         .filter_map(|(skeleton, pattern, reverse)| {
-                            let cost = interval_distance(layout.skeleton, skeleton)?;
+                            let cost = if layout.skeleton.is_empty() {
+                                interval_pattern_distance(layout.pattern, skeleton)
+                            } else {
+                                interval_distance(layout.skeleton, skeleton)
+                            }?;
                             let range = usable(pattern, reverse)?;
                             Some((cost, range))
                         })
