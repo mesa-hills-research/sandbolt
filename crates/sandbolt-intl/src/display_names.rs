@@ -1,6 +1,6 @@
 //! Localized names from CLDR 49.
 
-use crate::{Locale, LocaleError, display_names_locales::LOCALES, loop_lookup};
+use crate::{Locale, LocaleError, currency_names, display_names_locales::LOCALES, loop_lookup};
 
 const DATA: &[u8] = include_bytes!("../data/display-names.bin");
 
@@ -85,15 +85,13 @@ impl DisplayLocale {
         LOCALES[usize::from(self.0)].1
     }
 
+    fn data_index(self) -> u16 {
+        LOCALES[usize::from(self.0)].2
+    }
+
     fn record(self, kind: u8, width: u8, code: &str) -> Option<&'static str> {
         let key = [kind, width];
-        let needle = code.bytes().map(|b| {
-            if kind == b'c' {
-                b.to_ascii_uppercase()
-            } else {
-                b.to_ascii_lowercase()
-            }
-        });
+        let needle = code.bytes().map(|b| b.to_ascii_lowercase());
         let key_id = keys()
             .binary_search_by(|&entry| {
                 let k = text(u32::from_le_bytes(entry)).as_bytes();
@@ -102,7 +100,7 @@ impl DisplayLocale {
                     .then_with(|| k[2..].iter().copied().cmp(needle.clone()))
             })
             .ok()? as u16;
-        let mut locale = LOCALES[usize::from(self.0)].2;
+        let mut locale = self.data_index();
         loop {
             let i = LOCALE_START + usize::from(locale) * 8;
             let start = RECORD_START + u32_at(DATA, i) as usize * 6;
@@ -120,7 +118,7 @@ impl DisplayLocale {
 
     fn styled(self, kind: u8, code: &str, style: NameStyle) -> Option<&'static str> {
         let width = match (kind, style) {
-            (_, NameStyle::Long) | (b'c' | b'v', _) => b'0',
+            (_, NameStyle::Long) | (b'v', _) => b'0',
             (b'd', NameStyle::Narrow) => b'2',
             _ => b'1',
         };
@@ -134,7 +132,7 @@ impl DisplayLocale {
             NameType::Language => (b'l', code),
             NameType::Region => (b'r', code),
             NameType::Script => (b's', code),
-            NameType::Currency => (b'c', code),
+            NameType::Currency => return currency_names::for_display(self.data_index(), code),
             NameType::Calendar => (b'a', code),
             NameType::DateTimeField => (b'd', field_code(code)?),
         };
@@ -231,11 +229,7 @@ fn write_nested<E>(
 }
 
 pub fn currency_codes() -> impl Iterator<Item = &'static str> {
-    let english = DisplayLocale::fallback();
-    keys().iter().filter_map(move |&entry| {
-        let code = text(u32::from_le_bytes(entry)).strip_prefix("c0")?;
-        english.record(b'c', b'0', code).map(|_| code)
-    })
+    currency_names::display_codes(DisplayLocale::fallback().data_index())
 }
 
 pub fn canonical_language(code: &str) -> Result<Locale, LocaleError> {

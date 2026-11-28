@@ -41,6 +41,19 @@ def path(xpath):
     return tuple(map(step, xpath.split("/")))
 
 
+def currency_field(key):
+    if len(key) != 4 or key[:2] != path("numbers/currencies") or key[2][0] != "currency":
+        return None
+    code = dict(key[2][1])["type"]
+    field, attrs = key[3][0], dict(key[3][1])
+    alt = attrs.get("alt", "")
+    if field == "symbol" and alt in ("", "narrow"):
+        return code, "n" if alt else "s"
+    if field == "displayName" and not alt:
+        return code, attrs.get("count", "name")
+    return None
+
+
 class NumberData:
     def __init__(self, cldr, sections=("numbers", "units")):
         self.cldr = cldr
@@ -176,14 +189,10 @@ class NumberData:
             for key, value in values.items():
                 if value is None:
                     continue
-                if len(key) == 4 and key[:2] == path("numbers/currencies") and key[2][0] == "currency":
-                    code = dict(key[2][1])["type"]
-                    field, attrs = key[3][0], dict(key[3][1])
-                    alt = attrs.get("alt", "")
-                    if field == "symbol" and alt in ("", "narrow"):
-                        records[f"{tag(locale)}|{code}|{'n' if alt else 's'}"] = value
-                    elif field == "displayName" and not alt:
-                        records[f"{tag(locale)}|{code}|{attrs.get('count', 'name')}"] = value
+                if (currency := currency_field(key)) is not None:
+                    code, field = currency
+                    if field != "name":
+                        records[f"{tag(locale)}|{code}|{field}"] = value
                 if len(key) == 4 and key[:1] == path("units"):
                     width = dict(key[1][1]).get("type")
                     unit = dict(key[2][1]).get("type", "").partition("-")[2]

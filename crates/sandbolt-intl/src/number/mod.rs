@@ -7,7 +7,7 @@ use std::fmt;
 use crate::decimal::{DigitOptions, MathematicalValue, Rounded};
 use crate::packed::{table, text};
 use crate::plural::{Category, PluralRules};
-use crate::{Locale, loop_lookup};
+use crate::{Locale, currency_names, loop_lookup};
 use generated::{CURRENCY_FRACTIONS, NAME_LOCALES, NUMBER_LOCALES, SYSTEMS};
 
 pub use generated::{SUPPORTED_CURRENCIES, SUPPORTED_NUMBERING_SYSTEMS, SUPPORTED_UNITS};
@@ -641,7 +641,7 @@ impl NumberFormat {
                         .locale
                         .name_field(code, category().name())
                         .or_else(|| self.locale.name_field(code, "other"))
-                        .or_else(|| self.locale.name_field(code, "name"))
+                        .or_else(|| currency_names::for_number(self.locale.data_name(), code))
                         .unwrap_or(code),
                     CurrencyDisplay::Code => code,
                     CurrencyDisplay::Symbol | CurrencyDisplay::NarrowSymbol => (display
