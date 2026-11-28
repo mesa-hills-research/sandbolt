@@ -671,6 +671,28 @@ fn a_value_held_in_host_data_lives_as_long_as_the_object() {
 }
 
 #[test]
+fn a_replacement_in_host_data_is_traced_after_a_collection() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    define_counter(&mut engine, &Drops::default());
+    define(&mut engine, |ctx| {
+        let replace = ctx.new_function("replace", 2, |ctx, call| {
+            let counter = call.args.get(0).unwrap();
+            let callback = ctx.store(call.args.get(1).unwrap());
+            ctx.host_data_mut::<Counter>(counter)?.on_tick = Some(callback);
+            ctx.root(Value::UNDEFINED)
+        })?;
+        ctx.define_global("replace", replace)
+    });
+    eval(
+        &mut engine,
+        "let seen = 0; const counter = new Counter(() => { seen = -1 });
+         replace(counter, n => { seen = n + 10 });",
+    );
+    engine.collect_garbage();
+    assert_eq!(eval(&mut engine, "counter.tick(); seen"), "11");
+}
+
+#[test]
 fn a_dead_or_foreign_stored_value_throws_rather_than_panics() {
     let mut first = JsEngine::new(EngineLimits::default()).unwrap();
     let mut second = JsEngine::new(EngineLimits::default()).unwrap();

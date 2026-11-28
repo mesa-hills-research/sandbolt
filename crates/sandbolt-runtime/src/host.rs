@@ -625,7 +625,7 @@ impl<'s> ExecCtx<'_, 's> {
             .runtime
             .heap
             .objects
-            .get_mut(id)
+            .write(id)
             .expect("checked host data");
         let data = host_box_mut(&mut object.data).and_then(HostBox::get_mut);
         Ok(data.expect("checked host data"))
