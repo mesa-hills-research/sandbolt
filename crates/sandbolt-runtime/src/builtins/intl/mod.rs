@@ -4,6 +4,7 @@ mod locale;
 mod segment;
 #[cfg(test)]
 mod tests;
+mod values;
 
 use std::ops::Deref;
 
@@ -30,8 +31,10 @@ pub(crate) use self::locale::LocaleData;
 pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
 pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
-pub(super) static NAMESPACE: [Native; 1] =
-    [Native::method("getCanonicalLocales", 1, canonical_locales)];
+pub(super) static NAMESPACE: [Native; 2] = [
+    Native::method("getCanonicalLocales", 1, canonical_locales),
+    Native::method("supportedValuesOf", 1, values::supported_values),
+];
 
 pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let namespace = family::new_namespace(ctx, family::INTL)?;

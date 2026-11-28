@@ -45,7 +45,7 @@ def local_names(xml, calendars, tag):
                 if key == "p0separator":
                     assert result[key].endswith("{1}")
     for entry in xml.findall("numbers/currencies/currency"):
-        add("c0" + tag(entry.attrib["type"]), next(
+        add("c0" + entry.attrib["type"], next(
             (name for name in entry.findall("displayName") if not name.attrib), None))
     for entry in xml.findall("dates/fields/field"):
         code, _, suffix = entry.attrib["type"].partition("-")

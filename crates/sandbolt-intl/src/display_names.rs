@@ -17,6 +17,10 @@ const LOCALE_START: usize = 12 + 4 * KEYS;
 const RECORD_START: usize = LOCALE_START + 8 * u32_at(DATA, 4) as usize;
 const TEXT_START: usize = RECORD_START + 6 * u32_at(DATA, 8) as usize;
 
+fn keys() -> &'static [[u8; 4]] {
+    DATA[12..LOCALE_START].as_chunks::<4>().0
+}
+
 fn text(pointer: u32) -> &'static str {
     let start = TEXT_START + (pointer & ((1 << 23) - 1)) as usize;
     let len = (pointer >> 23) as usize;
@@ -83,9 +87,14 @@ impl DisplayLocale {
 
     fn record(self, kind: u8, width: u8, code: &str) -> Option<&'static str> {
         let key = [kind, width];
-        let records = DATA[12..LOCALE_START].as_chunks::<4>().0;
-        let needle = code.bytes().map(|b| b.to_ascii_lowercase());
-        let key_id = records
+        let needle = code.bytes().map(|b| {
+            if kind == b'c' {
+                b.to_ascii_uppercase()
+            } else {
+                b.to_ascii_lowercase()
+            }
+        });
+        let key_id = keys()
             .binary_search_by(|&entry| {
                 let k = text(u32::from_le_bytes(entry)).as_bytes();
                 k[..2]
@@ -219,6 +228,14 @@ fn write_nested<E>(
         name = &name[i + bracket.len_utf8()..];
     }
     append(name)
+}
+
+pub fn currency_codes() -> impl Iterator<Item = &'static str> {
+    let english = DisplayLocale::fallback();
+    keys().iter().filter_map(move |&entry| {
+        let code = text(u32::from_le_bytes(entry)).strip_prefix("c0")?;
+        english.record(b'c', b'0', code).map(|_| code)
+    })
 }
 
 pub fn canonical_language(code: &str) -> Result<Locale, LocaleError> {

@@ -210,7 +210,12 @@ impl TimeZone {
         {
             return Ok(Self::Utc(utc));
         }
-        lookup(name, ledger, &mut poll)
+        let zone = lookup(name, ledger, &mut poll);
+        #[cfg(all(unix, feature = "intl"))]
+        if matches!(zone, Err(TimeZoneError::Unavailable)) {
+            return embedded(name, ledger, &mut poll);
+        }
+        zone
     }
 
     pub(crate) fn offset_seconds(&self, utc: i64) -> i32 {
@@ -511,10 +516,17 @@ fn tzdb_entry(name: &str) -> Option<tzdb::Entry> {
     Some(tzdb::INDEX[i])
 }
 
+#[cfg(feature = "intl")]
+pub(crate) fn primary_identifiers() -> impl Iterator<Item = &'static str> {
+    tzdb::INDEX.iter().filter_map(|&(id, primary, ..)| {
+        (id == "UTC" || id == primary && !matches!(id, "Etc/UTC" | "Etc/GMT")).then_some(id)
+    })
+}
+
 #[cfg(not(unix))]
 use embedded as lookup;
 
-#[cfg(any(not(unix), test))]
+#[cfg(any(not(unix), test, feature = "intl"))]
 fn embedded(
     name: &str,
     ledger: &HeapLedger,

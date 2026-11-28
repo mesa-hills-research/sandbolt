@@ -1470,8 +1470,6 @@ test/intl402/Temporal/ZonedDateTime/from/leap-year-hebrew.js
 test/intl402/Temporal/ZonedDateTime/from/non-positive-single-era-year.js
 test/intl402/Temporal/ZonedDateTime/from/roundtrip-from-property-bag.js
 test/intl402/Temporal/ZonedDateTime/from/roundtrip-from-string.js
-test/intl402/Temporal/ZonedDateTime/from/timezone-case-insensitive.js
-test/intl402/Temporal/ZonedDateTime/iana-legacy-names.js
 test/intl402/Temporal/ZonedDateTime/links.js
 test/intl402/Temporal/ZonedDateTime/prototype/add/basic-buddhist.js
 test/intl402/Temporal/ZonedDateTime/prototype/add/basic-chinese.js
@@ -1579,14 +1577,11 @@ test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-islamic-umalqura.
 test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-japanese.js
 test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-persian.js
 test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-roc.js
-test/intl402/Temporal/ZonedDateTime/prototype/equals/canonical-not-equal.js
 test/intl402/Temporal/ZonedDateTime/prototype/equals/canonicalize-calendar.js
 test/intl402/Temporal/ZonedDateTime/prototype/equals/different-calendar-not-equal.js
 test/intl402/Temporal/ZonedDateTime/prototype/equals/infinity-throws-rangeerror.js
-test/intl402/Temporal/ZonedDateTime/prototype/equals/timezone-case-insensitive.js
 test/intl402/Temporal/ZonedDateTime/prototype/era/basic.js
 test/intl402/Temporal/ZonedDateTime/prototype/eraYear/basic.js
-test/intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js
 test/intl402/Temporal/ZonedDateTime/prototype/inLeapYear/basic-buddhist.js
 test/intl402/Temporal/ZonedDateTime/prototype/inLeapYear/basic-chinese.js
 test/intl402/Temporal/ZonedDateTime/prototype/inLeapYear/basic-coptic.js
@@ -1783,7 +1778,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/toString/calendarname-undefined.js
 test/intl402/Temporal/ZonedDateTime/prototype/toString/calendarname-wrong-type.js
 test/intl402/Temporal/ZonedDateTime/prototype/toString/options-combinations.js
 test/intl402/Temporal/ZonedDateTime/prototype/toString/options-undefined.js
-test/intl402/Temporal/ZonedDateTime/prototype/toString/timezone.js
 test/intl402/Temporal/ZonedDateTime/prototype/until/basic-buddhist.js
 test/intl402/Temporal/ZonedDateTime/prototype/until/basic-chinese.js
 test/intl402/Temporal/ZonedDateTime/prototype/until/basic-coptic.js
@@ -1925,8 +1919,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/withTimeZone/preserves-calendar.js
 test/intl402/Temporal/ZonedDateTime/prototype/year/arithmetic-year.js
 test/intl402/Temporal/ZonedDateTime/prototype/year/epoch-year.js
 test/intl402/Temporal/ZonedDateTime/prototype/yearOfWeek/non-iso-week-of-year.js
-test/intl402/Temporal/ZonedDateTime/supported-values-of.js
-test/intl402/Temporal/ZonedDateTime/timezone-case-insensitive.js
 test/staging/Temporal/removed-methods.js
 
 # Calendars other than ISO 8601 are not implemented.
@@ -2249,7 +2241,6 @@ test/intl402/DurationFormat/prototype/resolvedOptions/
 test/intl402/DurationFormat/prototype/toStringTag/
 test/intl402/DurationFormat/supportedLocalesOf/
 test/intl402/FallbackSymbol/
-test/intl402/Intl/supportedValuesOf/builtin.js
 test/intl402/Intl/supportedValuesOf/calendars-accepted-by-DateTimeFormat.js
 test/intl402/Intl/supportedValuesOf/calendars-accepted-by-DisplayNames.js
 test/intl402/Intl/supportedValuesOf/calendars-required-by-intl-era-monthcode.js
@@ -2257,21 +2248,13 @@ test/intl402/Intl/supportedValuesOf/calendars.js
 test/intl402/Intl/supportedValuesOf/coerced-to-string.js
 test/intl402/Intl/supportedValuesOf/collations-accepted-by-Collator.js
 test/intl402/Intl/supportedValuesOf/collations.js
-test/intl402/Intl/supportedValuesOf/currencies-accepted-by-DisplayNames.js
 test/intl402/Intl/supportedValuesOf/currencies-accepted-by-NumberFormat.js
-test/intl402/Intl/supportedValuesOf/currencies.js
-test/intl402/Intl/supportedValuesOf/invalid-key.js
-test/intl402/Intl/supportedValuesOf/length.js
-test/intl402/Intl/supportedValuesOf/name.js
 test/intl402/Intl/supportedValuesOf/numberingSystems-accepted-by-DateTimeFormat.js
 test/intl402/Intl/supportedValuesOf/numberingSystems-accepted-by-NumberFormat.js
 test/intl402/Intl/supportedValuesOf/numberingSystems-accepted-by-RelativeTimeFormat.js
 test/intl402/Intl/supportedValuesOf/numberingSystems-with-simple-digit-mappings.js
 test/intl402/Intl/supportedValuesOf/numberingSystems.js
-test/intl402/Intl/supportedValuesOf/prop-desc.js
 test/intl402/Intl/supportedValuesOf/timeZones-accepted-by-DateTimeFormat.js
-test/intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js
-test/intl402/Intl/supportedValuesOf/timeZones.js
 test/intl402/Intl/supportedValuesOf/units-accepted-by-NumberFormat.js
 test/intl402/Intl/supportedValuesOf/units.js
 test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js

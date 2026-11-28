@@ -116,6 +116,31 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+fn supported_values_enumerates_names_from_their_services() {
+    use crate::builtins::time_zone::primary_identifiers;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    for name in primary_identifiers() {
+        engine
+            .set_time_zone(name)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const zones = Intl.supportedValuesOf('timeZone');
+            const currencies = Intl.supportedValuesOf({toString() { return 'currency'; }});
+            const english = new Intl.DisplayNames('en', {type:'currency', fallback:'none'});
+            [zones.includes('UTC'), zones.includes('Etc/GMT+12'), zones.includes('Etc/UTC'),
+             currencies.includes('USD'), currencies.includes('ZMK'),
+             currencies.every(code => english.of(code) !== undefined),
+             currencies !== Intl.supportedValuesOf('currency')].join('|')"#,
+        ),
+        "true|true|false|true|true|true|true"
+    );
+}
+
+#[test]
 fn display_names_resolve_codes_styles_and_inherited_names() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
