@@ -173,6 +173,10 @@ impl HeapLedger {
             return run();
         }
         let used = account.used_bytes.load(Relaxed);
+        if used > account.limit_bytes - account.reserve_bytes {
+            // Existing emergency allocations must not become ordinary credit.
+            return run();
+        }
         let _restore = RestoreCredit {
             account,
             previous: CREDIT.replace(Credit {
@@ -780,6 +784,19 @@ mod tests {
             assert_eq!(ledger.0.used_bytes.load(Relaxed), initial + 57);
         });
         assert_eq!(ledger.used_bytes(), initial);
+    }
+
+    #[test]
+    fn an_entry_above_the_ordinary_limit_keeps_the_emergency_reserve() {
+        let ledger = HeapLedger::new_local(4 * CREDIT_CHUNK, 64).unwrap();
+        let room = ledger.limit_bytes() - ledger.reserve_bytes() - ledger.used_bytes();
+        let _charge = HeapCharge::new(&ledger, room).unwrap();
+        ledger.charge(20, true).unwrap();
+        ledger.with_local_credit(|| {
+            ledger.release_bytes(10);
+            assert_eq!(ledger.charge_bytes(10), Err(AllocError::Limit));
+        });
+        ledger.release_bytes(10);
     }
 
     #[test]
