@@ -2273,6 +2273,9 @@ fn a_stop_ends_a_loop_within_a_bound() {
         "(async () => { for (;;) await null; })()",
     ] {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        // Measure the bound with normal collection pacing.
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
         let stop = Arc::new(AtomicBool::new(false));
         engine.set_interrupt_handler(Some(Box::new({
             let stop = stop.clone();
