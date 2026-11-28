@@ -666,90 +666,6 @@ test/annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js
 test/annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js
 test/staging/sm/statements/regress-642975.js
 
-# An assignment to a name resolves the name after evaluating the right-hand side.
-# When the right-hand side declares a closer binding with a sloppy direct eval, the value goes to
-# that binding instead of the one the name referred to first.
-test/language/expressions/assignment/S11.13.1_A6_T1.js
-test/language/expressions/assignment/S11.13.1_A6_T2.js
-test/language/expressions/compound-assignment/S11.13.2_A6.1_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.2_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.3_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.4_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.5_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.6_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.7_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.8_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.9_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.10_T1.js
-test/language/expressions/compound-assignment/S11.13.2_A6.11_T1.js
-
-# DataView byteLength and byteOffset throw for a detached or out-of-bounds view.
-# They throw a TypeError when the buffer is detached or has shrunk past the view. The spec now has
-# them return 0.
-test/built-ins/DataView/prototype/byteLength/detached-buffer.js
-test/built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js
-test/built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js
-test/built-ins/DataView/prototype/byteOffset/detached-buffer.js
-test/built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js
-test/built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js
-
-# Promise.try always returns a new promise.
-# These tests expect it to return the callback's result as it is when that is a promise of the
-# same constructor, as Promise.resolve does.
-test/built-ins/Promise/try/avoids-wrap-for-subclass.js
-test/built-ins/Promise/try/avoids-wrap.js
-
-# Atomics functions read the typed array's length after converting their arguments.
-# When the conversion detaches or shrinks the buffer, they throw a RangeError for the index. The
-# spec reads the length first, then throws a TypeError for a detached buffer, and Atomics.notify
-# returns 0 for a buffer that isn't shared.
-test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-detached.js
-test/built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-resize-to-zero.js
-test/staging/sm/Atomics/detached-buffers.js
-
-# A derived class constructor without super() can't read the enclosing function's variables.
-# It throws ReferenceError: missing closure binding. The SharedTypedArray class of
-# harness/sm/non262-TypedArray-shell.js is such a constructor.
-test/staging/sm/TypedArray/Tconstructor-fromTypedArray-byteLength.js
-test/staging/sm/TypedArray/at.js
-test/staging/sm/TypedArray/bug1526838.js
-test/staging/sm/TypedArray/element-setting-converts-using-ToNumber.js
-test/staging/sm/TypedArray/entries.js
-test/staging/sm/TypedArray/every-and-some.js
-test/staging/sm/TypedArray/fill.js
-test/staging/sm/TypedArray/find-and-findIndex.js
-test/staging/sm/TypedArray/findLast-and-findLastIndex.js
-test/staging/sm/TypedArray/forEach.js
-test/staging/sm/TypedArray/from_basics.js
-test/staging/sm/TypedArray/from_constructor.js
-test/staging/sm/TypedArray/from_errors.js
-test/staging/sm/TypedArray/from_iterable.js
-test/staging/sm/TypedArray/from_mapping.js
-test/staging/sm/TypedArray/from_realms.js
-test/staging/sm/TypedArray/from_this.js
-test/staging/sm/TypedArray/has-property-op.js
-test/staging/sm/TypedArray/includes.js
-test/staging/sm/TypedArray/indexOf-and-lastIndexOf.js
-test/staging/sm/TypedArray/join.js
-test/staging/sm/TypedArray/keys.js
-test/staging/sm/TypedArray/map-and-filter.js
-test/staging/sm/TypedArray/object-defineproperty.js
-test/staging/sm/TypedArray/of.js
-test/staging/sm/TypedArray/reduce-and-reduceRight.js
-test/staging/sm/TypedArray/reverse.js
-test/staging/sm/TypedArray/set-with-receiver.js
-test/staging/sm/TypedArray/set-wrapped.js
-test/staging/sm/TypedArray/slice-bitwise-same.js
-test/staging/sm/TypedArray/slice.js
-test/staging/sm/TypedArray/sort-negative-nan.js
-test/staging/sm/TypedArray/sort_byteoffset.js
-test/staging/sm/TypedArray/sort_large_countingsort.js
-test/staging/sm/TypedArray/sorting_buffer_access.js
-test/staging/sm/TypedArray/toLocaleString-nointl.js
-test/staging/sm/TypedArray/toLocaleString.js
-test/staging/sm/TypedArray/toString.js
-test/staging/sm/TypedArray/values.js
-
 # Reading caller or arguments on a sloppy function gives undefined.
 # These SpiderMonkey tests expect the legacy function reflection of SpiderMonkey and V8 (the
 # calling function, the active arguments object, or null), which the spec leaves out.
@@ -784,49 +700,7 @@ test/staging/sm/regress/regress-610026.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
 
-# A labelled function declaration in a sloppy block isn't hoisted to the start of the block.
-# So it can't be called before it, and it doesn't replace an earlier declaration of the same
-# name.
-test/staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js
-test/staging/sm/lexical-environment/block-scoped-functions-deprecated-redecl.js
-
-# A function declared in a direct eval can't read the let and const declarations of that eval.
-test/staging/sm/lexical-environment/eval-has-lexical-environment.js
-
-# A block function in a sloppy direct eval inside a with statement is assigned to the with object.
-# It should go to the variable of the function around the with statement.
-test/staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js
-
-# Assignments in a class's computed property names follow sloppy rules in sloppy code.
-# So a write that strict code rejects goes through. Class bodies are strict code.
-test/staging/sm/class/strictExecution.js non-strict
-
-# super() in a direct eval in a derived class constructor doesn't bind the constructor's this.
-test/staging/sm/class/derivedConstructorArrowEvalNestedSuperCall.js
-test/staging/sm/class/derivedConstructorArrowEvalSuperCall.js
-
-# Function.prototype.toString writes a bound function as function bound name() { [native code] }.
-# That lacks the NativeFunction syntax the spec requires. function-toString-builtin-name.js also
-# expects no name for an anonymous bound function, which the spec allows but doesn't require.
-test/staging/sm/Function/function-bind.js
-test/staging/sm/Function/function-toString-builtin-name.js
-test/staging/sm/Function/function-toString-builtin.js
-
-# The Function constructor parses its parameters and body as one text.
-# So it accepts parameters that open a comment the body closes, as in new Function("/*", "*/) {").
-# The spec parses them apart.
-test/staging/sm/Function/invalid-parameter-list.js
-
 # These tests expect SpiderMonkey's parsing of date strings outside the ISO format.
 # The spec leaves the parsing of such strings to the implementation.
 test/staging/sm/Date/non-iso.js
 test/staging/sm/Date/two-digit-years.js
-
-# Math.atanh is less accurate than this test allows.
-# Math.atanh(-0.9999983310699463) is 392 units in the last place from the exact result, where the
-# test allows 2. The spec leaves the accuracy of Math.atanh to the implementation.
-test/staging/sm/Math/atanh-approx.js
-
-# TypedArray.prototype.with throws a TypeError when the value's conversion detaches the buffer.
-# The spec throws a RangeError.
-test/staging/sm/TypedArray/with.js

@@ -5,7 +5,7 @@ use crate::{
 use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     pub(crate) fn predeclare_vars(&mut self, body: &[StmtId], scope: u16) -> Result {
         for &id in body {
             self.scan_var(id, scope)?;
@@ -83,9 +83,22 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn declaration_node(&self, mut id: StmtId) -> &'a Node<Stmt> {
+        loop {
+            let node = self.ast().stmt(id);
+            id = match node.kind {
+                Stmt::Label { body, .. } => body,
+                Stmt::Export(
+                    ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
+                ) => id,
+                _ => return node,
+            };
+        }
+    }
+
     fn predeclare_stmt(&mut self, id: StmtId, top: bool) -> Result {
         let scope = self.f().scope;
-        let node = self.ast().stmt(id);
+        let node = self.declaration_node(id);
         match &node.kind {
             Stmt::Declaration(decl) if decl.kind != DeclKind::Var => self.declare(decl, scope)?,
             Stmt::Function(f) => {
@@ -118,9 +131,6 @@ impl Emitter<'_> {
                     .unwrap_or(BuiltinAtom::DefaultExport.id());
                 self.bind(name, VarKind::Let, scope)?;
             }
-            Stmt::Export(
-                ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
-            ) => self.predeclare_stmt(*id, top)?,
             Stmt::Export(ExportDeclaration::DefaultExpression(_)) => {
                 self.bind(BuiltinAtom::DefaultExport.id(), VarKind::Const, scope)?;
             }
@@ -132,13 +142,7 @@ impl Emitter<'_> {
     fn hoist(&mut self, body: &[StmtId], top: bool) -> Result {
         let mut initialized = std::collections::HashSet::new();
         for &id in body {
-            let node = self.ast().stmt(id);
-            let node = match node.kind {
-                Stmt::Export(
-                    ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
-                ) => self.ast().stmt(id),
-                _ => node,
-            };
+            let node = self.declaration_node(id);
             if let Stmt::Function(function) = &node.kind {
                 let name = function
                     .name
@@ -214,9 +218,17 @@ impl Emitter<'_> {
             }
             parent = self.f().scopes[usize::from(index)].info.parent;
         }
-        self.bind(name, VarKind::Var, variable)?;
+        let new = self.declaration_slot(variable, name).is_none();
+        let slot = self.bind(name, VarKind::Var, variable)?;
+        if new && matches!(slot, Slot::Global(_)) && self.direct_eval_entry() {
+            self.fm().annex_eval_vars.insert(name);
+        }
         self.fm().annex_mirrors.insert((scope, name), variable);
         Ok(())
+    }
+
+    fn direct_eval_entry(&self) -> bool {
+        self.current == 0 && matches!(self.options.goal, ParseGoal::DirectEval { .. })
     }
 
     pub(crate) fn scoped_body(&mut self, body: &[StmtId], top: bool) -> Result {
@@ -317,7 +329,13 @@ impl Emitter<'_> {
                     let name = self.atom(&name.name)?;
                     if let Some(&scope) = self.f().annex_mirrors.get(&(self.f().scope, name)) {
                         self.read(name);
-                        self.ir(IrOp::ScopePutVar(ScopedName { name, scope }));
+                        if self.direct_eval_entry()
+                            && self.declaration_slot(scope, name) == Some(Slot::Global(name))
+                        {
+                            self.flag(DefineFunc, name, ANNEX_B_VAR);
+                        } else {
+                            self.ir(IrOp::ScopePutVar(ScopedName { name, scope }));
+                        }
                     }
                 }
             }
@@ -425,7 +443,7 @@ impl Emitter<'_> {
                         for name in labels {
                             self.control(Some(name), exit, None, depth, false);
                         }
-                        self.single_statement(*body)?;
+                        self.statement(*body)?;
                         self.fm().control.truncate(before);
                         self.mark(exit);
                     }

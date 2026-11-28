@@ -46,6 +46,38 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether a direct eval in the current function could declare a
+    /// variable that comes before the binding `name` resolves to. Sloppy
+    /// eval code declares its variables in the variable scope of the
+    /// function that runs it, or in a scope of their own between the
+    /// parameters and the body, as `prepare_eval_objects` sets up.
+    pub(crate) fn eval_can_shadow(&self, name: ScopedName) -> bool {
+        let draft = self.f();
+        if self.strict_in(name.scope)
+            || (draft.parent.is_none()
+                && !matches!(
+                    self.options.goal,
+                    sandbolt_syntax::ParseGoal::FunctionBody { .. }
+                ))
+        {
+            return false;
+        }
+        let mut scope = name.scope;
+        loop {
+            let block = &draft.scopes[usize::from(scope)];
+            if block.names.contains_key(&name.name) {
+                return false;
+            }
+            if scope == draft.vars_scope || block.parameter_end {
+                return true;
+            }
+            match block.info.parent {
+                Some(parent) => scope = parent,
+                None => return false,
+            }
+        }
+    }
+
     /// Whether `name` resolves to a global without passing a `with` scope,
     /// in code that can't call `eval` directly, and if so, whether this
     /// script declares it lexically, which makes it a binding that can't
@@ -230,7 +262,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn write_slot(&self, slot: Slot, name: UnitAtom, init: bool, out: &mut Vec<IrOp>) {
+    fn write_slot(&self, slot: Slot, name: ScopedName, init: bool, out: &mut Vec<IrOp>) {
         use Opcode::*;
         let (is_const, kind, tdz) = match slot {
             Slot::Local(n) => {
@@ -247,8 +279,8 @@ impl Emitter<'_> {
             if tdz {
                 out.extend([self.read_slot(slot, false), plain(Drop)]);
             }
-            if kind != VarKind::FunctionName || self.f().bytecode.strict {
-                out.push(resolved(ThrowError, Operands::AtomU8(name, 0)));
+            if kind != VarKind::FunctionName || self.strict_in(name.scope) {
+                out.push(resolved(ThrowError, Operands::AtomU8(name.name, 0)));
             } else {
                 out.push(plain(Drop));
             }
@@ -325,7 +357,7 @@ impl Emitter<'_> {
             }
             Access::Call => out.extend([plain(Undefined), self.read_slot(slot, false)]),
             Access::Write | Access::Init => {
-                self.write_slot(slot, name.name, matches!(action, Access::Init), out)
+                self.write_slot(slot, name, matches!(action, Access::Init), out)
             }
             Access::Delete => out.push(if let Slot::Global(a) = slot {
                 resolved(DeleteVar, Operands::Atom(a))
@@ -502,18 +534,30 @@ impl Emitter<'_> {
             };
             let original = std::mem::take(&mut self.fm().ir);
             let globals = std::mem::take(&mut self.fm().globals);
-            let flags = |kind, function| {
-                (if kind == VarKind::Var { 0 } else { 128 }) | (if function { 64 } else { 0 })
+            let annex = std::mem::take(&mut self.fm().annex_eval_vars);
+            let flags = |atom, kind, function| {
+                (if kind == VarKind::Var { 0 } else { 128 })
+                    | (if function { 64 } else { 0 })
+                    | (if annex.contains(&atom) {
+                        ANNEX_B_VAR
+                    } else {
+                        0
+                    })
             };
             let mut prologue = std::mem::take(&mut self.fm().prologue);
+            // Hoisted functions can capture a binding before this function's
+            // first statement. Set up its temporal dead zone before they do.
+            for &slot in &self.f().scopes[0].lexical {
+                prologue.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+            }
             for &(atom, kind, function) in &globals {
                 prologue.push(resolved(
                     CheckDefineVar,
-                    Operands::AtomU8(atom, flags(kind, function.is_some())),
+                    Operands::AtomU8(atom, flags(atom, kind, function.is_some())),
                 ));
             }
             for (atom, kind, function) in globals {
-                let attributes = flags(kind, function.is_some())
+                let attributes = flags(atom, kind, function.is_some())
                     | if matches!(kind, VarKind::Const | VarKind::Using | VarKind::AwaitUsing) {
                         0
                     } else {
@@ -558,8 +602,10 @@ impl Emitter<'_> {
                     }
                     IrOp::EnterScope(scope) => {
                         out.push(op);
-                        for &slot in &self.f().scopes[usize::from(scope)].lexical {
-                            out.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+                        if scope != 0 {
+                            for &slot in &self.f().scopes[usize::from(scope)].lexical {
+                                out.push(resolved(SetLocUninitialized, Operands::Local(slot)));
+                            }
                         }
                     }
                     IrOp::DisposeScope(scope) => {

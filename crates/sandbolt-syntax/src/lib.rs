@@ -100,12 +100,80 @@ impl std::fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 pub fn parse(source: &SourceText, opts: ParseOptions) -> Result<ParsedProgram, ParseError> {
+    parse_with(source, opts, None)
+}
+
+#[derive(Clone, Copy)]
+struct DynamicFunction {
+    parameters: Span,
+    body: Span,
+    is_async: bool,
+    is_generator: bool,
+}
+
+/// Parses a Function constructor's parameter text and body as separate inputs.
+pub fn parse_dynamic_function(
+    parameters: &[u16],
+    body: &[u16],
+    is_async: bool,
+    is_generator: bool,
+    opts: ParseOptions,
+) -> Result<(SourceText, ParsedProgram), ParseError> {
+    let prefix = match (is_async, is_generator) {
+        (true, true) => "(async function* anonymous(",
+        (true, false) => "(async function anonymous(",
+        (false, true) => "(function* anonymous(",
+        (false, false) => "(function anonymous(",
+    };
+    let encoded_len = |text: &[u16]| -> usize {
+        text.iter()
+            .map(|unit| match unit {
+                0..=0x7f => 1,
+                0x80..=0x7ff => 2,
+                _ => 3,
+            })
+            .sum()
+    };
+    let separator = "\n) {\n";
+    let suffix = "\n})";
+    let parameter_end = prefix.len() + encoded_len(parameters);
+    let body_start = parameter_end + separator.len();
+    let body_end = body_start + encoded_len(body);
+    if body_end + suffix.len() > opts.max_bytes || u32::try_from(body_end + suffix.len()).is_err() {
+        return Err(ParseError::new(
+            &SourceText::from_utf8("<Function>", ""),
+            ParseErrorKind::OutOfMemory,
+            Span::default(),
+            "Source exceeds the parse byte limit",
+        ));
+    }
+    let mut text: Vec<u16> = prefix.encode_utf16().collect();
+    text.extend_from_slice(parameters);
+    text.extend(separator.encode_utf16());
+    text.extend_from_slice(body);
+    text.extend(suffix.encode_utf16());
+    let source = SourceText::from_utf16("<Function>", text);
+    let parts = DynamicFunction {
+        parameters: Span::new(prefix.len() as u32, parameter_end as u32),
+        body: Span::new(body_start as u32, body_end as u32),
+        is_async,
+        is_generator,
+    };
+    let program = parse_with(&source, opts, Some(parts))?;
+    Ok((source, program))
+}
+
+fn parse_with(
+    source: &SourceText,
+    opts: ParseOptions,
+    dynamic: Option<DynamicFunction>,
+) -> Result<ParsedProgram, ParseError> {
     const INLINE_DEPTH: usize = 48;
     let inline = ParseOptions {
         max_depth: opts.max_depth.min(INLINE_DEPTH),
         ..opts
     };
-    match parse_inner(source, inline) {
+    match parse_inner(source, inline, dynamic) {
         Err(e) if e.kind == ParseErrorKind::StackOverflow && opts.max_depth > INLINE_DEPTH => (),
         result => return result,
     }
@@ -120,7 +188,7 @@ pub fn parse(source: &SourceText, opts: ParseOptions) -> Result<ParsedProgram, P
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .stack_size(stack_size)
-            .spawn_scoped(scope, move || parse_inner(source, opts))
+            .spawn_scoped(scope, move || parse_inner(source, opts, dynamic))
             .map_err(|_| {
                 ParseError::new(
                     source,
@@ -135,8 +203,16 @@ pub fn parse(source: &SourceText, opts: ParseOptions) -> Result<ParsedProgram, P
     })
 }
 
-fn parse_inner(source: &SourceText, opts: ParseOptions) -> Result<ParsedProgram, ParseError> {
-    let program = parser::Parser::new(source, opts)?.program()?;
+fn parse_inner(
+    source: &SourceText,
+    opts: ParseOptions,
+    dynamic: Option<DynamicFunction>,
+) -> Result<ParsedProgram, ParseError> {
+    let parser = parser::Parser::new(source, opts)?;
+    let program = match dynamic {
+        Some(parts) => parser.dynamic_function(parts)?,
+        None => parser.program()?,
+    };
     validate::validate(source, opts, &program)?;
     Ok(program)
 }

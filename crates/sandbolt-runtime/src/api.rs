@@ -374,7 +374,16 @@ pub(crate) fn compile_text(
     source: &SourceText,
     parse: ParseOptions,
 ) -> JsResult<ProgramImage> {
-    sandbolt_compiler::compile_source(source, parse).map_err(|error| match error {
+    sandbolt_compiler::compile_source(source, parse)
+        .map_err(|error| throw_compile_error(ctx, source, error))
+}
+
+pub(crate) fn throw_compile_error(
+    ctx: &mut ExecCtx<'_, '_>,
+    source: &SourceText,
+    error: CompileError,
+) -> Abrupt {
+    match error {
         CompileError::Syntax { message, line, col } => {
             exec::stack::throw_syntax_error(ctx, &message, &source.filename, line, col)
         }
@@ -382,7 +391,7 @@ pub(crate) fn compile_text(
         CompileError::StackOverflow => ctx.stack_overflow(),
         #[allow(unreachable_patterns)]
         other => ctx.throw_error(ErrorKind::Internal, &format!("{other:?}")),
-    })
+    }
 }
 
 pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOptions<'static> {

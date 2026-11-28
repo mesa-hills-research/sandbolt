@@ -1344,6 +1344,112 @@ fn classes_use_super_and_private_brands() {
 }
 
 #[test]
+fn class_strictness_covers_computed_names_without_changing_the_caller() {
+    assert_eq!(
+        run(r#"
+        const outcome = f => { try { return f(); } catch (e) { return e.name; } };
+        function named() {
+            return outcome(function f() { class C { [f = 3]() {} } });
+        }
+        function fromEval() {
+            class C { [eval('var hidden = 4; "key"')]() {} }
+            return typeof hidden;
+        }
+        function remove() {
+            const a = Object.create(null);
+            for (let i = 0; i < 80; ++i) a[i] = i;
+            Object.defineProperty(a, 70, {configurable: false});
+            return outcome(() => { class C { [delete a[70]]() {} } });
+        }
+        function* gen() { class C { [yield 5]() {} } return 'key' in C.prototype; }
+        const iter = gen();
+        [named(), fromEval(), remove(), Object.preventExtensions({}).x = 4,
+         iter.next().value, iter.next('key').value].join(',')
+        "#),
+        "TypeError,undefined,TypeError,4,5,true"
+    );
+}
+
+#[test]
+fn derived_constructors_without_super_read_enclosing_bindings() {
+    // A class whose constructor captures the enclosing frame, with no other
+    // closure there, so `define_class` is the only instruction that captures.
+    assert_eq!(
+        run(r#"
+        function fromVar() { var base = 1; class S extends Object { constructor() { return {b: base}; } } return new S().b; }
+        function fromParam(p) { class S extends Object { constructor() { return {b: p}; } } return new S().b; }
+        function fromLet() { let l = 3; const c = 4; class S extends Object { constructor() { return {b: l + c}; } } return new S().b; }
+        function computed(p) { var key = 'k'; var o = {[key]: class extends Object { constructor() { return {b: p, n: o.k.name}; } }}; var r = new o.k(); return r.b + r.n; }
+        function kept(a) { var x = 6; var C = class extends Object { constructor() { x++; return {b: a + x}; } }; var o = new C(); return [o.b, a, x].join('/'); }
+        function* gen(p) { class S extends Object { constructor() { return {b: p}; } } yield new S().b; }
+        [fromVar(), fromParam(2), fromLet(), computed(5), kept(10), gen(8).next().value].join(',')
+        "#),
+        "1,2,7,5k,17/10/7,8"
+    );
+}
+
+#[test]
+fn assignment_stores_to_the_binding_named_before_a_direct_eval_shadows_it() {
+    // The value on the right declares a closer `x` with a sloppy direct
+    // eval. The store still goes to the `x` the name meant before.
+    assert_eq!(
+        run(r#"
+        function plain() { var x = 0; var inner = (function () { x = (eval("var x = 2"), 1); return x; })(); return [inner, x]; }
+        function compound() { var x = 3; var inner = (function () { x *= (eval("var x = 2"), 4); return x; })(); return [inner, x]; }
+        function logical() { var x = 0; var inner = (function () { x ||= (eval("var x = 2"), 5); return x; })(); return [inner, x]; }
+        function arrayDefault() { var x = 0; var inner = (function () { [x = (eval("var x = 2"), 7)] = []; return x; })(); return [inner, x]; }
+        function objectDefault() { var x = 0; var inner = (function () { ({x = (eval("var x = 2"), 7)} = {}); return x; })(); return [inner, x]; }
+        function parameter(a = 1) { a = (eval("var a = 2"), 3); return [a, (() => a)()]; }
+        function arrow() { var x = 0; var inner = (() => { x = (eval("var x = 2"), 1); return x; })(); return [inner, x]; }
+        var g = 0;
+        function global() { var inner = (function () { g = (eval("var g = 2"), 1); return g; })(); return [inner, g]; }
+        function nested() { var x = 0; var inner = (function () { x = (function () { eval("var x = 2"); return 9; })(); return x; })(); return [inner, x]; }
+        function same() { var x = 0; x = (eval("var x = 2"), 1); return x; }
+        [plain(), compound(), logical(), arrayDefault(), objectDefault(), parameter(), arrow(), global(), nested(), same()].join(' ')
+        "#),
+        "2,1 2,12 2,5 2,7 2,7 2,2 2,1 2,1 9,9 1"
+    );
+}
+
+#[test]
+fn assignment_references_keep_the_binding_write_rules() {
+    assert_eq!(
+        run(r#"
+        function result(write) { try { return write(); } catch (e) { return e.name; } }
+        function ordinary() { const x = 1; return [result(function () { return x = (eval(''), 3); }), x]; }
+        function shadowed() { const x = 1; return [result(function () { return x += (eval('var x = 2'), 3); }), x]; }
+        function resource() { using x = null; return [result(function () { return x = (eval(''), 3); }), x === null]; }
+        function beforeInit() {
+            const r = result(function () { return x = (eval(''), 3); });
+            const x = 1;
+            return r;
+        }
+        function fromWith() {
+            const x = 1;
+            const o = {x: 0};
+            let r;
+            with ({}) { try { x = 3; } catch (e) { r = e.name; } }
+            with (o) { x = 3; }
+            return [r, x, o.x];
+        }
+        function withName() {
+            return (function f() { const before = f; let r; with ({}) { r = (f = 3); } return [r, f === before]; })();
+        }
+        function sloppyName() {
+            return (function f() { const before = f; const r = (function () { return f = (eval(''), 3); })(); return [r, f === before]; })();
+        }
+        function strictName() {
+            return (function f() { 'use strict'; return result(() => eval('f = 3')); })();
+        }
+        const globalX = 1;
+        function globalConst() { return [result(function () { return globalX = (eval(''), 3); }), globalX]; }
+        [ordinary(), shadowed(), resource(), beforeInit(), fromWith(), withName(), sloppyName(), strictName(), globalConst()].join(' ')
+        "#),
+        "TypeError,1 TypeError,1 TypeError,true ReferenceError TypeError,1,3 3,true 3,true TypeError TypeError,1"
+    );
+}
+
+#[test]
 fn rethrow_keeps_error_creation_frames() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine

@@ -1,10 +1,13 @@
 use std::fmt;
 use std::hash::Hash;
 
+use crate::atom::PropKey;
+
 const TAG_BASE: u64 = 0xfff8_0000_0000_0000;
 const TAG_SHIFT: u32 = 47;
 const PAYLOAD_MASK: u64 = (1 << TAG_SHIFT) - 1;
 const INDEX_MASK: u64 = (1 << 31) - 1;
+const BINDING_KEY_PREFIX: u64 = TAG_BASE | (7 << TAG_SHIFT) | (1 << 33);
 const AUTO_NATIVE_BIT: u64 = 1 << 46;
 const AUTO_NATIVE_PREFIX: u64 = TAG_BASE | (5 << TAG_SHIFT) | AUTO_NATIVE_BIT;
 const AUTO_NATIVE_MASK: u64 = 0xffff_c000_0000_0000;
@@ -68,6 +71,26 @@ ids!(
 #[repr(transparent)]
 pub struct Value(u64);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BindingWrite {
+    #[default]
+    Mutable,
+    ReadOnly,
+    SloppyNoOp,
+}
+
+impl BindingWrite {
+    pub(crate) fn for_binding(writable: bool, kind: sandbolt_bytecode::VarKind) -> Self {
+        if writable {
+            Self::Mutable
+        } else if kind == sandbolt_bytecode::VarKind::FunctionName {
+            Self::SloppyNoOp
+        } else {
+            Self::ReadOnly
+        }
+    }
+}
+
 impl Value {
     pub const NULL: Self = Self::tag(2, 0);
     pub const UNDEFINED: Self = Self::tag(3, 0);
@@ -105,6 +128,27 @@ impl Value {
 
     pub const fn catch_offset(value: u32) -> Self {
         Self::tag(7, value as u64)
+    }
+    // Kept beside the cell on the operand stack until the reference is used.
+    pub(crate) fn binding_key(key: PropKey, write: BindingWrite) -> Self {
+        let strict_only = match write {
+            BindingWrite::Mutable => unreachable!("mutable binding key"),
+            BindingWrite::ReadOnly => 0,
+            BindingWrite::SloppyNoOp => 1 << 32,
+        };
+        Self(BINDING_KEY_PREFIX | strict_only | u64::from(key.bits()))
+    }
+
+    pub(crate) const fn as_binding_key(self) -> Option<(PropKey, BindingWrite)> {
+        if self.0 & !((1 << 33) - 1) != BINDING_KEY_PREFIX {
+            return None;
+        }
+        let write = if self.0 & (1 << 32) == 0 {
+            BindingWrite::ReadOnly
+        } else {
+            BindingWrite::SloppyNoOp
+        };
+        Some((PropKey::from_bits(self.0 as u32), write))
     }
     pub const fn object(value: ObjId) -> Self {
         Self::tag(8, value.0)
@@ -184,7 +228,7 @@ impl Value {
         self.0 < 0xfff8_8000_0000_0000
     }
     pub const fn is_gc(self) -> bool {
-        self.0 >= 0xfffc_0000_0000_0000
+        self.0 >= 0xfffc_0000_0000_0000 || self.as_binding_key().is_some()
     }
 
     pub const fn as_number(self) -> Option<f64> {
@@ -216,7 +260,10 @@ impl Value {
             4 => ValueKind::Uninitialized,
             5 => ValueKind::Empty,
             6 => ValueKind::ShortBigInt(((data << 17) as i64) >> 17),
-            7 => ValueKind::CatchOffset(data as u32),
+            7 => match self.as_binding_key() {
+                Some((key, write)) => ValueKind::BindingKey(key, write),
+                None => ValueKind::CatchOffset(data as u32),
+            },
             8 => ValueKind::Object(ObjId(data)),
             9 => ValueKind::String(StrId(data)),
             10 => ValueKind::Symbol(SymId(data)),
@@ -253,6 +300,7 @@ pub enum ValueKind {
     Empty,
     ShortBigInt(i64),
     CatchOffset(u32),
+    BindingKey(PropKey, BindingWrite),
     Object(ObjId),
     String(StrId),
     Symbol(SymId),
@@ -310,6 +358,17 @@ mod tests {
         let id = AccId::from_parts((1 << 31) - 1, u16::MAX);
         assert_eq!(Value::accessor(id).bits(), u64::MAX);
         assert_eq!(Value::accessor(id).decode(), ValueKind::Accessor(id));
+    }
+
+    #[test]
+    fn binding_keys_do_not_overlap_catch_offsets() {
+        let key = PropKey::atom(crate::atom::Atom::NAME);
+        for write in [BindingWrite::ReadOnly, BindingWrite::SloppyNoOp] {
+            let value = Value::binding_key(key, write);
+            assert_eq!(value.decode(), ValueKind::BindingKey(key, write));
+            assert!(value.is_gc() && !value.is_number());
+        }
+        assert_eq!(Value::catch_offset(u32::MAX).as_binding_key(), None);
     }
 
     #[test]

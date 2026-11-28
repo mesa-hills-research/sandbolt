@@ -46,6 +46,10 @@ pub(super) fn local_ref(
     slot: usize,
 ) -> JsResult<Value> {
     let cell = capture_slot(frame, slot);
+    debug_assert!(
+        cell < frame.floor as usize,
+        "slot {slot} captured in a frame without capture cells"
+    );
     let cached = ctx.runtime.vm.stack[cell];
     if cached != Value::UNDEFINED {
         return Ok(cached);
@@ -335,17 +339,41 @@ fn define_lexical(ctx: &mut ExecCtx<'_, '_>, key: PropKey, writable: bool) -> Js
     })
 }
 
-fn scoped_ref(ctx: &mut ExecCtx<'_, '_>, code: BcId, key: PropKey) -> JsResult<Option<Value>> {
+pub(super) struct ResolvedBinding {
+    value: Value,
+    write: BindingWrite,
+}
+
+impl ResolvedBinding {
+    pub(super) fn new(value: Value, write: BindingWrite) -> Self {
+        Self { value, write }
+    }
+
+    pub(super) fn property(value: Value) -> Self {
+        Self::new(value, BindingWrite::Mutable)
+    }
+}
+
+fn scoped_ref(
+    ctx: &mut ExecCtx<'_, '_>,
+    code: BcId,
+    key: PropKey,
+) -> JsResult<Option<ResolvedBinding>> {
     if let Some(binding) = super::eval::lookup(ctx, code, key)? {
         return Ok(Some(binding));
     }
-    Ok(lexical(ctx, key).map(|(id, _)| Value::var_ref(id)))
+    Ok(lexical(ctx, key).map(|(id, writable)| {
+        ResolvedBinding::new(
+            Value::var_ref(id),
+            BindingWrite::for_binding(writable, sandbolt_bytecode::VarKind::Var),
+        )
+    }))
 }
 
-fn global_ref(ctx: &mut ExecCtx<'_, '_>, code: BcId, key: PropKey) -> JsResult<Value> {
+fn global_ref(ctx: &mut ExecCtx<'_, '_>, code: BcId, key: PropKey) -> JsResult<ResolvedBinding> {
     match scoped_ref(ctx, code, key)? {
         Some(binding) => Ok(binding),
-        None => global_object_ref(ctx, key),
+        None => global_object_ref(ctx, key).map(ResolvedBinding::property),
     }
 }
 
@@ -400,22 +428,25 @@ fn write_binding<'s>(
     value: Handle<'s>,
     strict: bool,
     initialize: bool,
+    write: BindingWrite,
 ) -> JsResult<()> {
     let object = match ctx.get(binding).decode() {
         ValueKind::VarRef(id) => {
-            if !initialize {
-                if read_ref(ctx, id) == Value::UNINITIALIZED {
+            let uninitialized = read_ref(ctx, id) == Value::UNINITIALIZED;
+            if initialize {
+                if !uninitialized {
+                    let name = binding_name(ctx, key);
+                    return Err(throw_already_initialized(ctx, Some(&name)));
+                }
+            } else {
+                if uninitialized {
                     let name = binding_name(ctx, key);
                     return Err(throw_uninitialized(ctx, Some(&name)));
                 }
-                if let Some(kind) = super::eval::immutable_kind(ctx, id) {
-                    if kind == sandbolt_bytecode::VarKind::FunctionName && !strict {
-                        return Ok(());
-                    }
-                    return Err(throw_read_only(ctx, key));
-                }
-                if lexical(ctx, key) == Some((id, false)) {
-                    return Err(throw_read_only(ctx, key));
+                match write {
+                    BindingWrite::Mutable => {}
+                    BindingWrite::SloppyNoOp if !strict => return Ok(()),
+                    _ => return Err(throw_read_only(ctx, key)),
                 }
             }
             write_ref(ctx, id, ctx.get(value));
@@ -439,14 +470,13 @@ pub(super) fn binding_op(
     code: BcId,
     index: usize,
     inst: Instruction,
+    strict: bool,
 ) -> JsResult<()> {
     use Opcode::*;
     let op = inst.opcode;
-    let strict;
     let fast_global;
     let atom = {
         let cf = compiled(ctx, code);
-        strict = cf.strict;
         fast_global = cf.eval.is_none() && ctx.runtime.modules.is_empty();
         match inst.operands {
             Operands::Atom(atom)
@@ -528,11 +558,11 @@ pub(super) fn binding_op(
                 {
                     return Ok((0, [value, Value::EMPTY], None));
                 }
-                let binding = match binding {
-                    Some(binding) => binding,
+                let value = match binding {
+                    Some(binding) => binding.value,
                     None => global_object_ref(ctx, key)?,
                 };
-                let binding = ctx.root(binding)?;
+                let binding = ctx.root(value)?;
                 (
                     0,
                     [
@@ -556,16 +586,24 @@ pub(super) fn binding_op(
                 }
                 let binding = match binding {
                     Some(binding) => binding,
-                    None => global_object_ref(ctx, key)?,
+                    None => ResolvedBinding::property(global_object_ref(ctx, key)?),
                 };
-                let binding = ctx.root(binding)?;
-                write_binding(ctx, binding, key, h(1), strict, op == PutVarInit)?;
+                let cell = ctx.root(binding.value)?;
+                write_binding(
+                    ctx,
+                    cell,
+                    key,
+                    h(1),
+                    strict,
+                    op == PutVarInit,
+                    binding.write,
+                )?;
                 (1, [Value::EMPTY; 2], None)
             }
             CheckDefineVar | DefineVar | DefineFunc | DeleteVar => {
                 let key = atom.unwrap();
                 if op == DeleteVar {
-                    let binding = global_ref(ctx, code, key)?;
+                    let binding = global_ref(ctx, code, key)?.value;
                     let deleted = match binding.decode() {
                         ValueKind::VarRef(_) => false,
                         ValueKind::Undefined => true,
@@ -576,19 +614,33 @@ pub(super) fn binding_op(
                     };
                     return Ok((0, [Value::bool(deleted), Value::EMPTY], None));
                 }
-                if super::eval::declaration(ctx, code, key, op, (op == DefineFunc).then(|| h(1)))? {
-                    return Ok((usize::from(op == DefineFunc), [Value::EMPTY; 2], None));
-                }
-                let global = ctx.root(Value::object(ctx.realm().global_object))?;
                 let mut flags = match inst.operands {
                     Operands::AtomU8(_, flags) => flags,
                     _ => 0,
                 };
+                let mirror = flags & sandbolt_bytecode::ANNEX_B_VAR != 0;
+                let function = (op == DefineFunc).then(|| h(1));
+                let finished = (usize::from(op == DefineFunc), [Value::EMPTY; 2], None);
+                if super::eval::declaration(ctx, code, key, op, function, mirror)? {
+                    return Ok(finished);
+                }
+                let global = ctx.root(Value::object(ctx.realm().global_object))?;
                 if compiled(ctx, code).eval.is_some() {
                     flags |= 1;
                 }
                 let lexical_binding = flags & 0x80 != 0;
                 let existing = property::get_own_property_attributes(ctx, global, key)?;
+                if mirror {
+                    if lexical(ctx, key).is_some()
+                        || (existing.is_none() && !property::is_extensible(ctx, global)?)
+                    {
+                        return Ok(finished);
+                    }
+                    if let Some(function) = function {
+                        property::set_property_strict(ctx, global, key, function, false)?;
+                        return Ok(finished);
+                    }
+                }
                 match op {
                     CheckDefineVar => {
                         if lexical(ctx, key).is_some()
@@ -650,26 +702,47 @@ pub(super) fn binding_op(
             }
             MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef => {
                 let key = atom.unwrap();
-                let value = match inst.operands {
+                let binding = match inst.operands {
                     Operands::Atom(_) => global_ref(ctx, code, key)?,
                     Operands::AtomU16(_, n) => match op {
                         MakeLocRef => {
-                            local_ref(ctx, frame, arg + frame.arg_slots as usize + n as usize)?
+                            let f = compiled(ctx, code);
+                            let v = &f.vars[usize::from(f.arg_count) + usize::from(n)];
+                            let write = BindingWrite::for_binding(!v.is_const, v.kind);
+                            let value =
+                                local_ref(ctx, frame, arg + frame.arg_slots as usize + n as usize)?;
+                            ResolvedBinding::new(value, write)
                         }
-                        MakeArgRef => local_ref(ctx, frame, arg + n as usize)?,
-                        MakeVarRefRef => captured(ctx, frame, n),
+                        MakeArgRef => ResolvedBinding::new(
+                            local_ref(ctx, frame, arg + n as usize)?,
+                            BindingWrite::Mutable,
+                        ),
+                        MakeVarRefRef => {
+                            let v = &compiled(ctx, code).closures[usize::from(n)];
+                            let write = BindingWrite::for_binding(!v.is_const, v.var_kind);
+                            ResolvedBinding::new(captured(ctx, frame, n), write)
+                        }
                         _ => unreachable!(),
                     },
                     _ => unreachable!(),
                 };
-                let name = convert::key_value(ctx, key)?;
-                (0, [value, ctx.get(name)], None)
+                let name = if binding.write == BindingWrite::Mutable {
+                    let name = convert::key_value(ctx, key)?;
+                    ctx.get(name)
+                } else {
+                    Value::binding_key(key, binding.write)
+                };
+                (0, [binding.value, name], None)
             }
             GetRefValue | PutRefValue => {
                 let offset = usize::from(op == PutRefValue);
-                let key = convert::to_property_key(ctx, h(1 + offset))?;
+                let name = h(1 + offset);
+                let (key, write) = match ctx.get(name).as_binding_key() {
+                    Some(binding_key) => binding_key,
+                    None => (convert::to_property_key(ctx, name)?, BindingWrite::Mutable),
+                };
                 if offset == 1 {
-                    write_binding(ctx, h(3), key, h(1), strict, false)?;
+                    write_binding(ctx, h(3), key, h(1), strict, false, write)?;
                     (3, [Value::EMPTY; 2], None)
                 } else {
                     (

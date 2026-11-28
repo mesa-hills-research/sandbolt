@@ -172,6 +172,8 @@ pub struct ScopeInfo {
     pub end_pc: u32,
     pub has_using: bool,
     pub has_await_using: bool,
+    /// Code in this range is strict even in a sloppy function.
+    pub strict: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

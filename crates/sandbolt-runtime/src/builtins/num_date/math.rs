@@ -33,7 +33,7 @@ const METHODS: &[(&str, u32, Operation)] = &[
     ("asin", 1, Unary(f64::asin)),
     ("asinh", 1, Unary(f64::asinh)),
     ("atan", 1, Unary(f64::atan)),
-    ("atanh", 1, Unary(f64::atanh)),
+    ("atanh", 1, Unary(atanh)),
     ("atan2", 2, Binary(f64::atan2)),
     ("cbrt", 1, Unary(f64::cbrt)),
     ("ceil", 1, Unary(f64::ceil)),
@@ -65,6 +65,12 @@ const METHODS: &[(&str, u32, Operation)] = &[
     ("tanh", 1, Unary(f64::tanh)),
     ("trunc", 1, Unary(f64::trunc)),
 ];
+
+fn atanh(x: f64) -> f64 {
+    // Keep the argument to log1p away from -1 near the negative pole.
+    let a = x.abs();
+    (0.5 * (2.0 * a / (1.0 - a)).ln_1p()).copysign(x)
+}
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     family::define_lazy_global(ctx, "Math", family::MATH, mutable())

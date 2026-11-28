@@ -1489,7 +1489,9 @@ impl FastProgram {
                     (GetArrayEl, _) => FastOp::GetArrayEl,
                     (GetArrayEl2, _) => FastOp::GetArrayEl2,
                     (PutArrayEl, _) => FastOp::PutArrayEl,
-                    (Delete, _) => FastOp::Delete,
+                    (Delete, _) if function.strict || !function.strict_at(emit_pc) => {
+                        FastOp::Delete
+                    }
                     (ForOfStart, _) => FastOp::ForOfStart,
                     (ForOfNext, Operands::Unsigned(skip)) => FastOp::ForOfNext(skip as u16),
                     (IteratorClose, _) => FastOp::IteratorClose,

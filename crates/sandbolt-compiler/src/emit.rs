@@ -1,7 +1,7 @@
 use crate::CompileError;
 use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 pub(crate) type Result<T = ()> = std::result::Result<T, CompileError>;
@@ -65,6 +65,7 @@ pub(crate) struct Draft {
     pub(crate) private_members: HashMap<(u16, UnitAtom), crate::class::PrivateMember>,
     pub(crate) annex_b: bool,
     pub(crate) annex_mirrors: HashMap<(u16, UnitAtom), u16>,
+    pub(crate) annex_eval_vars: HashSet<UnitAtom>,
 }
 
 impl Draft {
@@ -91,6 +92,8 @@ pub(crate) struct Emitter<'a> {
     /// function's scope while it runs. (A direct call spells `eval`, or
     /// escapes a letter of it.)
     pub(crate) may_eval: bool,
+    /// Where each direct call of `eval` starts, in source order.
+    pub(crate) eval_calls: Vec<u32>,
 }
 
 pub(crate) fn compile(
@@ -113,8 +116,12 @@ pub(crate) fn compile(
             let text = source.as_bytes();
             text.windows(4).any(|w| w == b"eval") || text.windows(2).any(|w| w == b"\\u")
         },
+        eval_calls: Vec::new(),
     };
     emitter.charge(source.as_bytes().len())?;
+    if emitter.may_eval {
+        emitter.find_eval_calls()?;
+    }
     for (count, size) in [
         (program.arena.expressions().len(), size_of::<Node<Expr>>()),
         (program.arena.statements().len(), size_of::<Node<Stmt>>()),
@@ -324,12 +331,18 @@ impl<'a> Emitter<'a> {
         self.ir(IrOp::SourceLoc(span.start));
     }
 
+    pub(crate) fn strict_in(&self, scope: u16) -> bool {
+        self.f().bytecode.strict || self.f().scopes[usize::from(scope)].info.strict
+    }
+
     pub(crate) fn start_scope(&mut self, parent: Option<u16>) -> Result<u16> {
         self.charge(size_of::<Scope>())?;
         let index = u16::try_from(self.f().scopes.len()).map_err(|_| CompileError::OutOfMemory)?;
+        let strict = parent.is_some_and(|p| self.f().scopes[usize::from(p)].info.strict);
         self.fm().scopes.push(Scope {
             info: ScopeInfo {
                 parent,
+                strict,
                 ..ScopeInfo::default()
             },
             ..Scope::default()
@@ -462,7 +475,14 @@ impl<'a> Emitter<'a> {
         }
         self.start_scope(None)?;
         self.inherit_private_names()?;
-        if !matches!(self.options.goal, ParseGoal::FunctionBody { .. }) {
+        if !matches!(
+            self.options.goal,
+            ParseGoal::FunctionBody { .. }
+                | ParseGoal::DirectEval {
+                    allow_super_call: true,
+                    ..
+                }
+        ) {
             let opcode = if self.f().module.is_some() {
                 Opcode::Undefined
             } else {

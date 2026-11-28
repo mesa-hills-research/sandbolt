@@ -85,6 +85,38 @@ impl Emitter<'_> {
         id
     }
 
+    fn is_eval(&self, callee: ExprId) -> bool {
+        matches!(&self.ast().expr(self.unparen(callee)).kind, Expr::Identifier(i) if i.name == "eval")
+    }
+
+    /// Lists where the direct calls of `eval` start.
+    pub(crate) fn find_eval_calls(&mut self) -> Result {
+        let mut calls: Vec<u32> = (self.ast().expressions().iter())
+            .filter_map(|node| match &node.kind {
+                Expr::Call {
+                    callee,
+                    optional: false,
+                    ..
+                } if self.is_eval(*callee) => Some(node.span.start),
+                _ => None,
+            })
+            .collect();
+        self.charge(calls.len().saturating_mul(size_of::<u32>()))?;
+        calls.sort_unstable();
+        self.eval_calls = calls;
+        Ok(())
+    }
+
+    /// Whether `id` holds a direct call of `eval`, here or in a function
+    /// inside it.
+    fn calls_eval(&self, id: ExprId) -> bool {
+        let span = self.ast().expr(id).span;
+        let first = self.eval_calls.partition_point(|&start| start < span.start);
+        self.eval_calls
+            .get(first)
+            .is_some_and(|&start| start < span.end)
+    }
+
     pub(crate) fn expression_named(&mut self, id: ExprId, name: Option<UnitAtom>) -> Result {
         let id = self.unparen(id);
         let node = self.ast().expr(id);
@@ -241,7 +273,15 @@ impl Emitter<'_> {
         {
             match key {
                 "<this>" => {
-                    if self.f().module.is_some() {
+                    if matches!(
+                        self.options.goal,
+                        ParseGoal::DirectEval {
+                            allow_super_call: true,
+                            ..
+                        }
+                    ) {
+                        self.read(name);
+                    } else if self.f().module.is_some() {
                         self.plain(Opcode::Undefined);
                     } else {
                         self.plain(Opcode::PushThis);
@@ -729,9 +769,7 @@ impl Emitter<'_> {
         let tail = tail && !constructor && !super_call;
         let constructor_site =
             (constructor || super_call).then(|| self.ast().expr(self.unparen(callee)).span);
-        let direct = !constructor
-            && !optional
-            && matches!(&self.ast().expr(self.unparen(callee)).kind, Expr::Identifier(i) if i.name == "eval");
+        let direct = !constructor && !optional && self.is_eval(callee);
         let receiver = if super_call {
             self.read_internal("<active_function>")?;
             self.plain(GetSuper);
@@ -817,16 +855,23 @@ impl Emitter<'_> {
     }
 
     /// The reference `name` makes. `reads_first` says its value is read
-    /// before anything is stored to it.
+    /// before anything is stored to it, and `between` is the expression
+    /// evaluated between making the reference and storing to it.
     pub(crate) fn reference_name(
         &mut self,
         name: &Ident,
         init: bool,
         reads_first: bool,
+        between: Option<ExprId>,
     ) -> Result<Reference> {
         let atom = self.atom(&name.name)?;
         let binding = self.scoped(atom);
-        if init || self.local_binding(binding) {
+        // A direct eval in `between` can declare a variable that comes
+        // before the binding the name resolves to now. The store still goes
+        // to that binding, so the reference must be made first.
+        let shadowed =
+            || between.is_some_and(|value| self.calls_eval(value)) && self.eval_can_shadow(binding);
+        if init || (self.local_binding(binding) && !shadowed()) {
             return Ok(Reference::Binding(binding));
         }
         // Loading and storing a global by name gives what a reference gives,
@@ -839,7 +884,7 @@ impl Emitter<'_> {
         // every global that isn't lexical would make loops over top-level
         // `var` bindings about half again as slow.
         if let Some(declared) = self.static_global(binding)
-            && (declared || reads_first || !self.f().bytecode.strict)
+            && (declared || reads_first || !self.strict_in(binding.scope))
         {
             return Ok(Reference::Binding(binding));
         }
@@ -850,11 +895,18 @@ impl Emitter<'_> {
         Ok(Reference::Dynamic(binding, self.stash()?))
     }
 
-    pub(crate) fn reference(&mut self, id: ExprId, reads_first: bool) -> Result<Reference> {
+    pub(crate) fn reference(
+        &mut self,
+        id: ExprId,
+        reads_first: bool,
+        between: Option<ExprId>,
+    ) -> Result<Reference> {
         use Opcode::*;
         let node = self.ast().expr(self.unparen(id));
         Ok(match &node.kind {
-            Expr::Identifier(name) => return self.reference_name(name, false, reads_first),
+            Expr::Identifier(name) => {
+                return self.reference_name(name, false, reads_first, between);
+            }
             Expr::Member { object, key, .. } if self.is_super(*object) => {
                 self.super_base(key)?;
                 Reference::Super
@@ -899,7 +951,7 @@ impl Emitter<'_> {
                 self.plain(Swap);
                 self.plain(In);
                 self.if_true(load);
-                if self.f().bytecode.strict {
+                if self.strict_in(name.scope) {
                     self.flag(ThrowError, name.name, 2);
                 } else {
                     self.plain(Undefined);
@@ -956,8 +1008,8 @@ impl Emitter<'_> {
             } else {
                 IrOp::ScopePutVar(name)
             }),
-            Reference::Dynamic(_, with) => {
-                if !self.f().bytecode.strict {
+            Reference::Dynamic(name, with) => {
+                if !self.strict_in(name.scope) {
                     let store = self.label();
                     self.get(with);
                     self.if_false(store);
@@ -1003,10 +1055,13 @@ impl Emitter<'_> {
         let pattern = &self.ast().pattern(target).kind;
         let (r, name) = match pattern {
             Pattern::Identifier(i) => (
-                self.reference_name(i, false, !matches!(op, Assign))?,
+                self.reference_name(i, false, !matches!(op, Assign), Some(expr))?,
                 Some(self.atom(&i.name)?),
             ),
-            Pattern::Reference(id) => (self.reference(*id, !matches!(op, Assign))?, None),
+            Pattern::Reference(id) => (
+                self.reference(*id, !matches!(op, Assign), Some(expr))?,
+                None,
+            ),
             _ => {
                 self.expression(expr)?;
                 self.plain(Opcode::Dup);
@@ -1069,7 +1124,7 @@ impl Emitter<'_> {
 
     fn update(&mut self, op: UpdateOp, id: ExprId, prefix: bool) -> Result {
         use Opcode::*;
-        let reference = self.reference(id, true)?;
+        let reference = self.reference(id, true, None)?;
         self.load_reference(reference);
         self.plain(match (prefix, op) {
             (true, UpdateOp::Inc) => Inc,

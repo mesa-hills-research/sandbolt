@@ -58,8 +58,8 @@ impl SourceText {
         }
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+    pub const fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
     }
 
     /// Exact bytes, including line endings and encoded lone surrogates.

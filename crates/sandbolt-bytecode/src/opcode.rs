@@ -360,6 +360,9 @@ opcodes! {
 /// Number of executable opcodes, excluding [`Opcode::Invalid`].
 pub const OPCODE_COUNT: usize = Opcode::ALL.len() - 1;
 
+/// A block function mirrored into the variable environment by sloppy eval.
+pub const ANNEX_B_VAR: u8 = 0x10;
+
 impl Opcode {
     /// Looks up an executable opcode. The zero sentinel is not executable.
     pub const fn from_u8(byte: u8) -> Option<Self> {

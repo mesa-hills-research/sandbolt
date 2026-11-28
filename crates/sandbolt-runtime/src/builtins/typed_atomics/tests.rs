@@ -435,8 +435,14 @@ fn data_view_rechecks_bounds_and_preserves_byte_order() {
         let shrink = resize_during(ctx, buf, 1, number(0));
         let result = invoke(ctx, view, "setUint16", &[zero, shrink]);
         error(ctx, result, ErrorKind::Type);
+        assert_eq!(number_prop(ctx, view, "byteLength"), 0.0);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 0.0);
+        call_method(ctx, buf, "resize", &[grow]);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 2.0);
         let id = ctx.object_id(buf).unwrap();
         detach_array_buffer(ctx, id).unwrap();
+        assert_eq!(number_prop(ctx, view, "byteLength"), 0.0);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 0.0);
         let result = invoke(ctx, view, "getFloat16", &[zero]);
         error(ctx, result, ErrorKind::Type);
         assert_eq!(named(ctx, view, "buffer").unwrap(), ctx.get(buf));
@@ -813,6 +819,35 @@ fn atomics_wait_checks_blocking_permission_and_interrupts() {
             Some(0.0)
         );
     });
+}
+
+#[test]
+fn atomics_check_the_index_against_the_length_before_conversion() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine.eval_to_string(
+        "const r = [];
+         const detach = (ta) => ({ valueOf() { ta.buffer.transfer(); return 0; } });
+         const name = (f) => { try { f(); return 'none'; } catch (e) { return e.constructor.name; } };
+         const a = new Int32Array(4);
+         r.push(Atomics.notify(a, detach(a)));
+         const b = new Int32Array(1);
+         r.push(name(() => Atomics.load(b, detach(b))));
+         const c = new Int32Array(1);
+         r.push(name(() => Atomics.add(c, 0, detach(c))));
+         const rab = new ArrayBuffer(8, { maxByteLength: 8 });
+         const d = new Int32Array(rab);
+         r.push(name(() => Atomics.store(d, 1, { valueOf() { rab.resize(7); return 1; } })));
+         const e = new Int32Array(new ArrayBuffer(8, { maxByteLength: 8 }));
+         r.push(Atomics.notify(e, { valueOf() { e.buffer.resize(0); return 1; } }));
+         const f = new Int32Array(new ArrayBuffer(8, { maxByteLength: 8 }), 0, 2);
+         r.push(name(() => Atomics.store(f, 1, { valueOf() { f.buffer.resize(7); return 1; } })));
+         r.join()",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(
+        result,
+        Ok("0,TypeError,TypeError,RangeError,0,TypeError".into())
+    );
 }
 
 #[test]

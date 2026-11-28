@@ -1,7 +1,7 @@
 use sandbolt_bytecode::FunctionKind;
-use sandbolt_syntax::{Expr, FunctionBody, ParseErrorKind, SourceText, Stmt};
+use sandbolt_syntax::{ParseErrorKind, parse_dynamic_function};
 
-use crate::api::{EvalOptions, display_value, eval_text, parse_options};
+use crate::api::{EvalOptions, display_value, parse_options, throw_compile_error};
 use crate::atom::{Atom, PropKey};
 use crate::ops::property;
 use crate::realm::NativeFnId;
@@ -319,56 +319,44 @@ fn function_constructor<'s>(
     args: Args<'s>,
 ) -> JsResult<Value> {
     let new_target = ctx.new_target();
-    let (prefix, kind) = match id {
-        GENERATOR_FUNCTION => ("(function* ", FunctionKind::Generator),
-        ASYNC_FUNCTION => ("(async function ", FunctionKind::Async),
-        ASYNC_GENERATOR_FUNCTION => ("(async function* ", FunctionKind::AsyncGenerator),
-        _ => ("(function ", FunctionKind::Normal),
+    let (kind, is_async, is_generator) = match id {
+        GENERATOR_FUNCTION => (FunctionKind::Generator, false, true),
+        ASYNC_FUNCTION => (FunctionKind::Async, true, false),
+        ASYNC_GENERATOR_FUNCTION => (FunctionKind::AsyncGenerator, true, true),
+        _ => (FunctionKind::Normal, false, false),
     };
-    let mut text: Vec<u16> = prefix.encode_utf16().collect();
-    text.extend("anonymous(".encode_utf16());
     let parameter_count = args.len().saturating_sub(1);
+    let mut parameters = Vec::new();
     for i in 0..parameter_count {
         if i != 0 {
-            text.push(u16::from(b','));
+            parameters.push(u16::from(b','));
         }
-        text.extend(string_units(ctx, args.get(i).unwrap())?);
+        parameters.extend(string_units(ctx, args.get(i).unwrap())?);
     }
-    let parameter_end = encoded_len(&text);
-    text.extend("\n) {\n".encode_utf16());
-    let body_start = encoded_len(&text);
-    if let Some(body) = args.get(parameter_count) {
-        text.extend(string_units(ctx, body)?);
-    }
-    text.extend("\n})".encode_utf16());
+    let body = match args.get(parameter_count) {
+        Some(body) => string_units(ctx, body)?,
+        None => Vec::new(),
+    };
+    ctx.check_interrupt()?;
     let parse = parse_options(ctx.runtime, &EvalOptions::default());
-    if encoded_len(&text) > parse.max_bytes {
-        return Err(ctx.throw_oom());
-    }
-    let rendered_source = ctx.new_utf16(&text[1..text.len() - 1])?;
-    text[prefix.len()..prefix.len() + "anonymous".len()].fill(u16::from(b' '));
-    let source = SourceText::from_utf16("<Function>", text);
-    validate_function_source(ctx, &source, parse, parameter_end, body_start)?;
-    let function = eval_text(ctx, &source, parse)?;
+    let (source, program) =
+        parse_dynamic_function(&parameters, &body, is_async, is_generator, parse).map_err(
+            |error| match error.kind {
+                ParseErrorKind::Syntax => exec::stack::throw_syntax_error(
+                    ctx,
+                    &error.message,
+                    "<Function>",
+                    error.line,
+                    error.col,
+                ),
+                ParseErrorKind::OutOfMemory => ctx.throw_oom(),
+                ParseErrorKind::StackOverflow => ctx.stack_overflow(),
+            },
+        )?;
+    let image = sandbolt_compiler::compile_program(&source, &program, parse)
+        .map_err(|error| throw_compile_error(ctx, &source, error))?;
+    let function = exec::execute_image(ctx, &image, Some(&source), exec::Origin::Compiler)?;
     let function = ctx.root(function)?;
-    let function_id = ctx.object_id(function)?;
-    let crate::object::ObjectData::BytecodeFunction(data) = &ctx.heap().object(function_id).data
-    else {
-        unreachable!()
-    };
-    let code = data.code;
-    let ValueKind::String(rendered_source) = ctx.get(rendered_source).decode() else {
-        unreachable!()
-    };
-    ctx.runtime
-        .heap
-        .bytecode
-        .write(code)
-        .unwrap()
-        .compiled
-        .as_mut()
-        .unwrap()
-        .source = Some(rendered_source);
     let name = ctx.new_string("anonymous")?;
     define_data(
         ctx,
@@ -390,67 +378,6 @@ fn function_constructor<'s>(
         property::set_prototype_of(ctx, function, Some(prototype))?;
     }
     Ok(ctx.get(function))
-}
-
-fn encoded_len(text: &[u16]) -> usize {
-    text.iter()
-        .map(|unit| match unit {
-            0..=0x7f => 1,
-            0x80..=0x7ff => 2,
-            _ => 3,
-        })
-        .sum()
-}
-
-fn validate_function_source(
-    ctx: &mut ExecCtx<'_, '_>,
-    source: &SourceText,
-    parse: sandbolt_syntax::ParseOptions,
-    parameter_end: usize,
-    body_start: usize,
-) -> JsResult<()> {
-    use crate::object::ErrorKind;
-    let program = sandbolt_syntax::parse(source, parse).map_err(|error| match error.kind {
-        ParseErrorKind::Syntax => crate::vm::exec::stack::throw_syntax_error(
-            ctx,
-            &error.message,
-            &source.filename,
-            error.line,
-            error.col,
-        ),
-        ParseErrorKind::OutOfMemory => ctx.throw_oom(),
-        ParseErrorKind::StackOverflow => ctx.stack_overflow(),
-    })?;
-    let invalid = |ctx: &mut ExecCtx<'_, '_>| {
-        ctx.throw_error(ErrorKind::Syntax, "invalid dynamic function source")
-    };
-    let [statement] = program.body.as_slice() else {
-        return Err(invalid(ctx));
-    };
-    let Stmt::Expression(expression) = program.arena.stmt(*statement).kind else {
-        return Err(invalid(ctx));
-    };
-    let Expr::Parenthesized(expression) = program.arena.expr(expression).kind else {
-        return Err(invalid(ctx));
-    };
-    let Expr::Function(function) = &program.arena.expr(expression).kind else {
-        return Err(invalid(ctx));
-    };
-    let FunctionBody::Block(body) = &function.body else {
-        return Err(invalid(ctx));
-    };
-    if function.span.end as usize != source.as_bytes().len() - 1
-        || function
-            .params
-            .iter()
-            .any(|&parameter| program.arena.pattern(parameter).span.end as usize > parameter_end)
-        || body
-            .iter()
-            .any(|&statement| (program.arena.stmt(statement).span.start as usize) < body_start)
-    {
-        return Err(invalid(ctx));
-    }
-    Ok(())
 }
 
 fn string_units<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Vec<u16>> {

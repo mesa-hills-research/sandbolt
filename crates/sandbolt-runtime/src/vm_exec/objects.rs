@@ -234,10 +234,10 @@ pub(super) fn object_op(
     frame: CallFrame,
     code: BcId,
     inst: Instruction,
+    strict: bool,
 ) -> JsResult<()> {
     use Opcode::*;
     let op = inst.opcode;
-    let strict = compiled(ctx, code).strict;
     let tail = ctx.runtime.vm.stack.len();
     let atom = match inst.operands {
         Operands::Atom(atom) | Operands::AtomU8(atom, _) => Some(key(ctx, code, atom)),

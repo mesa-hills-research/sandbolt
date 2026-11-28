@@ -88,6 +88,18 @@ pub(super) fn load_functions(
             let ledger = &heap.ledger;
             let mut constants = TrackedVec::new();
             constants.try_reserve_exact(ledger, function.constants.len())?;
+            let mut strict_ranges = TrackedVec::new();
+            if !function.strict {
+                for scope in &function.scopes {
+                    if scope.strict
+                        && scope
+                            .parent
+                            .is_none_or(|p| !function.scopes[usize::from(p)].strict)
+                    {
+                        strict_ranges.push(ledger, (scope.start_pc, scope.end_pc))?;
+                    }
+                }
+            }
             let mut regex_constants = TrackedVec::new();
             regex_constants.try_reserve_exact(
                 ledger,
@@ -117,6 +129,7 @@ pub(super) fn load_functions(
                         needs_arguments,
                         needs_captures,
                         strict: function.strict,
+                        strict_ranges,
                         arg_count: function.arg_count,
                         var_count: function.var_count,
                         defined_arg_count: function.defined_arg_count,
@@ -172,9 +185,20 @@ fn execution_metadata(code: &[u8]) -> (bool, bool) {
             needs_arguments = true;
             needs_captures = true;
         }
+        // Every instruction that can capture a slot of the frame: closures,
+        // class constructors (built from a constant by `define_class`),
+        // references for `with` and direct eval, and closing a captured slot.
         needs_captures |= matches!(
             op,
-            Fclosure | Fclosure8 | MakeLocRef | MakeArgRef | Eval | ApplyEval | CloseLoc
+            Fclosure
+                | Fclosure8
+                | DefineClass
+                | DefineClassComputed
+                | MakeLocRef
+                | MakeArgRef
+                | Eval
+                | ApplyEval
+                | CloseLoc
         );
         pc += usize::from(op.info().size);
     }

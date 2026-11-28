@@ -189,8 +189,13 @@ fn bind<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, args: Args<'s>) -> Js
 }
 
 fn function_to_string<'s>(ctx: &mut ExecCtx<'_, 's>, function: Handle<'s>) -> JsResult<Value> {
-    require_callable(ctx, ctx.get(function))?;
+    let value = ctx.get(function);
+    require_callable(ctx, value)?;
     if let Some(source) = ctx.function_source(function)? {
+        return Ok(ctx.get(source));
+    }
+    if let ObjectData::BoundFunction(_) = ctx.heap().object(value.as_object().unwrap()).data {
+        let source = ctx.new_string("function () { [native code] }")?;
         return Ok(ctx.get(source));
     }
     let name = get(ctx, function, PropKey::atom(Atom::NAME))?;

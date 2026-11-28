@@ -526,6 +526,31 @@ fn promise_try_forwards_arguments_and_rejects_throw() {
     });
 }
 
+#[test]
+fn promise_try_calls_back_first_and_keeps_a_promise_of_its_constructor() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let output = engine
+        .eval_to_string(
+            r#"
+            var log = [];
+            class Sub extends Promise { constructor(e) { log.push('ctor'); super(e); } }
+            var own = Sub.resolve(1);
+            log.length = 0;
+            var kept = Sub.try(() => { log.push('callback'); return own; }) === own;
+            var plain = Promise.resolve(2);
+            var wrapped = Sub.try(() => plain);
+            var thrown = Sub.try(() => { log.push('throw'); throw 3; });
+            var seen = log.join();
+            thrown.catch(() => {});
+            [kept, wrapped !== plain, wrapped instanceof Sub, thrown instanceof Sub, seen].join(' ')
+            "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(output, "true true true true callback,ctor,throw,ctor");
+}
+
 fn reviver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
     assert_eq!(args.len(), 3);
     let name = text(ctx, ctx.get(args.get(0).unwrap()));

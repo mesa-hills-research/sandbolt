@@ -3,9 +3,18 @@ use super::*;
 impl Parser<'_> {
     pub(super) fn cover_items(&mut self) -> Result<(Vec<(Item, Span)>, bool)> {
         self.expect("(")?;
+        let list = self.cover_list(Some(")"))?;
+        self.expect(")")?;
+        Ok(list)
+    }
+
+    pub(super) fn cover_list(
+        &mut self,
+        terminator: Option<&str>,
+    ) -> Result<(Vec<(Item, Span)>, bool)> {
         let mut items = Vec::new();
         let mut trailing = false;
-        while !self.punct(")") {
+        while !terminator.map_or_else(|| self.eof(), |punct| self.punct(punct)) {
             let start = self.start();
             let spread = self.eat("...")?;
             let expr = self.assignment(true)?;
@@ -25,7 +34,6 @@ impl Parser<'_> {
                 break;
             }
         }
-        self.expect(")")?;
         Ok((items, trailing))
     }
 

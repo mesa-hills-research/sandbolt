@@ -61,6 +61,7 @@ pub(crate) struct CompiledFunc {
     pub(crate) needs_arguments: bool,
     pub(crate) needs_captures: bool,
     pub strict: bool,
+    pub strict_ranges: TrackedVec<(u32, u32)>,
     pub arg_count: u16,
     pub var_count: u16,
     pub defined_arg_count: u16,
@@ -144,6 +145,14 @@ pub(crate) enum InlineCache {
 }
 
 impl CompiledFunc {
+    pub(crate) fn strict_at(&self, pc: u32) -> bool {
+        self.strict
+            || self
+                .strict_ranges
+                .iter()
+                .any(|&(start, end)| start <= pc && pc < end)
+    }
+
     pub(crate) fn key(&self, atom: sandbolt_bytecode::UnitAtom) -> PropKey {
         if let Some(index) = atom.dynamic_index() {
             self.atoms[index as usize]

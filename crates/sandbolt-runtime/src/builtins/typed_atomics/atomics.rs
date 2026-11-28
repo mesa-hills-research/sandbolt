@@ -80,8 +80,7 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     }
     let index = item(ctx, args, 1)?;
     let index = index_arg(ctx, index)?;
-    let current = typed::length(ctx.heap(), view).unwrap_or(0);
-    if index >= initial_len || index >= current {
+    if index >= initial_len {
         return Err(ctx.throw_range_error("Atomic index is out of bounds"));
     }
     let size = view.kind.size();
@@ -93,7 +92,6 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         } else {
             convert::to_integer_or_infinity(ctx, count)? as usize
         };
-        check_bounds(ctx, view, index)?;
         return Ok(number(
             shared.map_or(0, |backing| backing.notify(offset, count)),
         ));
@@ -127,7 +125,6 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         if !ctx.can_block() {
             return Err(ctx.throw_type_error("This agent cannot block"));
         }
-        check_bounds(ctx, view, index)?;
         let ledger = ctx.heap().ledger.clone();
         let status = shared
             .unwrap()
@@ -149,7 +146,12 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     } else {
         0
     };
-    check_bounds(ctx, view, index)?;
+    // Coercion can detach or shrink the buffer. An out-of-bounds view
+    // throws before we check whether the element still fits.
+    let (_, len) = typed::validate(ctx, obj)?;
+    if index >= len {
+        return Err(ctx.throw_range_error("Atomic index is out of bounds"));
+    }
     let update = |old: u64| match op {
         ADD => Some(old.wrapping_add(bits)),
         AND => Some(old & bits),
@@ -175,11 +177,4 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
     } else {
         elements::decode(ctx, view.kind, old)
     }
-}
-
-fn check_bounds(ctx: &mut ExecCtx<'_, '_>, view: TypedArrayData, index: usize) -> JsResult<()> {
-    if index >= typed::length(ctx.heap(), view).unwrap_or(0) {
-        return Err(ctx.throw_range_error("Atomic index is out of bounds"));
-    }
-    Ok(())
 }

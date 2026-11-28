@@ -37,6 +37,7 @@ pub struct Token {
 pub struct Lexer<'a> {
     source: &'a SourceText,
     pos: usize,
+    bytes: &'a [u8],
     line_head: bool,
     html_comments: bool,
     hashbang: bool,
@@ -91,14 +92,29 @@ impl<'a> Lexer<'a> {
         Self {
             source,
             pos: 0,
+            bytes: source.as_bytes(),
             line_head: true,
             html_comments,
             hashbang,
         }
     }
 
+    pub(crate) fn segment(
+        source: &'a SourceText,
+        span: Span,
+        html_comments: bool,
+        line_head: bool,
+    ) -> Self {
+        Self {
+            pos: span.start as usize,
+            bytes: &source.as_bytes()[..span.end as usize],
+            line_head,
+            ..Self::new(source, html_comments, false)
+        }
+    }
+
     fn bytes(&self) -> &'a [u8] {
-        self.source.as_bytes()
+        self.bytes
     }
     fn at(&self, offset: usize) -> Option<u8> {
         self.bytes().get(self.pos + offset).copied()

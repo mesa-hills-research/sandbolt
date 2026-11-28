@@ -67,6 +67,7 @@ fn unit() -> ProgramImage {
                 end_pc: 2,
                 has_using: true,
                 has_await_using: true,
+                strict: true,
             },
         ],
         exception_handlers: vec![ExceptionHandler {
