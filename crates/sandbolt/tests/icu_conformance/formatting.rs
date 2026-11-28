@@ -1,3 +1,6 @@
+mod date;
+mod duration;
+mod list;
 mod number;
 mod plural;
 mod source;
@@ -5,6 +8,19 @@ mod source;
 use super::runner::{Release, Suite};
 
 pub(super) fn register(suite: &mut Suite) {
+    duration::register(suite);
+    list::register(suite);
+    suite.add(Release::Cldr49, "format/format.txt", date::formats);
+    suite.add(
+        Release::Cldr49,
+        "format/dtifmtts.cpp/milliseconds",
+        date::cpp_intervals,
+    );
+    suite.add(
+        Release::Cldr49,
+        "format/JavaTimeFormatTest.java",
+        date::java_intervals,
+    );
     suite.add(
         Release::Cldr49,
         "format/numberpermutationtest.txt",

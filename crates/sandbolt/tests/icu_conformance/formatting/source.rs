@@ -104,6 +104,152 @@ impl<'a> Iterator for Tokens<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Row<'a> {
+    pub line: usize,
+    pub text: &'a str,
+}
+
+pub(super) struct Source<'a>(Vec<Row<'a>>);
+
+impl<'a> Source<'a> {
+    pub(super) fn new(source: &'a str) -> Self {
+        Self(
+            lines(source)
+                .map(|(line, row)| Row {
+                    line,
+                    text: row
+                        .split_once("//")
+                        .map_or(row, |(prefix, _)| prefix)
+                        .trim(),
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn rows(&self) -> &[Row<'a>] {
+        &self.0
+    }
+
+    pub(super) fn from(&self, marker: &str) -> &[Row<'a>] {
+        from(self.rows(), marker)
+    }
+
+    pub(super) fn table(&self, marker: &str) -> Vec<Row<'a>> {
+        table(self.rows(), marker)
+    }
+}
+
+pub(super) fn from<'a, 'b>(rows: &'a [Row<'b>], marker: &str) -> &'a [Row<'b>] {
+    let i = rows
+        .iter()
+        .position(|row| row.text.contains(marker))
+        .unwrap_or_else(|| panic!("missing ICU fixture marker {marker:?}"));
+    &rows[i..]
+}
+
+pub(super) fn table<'a>(rows: &[Row<'a>], marker: &str) -> Vec<Row<'a>> {
+    let mut result = Vec::new();
+    for row in &from(rows, marker)[1..] {
+        let (text, end) = row
+            .text
+            .split_once("};")
+            .map_or((row.text, false), |(prefix, _)| (prefix.trim(), true));
+        if !matches!(text, "" | "{") && !text.starts_with('#') {
+            result.push(Row {
+                line: row.line,
+                text,
+            });
+        }
+        if end {
+            return result;
+        }
+    }
+    panic!("unterminated ICU fixture table {marker:?}")
+}
+
+pub(super) fn columns(text: &str, count: usize) -> Vec<&str> {
+    let source = text.trim_matches(['{', '}', ',', ' ']);
+    let mut start = 0;
+    let mut result = Vec::new();
+    scan(source, |start_quote, end| {
+        for (i, _) in source[start..start_quote].match_indices(',') {
+            result.push(i + start);
+        }
+        start = end;
+    });
+    result.extend(source[start..].match_indices(',').map(|(i, _)| i + start));
+    let mut end = 0;
+    let values: Vec<_> = result
+        .into_iter()
+        .chain(std::iter::once(source.len()))
+        .map(|comma| {
+            let value = source[end..comma].trim();
+            end = comma + 1;
+            value
+        })
+        .collect();
+    assert_eq!(values.len(), count, "wrong number of fields in {text:?}");
+    values
+}
+
+fn scan(text: &str, mut visit: impl FnMut(usize, usize)) {
+    let mut quoted = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if let Some(start) = quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                visit(start, i + 1);
+                quoted = None;
+            }
+        } else if c == '"' {
+            quoted = Some(i);
+        }
+    }
+    assert!(quoted.is_none(), "unclosed string in {text:?}");
+}
+
+pub(super) fn literals(text: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    scan(text, |lo, hi| {
+        let mut units = Vec::new();
+        let mut chars = text[lo + 1..hi - 1].chars();
+        while let Some(mut c) = chars.next() {
+            if c == '\\' {
+                c = chars.next().unwrap();
+                // ICU's char* cases also pass the compiled literal to unescape.
+                if c == '\\' && chars.as_str().starts_with('u') {
+                    c = chars.next().unwrap();
+                }
+                match c {
+                    'u' => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        assert_eq!(hex.len(), 4);
+                        units.push(u16::from_str_radix(&hex, 16).unwrap());
+                        continue;
+                    }
+                    'n' => c = '\n',
+                    '\\' | '"' | '\'' => (),
+                    _ => panic!("unmapped fixture escape \\{c} in {text:?}"),
+                }
+            }
+            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        }
+        values.push(String::from_utf16(&units).unwrap());
+    });
+    values
+}
+
+pub(super) fn literal(text: &str) -> String {
+    let tokens = literals(text);
+    assert!(!tokens.is_empty(), "missing string in {text:?}");
+    tokens.concat()
+}
+
 pub(super) fn resource(source: &str) -> Resource<'_> {
     fn body<'a>(
         name: &'a str,

@@ -74,7 +74,7 @@ fn scale(input: &str, numerator: i128, denominator: i128) -> String {
     let mut exp = exp.parse::<i32>().unwrap() - i32::try_from(fraction).unwrap();
     let mut n = n.unsigned_abs();
     let denominator = u128::try_from(denominator).unwrap();
-    while n % denominator != 0 {
+    while !n.is_multiple_of(denominator) {
         n *= 10;
         exp -= 1;
     }
