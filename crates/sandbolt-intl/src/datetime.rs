@@ -413,7 +413,7 @@ impl Field {
         Some(match letter {
             b'E' | b'e' | b'c' => Self::Weekday,
             b'G' => Self::Era,
-            b'y' | b'r' | b'U' => Self::Year,
+            b'y' | b'f' | b'r' | b'U' => Self::Year,
             b'M' | b'L' => Self::Month,
             b'd' => Self::Day,
             b'a' | b'b' | b'B' => Self::DayPeriod,
@@ -645,6 +645,7 @@ fn interval_pattern_distance(pattern: Pattern, skeleton: &str) -> Option<usize> 
     for op in pattern.ops() {
         if let Op::Field(letter, width) = op {
             let field = Field::of(letter)?;
+            let letter = if letter == b'f' { b'y' } else { letter };
             if fields[field as usize].replace((letter, width)).is_some() {
                 return None;
             }
@@ -869,7 +870,7 @@ impl Format {
             match field {
                 Field::Weekday => width = length,
                 Field::Era if letter == b'G' => width = length,
-                Field::Year if letter == b'y' => width = length,
+                Field::Year if matches!(letter, b'y' | b'f') => width = length,
                 Field::Month if width >= 3 && length >= 3 => width = length,
                 Field::Month | Field::Day | Field::Hour | Field::Minute | Field::Second
                     if length == 2 =>
@@ -1385,6 +1386,18 @@ impl Format {
                 )
                 .unwrap_or(""),
             b'M' | b'L' => self.month_name(date, letter, width, &mut buf),
+            // In CLDR's jpanyear notation, the first era year has a name,
+            // and later years use Latin digits independently of other fields.
+            b'f' => {
+                if date.year == 1 {
+                    self.locale
+                        .value("#first-year")
+                        .expect("CLDR Japanese first year")
+                } else {
+                    write!(buf, "{}", date.year).unwrap();
+                    buf.as_str()
+                }
+            }
             b'U' => {
                 let cycle = (date.year - 4).rem_euclid(60) + 1;
                 self.locale

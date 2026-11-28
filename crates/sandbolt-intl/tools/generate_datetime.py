@@ -36,8 +36,10 @@ FIELD = re.compile(r"[a-zA-Z]")
 PATH_STEP = re.compile(r"([\w-]+)(?:\[@(\w+)='([^']+)'\])?")
 
 
-def compile_pattern(pattern):
+def compile_pattern(pattern, japanese_year=False):
     """Encode a field as NUL, field letter and width. Other bytes are literal."""
+    # Japanese year notation uses jpanyear only in a textual era date.
+    japanese_year = japanese_year and "年" in pattern
     output = []
     i, quoted = 0, False
     while i < len(pattern):
@@ -56,7 +58,7 @@ def compile_pattern(pattern):
             start = i
             while i < len(pattern) and pattern[i] == c:
                 i += 1
-            output.append("\0" + c + chr(33 + i - start))
+            output.append("\0" + ("f" if c == "y" and japanese_year else c) + chr(33 + i - start))
         else:
             output.append(c)
     if quoted:
@@ -169,11 +171,14 @@ class Dates:
         calendar = path(f"calendars/calendar[@type='{kind}']")
         time = calendar + path("dateTimeFormats")
         result = {}
+        japanese_year = kind == "japanese" and locale.partition("_")[0] == "ja"
         for style in STYLES:
-            source = self.find(locale, calendar + path(
-                f"dateFormats/dateFormatLength[@type='{style}']/dateFormat/pattern"), prefer_ascii=True)
+            stem = calendar + path(f"dateFormats/dateFormatLength[@type='{style}']/dateFormat")
+            source = self.find(locale, stem + (step("pattern", numbers="y=jpanyear"),)) if japanese_year else None
+            if source is None:
+                source = self.find(locale, stem + path("pattern"), prefer_ascii=True)
             if source is not None:
-                result[f"#date/{style}"] = compile_pattern(source)
+                result[f"#date/{style}"] = compile_pattern(source, japanese_year)
         candidates = time + path("availableFormats")
         for key in self.alias_keys(locale, candidates):
             attrs = dict(key[-1][1])
@@ -181,8 +186,8 @@ class Dates:
             if "alt" not in attrs and all(c in "GyUrMLdEec" for c in skeleton):
                 value = self.find(locale, key, prefer_ascii=True)
                 if value is not None:
-                    result[f"p/{skeleton}"] = compile_pattern(value)
-        self.intervals(locale, time, result, self.alias_keys)
+                    result[f"p/{skeleton}"] = compile_pattern(value, japanese_year)
+        self.intervals(locale, time, result, self.alias_keys, japanese_year)
         for width, variant in NAME_WIDTHS:
             for context, local_kind in (("format", "M"), ("stand-alone", "L")):
                 stem = calendar + path(f"months/monthContext[@type='{context}']/monthWidth[@type='{width}']")
@@ -209,7 +214,7 @@ class Dates:
                 result[f"n/U/3/{year}"] = self.find(locale, stem + path(f"cyclicName[@type='{year}']"))
         return result
 
-    def intervals(self, locale, time, output, keys):
+    def intervals(self, locale, time, output, keys, japanese_year=False):
         intervals = time + path("intervalFormats")
         fallback = self.find(locale, intervals + path("intervalFormatFallback"))
         if fallback is not None:
@@ -228,10 +233,14 @@ class Dates:
                     if prefix == "latestFirst:":
                         difference += "!"
                     break
-            output[f"r/{skeleton}/{difference}"] = compile_pattern(value)
+            output[f"r/{skeleton}/{difference}"] = compile_pattern(value, japanese_year)
 
     def locale(self, locale):
         out = {}
+        if locale == "ja":
+            rules = self.cldr.xml("rbnf/ja.xml").findtext("rbnf/rulesetGrouping[@type='SpelloutRules']/rbnfRules")
+            year = rules.split("%spellout-numbering-year-latn:\n", 1)[1].split("\n%", 1)[0]
+            out["#first-year"] = re.search(r"^1: (.+);$", year, re.MULTILINE)[1]
         # Only the names use main locale inheritance. The supplemental
         # clock rules can carry across scripts without mixing their text.
         rules_locale = locale

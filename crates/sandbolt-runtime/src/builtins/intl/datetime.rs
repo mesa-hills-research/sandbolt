@@ -912,6 +912,25 @@ fn zone_names_use_the_standard_name_without_nearby_daylight_time() {
     assert_eq!(actual, "MST|MT|MT|MT|India Standard Time|日本標準時");
 }
 
+#[cfg(test)]
+#[test]
+fn japanese_textual_era_years_use_their_cldr_numbering() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const make = options => new Intl.DateTimeFormat('ja-u-ca-japanese', {timeZone:'UTC', ...options});
+        const after = Date.UTC(1989,0,15), before = Date.UTC(1989,0,5), next = Date.UTC(1990,0,15);
+        const full = make({year:'numeric',era:'short',month:'short',day:'numeric'});
+        const long = make({dateStyle:'long', numberingSystem:'arab'});
+        const short = make({dateStyle:'short', numberingSystem:'arab'});
+        [full.formatRange(before,after), long.format(after), long.format(next), short.format(after)].join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "昭和64年1月5日～平成元年1月15日|平成元年١月١٥日|平成2年١月١٥日|H١/١/١٥"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
