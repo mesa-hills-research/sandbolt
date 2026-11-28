@@ -45,7 +45,7 @@ impl WellKnown {
     ];
 
     pub fn description(self) -> &'static str {
-        crate::atom::BUILTIN_ATOMS[226 + self as usize]
+        crate::atom::BUILTIN_ATOMS[crate::atom::FIRST_SYMBOL_ATOM as usize + self as usize]
     }
 }
 

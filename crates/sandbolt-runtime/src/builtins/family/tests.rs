@@ -219,6 +219,48 @@ fn a_family_adds_one_global_entry_to_a_new_engine() {
 }
 
 #[test]
+fn temporal_adds_one_property_at_bootstrap() {
+    let mut without =
+        JsEngine::new_with_test_builtins(EngineLimits::default(), false, true).unwrap();
+    let mut with = JsEngine::new(EngineLimits::default()).unwrap();
+    for collect in [false, true] {
+        if collect {
+            without.collect_garbage();
+            with.collect_garbage();
+        }
+        let (a, b) = (census(&without), census(&with));
+        assert_eq!(b.bytes, a.bytes + 16, "collected: {collect}");
+        assert_eq!(b.objects, a.objects);
+        assert_eq!(b.shapes, a.shapes);
+        assert_eq!(b.strings, a.strings);
+        assert_eq!(b.accessors, a.accessors);
+    }
+    let realm = with.default_realm();
+    with.runtime_mut().with_scope(realm, |ctx| {
+        assert_eq!(ctx.realm().lazy.capacity(), 0);
+        assert!(is_pending(
+            ctx,
+            ctx.realm().global_object,
+            Atom::get("Temporal")
+        ));
+    });
+    assert_eq!(
+        eval(
+            &mut with,
+            "Temporal.PlainDate.from('2024-02-29').toString()"
+        ),
+        "2024-02-29"
+    );
+    assert!(
+        with.runtime()
+            .heap()
+            .realm(realm)
+            .created(TEMPORAL)
+            .is_some()
+    );
+}
+
+#[test]
 fn listing_global_names_creates_nothing() {
     let mut engine = engine();
     let listed = eval(
