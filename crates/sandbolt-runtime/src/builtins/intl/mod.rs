@@ -1,12 +1,20 @@
+#[cfg(feature = "intl-collator")]
 mod collator;
+#[cfg(feature = "intl-datetime")]
 pub(super) mod datetime;
+#[cfg(feature = "intl-displaynames")]
 mod display_names;
+#[cfg(feature = "intl-number")]
 pub(super) mod duration;
 mod list;
 mod locale;
+#[cfg(feature = "intl-number")]
 pub(in crate::builtins) mod number;
+#[cfg(feature = "intl-number")]
 mod plural;
+#[cfg(feature = "intl-number")]
 mod relative_time;
+#[cfg(feature = "intl-segmenter")]
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -28,25 +36,41 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
+#[cfg(feature = "intl-collator")]
 pub(crate) use self::collator::CollatorData;
+#[cfg(feature = "intl-collator")]
 pub(super) use self::collator::{COLLATOR, COLLATOR_COMPARE, COLLATOR_STATICS, locale_compare};
+#[cfg(feature = "intl-datetime")]
 pub(crate) use self::datetime::DateTimeFormatData;
+#[cfg(feature = "intl-datetime")]
 pub(super) use self::datetime::{DATE_TIME_FORMAT, DATE_TIME_INTERNAL, DATE_TIME_STATICS};
+#[cfg(feature = "intl-displaynames")]
 pub(crate) use self::display_names::DisplayNamesData;
+#[cfg(feature = "intl-displaynames")]
 pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
+#[cfg(feature = "intl-number")]
 pub(crate) use self::duration::DurationFormatData;
+#[cfg(feature = "intl-number")]
 pub(super) use self::duration::{DURATION_FORMAT, DURATION_STATICS};
 pub(crate) use self::list::ListFormatData;
 pub(super) use self::list::{LIST_FORMAT, LIST_STATICS};
 pub(super) use self::locale::LOCALE;
 pub(crate) use self::locale::LocaleData;
+#[cfg(feature = "intl-number")]
 pub(crate) use self::number::NumberFormatData;
+#[cfg(feature = "intl-number")]
 pub(super) use self::number::{NUMBER_BOUND, NUMBER_FORMAT, NUMBER_STATICS};
+#[cfg(feature = "intl-number")]
 pub(crate) use self::plural::PluralRulesData;
+#[cfg(feature = "intl-number")]
 pub(super) use self::plural::{PLURAL_RULES, PLURAL_STATICS};
+#[cfg(feature = "intl-number")]
 pub(crate) use self::relative_time::RelativeTimeFormatData;
+#[cfg(feature = "intl-number")]
 pub(super) use self::relative_time::{RELATIVE_TIME_FORMAT, RELATIVE_TIME_STATICS};
+#[cfg(feature = "intl-segmenter")]
 pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
+#[cfg(feature = "intl-segmenter")]
 pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
 pub(super) static NAMESPACE: [Native; 2] = [
@@ -76,6 +100,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &LIST_FORMAT,
         &LIST_STATICS,
     )?;
+    #[cfg(feature = "intl-datetime")]
     install_class(
         ctx,
         namespace,
@@ -85,8 +110,11 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &DATE_TIME_FORMAT,
         &DATE_TIME_STATICS,
     )?;
+    #[cfg(feature = "intl-segmenter")]
     segment::create(ctx, namespace)?;
+    #[cfg(feature = "intl-displaynames")]
     display_names::create(ctx, namespace)?;
+    #[cfg(feature = "intl-collator")]
     install_class(
         ctx,
         namespace,
@@ -96,6 +124,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &COLLATOR,
         &COLLATOR_STATICS,
     )?;
+    #[cfg(feature = "intl-number")]
     install_class(
         ctx,
         namespace,
@@ -105,6 +134,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &NUMBER_FORMAT,
         &NUMBER_STATICS,
     )?;
+    #[cfg(feature = "intl-number")]
     install_class(
         ctx,
         namespace,
@@ -114,6 +144,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &PLURAL_RULES,
         &PLURAL_STATICS,
     )?;
+    #[cfg(feature = "intl-number")]
     install_class(
         ctx,
         namespace,
@@ -123,6 +154,7 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &RELATIVE_TIME_FORMAT,
         &RELATIVE_TIME_STATICS,
     )?;
+    #[cfg(feature = "intl-number")]
     install_class(
         ctx,
         namespace,
@@ -131,9 +163,11 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.DurationFormat",
         &DURATION_FORMAT,
         &DURATION_STATICS,
-    )
+    )?;
+    Ok(())
 }
 
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
 pub(super) fn legacy_symbol(ctx: &mut ExecCtx<'_, '_>) -> JsResult<PropKey> {
     let id = if let Some(id) = ctx.realm().intl_legacy {
         id
@@ -574,6 +608,7 @@ fn canonical_locales<'s>(
     Ok(ctx.get(array))
 }
 
+#[cfg(feature = "intl-segmenter")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum CaseLocale {
     #[default]
@@ -582,6 +617,7 @@ pub(super) enum CaseLocale {
     Lithuanian,
 }
 
+#[cfg(feature = "intl-segmenter")]
 pub(super) fn case_locale<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     arg: Option<Handle<'s>>,

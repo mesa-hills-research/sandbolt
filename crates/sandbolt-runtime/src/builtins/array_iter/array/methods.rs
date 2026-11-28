@@ -384,7 +384,7 @@ pub(super) fn join<'s>(
         let empty = ctx.new_string("")?;
         return Ok(ctx.get(empty));
     }
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     let locale_args = super::super::super::intl::locale_string_args(ctx, args);
     let mut text = TrackedVec::new();
     for i in 0..r.len {
@@ -398,11 +398,11 @@ pub(super) fn join<'s>(
             }
             let value = ctx.root(value)?;
             let item = if locale {
-                #[cfg(feature = "intl")]
+                #[cfg(feature = "_intl")]
                 {
                     super::super::super::intl::element_locale_string(ctx, value, locale_args)?
                 }
-                #[cfg(not(feature = "intl"))]
+                #[cfg(not(feature = "_intl"))]
                 {
                     let object = to_object(ctx, value)?;
                     let k = key(ctx, "toLocaleString")?;

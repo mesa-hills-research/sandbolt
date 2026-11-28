@@ -2,10 +2,10 @@ use sandbolt_unicode::{
     CaseConv, UnicodeNormalization, case_conv, is_case_ignorable, is_cased, normalize,
 };
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-segmenter")]
 use sandbolt_unicode::{canonical_combining_class, is_soft_dotted};
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-segmenter")]
 use crate::builtins::intl::{CaseLocale, case_locale};
 use crate::ledger::TrackedBox;
 use crate::object::{ObjectData, ObjectFlags, StringIteratorData, StringObjectData};
@@ -218,14 +218,14 @@ pub(super) fn dispatch<'s>(
             let b = arg(ctx, args, 1)?;
             return find(op, ctx, s, a, b);
         }
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-collator")]
         14 => return super::super::intl::locale_compare(ctx, s, args),
         20 => {
             let a = arg(ctx, args, 0)?;
             return repeat(ctx, s, a);
         }
         24 | 27 | 38 => return slice(op, ctx, s, args.get(0), args.get(1)),
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-segmenter")]
         28 | 29 => {
             let locale = case_locale(ctx, args.get(0))?;
             return case(ctx, s, op == 28, locale);
@@ -235,7 +235,7 @@ pub(super) fn dispatch<'s>(
                 ctx,
                 s,
                 matches!(op, 28 | 30),
-                #[cfg(feature = "intl")]
+                #[cfg(feature = "intl-segmenter")]
                 CaseLocale::Default,
             );
         }
@@ -248,7 +248,7 @@ pub(super) fn dispatch<'s>(
         14 | 17 | 39..=51 => {
             let a = arg(ctx, args, 0)?;
             match op {
-                #[cfg(not(feature = "intl"))]
+                #[cfg(not(feature = "intl-collator"))]
                 14 => compare(ctx, &input, a),
                 17 => normalize_string(ctx, s, &input, a),
                 _ => html(op, ctx, &input, a),
@@ -960,12 +960,12 @@ fn case<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     s: Handle<'s>,
     lower: bool,
-    #[cfg(feature = "intl")] locale: CaseLocale,
+    #[cfg(feature = "intl-segmenter")] locale: CaseLocale,
 ) -> JsResult<Value> {
     let id = string_id(ctx.get(s));
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-segmenter")]
     let can_use_ascii = locale != CaseLocale::Turkic;
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-segmenter"))]
     let can_use_ascii = true;
     if can_use_ascii && !ctx.runtime.vm.interrupts.active() && !ctx.heap().string(id).is_wide() {
         ctx.flatten_string(s)?;
@@ -1004,7 +1004,7 @@ fn case<'s>(
         CaseConv::Upper
     };
     let mut prev_cased = false;
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-segmenter")]
     let mut after_base = false;
     let mut i = 0;
     while i < input.len() {
@@ -1013,13 +1013,13 @@ fn case<'s>(
         }
         let (cp, next) = code_point(&input, i);
         i = next;
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-segmenter")]
         let special = if locale != CaseLocale::Default {
             local_case(ctx, &input, i, cp, conv, locale, &mut after_base)?
         } else {
             None
         };
-        #[cfg(not(feature = "intl"))]
+        #[cfg(not(feature = "intl-segmenter"))]
         let special: Option<&[u32]> = None;
         if let Some(mapping) = special {
             for &cp in mapping {
@@ -1053,7 +1053,7 @@ fn case<'s>(
     out.value(ctx)
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-segmenter")]
 fn local_case(
     ctx: &mut ExecCtx<'_, '_>,
     input: &[u16],
@@ -1099,7 +1099,7 @@ fn local_case(
     })
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-segmenter")]
 fn first_above(ctx: &mut ExecCtx<'_, '_>, input: &[u16], start: usize) -> JsResult<Option<u32>> {
     let mut i = start;
     while i < input.len() {
@@ -1194,7 +1194,7 @@ fn normalize_string<'s>(
     out.value(ctx)
 }
 
-#[cfg(not(feature = "intl"))]
+#[cfg(not(feature = "intl-collator"))]
 fn compare<'s>(ctx: &mut ExecCtx<'_, 's>, a: &[u16], b: Handle<'s>) -> JsResult<Value> {
     let b = text(ctx, b)?;
     let (a, _charge_a) = normalized(ctx, a, UnicodeNormalization::Nfc)?;

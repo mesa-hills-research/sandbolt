@@ -11,7 +11,7 @@ use super::{days_from_year, leap, month_days, year_from_days};
 
 mod service;
 pub use service::TimeZoneError;
-#[cfg(feature = "intl")]
+#[cfg(feature = "_intl")]
 pub(crate) use service::primary_identifiers;
 pub(crate) use service::{
     Disambiguation, TimeZone, ZoneId, default_zone, load_name, poll, write_offset, zone_error,
@@ -24,9 +24,9 @@ const MAX_FILE: usize = 1 << 20;
 #[derive(Default)]
 struct Zone {
     transitions: TrackedVec<(i64, i32)>,
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     daylight: TrackedVec<bool>,
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     initial_daylight: bool,
     initial: i32,
     future: Option<Rule>,
@@ -91,7 +91,7 @@ impl Zone {
         transitions
             .try_reserve_exact(ledger, indices.len())
             .map_err(|_| HeapLimit)?;
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-datetime")]
         let mut daylight = {
             let mut flags = TrackedVec::new();
             flags
@@ -113,7 +113,7 @@ impl Zone {
             }
             let index = usize::from(index);
             transitions.push_reserved((at, offset(index).ok_or(Unavailable)?));
-            #[cfg(feature = "intl")]
+            #[cfg(feature = "intl-datetime")]
             daylight.push_reserved(*types.get(index * 6 + 4).ok_or(Unavailable)? != 0);
         }
         let future = (width == 8)
@@ -127,16 +127,16 @@ impl Zone {
             .flatten();
         Ok(Self {
             transitions,
-            #[cfg(feature = "intl")]
+            #[cfg(feature = "intl-datetime")]
             daylight,
-            #[cfg(feature = "intl")]
+            #[cfg(feature = "intl-datetime")]
             initial_daylight: *types.get(4).ok_or(Unavailable)? != 0,
             initial,
             future,
         })
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     fn is_daylight(&self, utc: i64) -> bool {
         if let Some(rule) = &self.future
             && self.transitions.last().is_none_or(|&(at, _)| utc > at)

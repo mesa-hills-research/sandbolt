@@ -131,11 +131,12 @@ impl Family {
 }
 
 /// Declares the families, each as `Name: create => [INTRINSIC, ...]`, with an
-/// optional `natives [TABLE, ...]` and an optional `#[cfg(...)]`.
+/// optional `natives [TABLE, ...]`. Families, slots and tables may have `#[cfg(...)]`.
 macro_rules! families {
     ($(
         $(#[cfg($cfg:meta)])?
-        $family:ident: $create:path => [$($slot:ident),+ $(,)?] $(natives [$($table:path),* $(,)?])?;
+        $family:ident: $create:path => [$($(#[cfg($slot_cfg:meta)])? $slot:ident),+ $(,)?]
+            $(natives [$($(#[cfg($table_cfg:meta)])? $table:path),* $(,)?])?;
     )*) => {
         pub(crate) static FAMILIES: &[Family] = &[$(
             $(#[cfg($cfg)])?
@@ -144,13 +145,14 @@ macro_rules! families {
                 first: $family::FIRST,
                 count: $family::COUNT,
                 create: $create,
-                natives: &[$($(&$table),*)?],
+                natives: &[$($($(#[cfg($table_cfg)])? &$table),*)?],
             },
         )*];
-        families!(@slots 0u16, 0u8; $($(#[cfg($cfg)])? $family [$($slot),+])*);
+        families!(@slots 0u16, 0u8; $($(#[cfg($cfg)])? $family [$($(#[cfg($slot_cfg)])? $slot),+])*);
     };
     (@slots $first:expr, $index:expr;) => {};
-    (@slots $first:expr, $index:expr; $(#[cfg($cfg:meta)])? $family:ident [$($slot:ident),+] $($rest:tt)*) => {
+    (@slots $first:expr, $index:expr; $(#[cfg($cfg:meta)])? $family:ident
+        [$($(#[cfg($slot_cfg:meta)])? $slot:ident),+] $($rest:tt)*) => {
         $(#[cfg($cfg)])?
         #[allow(non_snake_case)]
         mod $family {
@@ -159,7 +161,7 @@ macro_rules! families {
             #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
             #[repr(u16)]
             enum Slot {
-                $($slot,)+
+                $($(#[cfg($slot_cfg)])? $slot,)+
                 Count,
             }
 
@@ -168,7 +170,10 @@ macro_rules! families {
             pub(super) const INDEX: u8 = $index;
             #[allow(dead_code)]
             pub(super) const NEXT_INDEX: u8 = INDEX + 1;
-            $(pub(crate) const $slot: Intrinsic = Intrinsic::new(FIRST + Slot::$slot as u16, INDEX);)+
+            $(
+                $(#[cfg($slot_cfg)])?
+                pub(crate) const $slot: Intrinsic = Intrinsic::new(FIRST + Slot::$slot as u16, INDEX);
+            )+
         }
         $(
             #[cfg(not($cfg))]
@@ -180,9 +185,15 @@ macro_rules! families {
             }
         )?
         $(#[cfg($cfg)])?
-        #[allow(unused_imports)]
-        pub(crate) use $family::{$($slot),+};
+        families!(@exports $family; $($(#[cfg($slot_cfg)])? $slot),+);
         families!(@slots super::$family::FIRST + super::$family::COUNT, super::$family::NEXT_INDEX; $($rest)*);
+    };
+    (@exports $family:ident; $($(#[cfg($slot_cfg:meta)])? $slot:ident),+) => {
+        $(
+            $(#[cfg($slot_cfg)])?
+            #[allow(unused_imports)]
+            pub(crate) use $family::$slot;
+        )+
     };
 }
 
@@ -254,23 +265,48 @@ families! {
         natives [super::module_source::NATIVES];
     ShadowRealm: super::shadow_realm::create => [SHADOW_REALM_CTOR, SHADOW_REALM_PROTO]
         natives [super::shadow_realm::METHODS, super::shadow_realm::JOBS];
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     Intl: super::intl::create => [INTL, LOCALE_CTOR, LOCALE_PROTO, LIST_FORMAT_CTOR, LIST_FORMAT_PROTO,
-        SEGMENTER_CTOR, SEGMENTER_PROTO, SEGMENTS_PROTO, SEGMENT_ITERATOR_PROTO,
-        DISPLAY_NAMES_CTOR, DISPLAY_NAMES_PROTO, COLLATOR_CTOR, COLLATOR_PROTO,
-        DATE_TIME_FORMAT_CTOR, DATE_TIME_FORMAT_PROTO, NUMBER_FORMAT_CTOR, NUMBER_FORMAT_PROTO,
-        PLURAL_RULES_CTOR, PLURAL_RULES_PROTO, RELATIVE_TIME_CTOR, RELATIVE_TIME_PROTO,
-        DURATION_FORMAT_CTOR, DURATION_FORMAT_PROTO]
-        natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT,
-            super::intl::LIST_STATICS, super::intl::SEGMENTER, super::intl::SEGMENTER_STATICS,
-            super::intl::SEGMENTS, super::intl::SEGMENT_ITERATOR,
-            super::intl::DISPLAY_NAMES, super::intl::DISPLAY_NAME_STATICS,
-            super::intl::COLLATOR, super::intl::COLLATOR_STATICS, super::intl::COLLATOR_COMPARE,
-            super::intl::DATE_TIME_FORMAT, super::intl::DATE_TIME_STATICS, super::intl::DATE_TIME_INTERNAL,
-            super::intl::NUMBER_FORMAT, super::intl::NUMBER_STATICS, super::intl::NUMBER_BOUND,
-            super::intl::PLURAL_RULES, super::intl::PLURAL_STATICS,
-            super::intl::RELATIVE_TIME_FORMAT, super::intl::RELATIVE_TIME_STATICS,
-            super::intl::DURATION_FORMAT, super::intl::DURATION_STATICS];
+        #[cfg(feature = "intl-segmenter")] SEGMENTER_CTOR,
+        #[cfg(feature = "intl-segmenter")] SEGMENTER_PROTO,
+        #[cfg(feature = "intl-segmenter")] SEGMENTS_PROTO,
+        #[cfg(feature = "intl-segmenter")] SEGMENT_ITERATOR_PROTO,
+        #[cfg(feature = "intl-displaynames")] DISPLAY_NAMES_CTOR,
+        #[cfg(feature = "intl-displaynames")] DISPLAY_NAMES_PROTO,
+        #[cfg(feature = "intl-collator")] COLLATOR_CTOR,
+        #[cfg(feature = "intl-collator")] COLLATOR_PROTO,
+        #[cfg(feature = "intl-datetime")] DATE_TIME_FORMAT_CTOR,
+        #[cfg(feature = "intl-datetime")] DATE_TIME_FORMAT_PROTO,
+        #[cfg(feature = "intl-number")] NUMBER_FORMAT_CTOR,
+        #[cfg(feature = "intl-number")] NUMBER_FORMAT_PROTO,
+        #[cfg(feature = "intl-number")] PLURAL_RULES_CTOR,
+        #[cfg(feature = "intl-number")] PLURAL_RULES_PROTO,
+        #[cfg(feature = "intl-number")] RELATIVE_TIME_CTOR,
+        #[cfg(feature = "intl-number")] RELATIVE_TIME_PROTO,
+        #[cfg(feature = "intl-number")] DURATION_FORMAT_CTOR,
+        #[cfg(feature = "intl-number")] DURATION_FORMAT_PROTO]
+        natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT, super::intl::LIST_STATICS,
+            #[cfg(feature = "intl-segmenter")] super::intl::SEGMENTER,
+            #[cfg(feature = "intl-segmenter")] super::intl::SEGMENTER_STATICS,
+            #[cfg(feature = "intl-segmenter")] super::intl::SEGMENTS,
+            #[cfg(feature = "intl-segmenter")] super::intl::SEGMENT_ITERATOR,
+            #[cfg(feature = "intl-displaynames")] super::intl::DISPLAY_NAMES,
+            #[cfg(feature = "intl-displaynames")] super::intl::DISPLAY_NAME_STATICS,
+            #[cfg(feature = "intl-collator")] super::intl::COLLATOR,
+            #[cfg(feature = "intl-collator")] super::intl::COLLATOR_STATICS,
+            #[cfg(feature = "intl-collator")] super::intl::COLLATOR_COMPARE,
+            #[cfg(feature = "intl-datetime")] super::intl::DATE_TIME_FORMAT,
+            #[cfg(feature = "intl-datetime")] super::intl::DATE_TIME_STATICS,
+            #[cfg(feature = "intl-datetime")] super::intl::DATE_TIME_INTERNAL,
+            #[cfg(feature = "intl-number")] super::intl::NUMBER_FORMAT,
+            #[cfg(feature = "intl-number")] super::intl::NUMBER_STATICS,
+            #[cfg(feature = "intl-number")] super::intl::NUMBER_BOUND,
+            #[cfg(feature = "intl-number")] super::intl::PLURAL_RULES,
+            #[cfg(feature = "intl-number")] super::intl::PLURAL_STATICS,
+            #[cfg(feature = "intl-number")] super::intl::RELATIVE_TIME_FORMAT,
+            #[cfg(feature = "intl-number")] super::intl::RELATIVE_TIME_STATICS,
+            #[cfg(feature = "intl-number")] super::intl::DURATION_FORMAT,
+            #[cfg(feature = "intl-number")] super::intl::DURATION_STATICS];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]

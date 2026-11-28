@@ -622,7 +622,7 @@ fn date_time_clip_and_mutation_handle_invalid_dates() {
 #[test]
 fn date_local_construction_getters_and_setters_agree_on_wall_time() {
     runtime(|ctx, global| {
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-datetime")]
         crate::builtins::intl::set_locale(ctx.runtime, "en-US").unwrap();
         let date = get(ctx, global, "Date");
         let args = [2024, 6, 7, 12, 34, 56, 789].map(|n| ctx.root(Value::int32(n)).unwrap());
@@ -654,9 +654,9 @@ fn date_local_construction_getters_and_setters_agree_on_wall_time() {
             .unwrap();
         assert_eq!(local_time, utc + offset * 60_000.0);
         let text_value = invoke(ctx, local, "toLocaleString", &[]).unwrap();
-        #[cfg(not(feature = "intl"))]
+        #[cfg(not(feature = "intl-datetime"))]
         assert_eq!(text(ctx, text_value), "07/07/2024, 12:34:56 PM");
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-datetime")]
         assert_eq!(text(ctx, text_value), "7/7/2024, 12:34:56 PM");
         let year = ctx.root(Value::int32(99)).unwrap();
         invoke(ctx, local, "setYear", &[year]).unwrap();

@@ -78,7 +78,7 @@ pub(super) fn dispatch<'s>(
     if id == ValueOf.id() {
         return Ok(value);
     }
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     if id == ToLocaleString.id() {
         ctx.root(value)?;
         return crate::builtins::intl::number::locale_string(ctx, value, args);

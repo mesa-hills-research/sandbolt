@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Internationalization
+
+- `sandbolt` enables `intl` by default. Set `default-features = false` in small builds such as Arko's code mode sandbox. Then add individual `intl-*` features for the services you need.
+
 ### Modules
 
 - `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.

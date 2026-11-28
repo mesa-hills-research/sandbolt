@@ -11,9 +11,9 @@ pub(in crate::builtins) static MONTH_DAY: [Native; 11] = [
     Native::method("with", 1, partial_date::with::<false>),
     Native::method("equals", 1, partial_date::equals::<false>),
     Native::method("toString", 0, partial_date::to_string::<false, true>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, partial_date::to_string::<false, false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,

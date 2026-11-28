@@ -19,9 +19,9 @@ pub(in crate::builtins) static INSTANT: [Native; 14] = [
     Native::method("toZonedDateTimeISO", 1, to_zoned),
     Native::method("toString", 0, to_string::<true>),
     Native::method("toJSON", 0, to_string::<false>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, to_string::<false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,

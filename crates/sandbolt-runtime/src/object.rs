@@ -1,12 +1,20 @@
 use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 
 use crate::arena::ArenaItem;
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-collator")]
+use crate::builtins::intl::CollatorData;
+#[cfg(feature = "intl-datetime")]
+use crate::builtins::intl::DateTimeFormatData;
+#[cfg(feature = "intl-displaynames")]
+use crate::builtins::intl::DisplayNamesData;
+#[cfg(feature = "intl-number")]
 use crate::builtins::intl::{
-    CollatorData, DateTimeFormatData, DisplayNamesData, DurationFormatData, ListFormatData,
-    LocaleData, NumberFormatData, PluralRulesData, RelativeTimeFormatData, SegmentIteratorData,
-    SegmenterData, SegmentsData,
+    DurationFormatData, NumberFormatData, PluralRulesData, RelativeTimeFormatData,
 };
+#[cfg(feature = "_intl")]
+use crate::builtins::intl::{ListFormatData, LocaleData};
+#[cfg(feature = "intl-segmenter")]
+use crate::builtins::intl::{SegmentIteratorData, SegmenterData, SegmentsData};
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
     PlainYearMonthData, ZonedDateTimeData,
@@ -424,29 +432,29 @@ object_data!(
     Duration(DurationData),
     Instant(InstantData),
     ZonedDateTime(ZonedDateTimeData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     Locale(LocaleData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     ListFormat(ListFormatData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-collator")]
     Collator(CollatorData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     DateTimeFormat(DateTimeFormatData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-segmenter")]
     Segmenter(SegmenterData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-segmenter")]
     Segments(SegmentsData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-segmenter")]
     SegmentIterator(SegmentIteratorData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-displaynames")]
     DisplayNames(DisplayNamesData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     NumberFormat(NumberFormatData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     PluralRules(PluralRulesData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     RelativeTimeFormat(RelativeTimeFormatData),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     DurationFormat(DurationFormatData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),

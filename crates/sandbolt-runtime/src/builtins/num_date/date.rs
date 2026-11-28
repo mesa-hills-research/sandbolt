@@ -207,7 +207,7 @@ pub(super) fn dispatch<'s>(
             if t.is_nan() && matches!(format, Format::Iso) {
                 return Err(ctx.throw_range_error("invalid Date"));
             }
-            #[cfg(feature = "intl")]
+            #[cfg(feature = "intl-datetime")]
             if matches!(format, Format::Locale) && !t.is_nan() {
                 return crate::builtins::intl::datetime::locale_string(
                     ctx, args, t as i64, date, time,

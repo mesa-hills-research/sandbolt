@@ -8,6 +8,7 @@ fn eval(engine: &mut JsEngine, source: &str) -> String {
 }
 
 #[test]
+#[cfg(feature = "intl-number")]
 fn number_formats_exact_inputs_and_retains_bound_receiver() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -36,6 +37,7 @@ fn number_formats_exact_inputs_and_retains_bound_receiver() {
 }
 
 #[test]
+#[cfg(feature = "intl-number")]
 fn number_range_converts_left_before_reading_right() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -52,6 +54,7 @@ fn number_range_converts_left_before_reading_right() {
 }
 
 #[test]
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
 fn intl_legacy_symbol_is_traced_per_realm() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let a = engine.default_realm();
@@ -75,6 +78,7 @@ fn intl_legacy_symbol_is_traced_per_realm() {
 }
 
 #[test]
+#[cfg(feature = "intl-number")]
 fn number_format_checks_interrupts_in_long_inputs() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     eval(
@@ -201,6 +205,7 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+#[cfg(feature = "intl-displaynames")]
 fn supported_values_enumerates_names_from_their_services() {
     use crate::builtins::time_zone::primary_identifiers;
 
@@ -226,6 +231,7 @@ fn supported_values_enumerates_names_from_their_services() {
 }
 
 #[test]
+#[cfg(feature = "intl-displaynames")]
 fn display_names_resolve_codes_styles_and_inherited_names() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -245,6 +251,7 @@ fn display_names_resolve_codes_styles_and_inherited_names() {
 }
 
 #[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -268,6 +275,7 @@ fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
 }
 
 #[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_scans_and_lookahead_can_be_interrupted() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     eval(
@@ -296,6 +304,7 @@ fn segment_scans_and_lookahead_can_be_interrupted() {
 }
 
 #[test]
+#[cfg(feature = "intl-segmenter")]
 fn case_mapping_uses_the_first_locale_and_keeps_utf16() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("tr-CY").unwrap();
@@ -345,6 +354,7 @@ fn array_locale_string_passes_two_arguments_and_the_primitive_receiver() {
 }
 
 #[test]
+#[cfg(feature = "intl-collator")]
 fn locale_lists_supported_sort_collations() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("de").unwrap();
@@ -368,6 +378,7 @@ fn locale_lists_supported_sort_collations() {
 }
 
 #[test]
+#[cfg(feature = "intl-collator")]
 fn collator_caches_its_compare_and_traces_both_directions() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("sv").unwrap();
@@ -400,6 +411,7 @@ fn collator_caches_its_compare_and_traces_both_directions() {
 }
 
 #[test]
+#[cfg(feature = "intl-collator")]
 fn collator_checks_for_stop_inside_a_long_comparison() {
     use crate::tests::Shared;
 
@@ -442,6 +454,7 @@ fn collator_checks_for_stop_inside_a_long_comparison() {
 }
 
 #[test]
+#[cfg(feature = "intl-number")]
 fn number_format_checks_for_a_stop_during_a_long_input_copy() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     eval(
@@ -467,6 +480,7 @@ fn number_format_checks_for_a_stop_during_a_long_input_copy() {
 }
 
 #[test]
+#[cfg(feature = "intl-collator")]
 fn collator_scratch_respects_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 2 * 1024 * 1024,
@@ -491,6 +505,7 @@ fn collator_scratch_respects_the_heap_limit() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_format_function_keeps_its_receiver_alive() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -518,6 +533,7 @@ fn date_format_function_keeps_its_receiver_alive() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_locale_methods_use_the_host_locale_and_time_zone_without_reading_intl() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("en-US").unwrap();
@@ -539,6 +555,7 @@ fn date_locale_methods_use_the_host_locale_and_time_zone_without_reading_intl() 
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_formatter_uses_calendar_eras_and_month_codes() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let result = eval(
@@ -559,6 +576,8 @@ fn date_formatter_uses_calendar_eras_and_month_codes() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
+#[cfg(feature = "intl-number")]
 fn temporal_locale_methods_ignore_the_global_and_read_internal_fields() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -583,6 +602,7 @@ fn temporal_locale_methods_ignore_the_global_and_read_internal_fields() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_option_storage_obeys_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 1024 * 1024,
@@ -607,6 +627,7 @@ fn date_option_storage_obeys_the_heap_limit() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_formatter_keeps_explicit_zone_aliases() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("Etc/UTC").unwrap();
@@ -623,6 +644,7 @@ fn date_formatter_keeps_explicit_zone_aliases() {
 }
 
 #[test]
+#[cfg(feature = "intl-datetime")]
 fn date_ranges_share_fields_and_use_the_zone_offset_at_each_instant() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

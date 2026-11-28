@@ -3,7 +3,7 @@ use sandbolt_intl::datetime::{
     Components, DateFields, DateLocale, Field, Format, FormatOptions, HourCycle, Source, Style,
     Width, ZoneFields,
 };
-use sandbolt_intl::number::{NumberLocale, NumberingSystem};
+use sandbolt_intl::{NumberLocale, NumberingSystem};
 
 use crate::builtins::{core, make_native_fn, num_date::date, set_fn_metadata, temporal, time_zone};
 use crate::gc::{Trace, Tracer};

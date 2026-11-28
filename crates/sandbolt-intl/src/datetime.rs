@@ -3,8 +3,8 @@
 use std::fmt::{self, Write};
 
 use crate::Locale;
+use crate::NumberingSystem;
 use crate::calendar::Calendar;
-use crate::number::NumberingSystem;
 use crate::packed::{read_u32, text};
 
 const DATA: &[u8] = include_bytes!("../data/datetime.bin");

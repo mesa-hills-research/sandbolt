@@ -247,6 +247,7 @@ impl fmt::Display for LanguageId {
 }
 
 impl Locale {
+    #[cfg(feature = "intl-displaynames")]
     pub(crate) fn parse_base(tag: &str) -> Result<Self, LocaleError> {
         let mut base = LanguageId::parse(tag)?;
         base.canonicalize();

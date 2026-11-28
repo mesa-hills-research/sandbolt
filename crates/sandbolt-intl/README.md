@@ -1,6 +1,6 @@
 # sandbolt-intl
 
-Parses and resolves locale identifiers and supplies CLDR data for Sandbolt. Applications enable the `intl` feature on `sandbolt` rather than depending on this crate directly.
+Parses and resolves locale identifiers and supplies CLDR data for Sandbolt. Applications use the default `sandbolt` build or pick the `intl-*` features they need rather than depending on this crate directly.
 
 ## Regenerating the data
 
@@ -28,4 +28,4 @@ Chinese and Dangi use the ICU4X lunisolar tables for 1900–2102 (1,421 bytes ea
 
 Pass the CLDR archive and Unicode 18.0.0 [`UnicodeData.txt`](https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt) to `python3 -IB tools/generate_collation.py`. The separate generator pins both inputs and supports `--check`. It compiles FractionalUCA, locale overlays and canonical combining classes. The runtime derives ordinary implicit weights and Hangul decomposition. The radical-stroke table is shared by the Unihan collations.
 
-Extract the two `common/uca/CollationTest_CLDR_*_SHORT.txt` files from the CLDR archive. Set `CLDR_UCA_TESTS` to the directory containing those files and run `cargo test -p sandbolt-intl cldr_root_order -- --ignored` to check both root orders.
+Extract the two `common/uca/CollationTest_CLDR_*_SHORT.txt` files from the CLDR archive. Set `CLDR_UCA_TESTS` to the directory containing those files and run `cargo test -p sandbolt-intl --features intl-collator cldr_root_order -- --ignored` to check both root orders.

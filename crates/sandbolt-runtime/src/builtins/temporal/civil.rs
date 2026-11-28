@@ -34,9 +34,9 @@ pub(in crate::builtins) static DATE: [Native; 32] = [
     Native::method("toPlainDateTime", 0, to_date_time),
     Native::method("toZonedDateTime", 1, date_to_zoned),
     Native::method("toString", 0, to_string::<0, true>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, to_string::<0, false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,
@@ -62,9 +62,9 @@ pub(in crate::builtins) static TIME: [Native; 18] = [
     Native::method("round", 1, round_time::<false>),
     Native::method("equals", 1, equals::<1>),
     Native::method("toString", 0, to_string::<1, true>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, to_string::<1, false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,
@@ -108,9 +108,9 @@ pub(in crate::builtins) static DATE_TIME: [Native; 39] = [
     Native::method("round", 1, round_time::<true>),
     Native::method("equals", 1, equals::<2>),
     Native::method("toString", 0, to_string::<2, true>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, to_string::<2, false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,
@@ -355,7 +355,7 @@ pub(super) fn date_field<const FIELD: u8>(
         let s = ctx.new_string(date.calendar.id())?;
         return Ok(ctx.get(s));
     }
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     if date.calendar != Calendar::Iso {
         let f = date.calendar.fields(date.days());
         let n = match FIELD {
@@ -433,9 +433,9 @@ pub(super) struct Fields {
     pub(super) year: Option<f64>,
     pub(super) month: Option<i64>,
     pub(super) month_code: Option<StrId>,
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     pub(super) era: Option<StrId>,
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     pub(super) era_year: Option<i64>,
     pub(super) day: Option<i64>,
     time: [Option<i64>; 6],
@@ -528,7 +528,7 @@ impl Fields {
                     return Err(ctx.throw_type_error("Expected a string for a Temporal field"));
                 };
                 ctx.root(raw)?;
-                #[cfg(feature = "intl")]
+                #[cfg(feature = "intl-calendars")]
                 if name == "era" {
                     result.era = Some(code);
                     continue;
@@ -544,7 +544,7 @@ impl Fields {
             let n = integer(ctx, value)?;
             match name {
                 "day" | "month" if n < 1 => return Err(range(ctx)),
-                #[cfg(feature = "intl")]
+                #[cfg(feature = "intl-calendars")]
                 "eraYear" => result.era_year = Some(n),
                 "day" => result.day = Some(n),
                 "month" => result.month = Some(n),
@@ -561,7 +561,7 @@ impl Fields {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-calendars")]
         if self.era.is_some() || self.era_year.is_some() {
             return false;
         }
@@ -580,7 +580,7 @@ impl Fields {
     ) -> JsResult<Date> {
         let missing =
             |ctx: &mut ExecCtx<'_, '_>| ctx.throw_type_error("Missing Temporal date field");
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-calendars")]
         if self.calendar != Calendar::Iso {
             return self.calendar_date(ctx, constrain, base);
         }
@@ -612,7 +612,7 @@ impl Fields {
         Date::new(year, month, day, constrain).ok_or_else(|| range(ctx))
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     pub(super) fn calendar_year(&self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<Option<i32>> {
         let year = self.year.map(|y| y as i64);
         let resolved = match (self.era, self.era_year) {
@@ -641,7 +641,7 @@ impl Fields {
             .transpose()
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     pub(super) fn code(&self, ctx: &ExecCtx<'_, '_>) -> Option<sandbolt_intl::calendar::MonthCode> {
         let mut units = ctx.heap().string_units(self.month_code?).skip(1);
         let digit = |unit| (unit - u16::from(b'0')) as u8;
@@ -651,7 +651,7 @@ impl Fields {
         })
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     fn calendar_date(
         &self,
         ctx: &mut ExecCtx<'_, '_>,
