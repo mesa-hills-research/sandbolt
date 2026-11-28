@@ -884,7 +884,7 @@ impl Emitter<'_> {
         // every global that isn't lexical would make loops over top-level
         // `var` bindings about half again as slow.
         if let Some(declared) = self.static_global(binding)
-            && (declared || reads_first || !self.f().bytecode.strict)
+            && (declared || reads_first || !self.strict_in(binding.scope))
         {
             return Ok(Reference::Binding(binding));
         }
@@ -951,7 +951,7 @@ impl Emitter<'_> {
                 self.plain(Swap);
                 self.plain(In);
                 self.if_true(load);
-                if self.f().bytecode.strict {
+                if self.strict_in(name.scope) {
                     self.flag(ThrowError, name.name, 2);
                 } else {
                     self.plain(Undefined);
@@ -1008,8 +1008,8 @@ impl Emitter<'_> {
             } else {
                 IrOp::ScopePutVar(name)
             }),
-            Reference::Dynamic(_, with) => {
-                if !self.f().bytecode.strict {
+            Reference::Dynamic(name, with) => {
+                if !self.strict_in(name.scope) {
                     let store = self.label();
                     self.get(with);
                     self.if_false(store);

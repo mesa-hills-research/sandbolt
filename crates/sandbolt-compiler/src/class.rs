@@ -56,6 +56,7 @@ impl Emitter<'_> {
             .or(inferred)
             .unwrap_or(BuiltinAtom::EmptyString.id());
         let outer = self.start_scope(Some(self.f().scope))?;
+        self.fm().scopes[usize::from(outer)].info.strict = true;
         if let Some(identity) = identity {
             self.bind(identity, VarKind::Const, outer)?;
         }

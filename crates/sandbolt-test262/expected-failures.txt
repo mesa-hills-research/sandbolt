@@ -700,10 +700,6 @@ test/staging/sm/regress/regress-610026.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
 
-# Assignments in a class's computed property names follow sloppy rules in sloppy code.
-# So a write that strict code rejects goes through. Class bodies are strict code.
-test/staging/sm/class/strictExecution.js non-strict
-
 # These tests expect SpiderMonkey's parsing of date strings outside the ISO format.
 # The spec leaves the parsing of such strings to the implementation.
 test/staging/sm/Date/non-iso.js

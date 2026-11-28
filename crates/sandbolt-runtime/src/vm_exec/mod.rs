@@ -4414,7 +4414,7 @@ fn run_raw_step(
         let bytes = &function.code;
         let inst = Instruction::decode(bytes, at as usize).expect("verified instruction");
         let next = at + u32::from(OP_SIZE[bytes[at as usize] as usize]);
-        (inst, function.strict, next)
+        (inst, function.strict_at(at), next)
     };
     let frame = &mut ctx.runtime.vm.frames[index];
     frame.last_pc = at;
@@ -4880,7 +4880,7 @@ fn slow_op(
         | DeleteVar | MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef | GetRefValue
         | PutRefValue | WithGetVar | WithPutVar | WithDeleteVar | WithMakeRef | WithGetRef
         | WithGetRefUndef => {
-            bindings::binding_op(ctx, frame, code, index, inst)?;
+            bindings::binding_op(ctx, frame, code, index, inst, strict)?;
         }
         Neg | Plus | Dec | Inc | PostDec | PostInc | Not | DecLoc | IncLoc | AddLoc => {
             let local = match inst.operands {
@@ -4965,7 +4965,7 @@ fn slow_op(
         | Delete | SetName | SetNameComputed | SetProto | SetHomeObject | DefineMethod
         | DefineMethodComputed | DefineClass | DefineClassComputed | CopyDataProperties
         | Append | Regexp => {
-            objects::object_op(ctx, frame, code, inst)?;
+            objects::object_op(ctx, frame, code, inst, strict)?;
         }
         ForInStart | ForInNext | ForOfStart | ForAwaitOfStart | ForOfNext | IteratorClose
         | IteratorGetValueDone | IteratorNext | IteratorCall | UsingCheck | UsingDisposeInit
@@ -5002,7 +5002,8 @@ fn slow_op(
                 } else {
                     ctx.runtime.vm.stack[start + 2]
                 };
-                let result = ctx.with_scope(|ctx| eval::execute(ctx, frame, scope, input))?;
+                let result =
+                    ctx.with_scope(|ctx| eval::execute(ctx, frame, scope, input, strict))?;
                 replace(ctx, count + 2, &[result]);
             } else if !(strict
                 && returns_at(ctx, code, next)

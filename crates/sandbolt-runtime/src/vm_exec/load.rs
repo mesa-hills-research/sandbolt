@@ -88,6 +88,18 @@ pub(super) fn load_functions(
             let ledger = &heap.ledger;
             let mut constants = TrackedVec::new();
             constants.try_reserve_exact(ledger, function.constants.len())?;
+            let mut strict_ranges = TrackedVec::new();
+            if !function.strict {
+                for scope in &function.scopes {
+                    if scope.strict
+                        && scope
+                            .parent
+                            .is_none_or(|p| !function.scopes[usize::from(p)].strict)
+                    {
+                        strict_ranges.push(ledger, (scope.start_pc, scope.end_pc))?;
+                    }
+                }
+            }
             let mut regex_constants = TrackedVec::new();
             regex_constants.try_reserve_exact(
                 ledger,
@@ -117,6 +129,7 @@ pub(super) fn load_functions(
                         needs_arguments,
                         needs_captures,
                         strict: function.strict,
+                        strict_ranges,
                         arg_count: function.arg_count,
                         var_count: function.var_count,
                         defined_arg_count: function.defined_arg_count,

@@ -470,14 +470,13 @@ pub(super) fn binding_op(
     code: BcId,
     index: usize,
     inst: Instruction,
+    strict: bool,
 ) -> JsResult<()> {
     use Opcode::*;
     let op = inst.opcode;
-    let strict;
     let fast_global;
     let atom = {
         let cf = compiled(ctx, code);
-        strict = cf.strict;
         fast_global = cf.eval.is_none() && ctx.runtime.modules.is_empty();
         match inst.operands {
             Operands::Atom(atom)

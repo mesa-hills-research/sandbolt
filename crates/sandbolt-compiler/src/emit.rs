@@ -331,12 +331,18 @@ impl<'a> Emitter<'a> {
         self.ir(IrOp::SourceLoc(span.start));
     }
 
+    pub(crate) fn strict_in(&self, scope: u16) -> bool {
+        self.f().bytecode.strict || self.f().scopes[usize::from(scope)].info.strict
+    }
+
     pub(crate) fn start_scope(&mut self, parent: Option<u16>) -> Result<u16> {
         self.charge(size_of::<Scope>())?;
         let index = u16::try_from(self.f().scopes.len()).map_err(|_| CompileError::OutOfMemory)?;
+        let strict = parent.is_some_and(|p| self.f().scopes[usize::from(p)].info.strict);
         self.fm().scopes.push(Scope {
             info: ScopeInfo {
                 parent,
+                strict,
                 ..ScopeInfo::default()
             },
             ..Scope::default()

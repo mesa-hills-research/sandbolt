@@ -53,7 +53,7 @@ impl Emitter<'_> {
     /// parameters and the body, as `prepare_eval_objects` sets up.
     pub(crate) fn eval_can_shadow(&self, name: ScopedName) -> bool {
         let draft = self.f();
-        if draft.bytecode.strict
+        if self.strict_in(name.scope)
             || (draft.parent.is_none()
                 && !matches!(
                     self.options.goal,
@@ -262,7 +262,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn write_slot(&self, slot: Slot, name: UnitAtom, init: bool, out: &mut Vec<IrOp>) {
+    fn write_slot(&self, slot: Slot, name: ScopedName, init: bool, out: &mut Vec<IrOp>) {
         use Opcode::*;
         let (is_const, kind, tdz) = match slot {
             Slot::Local(n) => {
@@ -279,8 +279,8 @@ impl Emitter<'_> {
             if tdz {
                 out.extend([self.read_slot(slot, false), plain(Drop)]);
             }
-            if kind != VarKind::FunctionName || self.f().bytecode.strict {
-                out.push(resolved(ThrowError, Operands::AtomU8(name, 0)));
+            if kind != VarKind::FunctionName || self.strict_in(name.scope) {
+                out.push(resolved(ThrowError, Operands::AtomU8(name.name, 0)));
             } else {
                 out.push(plain(Drop));
             }
@@ -357,7 +357,7 @@ impl Emitter<'_> {
             }
             Access::Call => out.extend([plain(Undefined), self.read_slot(slot, false)]),
             Access::Write | Access::Init => {
-                self.write_slot(slot, name.name, matches!(action, Access::Init), out)
+                self.write_slot(slot, name, matches!(action, Access::Init), out)
             }
             Access::Delete => out.push(if let Slot::Global(a) = slot {
                 resolved(DeleteVar, Operands::Atom(a))

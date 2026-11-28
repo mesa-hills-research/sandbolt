@@ -1344,6 +1344,33 @@ fn classes_use_super_and_private_brands() {
 }
 
 #[test]
+fn class_strictness_covers_computed_names_without_changing_the_caller() {
+    assert_eq!(
+        run(r#"
+        const outcome = f => { try { return f(); } catch (e) { return e.name; } };
+        function named() {
+            return outcome(function f() { class C { [f = 3]() {} } });
+        }
+        function fromEval() {
+            class C { [eval('var hidden = 4; "key"')]() {} }
+            return typeof hidden;
+        }
+        function remove() {
+            const a = Object.create(null);
+            for (let i = 0; i < 80; ++i) a[i] = i;
+            Object.defineProperty(a, 70, {configurable: false});
+            return outcome(() => { class C { [delete a[70]]() {} } });
+        }
+        function* gen() { class C { [yield 5]() {} } return 'key' in C.prototype; }
+        const iter = gen();
+        [named(), fromEval(), remove(), Object.preventExtensions({}).x = 4,
+         iter.next().value, iter.next('key').value].join(',')
+        "#),
+        "TypeError,undefined,TypeError,4,5,true"
+    );
+}
+
+#[test]
 fn derived_constructors_without_super_read_enclosing_bindings() {
     // A class whose constructor captures the enclosing frame, with no other
     // closure there, so `define_class` is the only instruction that captures.

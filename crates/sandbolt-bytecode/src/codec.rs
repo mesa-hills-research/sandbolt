@@ -574,7 +574,7 @@ fn write_function(w: &mut Writer, func: &FunctionBytecode) -> Result<()> {
         w.option(scope.parent, Writer::uint)?;
         w.uint(scope.start_pc)?;
         w.uint(scope.end_pc)?;
-        w.uint(bits([scope.has_using, scope.has_await_using]))
+        w.uint(bits([scope.has_using, scope.has_await_using, scope.strict]))
     })?;
     w.list(&func.exception_handlers, |w, handler| {
         w.uint(handler.start_pc)?;
@@ -634,13 +634,14 @@ fn read_function(r: &mut Reader<'_>) -> Result<FunctionBytecode> {
             let parent = r.option(Reader::uint16)?;
             let start_pc = r.uint()?;
             let end_pc = r.uint()?;
-            let flags = r.flags(3, "scope")?;
+            let flags = r.flags(7, "scope")?;
             Ok(ScopeInfo {
                 parent,
                 start_pc,
                 end_pc,
                 has_using: flags & 1 != 0,
                 has_await_using: flags & 2 != 0,
+                strict: flags & 4 != 0,
             })
         })?,
         exception_handlers: r.list(4, |r| {

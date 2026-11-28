@@ -69,6 +69,7 @@ pub(super) fn execute(
     caller: CallFrame,
     scope: u16,
     input: Value,
+    strict: bool,
 ) -> JsResult<Value> {
     let ValueKind::String(string) = input.decode() else {
         return Ok(input);
@@ -77,7 +78,7 @@ pub(super) fn execute(
     let code = caller.code.unwrap();
     let f = compiled(ctx, code);
     let options = EvalOptions {
-        strict: f.strict,
+        strict,
         ..Default::default()
     };
     let field_context = f.class_field_context;
