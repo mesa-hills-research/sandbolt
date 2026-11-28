@@ -1,4 +1,5 @@
 mod date;
+mod date_interval;
 mod date_pattern;
 mod duration;
 mod list;
@@ -8,6 +9,7 @@ mod number_range;
 mod plural;
 mod relative;
 mod source;
+mod zone;
 
 use super::runner::{Release, Suite};
 
@@ -16,17 +18,9 @@ pub(super) fn register(suite: &mut Suite) {
     duration::register(suite);
     list::register(suite);
     relative::register(suite);
+    zone::register(suite);
     suite.add(Release::Cldr49, "format/format.txt", date::formats);
-    suite.add(
-        Release::Cldr49,
-        "format/dtifmtts.cpp/milliseconds",
-        date::cpp_intervals,
-    );
-    suite.add(
-        Release::Cldr49,
-        "format/JavaTimeFormatTest.java",
-        date::java_intervals,
-    );
+    date_interval::register(suite);
     number::register(suite);
     number_parts::register(suite);
     number_range::register(suite);
