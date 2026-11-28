@@ -112,14 +112,22 @@ impl PlainCounts {
 }
 
 thread_local! {
-    // One engine owns these counters while it runs. Nested engines save and
-    // restore the previous owner and its counts.
+    // The current engine charges these counters without taking a lock. Keep
+    // the owning reference separate so only entry and exit touch its TLS slot.
     static ACTIVE: (Cell<usize>, PlainCounts) = const { (Cell::new(0), PlainCounts::new(Snapshot::EMPTY)) };
+    static ACTIVE_OWNER: Cell<Option<HeapLedger>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CountState {
+    Idle,
+    Active,
+    Parked(std::thread::ThreadId),
 }
 
 #[derive(Debug)]
 struct Idle {
-    running: bool,
+    state: CountState,
     counts: PlainCounts,
 }
 
@@ -146,7 +154,7 @@ impl Dedicated {
         self.while_active(|counts| run.take().unwrap()(counts))
             .unwrap_or_else(|| {
                 let idle = self.idle.lock().unwrap();
-                if !idle.running {
+                if idle.state != CountState::Active {
                     self.fold(&idle.counts);
                 }
                 run.take().unwrap()(&idle.counts)
@@ -159,33 +167,66 @@ impl Dedicated {
         }
     }
 
-    fn enter<R>(&self, run: impl FnOnce() -> R) -> R {
+    fn activate(&self) -> CountState {
+        let mut idle = self.idle.lock().unwrap();
+        self.fold(&idle.counts);
+        ACTIVE.with(|(id, counts)| {
+            id.set(self.id());
+            counts.replace(idle.counts.snapshot());
+        });
+        std::mem::replace(&mut idle.state, CountState::Active)
+    }
+
+    fn checkpoint(&self, state: CountState) {
+        let snapshot = ACTIVE.with(|(_, counts)| {
+            self.fold(counts);
+            counts.snapshot()
+        });
+        let mut idle = self.idle.lock().unwrap();
+        idle.counts.replace(snapshot);
+        idle.state = state;
+    }
+
+    fn enter<R>(&self, owner: &HeapLedger, run: impl FnOnce() -> R) -> R {
         if self.while_active(|_| ()).is_some() {
             return run();
         }
-        let snapshot = {
-            let mut idle = self.idle.lock().unwrap();
-            self.fold(&idle.counts);
-            idle.running = true;
-            idle.counts.snapshot()
-        };
-        let (previous_id, previous) =
-            ACTIVE.with(|(id, counts)| (id.replace(self.id()), counts.replace(snapshot)));
-        struct Restore<'a>(&'a Dedicated, usize, Snapshot);
+        let previous = ACTIVE_OWNER.with(|slot| slot.replace(Some(owner.clone())));
+        if let Some(previous) = &previous {
+            // A host can still use its outer scope while it runs another engine.
+            previous
+                .dedicated()
+                .checkpoint(CountState::Parked(std::thread::current().id()));
+        }
+        let state = self.activate();
+        struct Restore<'a> {
+            active: &'a Dedicated,
+            state: CountState,
+            previous: Option<HeapLedger>,
+        }
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
-                let current = ACTIVE.with(|(id, counts)| {
-                    self.0.fold(counts);
-                    id.set(self.1);
-                    counts.replace(self.2)
-                });
-                let mut idle = self.0.idle.lock().unwrap();
-                idle.counts.replace(current);
-                idle.running = false;
+                self.active.checkpoint(self.state);
+                if let Some(previous) = &self.previous {
+                    previous.dedicated().activate();
+                } else {
+                    ACTIVE.with(|(id, _)| id.set(0));
+                }
+                ACTIVE_OWNER.with(|slot| slot.set(self.previous.take()));
             }
         }
-        let _restore = Restore(self, previous_id, previous);
+        let _restore = Restore {
+            active: self,
+            state,
+            previous,
+        };
         run()
+    }
+
+    fn owns_scope(&self) -> bool {
+        self.while_active(|_| ()).is_some()
+            || matches!(self.idle.lock().unwrap().state, CountState::Parked(owner)
+                if owner == std::thread::current().id())
     }
 
     fn charge(&self, bytes: usize, limit: usize, emergency: bool) -> AllocResult<()> {
@@ -193,8 +234,10 @@ impl Dedicated {
             return result;
         }
         let idle = self.idle.lock().unwrap();
-        if idle.running {
-            return Err(AllocError::Limit);
+        match idle.state {
+            CountState::Idle => (),
+            CountState::Parked(owner) if owner == std::thread::current().id() => (),
+            _ => return Err(AllocError::Limit),
         }
         self.fold(&idle.counts);
         idle.counts.charge(bytes, limit, emergency)
@@ -273,7 +316,7 @@ impl HeapLedger {
         let counts = if dedicated {
             Counts::Dedicated(Dedicated {
                 idle: Mutex::new(Idle {
-                    running: false,
+                    state: CountState::Idle,
                     counts: PlainCounts::new(Snapshot {
                         used,
                         peak: used,
@@ -300,6 +343,13 @@ impl HeapLedger {
         })))
     }
 
+    fn dedicated(&self) -> &Dedicated {
+        match &self.0.counts {
+            Counts::Dedicated(local) => local,
+            Counts::Shared(_) => unreachable!(),
+        }
+    }
+
     pub(crate) fn is_shared(&self) -> bool {
         matches!(&self.0.counts, Counts::Shared(_))
     }
@@ -313,14 +363,19 @@ impl HeapLedger {
 
     pub(crate) fn with_local_counts<R>(&self, run: impl FnOnce() -> R) -> R {
         match &self.0.counts {
-            Counts::Dedicated(local) => local.enter(run),
+            Counts::Dedicated(local) => local.enter(self, run),
             Counts::Shared(_) => run(),
         }
     }
 
     pub(crate) fn fold_releases(&self) {
-        if let Counts::Dedicated(local) = &self.0.counts {
-            local.while_active(|counts| local.fold(counts));
+        if let Counts::Dedicated(local) = &self.0.counts
+            && local.while_active(|counts| local.fold(counts)).is_none()
+        {
+            let idle = local.idle.lock().unwrap();
+            if idle.state != CountState::Active {
+                local.fold(&idle.counts);
+            }
         }
     }
 
@@ -432,7 +487,7 @@ impl HeapLedger {
 
     fn charge_host(&self, bytes: usize) -> AllocResult<()> {
         if let Counts::Dedicated(local) = &self.0.counts
-            && local.while_active(|_| ()).is_none()
+            && !local.owns_scope()
         {
             return Err(AllocError::Limit);
         }
@@ -950,6 +1005,41 @@ mod tests {
             assert_eq!(outer.used_bytes(), initial + 57);
         });
         assert_eq!(outer.used_bytes(), initial);
+    }
+
+    #[test]
+    fn a_parked_engine_keeps_its_cap_and_releases() {
+        let outer = HeapLedger::new_local(4096, 64).unwrap();
+        let inner = HeapLedger::new_local(4096, 64).unwrap();
+        let initial = outer.used_bytes();
+        let room = outer.limit_bytes() - outer.reserve_bytes() - initial;
+        outer.with_local_counts(|| {
+            let charge = HeapCharge::new(&outer, room).unwrap();
+            inner.with_local_counts(|| {
+                assert_eq!(HeapCharge::new(&outer, 1).unwrap_err(), AllocError::Limit);
+                std::thread::spawn(move || {
+                    let mut charge = charge;
+                    charge.resize(64).unwrap();
+                    assert_eq!(charge.resize(65), Err(AllocError::Limit));
+                })
+                .join()
+                .unwrap();
+                outer.fold_releases();
+                assert_eq!(outer.used_bytes(), initial);
+                let charge = HeapCharge::new(&outer, room).unwrap();
+                let stopped = std::panic::catch_unwind(|| {
+                    outer.with_local_counts(|| {
+                        assert_eq!(outer.used_bytes(), initial + room);
+                        panic!("stop the re-entered engine");
+                    });
+                });
+                assert!(stopped.is_err());
+                assert!(!inner.needs_local_counts());
+                assert_eq!(outer.used_bytes(), initial + room);
+                drop(charge);
+            });
+            assert_eq!(outer.used_bytes(), initial);
+        });
     }
 
     #[test]

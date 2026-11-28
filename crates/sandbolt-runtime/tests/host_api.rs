@@ -231,6 +231,24 @@ fn an_engine_cannot_adopt_another_engines_dedicated_ledger() {
 }
 
 #[test]
+fn an_outer_engine_can_allocate_during_another_engine_scope() {
+    let mut outer = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut inner = JsEngine::new(EngineLimits::default()).unwrap();
+    outer
+        .scope(|outer| {
+            inner
+                .scope(|_| {
+                    let charge = outer.charge_bytes(64).unwrap();
+                    assert_eq!(charge.bytes(), 64);
+                    Ok(())
+                })
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn engines_sharing_a_ledger_keep_their_roots_apart() {
     let limits = EngineLimits::default();
     let ledger = HeapLedger::new(limits.heap_bytes, 4096).unwrap();
