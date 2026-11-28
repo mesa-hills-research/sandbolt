@@ -176,14 +176,31 @@ impl DisplayLocale {
         let mut base = None;
         if dialect && (script.is_some() || region.is_some()) {
             let mut key = language.to_owned();
-            for part in script.into_iter().chain(region) {
-                key.push('-');
-                key.push_str(part);
-            }
-            base = self.styled(b'l', &key, style);
-            if base.is_some() {
-                script = None;
-                region = None;
+            let partial_script = script.filter(|_| region.is_some());
+            let partial_region = region.filter(|_| script.is_some());
+            for (s, r) in [
+                (script, region),
+                (partial_script, None),
+                (None, partial_region),
+            ] {
+                if s.is_none() && r.is_none() {
+                    continue;
+                }
+                key.truncate(language.len());
+                for part in s.into_iter().chain(r) {
+                    key.push('-');
+                    key.push_str(part);
+                }
+                base = self.styled(b'l', &key, style);
+                if base.is_some() {
+                    if s.is_some() {
+                        script = None;
+                    }
+                    if r.is_some() {
+                        region = None;
+                    }
+                    break;
+                }
             }
         }
         let base = base.or_else(|| self.styled(b'l', language, style));
@@ -303,6 +320,26 @@ pub fn canonical_code(kind: NameType, code: &mut str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialect_names_can_absorb_only_one_qualifier() {
+        let af = DisplayLocale::lookup(&Locale::parse("af").unwrap()).unwrap();
+        let mut name = String::new();
+        let found = af
+            .write_language_name(
+                &Locale::parse("nl-Latn-BE").unwrap(),
+                NameStyle::Long,
+                true,
+                true,
+                |part| {
+                    name.push_str(part);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap();
+        assert!(found);
+        assert_eq!(name, "Vlaams (Latyn)");
+    }
 
     #[test]
     fn sparse_names_override_dense_parent_names() {
