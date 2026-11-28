@@ -160,6 +160,16 @@ Cold start measures `JsEngine::new`, not process launch. The table gives the med
 | Graviton4 | Cold start (ms) | [final] | [final] |
 | Graviton4 | Bootstrap heap (KiB) | [final] | [final] |
 
+## Differential tests
+
+Compare Sandbolt with QuickJS-ng v0.17.0 and Node.js 24. Set `QJS_REF` to a checkout with `build/qjs` and put `node` on `PATH`.
+
+```sh
+QJS_REF=/path/to/quickjs cargo test --release -p sandbolt --no-default-features --test differential -- --ignored --nocapture
+```
+
+See [case selection and allowed differences](crates/sandbolt/tests/differential/README.md).
+
 ## License
 
 Sandbolt is licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mesa Hills Research.

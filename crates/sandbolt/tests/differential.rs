@@ -1,0 +1,562 @@
+#![deny(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+
+const AREAS: &[(&str, &str)] = &[
+    ("bigint", include_str!("differential/bigint.js")),
+    ("number", include_str!("differential/number.js")),
+    ("math", include_str!("differential/math.js")),
+    ("date", include_str!("differential/date.js")),
+    ("json", include_str!("differential/json.js")),
+    ("string", include_str!("differential/string.js")),
+    ("unicode", include_str!("differential/unicode.js")),
+    ("typed", include_str!("differential/typed.js")),
+    ("sort", include_str!("differential/sort.js")),
+];
+const PRELUDE: &str = include_str!("differential/prelude.js");
+const ZONES: &[&str] = &[
+    "UTC",
+    "America/New_York",
+    "Europe/Paris",
+    "Australia/Lord_Howe",
+];
+const DEFAULT_SEED: u32 = 0x62c9_88ca;
+const UNICODE_SHARDS: u32 = 0x110;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Self> {
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "sandbolt-differential-{}-{time}",
+            std::process::id()
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Job {
+    area: &'static str,
+    script: &'static str,
+    zone: &'static str,
+    seed: u32,
+    count: u32,
+    shard: u32,
+    report_limit: usize,
+}
+
+#[derive(Default)]
+struct Summary {
+    cases: usize,
+    findings: usize,
+    allowed: BTreeMap<&'static str, usize>,
+    math: BTreeMap<(String, &'static str), [usize; 6]>,
+}
+
+impl Summary {
+    fn merge(&mut self, other: Self) {
+        self.cases += other.cases;
+        self.findings += other.findings;
+        for (reason, count) in other.allowed {
+            *self.allowed.entry(reason).or_default() += count;
+        }
+        for (pair, counts) in other.math {
+            for (total, count) in self.math.entry(pair).or_default().iter_mut().zip(counts) {
+                *total += count;
+            }
+        }
+    }
+}
+
+fn reference(executable: &Path, args: &[&str], script: &Path, zone: &str) -> io::Result<String> {
+    let result = Command::new(executable)
+        .args(args)
+        .arg(script)
+        .env("TZ", zone)
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "{} exited {}: {}",
+            executable.display(),
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        )));
+    }
+    String::from_utf8(result.stdout).map_err(io::Error::other)
+}
+
+fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
+    let mut engine = JsEngine::new(EngineLimits::default()).map_err(io::Error::other)?;
+    engine.set_time_zone(zone).map_err(io::Error::other)?;
+    let (sender, receiver) = mpsc::channel();
+    engine.set_print_callback(Box::new(move |row| sender.send(row.to_owned()).unwrap()));
+    engine
+        .eval(source, EvalOptions::default())
+        .map_err(io::Error::other)?;
+    drop(engine);
+    let mut output = String::new();
+    for row in receiver {
+        output.push_str(&row);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+struct Row<'a> {
+    op: &'a str,
+    input: &'a str,
+    result: &'a str,
+}
+
+fn row(text: &str) -> Row<'_> {
+    let mut cells = text.split('\t');
+    let op = cells.next().unwrap();
+    let input = cells.next().expect("missing case input");
+    let result = cells.next().expect("missing case result");
+    assert!(cells.next().is_none(), "too many columns: {text}");
+    Row { op, input, result }
+}
+
+fn number_bits(text: &str) -> Option<u64> {
+    u64::from_str_radix(text.strip_prefix("n:")?, 16).ok()
+}
+
+fn math_distance(a: &str, b: &str) -> Option<u64> {
+    if a == b {
+        return Some(0);
+    }
+    let (a, b) = (number_bits(a)?, number_bits(b)?);
+    let sign = 1u64 << 63;
+    let ordered = |bits: u64| if bits & sign == 0 { bits | sign } else { !bits };
+    if !f64::from_bits(a).is_finite()
+        || !f64::from_bits(b).is_finite()
+        || a & !sign == 0
+        || b & !sign == 0
+    {
+        return None;
+    }
+    Some(ordered(a).abs_diff(ordered(b)))
+}
+
+fn approximate(rows: [&Row<'_>; 3], sum: &mut Summary) -> bool {
+    let [sand, qjs, node] = rows;
+    let pairs = [
+        ("Sandbolt/QuickJS", sand.result, qjs.result),
+        ("Sandbolt/Node", sand.result, node.result),
+        ("QuickJS/Node", qjs.result, node.result),
+    ];
+    let mut near = false;
+    for (i, (name, a, b)) in pairs.into_iter().enumerate() {
+        let d = math_distance(a, b);
+        let bucket = match d {
+            Some(0) => 0,
+            Some(1) => 1,
+            Some(2) => 2,
+            Some(3..=4) => 3,
+            Some(5..) => 4,
+            None => 5,
+        };
+        sum.math.entry((sand.op.into(), name)).or_default()[bucket] += 1;
+        near |= i < 2 && matches!(d, Some(0..=1));
+    }
+    near
+}
+
+fn invariant_holds(row: &Row<'_>) -> bool {
+    match row.op {
+        "number.radix" | "date.offset" => row.result.ends_with(",true]"),
+        "date.round-trip-iso" | "date.invalid-iso" | "math.random-range" => row.result == "true",
+        _ => true,
+    }
+}
+
+fn only_shorter_decimal_spellings(mut current: &str, mut reference: &str) -> bool {
+    fn run<'a>(text: &mut &'a str) -> &'a str {
+        let numeric = |b: u8| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e');
+        let class = numeric(text.as_bytes()[0]);
+        let end = if text.starts_with("\\u") {
+            6
+        } else if text.starts_with('\\') {
+            2
+        } else {
+            text.bytes()
+                .position(|b| numeric(b) != class || b == b'\\')
+                .unwrap_or(text.len())
+        };
+        let (head, tail) = text.split_at(end);
+        *text = tail;
+        head
+    }
+    while !current.is_empty() && !reference.is_empty() {
+        let a = run(&mut current);
+        let b = run(&mut reference);
+        if a == b {
+            continue;
+        }
+        let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) else {
+            return false;
+        };
+        let fraction_mask = (1_u64 << 52) - 1;
+        let digits = |s: &str| {
+            s.split('e')
+                .next()
+                .unwrap()
+                .bytes()
+                .filter(u8::is_ascii_digit)
+                .count()
+        };
+        if !x.is_normal() || x.to_bits() & fraction_mask != 0 || x != y || digits(a) >= digits(b) {
+            return false;
+        }
+    }
+    current.is_empty() && reference.is_empty()
+}
+
+fn offset_truncated(rows: [&Row<'_>; 3]) -> bool {
+    let offset = |value: &str| {
+        let (number, _) = value.strip_prefix('[')?.split_once(',')?;
+        number_bits(number).map(f64::from_bits)
+    };
+    let [Some(sand), Some(qjs), Some(node)] = rows.map(|row| offset(row.result)) else {
+        return false;
+    };
+    sand != sand.trunc() && sand.trunc() == qjs && qjs == node
+}
+
+fn allowed(rows: [&Row<'_>; 3], zone: &str) -> Option<&'static str> {
+    let [sand, qjs, node] = rows;
+    let matches_qjs = sand.result == qjs.result;
+    let matches_node = sand.result == node.result;
+    match sand.op {
+        "bigint.compare-number" if matches_node => Some("bigint-mixed-comparison"),
+        "date.toString"
+            if node
+                .result
+                .split_once(" (")
+                .is_some_and(|(prefix, _)| sand.result.strip_suffix('"') == Some(prefix)) =>
+        {
+            Some("date-zone-name")
+        }
+        "date.fallback" => Some("date-fallback"),
+        "date.offset" if offset_truncated(rows) => Some("date-fractional-offset"),
+        "date.invalid-iso" if matches_node => Some("date-invalid-iso"),
+        "date.round-trip-text" if matches_qjs || matches_node => Some("date-reference-round-trip"),
+        "date.round-trip-text" if sand.input == "n:c33eb208c2dc0000" => match (zone, sand.result) {
+            ("Europe/Paris", "[n:c33eb208c2dc0000,n:c33eb208c2dbadf8]")
+            | ("Australia/Lord_Howe", "[n:c33eb208c2dc0000,n:c33eb208c2dbb1e0]") => {
+                Some("date-round-trip-seconds")
+            }
+            _ => None,
+        },
+        op if op.starts_with("date.set")
+            && matches_node
+            && sand.result == "[n:nan,n:nan]"
+            && qjs.result.starts_with("[n:nan,n:") =>
+        {
+            Some("date-setter-nonfinite")
+        }
+        "date.get" | "date.local-string" | "date.construct-local" | "date.iso"
+            if zone != "UTC" && matches_node =>
+        {
+            Some("date-zone-rules")
+        }
+        op if zone != "UTC"
+            && matches_node
+            && op.starts_with("date.set")
+            && !op.starts_with("date.setUTC") =>
+        {
+            Some("date-zone-rules")
+        }
+        "json.reviver" if matches_node => Some("json-duplicate-source"),
+        "json.fractional-space"
+            if matches_qjs || only_shorter_decimal_spellings(sand.result, qjs.result) =>
+        {
+            Some("json-fractional-space")
+        }
+        "math.sumPrecise" if matches_qjs && node.result == "throws TypeError" => {
+            Some("math-sumPrecise-missing")
+        }
+        "number.radix" => Some("number-radix"),
+        "number.decimal"
+        | "number.power2-format"
+        | "number.power10-format"
+        | "number.toExponential"
+        | "number.toPrecision"
+        | "number.toFixed"
+        | "json.stringify"
+        | "json.replacer"
+        | "json.replacer-list"
+        | "json.fractional-space"
+            if matches_node && only_shorter_decimal_spellings(sand.result, qjs.result) =>
+        {
+            Some("number-shortest-power-of-two")
+        }
+        "number.Number-long"
+        | "number.parseFloat-long"
+        | "number.parseInt-long"
+        | "number.literal-long"
+            if matches_qjs || matches_node =>
+        {
+            Some("number-long-decimal")
+        }
+        "number.parseInt-approx"
+            if sand.result != "n:nan" && !sand.result.starts_with("throws ") =>
+        {
+            Some("number-parseInt-approximation")
+        }
+        "sort.inconsistent" => Some("sort-inconsistent"),
+        "sort.inherited-write" if matches_node => Some("sort-inherited-write"),
+        "view.resize-accessors" if qjs.result == node.result => match sand.input {
+            r#"["resizable",n:0000000000000000]"# | r#"["resizable",n:3ff0000000000000]"#
+                if sand.result
+                    == "[n:0000000000000000,n:0000000000000000,n:0000000000000000,n:0000000000000000]" =>
+            {
+                Some("view-out-of-bounds-accessors")
+            }
+            r#"["resizable",n:4010000000000000]"#
+                if sand.result
+                    == "[n:0000000000000000,n:0000000000000000,n:4000000000000000,n:4000000000000000]" =>
+            {
+                Some("view-out-of-bounds-accessors")
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
+    let Job {
+        area,
+        script,
+        zone,
+        seed,
+        count,
+        shard,
+        report_limit,
+    } = job;
+    let source =
+        format!("const seed = {seed}, count = {count}, shard = {shard};\n{PRELUDE}\n{script}\n");
+    fs::write(path, &source)?;
+    let sand = sandbolt(&source, zone)?;
+    let (qjs, node) = thread::scope(|scope| {
+        let qjs = scope.spawn(|| reference(qjs, &["-C"], path, zone));
+        let node = reference(node, &[], path, zone);
+        (qjs.join().unwrap(), node)
+    });
+    let qjs = qjs?;
+    let node = node?;
+    let mut sum = Summary::default();
+    let mut qjs = qjs.lines();
+    let mut node = node.lines();
+    for (i, sand) in sand.lines().enumerate() {
+        let sand = row(sand);
+        let qjs = row(qjs.next().expect("missing QuickJS row"));
+        let node = row(node.next().expect("missing Node row"));
+        let cases = [&sand, &qjs, &node];
+        let same_input = cases
+            .iter()
+            .all(|r| r.op == sand.op && r.input == sand.input);
+        let same_result = cases.iter().all(|r| r.result == sand.result);
+        sum.cases += 1;
+        if same_input && invariant_holds(&sand) {
+            if area == &"math" && sand.op.starts_with('~') {
+                if approximate(cases, &mut sum) {
+                    if !same_result {
+                        *sum.allowed.entry("math-approximation").or_default() += 1;
+                    }
+                    continue;
+                }
+            } else if same_result {
+                continue;
+            } else if let Some(reason) = allowed(cases, zone) {
+                *sum.allowed.entry(reason).or_default() += 1;
+                continue;
+            }
+        }
+        if sum.findings < *report_limit {
+            eprintln!(
+                "{area} seed={seed:#x} TZ={zone} shard={shard} row={i} {} {}\n  Sandbolt {}\n  QuickJS  {} {} {}\n  Node     {} {} {}",
+                sand.op,
+                sand.input,
+                sand.result,
+                qjs.op,
+                qjs.input,
+                qjs.result,
+                node.op,
+                node.input,
+                node.result
+            );
+        }
+        sum.findings += 1;
+    }
+    assert!(sum.cases != 0, "{area} generated no cases");
+    assert!(qjs.next().is_none(), "extra QuickJS rows in {area}");
+    assert!(node.next().is_none(), "extra Node rows in {area}");
+    Ok(sum)
+}
+
+fn number_env(name: &str, default: u32) -> u32 {
+    env::var(name).map_or(default, |s| {
+        if let Some(hex) = s.strip_prefix("0x") {
+            u32::from_str_radix(hex, 16).unwrap()
+        } else {
+            s.parse().unwrap()
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires QuickJS-ng and Node.js"]
+fn differential() -> io::Result<()> {
+    let qjs =
+        PathBuf::from(env::var_os("QJS_REF").expect("set QJS_REF to the QuickJS-ng checkout"))
+            .join("build/qjs");
+    let node = PathBuf::from(env::var_os("NODE").unwrap_or_else(|| "node".into()));
+    let scratch = Scratch::new()?;
+    let area = env::var("SB_DIFF_AREA").ok();
+    let seed = number_env("SB_DIFF_SEED", DEFAULT_SEED);
+    let rounds = number_env("SB_DIFF_ROUNDS", 1);
+    let count = number_env("SB_DIFF_COUNT", 256);
+    let shard = number_env("SB_DIFF_SHARD", UNICODE_SHARDS);
+    let report_limit = number_env("SB_DIFF_REPORT_LIMIT", 12) as usize;
+    let threads = number_env(
+        "SB_DIFF_THREADS",
+        thread::available_parallelism()?.get() as u32,
+    );
+    assert!(rounds > 0 && count > 0 && threads > 0);
+    assert!(
+        shard <= UNICODE_SHARDS,
+        "Unicode shard must be below {UNICODE_SHARDS}"
+    );
+    let mut jobs = Vec::new();
+    for &(name, script) in AREAS {
+        if area
+            .as_deref()
+            .is_some_and(|areas| !areas.split(',').any(|area| area == name))
+        {
+            continue;
+        }
+        let zones = if name == "date" { ZONES } else { &ZONES[..1] };
+        let shards = match (name, shard) {
+            ("unicode", UNICODE_SHARDS) => 0..UNICODE_SHARDS,
+            ("unicode", n) => n..n + 1,
+            _ => 0..1,
+        };
+        for &zone in zones {
+            for shard in shards.clone() {
+                for round in 0..if name == "unicode" { 1 } else { rounds } {
+                    jobs.push(Job {
+                        area: name,
+                        script,
+                        zone,
+                        seed: seed.wrapping_add(round),
+                        count,
+                        shard,
+                        report_limit,
+                    });
+                }
+            }
+        }
+    }
+    assert!(!jobs.is_empty(), "SB_DIFF_AREA didn't match a suite");
+    let next = AtomicUsize::new(0);
+    let summaries = thread::scope(|scope| -> io::Result<_> {
+        let mut workers = Vec::new();
+        for worker in 0..(threads as usize).min(jobs.len()) {
+            let path = scratch.0.join(format!("{worker}.js"));
+            let (jobs, next, qjs, node) = (&jobs, &next, &qjs, &node);
+            workers.push(scope.spawn(move || -> io::Result<_> {
+                let mut summaries: BTreeMap<_, Summary> = BTreeMap::new();
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let result = run(job, &path, qjs, node).map_err(|error| {
+                        io::Error::other(format!(
+                            "{} seed={:#x} TZ={} shard={}: {error}",
+                            job.area, job.seed, job.zone, job.shard
+                        ))
+                    })?;
+                    summaries.entry(job.area).or_default().merge(result);
+                }
+                Ok(summaries)
+            }));
+        }
+        let mut totals: BTreeMap<_, Summary> = BTreeMap::new();
+        for worker in workers {
+            for (area, summary) in worker.join().unwrap()? {
+                totals.entry(area).or_default().merge(summary);
+            }
+        }
+        Ok(totals)
+    })?;
+    let mut findings = 0;
+    for (area, sum) in summaries {
+        println!(
+            "{area}: {} cases, {} findings, allowed {:?}",
+            sum.cases, sum.findings, sum.allowed
+        );
+        if !sum.math.is_empty() {
+            println!("Math ULP counts: [0, 1, 2, 3–4, 5+, zero or non-finite mismatch]");
+            for ((op, pair), counts) in sum.math {
+                println!("  {op} {pair}: {counts:?}");
+            }
+        }
+        findings += sum.findings;
+    }
+    assert_eq!(findings, 0);
+    Ok(())
+}
+
+#[test]
+fn shorter_decimal_check_skips_escaped_indentation() {
+    let actual = r#"\u000a\ud8005.960464477539063e-8"#;
+    let old = r#"\u000a\ud8005.9604644775390625e-8"#;
+    assert!(only_shorter_decimal_spellings(actual, old));
+    assert!(!only_shorter_decimal_spellings(
+        actual,
+        &old.replace("d800", "d801")
+    ));
+    assert!(!only_shorter_decimal_spellings(
+        &actual.replace("9063", "9064"),
+        old
+    ));
+}
+
+#[test]
+fn ulp_distance_covers_signs_and_special_values() {
+    let distance = |a: f64, b: f64| {
+        math_distance(
+            &format!("n:{:016x}", a.to_bits()),
+            &format!("n:{:016x}", b.to_bits()),
+        )
+    };
+    assert_eq!(distance(1.0, 1.0f64.next_up()), Some(1));
+    assert_eq!(distance(-1.0, (-1.0f64).next_down()), Some(1));
+    assert_eq!(distance(0.0, -0.0), None);
+    assert_eq!(distance(0.0, f64::from_bits(1)), None);
+    assert_eq!(distance(f64::MIN_POSITIVE, f64::INFINITY), None);
+    assert_eq!(distance(f64::MAX, f64::INFINITY), None);
+    assert_eq!(math_distance("n:nan", "n:nan"), Some(0));
+    assert_eq!(math_distance("n:nan", "n:0000000000000000"), None);
+}
