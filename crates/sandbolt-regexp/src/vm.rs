@@ -3,8 +3,8 @@ use crate::bytecode::FastMatch;
 use crate::escape::{is_high, is_low, join_surrogates};
 use crate::program::{Inst, Program, Start, is_line, is_space, is_word};
 use crate::{
-    CompiledRegExp, INLINE_CAPTURES, MatchResult, MatchSpans, RegExpError, RegExpFlags, RegExpHost,
-    RegExpInput, canonicalize,
+    CaptureSpans, CompiledRegExp, INLINE_CAPTURES, MatchResult, MatchSpans, RegExpError,
+    RegExpFlags, RegExpHost, RegExpInput, canonicalize,
 };
 use std::mem::size_of;
 
@@ -314,6 +314,28 @@ pub(crate) fn exec_spans(
         FastMatch::None => return run(re, input, start, last, host, |vm| vm.result()),
     };
     Ok(found.map(|(s, e)| MatchSpans::single(s, e)))
+}
+
+pub(crate) fn visit_spans<R>(
+    re: &CompiledRegExp,
+    input: RegExpInput<'_>,
+    start: usize,
+    last: usize,
+    host: &mut dyn RegExpHost,
+    visit: impl FnOnce(CaptureSpans<'_>) -> R,
+) -> Result<Option<R>> {
+    if matches!(re.plan.fast, FastMatch::None) {
+        if start > input.len() || start > last {
+            return Ok(None);
+        }
+        let start = adjust_start(re, input, start);
+        return run(re, input, start, last, host, |vm| {
+            let slots = &vm.slots.as_slice()[..vm.program.captures * 2];
+            Ok(visit(CaptureSpans(slots)))
+        });
+    }
+    exec_single(re, input, start, last, host)
+        .map(|span| span.map(|(s, e)| visit(CaptureSpans(&[s, e]))))
 }
 
 /// Runs the VM and reads what `output` takes from a match.

@@ -950,6 +950,147 @@ fn exec_reuses_source_only_when_it_is_the_literal_match() {
 }
 
 #[test]
+fn legacy_regexp_statics_follow_native_and_overridden_exec() {
+    let source = r#"
+        function snap() {
+            return [RegExp.$_, RegExp['$&'], RegExp['$+'], RegExp['$`'], RegExp["$'"],
+                    RegExp.$1, RegExp.$2, RegExp.$9];
+        }
+        function check(want) {
+            const actual = JSON.stringify(snap());
+            if (actual !== JSON.stringify(want)) throw Error(actual);
+        }
+        check(['', '', '', '', '', '', '', '']);
+        const alias = Object.getOwnPropertyDescriptor(RegExp, '$&').get;
+        if (alias.name !== 'get $&' || String(alias) !== 'function () { [native code] }') {
+            throw Error('accessor source');
+        }
+        /([a-z])(b)?/.test('🚀ab!');
+        check(['🚀ab!', 'ab', 'b', '🚀', '!', 'a', 'b', '']);
+        /Z/.test('unchanged');
+        check(['🚀ab!', 'ab', 'b', '🚀', '!', 'a', 'b', '']);
+        'ab cz!'.search(/(c)(z)/);
+        check(['ab cz!', 'cz', 'z', 'ab ', '!', 'c', 'z', '']);
+        'a1b2!'.match(/([a-z])(\d)/g);
+        check(['a1b2!', 'b2', '2', 'a1', '!', 'b', '2', '']);
+        const many = 'a1b2c3d4e5f6g7h8i9!'.match(/([a-z])(\d)/g);
+        if (many.join() !== 'a1,b2,c3,d4,e5,f6,g7,h8,i9') throw Error(many);
+        check(['a1b2c3d4e5f6g7h8i9!', 'i9', '9', 'a1b2c3d4e5f6g7h8', '!', 'i', '9', '']);
+        'a1b2!'.replace(/([a-z])(\d)/g, '<$&>');
+        check(['a1b2!', 'b2', '2', 'a1', '!', 'b', '2', '']);
+        const seen = [];
+        'a1c3!'.replace(/([a-z])(\d)/g, () => {
+            seen.push(RegExp.lastMatch);
+            /side/.exec('side');
+            return '';
+        });
+        if (seen.join() !== 'c3,side') throw Error(seen);
+        'xabyy!'.split(/(a)(b)?/);
+        check(['xabyy!', 'ab', 'b', 'x', 'yy!', 'a', 'b', '']);
+        'xab'.split(/(?=b)/);
+        check(['xab', '', '', 'xa', 'b', '', '', '']);
+        'xab'.split(/(?=$)/);
+        check(['xab', '', '', 'xa', 'b', '', '', '']);
+        ''.split(/()/);
+        check(['', '', '', '', '', '', '', '']);
+        const it = 'xab!'.matchAll(/(a)(b)/g);
+        check(['', '', '', '', '', '', '', '']);
+        it.next();
+        check(['xab!', 'ab', 'b', 'x', '!', 'a', 'b', '']);
+        /(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)/.test('123456789ABCDEFGH!');
+        check(['123456789ABCDEFGH!', '123456789ABCDEFGH', 'H', '', '!', '1', '2', '9']);
+        /(a)(b)?/d.exec('xa!');
+        check(['xa!', 'a', '', 'x', '!', 'a', '', '']);
+        RegExp.input = { toString() { /inner/.exec('inner'); return 'override'; } };
+        check(['override', 'inner', '', '', '', '', '', '']);
+        const exec = RegExp.prototype.exec;
+        RegExp.prototype.exec = function (s) { return exec.call(this, s); };
+        'xab!'.search(/(ab)/);
+        check(['xab!', 'ab', 'ab', 'x', '!', 'ab', '', '']);
+        const r = /(a)/g;
+        Object.defineProperty(r, 'lastIndex', { writable: false });
+        try { r.exec('a'); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        check(['xab!', 'ab', 'ab', 'x', '!', 'ab', '', '']);
+        'ok'
+    "#;
+    assert_eq!(eval_fresh(source), "ok");
+}
+
+#[test]
+fn legacy_regexp_statics_check_the_exec_realm_and_new_target() {
+    use crate::api::{EvalOptions, JsEngine, eval_script};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let current = engine.default_realm();
+    let runtime = engine.runtime_mut();
+    let other = runtime.create_realm().unwrap();
+    runtime.install_builtins(other).unwrap();
+    runtime.with_scope(other, |ctx| {
+        eval_script(ctx, "/(foreign)/.exec('foreign')", EvalOptions::default()).unwrap();
+    });
+    runtime.with_scope(current, |ctx| {
+        let other_ctor = ctx.heap().realm(other).regexp_ctor;
+        let other_ctor = ctx.root(Value::object(other_ctor)).unwrap();
+        global(ctx, "OtherRegExp", other_ctor).unwrap();
+    });
+    let source = r#"
+        /(local)/.exec('local');
+        const foreign = new OtherRegExp('(x)');
+        RegExp.prototype.exec.call(foreign, 'x');
+        if (RegExp.$1 !== 'local' || OtherRegExp.$1 !== 'foreign') throw Error('borrowed');
+        foreign.exec('x');
+        if (RegExp.$1 !== 'local' || OtherRegExp.$1 !== 'x') throw Error('foreign');
+        const exotic = Reflect.construct(RegExp, ['(y)'], class extends RegExp {});
+        Object.setPrototypeOf(exotic, RegExp.prototype);
+        exotic.test('z');
+        if (RegExp.$1 !== 'local') throw Error('failed subclass match');
+        exotic.test('y');
+        function unavailable(key) {
+            try { RegExp[key]; } catch (e) { return e instanceof TypeError; }
+            return false;
+        }
+        if (!unavailable('$1') || !unavailable('input')) throw Error('subclass match');
+        RegExp.$_ = 'new input';
+        if (RegExp.input !== 'new input' || !unavailable('lastMatch')) throw Error('setter');
+        /(reset)/.exec('reset');
+        if (RegExp.$1 !== 'reset' || RegExp.input !== 'reset') throw Error('reset');
+        const local = /local/;
+        RegExp.prototype.exec = OtherRegExp.prototype.exec;
+        if (local.exec('local')[0] !== 'local') throw Error('exec result');
+        [RegExp.$1, OtherRegExp.$1].join()
+    "#;
+    assert_eq!(
+        engine
+            .eval_to_string(source, EvalOptions::default())
+            .unwrap(),
+        "reset,x"
+    );
+}
+
+#[test]
+fn legacy_regexp_statics_keep_the_subject_and_input_override_alive() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(1);
+    engine
+        .eval(
+            "(function(n) { /(λ)/.test('🦊'.repeat(n) + 'λ!'); RegExp.input = 'é'.repeat(n); })(1024)",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.collect_garbage();
+    assert_eq!(
+        engine.eval_to_string(
+            "[RegExp.input.length, RegExp.leftContext.length, RegExp.$1, RegExp.rightContext].join()",
+            EvalOptions::default(),
+        ).unwrap(),
+        "1024,2048,λ,!"
+    );
+}
+
+#[test]
 fn literal_exec_creates_fresh_receivers_when_script_can_see_them() {
     assert_eq!(
         eval_fresh(

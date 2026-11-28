@@ -48,17 +48,13 @@ pub(super) fn clone_regexp(ctx: &mut ExecCtx<'_, '_>, literal: Value) -> JsResul
     let ObjectData::RegExp(data) = &ctx.heap().object(id).data else {
         unreachable!()
     };
-    make_regexp(ctx, data.source, data.program.clone())
+    make_regexp(ctx, data.program.clone())
 }
 
-fn make_regexp(
-    ctx: &mut ExecCtx<'_, '_>,
-    source: Value,
-    program: Rc<RegExpProgram>,
-) -> JsResult<Value> {
-    let source = ctx.root(source)?;
+fn make_regexp(ctx: &mut ExecCtx<'_, '_>, program: Rc<RegExpProgram>) -> JsResult<Value> {
+    ctx.root(program.source)?;
     let shape = crate::realm::ensure_regexp_shape(ctx)?;
-    let source = ctx.get(source);
+    let realm = ctx.realm_id();
     let obj = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
         let props = PropSlots::one(Value::int32(0));
@@ -67,10 +63,10 @@ fn make_regexp(
             JsObject {
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE,
+                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                 data: ObjectData::RegExp(RegExpData {
-                    source,
                     program: Rc::clone(&program),
+                    realm,
                 }),
             },
         )
@@ -147,12 +143,13 @@ fn regexp_opcode<'s>(
     let bytes = compiled.heap_bytes() + size_of::<RegExpProgram>() + 2 * size_of::<usize>();
     ctx.allocate(|_| ledger.charge_bytes(bytes))?;
     let program = Rc::new(RegExpProgram {
+        source: ctx.get(pattern),
         compiled,
         literal_source,
         ledger,
         bytes,
     });
-    make_regexp(ctx, ctx.get(pattern), program)
+    make_regexp(ctx, program)
 }
 
 fn strict_set<'s>(

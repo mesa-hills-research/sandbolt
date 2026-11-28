@@ -2817,7 +2817,11 @@ pub(crate) fn run_frame(
                                                 false
                                             }
                                         }
-                                        FN_REGEXP_EXEC if method && count == 1 => {
+                                        FN_REGEXP_EXEC
+                                            if method
+                                                && count == 1
+                                                && native.realm == frame.realm =>
+                                        {
                                             if let Some(re_id) = stack[base].as_object()
                                                 && matches!(
                                                     heap.object(re_id).data,
@@ -3891,11 +3895,11 @@ fn handle_fast_break(
             ctx.runtime.vm.frames[index].pc = next_pc;
             let result = if let Some(shape) = ctx.realm().regexp_shape {
                 let template_id = constant.as_object().unwrap();
-                let (source, program) = {
+                let program = {
                     let ObjectData::RegExp(data) = &ctx.heap().object(template_id).data else {
                         unreachable!()
                     };
-                    (data.source, std::rc::Rc::clone(&data.program))
+                    std::rc::Rc::clone(&data.program)
                 };
                 let obj = ctx.allocate(|rt| {
                     let heap = &mut rt.heap;
@@ -3904,10 +3908,10 @@ fn handle_fast_break(
                         JsObject {
                             shape,
                             props: crate::object::PropSlots::one(Value::int32(0)),
-                            flags: ObjectFlags::EXTENSIBLE,
+                            flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                             data: ObjectData::RegExp(crate::object::RegExpData {
-                                source,
                                 program: std::rc::Rc::clone(&program),
+                                realm: frame.realm,
                             }),
                         },
                     )

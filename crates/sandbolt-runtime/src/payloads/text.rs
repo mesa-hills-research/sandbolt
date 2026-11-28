@@ -4,24 +4,26 @@ use sandbolt_regexp::CompiledRegExp;
 
 use crate::gc::{Trace, Tracer};
 use crate::ledger::HeapLedger;
-use crate::value::Value;
+use crate::value::{RealmId, Value};
 
 payloads!(StringObjectData { value: Value });
 
 #[derive(Debug)]
 pub struct RegExpData {
-    pub source: Value,
     pub(crate) program: Rc<RegExpProgram>,
+    pub(crate) realm: RealmId,
 }
 
 impl Trace for RegExpData {
     fn trace(&self, tracer: &Tracer<'_>) {
-        self.source.trace(tracer);
+        self.program.source.trace(tracer);
+        self.realm.trace(tracer);
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct RegExpProgram {
+    pub source: Value,
     pub compiled: CompiledRegExp,
     /// The source string is also the text of each match.
     pub literal_source: bool,

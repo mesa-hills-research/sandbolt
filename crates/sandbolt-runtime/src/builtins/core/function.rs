@@ -1,9 +1,10 @@
 use crate::atom::Atom;
 use crate::builtins::{make_native_fn, set_fn_metadata};
+use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{BoundFunctionData, ObjectData, ObjectFlags};
 use crate::ops::property::PropertyDescriptor;
-use crate::value::ValueKind;
+use crate::value::{StrId, ValueKind};
 
 use super::*;
 
@@ -194,17 +195,50 @@ fn function_to_string<'s>(ctx: &mut ExecCtx<'_, 's>, function: Handle<'s>) -> Js
     if let Some(source) = ctx.function_source(function)? {
         return Ok(ctx.get(source));
     }
-    if let ObjectData::BoundFunction(_) = ctx.heap().object(value.as_object().unwrap()).data {
-        let source = ctx.new_string("function () { [native code] }")?;
-        return Ok(ctx.get(source));
+    if !matches!(
+        ctx.heap().object(value.as_object().unwrap()).data,
+        ObjectData::BoundFunction(_)
+    ) {
+        let name = get(ctx, function, PropKey::atom(Atom::NAME))?;
+        if let ValueKind::String(id) = ctx.get(name).decode()
+            && native_name(ctx.heap(), id)
+        {
+            return concat(ctx, "function ", name, "() { [native code] }");
+        }
     }
-    let name = get(ctx, function, PropKey::atom(Atom::NAME))?;
-    let name = if matches!(ctx.get(name).decode(), ValueKind::String(_)) {
-        name
-    } else {
-        ctx.new_string("")?
-    };
-    concat(ctx, "function ", name, "() { [native code] }")
+    let source = ctx.new_string("function () { [native code] }")?;
+    Ok(ctx.get(source))
+}
+
+/// A native function may omit its name when it cannot spell it in source.
+fn native_name(heap: &Heap, name: StrId) -> bool {
+    let accessor = ["get ", "set "].iter().any(|prefix| {
+        heap.string_units(name)
+            .take(prefix.len())
+            .eq(prefix.encode_utf16())
+    });
+    let units = heap.string_units(name).skip(if accessor { 4 } else { 0 });
+    let mut chars = char::decode_utf16(units).peekable();
+    let computed = chars.peek() == Some(&Ok('['));
+    if computed && !"[Symbol.".chars().all(|c| chars.next() == Some(Ok(c))) {
+        return false;
+    }
+    if !chars
+        .next()
+        .is_some_and(|c| c.is_ok_and(|c| sandbolt_unicode::is_js_ident_start(c as u32)))
+    {
+        return false;
+    }
+    while let Some(c) = chars.next() {
+        let Ok(c) = c else { return false };
+        if computed && c == ']' {
+            return chars.next().is_none();
+        }
+        if !sandbolt_unicode::is_js_ident_continue(c as u32) {
+            return false;
+        }
+    }
+    !computed
 }
 
 fn ordinary_has_instance<'s>(

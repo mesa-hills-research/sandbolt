@@ -24,6 +24,7 @@ impl ObjectFlags {
     pub const FAST_ARRAY: Self = Self(16);
     pub const IS_HTML_DDA: Self = Self(32);
     pub const IMMUTABLE_PROTO: Self = Self(64);
+    pub(crate) const REGEXP_LEGACY: Self = Self(128);
 
     pub const fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 == flag.0
