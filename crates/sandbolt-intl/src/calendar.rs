@@ -1,6 +1,7 @@
 //! Calendar fields and arithmetic on days since 1970-01-01.
 
 mod alexandrian;
+mod hebrew;
 mod hijri;
 mod lunar_data;
 mod solar;
@@ -12,6 +13,7 @@ pub const SUPPORTED_CALENDARS: &[&str] = &[
     "ethioaa",
     "ethiopic",
     "gregory",
+    "hebrew",
     "indian",
     "islamic-civil",
     "islamic-tbla",
@@ -29,6 +31,7 @@ pub enum Calendar {
     Ethioaa,
     Ethiopic,
     Gregorian,
+    Hebrew,
     Indian,
     IslamicCivil,
     IslamicTabular,
@@ -92,6 +95,7 @@ impl Calendar {
             Self::Ethioaa,
             Self::Ethiopic,
             Self::Gregorian,
+            Self::Hebrew,
             Self::Indian,
             Self::IslamicCivil,
             Self::IslamicTabular,
@@ -112,6 +116,7 @@ impl Calendar {
             Self::Ethioaa => "ethioaa",
             Self::Ethiopic => "ethiopic",
             Self::Gregorian => "gregory",
+            Self::Hebrew => "hebrew",
             Self::Indian => "indian",
             Self::IslamicCivil => "islamic-civil",
             Self::IslamicTabular => "islamic-tbla",
@@ -131,7 +136,7 @@ impl Calendar {
         match (self, era) {
             (Self::Gregorian | Self::Japanese, "ce" | "ad")
             | (Self::Buddhist, "be")
-            | (Self::Coptic | Self::Ethiopic, "am")
+            | (Self::Coptic | Self::Ethiopic | Self::Hebrew, "am")
             | (Self::Ethioaa, "aa")
             | (Self::Indian, "shaka")
             | (Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura, "ah")
@@ -153,7 +158,7 @@ impl Calendar {
         let (era, y) = match self {
             Self::Iso => return (None, None),
             Self::Buddhist => ("be", year),
-            Self::Coptic => ("am", year),
+            Self::Coptic | Self::Hebrew => ("am", year),
             Self::Indian => ("shaka", year),
             Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura if year > 0 => {
                 ("ah", year)
@@ -196,6 +201,7 @@ impl Calendar {
                 );
                 self.fields_in_year(year, day)
             }
+            Self::Hebrew => self.fields_in_year(hebrew::year_at(day), day),
             Self::Indian => self.fields_in_year(solar::indian_year_at(day), day),
             Self::Persian => self.fields_in_year(solar::persian_year_at(day), day),
             _ => {
@@ -218,6 +224,7 @@ impl Calendar {
             days_in_year,
             months_in_year: self.months_in_year(year),
             in_leap_year: match self {
+                Self::Hebrew => hebrew::leap(year),
                 Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => {
                     days_in_year == 355
                 }
@@ -249,7 +256,11 @@ impl Calendar {
     ) -> Option<u8> {
         let count = i64::from(self.months_in_year(year));
         if let Some(code) = code {
-            let actual = (1..=count as u8).find(|&m| self.month_code(year, m) == code)?;
+            let find = |code| (1..=count as u8).find(|&m| self.month_code(year, m) == code);
+            let actual = find(code).or_else(|| {
+                let common = self.common_month_code(code)?;
+                constrain.then(|| find(common)).flatten()
+            })?;
             return month
                 .is_none_or(|m| m == i64::from(actual))
                 .then_some(actual);
@@ -318,19 +329,42 @@ impl Calendar {
         }
     }
 
-    pub fn months_in_year(self, _year: i32) -> u8 {
-        self.fixed_months() as u8
+    pub fn months_in_year(self, year: i32) -> u8 {
+        match self {
+            Self::Hebrew => 12 + u8::from(hebrew::leap(year)),
+            _ => self.fixed_months() as u8,
+        }
     }
 
-    pub fn month_code(self, _year: i32, month: u8) -> MonthCode {
-        MonthCode::regular(month)
+    pub fn month_code(self, year: i32, month: u8) -> MonthCode {
+        if self == Self::Hebrew {
+            hebrew::month_code(year, month)
+        } else {
+            MonthCode::regular(month)
+        }
+    }
+
+    fn common_month_code(self, code: MonthCode) -> Option<MonthCode> {
+        if self == Self::Hebrew && code.leap && code.number == 5 {
+            Some(MonthCode::regular(6))
+        } else {
+            None
+        }
     }
 
     fn months_before_year(self, year: i32) -> i64 {
-        i64::from(year) * self.fixed_months()
+        if self == Self::Hebrew {
+            hebrew::months_before_year(year)
+        } else {
+            i64::from(year) * self.fixed_months()
+        }
     }
 
     fn year_month_at(self, index: i64) -> Option<(i32, u8)> {
+        if self == Self::Hebrew {
+            let year = i32::try_from((19 * i128::from(index) + 252).div_euclid(235)).ok()?;
+            return Some((year, (index - self.months_before_year(year)) as u8 + 1));
+        }
         let count = self.fixed_months();
         Some((
             i32::try_from(index.div_euclid(count)).ok()?,
@@ -359,6 +393,7 @@ impl Calendar {
                     self == Self::IslamicUmmAlQura,
                 )
             }
+            Self::Hebrew => hebrew::month_start(year, month),
             Self::Indian => solar::indian_month_start(year, month),
             Self::Persian => solar::persian_month_start(year, month),
             _ => gregorian_day(i64::from(year) - self.year_offset(), i64::from(month), 1),
