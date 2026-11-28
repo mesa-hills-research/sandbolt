@@ -186,24 +186,23 @@ impl LanguageId {
                 let _ = write!(key, "-{script}");
             }
             let with_script = key.len();
+            if let Some(region) = region.filter(|_| script.is_some()) {
+                let _ = write!(key, "-{region}");
+                key.make_ascii_lowercase();
+                if let Some(found) = packed::likely(&key) {
+                    return Some(found);
+                }
+                key.truncate(with_script);
+            }
+            if script.is_some() {
+                key.make_ascii_lowercase();
+                if let Some(found) = packed::likely(&key) {
+                    return Some(found);
+                }
+                key.truncate(bare);
+            }
             if let Some(region) = region {
                 let _ = write!(key, "-{region}");
-                key.make_ascii_lowercase();
-                if let Some(found) = packed::likely(&key) {
-                    return Some(found);
-                }
-                key.truncate(bare);
-                let _ = write!(key, "-{region}");
-                key.make_ascii_lowercase();
-                if let Some(found) = packed::likely(&key) {
-                    return Some(found);
-                }
-                key.truncate(bare);
-                if let Some(script) = script {
-                    let _ = write!(key, "-{script}");
-                }
-            }
-            if with_script != bare {
                 key.make_ascii_lowercase();
                 if let Some(found) = packed::likely(&key) {
                     return Some(found);

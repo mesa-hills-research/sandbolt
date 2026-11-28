@@ -375,6 +375,20 @@ mod tests {
     }
 
     #[test]
+    fn likely_subtags_prefer_script_over_region() {
+        for (tag, maximal, minimal) in [
+            ("und-Adlm-BF", "ff-Adlm-BF", "ff-Adlm-BF"),
+            ("und-Arab-IL", "ar-Arab-IL", "ar-IL"),
+        ] {
+            let mut locale = Locale::parse(tag).unwrap();
+            locale.maximize();
+            assert_eq!(locale.to_string(), maximal);
+            locale.minimize();
+            assert_eq!(locale.to_string(), minimal);
+        }
+    }
+
+    #[test]
     fn matches_covered_locales_and_inherits_list_patterns() {
         let locale = ListLocale::lookup(&Locale::parse("es-MX-u-kn").unwrap()).unwrap();
         assert_eq!(locale.name(), "es-mx");
