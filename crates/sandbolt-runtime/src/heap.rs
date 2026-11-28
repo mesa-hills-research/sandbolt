@@ -3,11 +3,12 @@ use std::hash::BuildHasher;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
+use crate::ledger::{AllocResult, HeapCharge, HeapLedger, TrackedVec};
 use crate::object::{Accessor, HashIndex, JsObject, ObjectData, ObjectFlags, PropSlots, WeakKey};
 use crate::realm::Realm;
 use crate::shape::Shape;
@@ -93,6 +94,21 @@ impl Trace for PersistentRoot {
     }
 }
 
+pub(crate) struct PersistentReleases {
+    pending: TrackedVec<PersistentId>,
+    live: usize,
+    _charge: HeapCharge,
+}
+
+impl PersistentReleases {
+    pub(crate) fn release(&mut self, pending: Option<PersistentId>) {
+        self.live -= 1;
+        if let Some(id) = pending {
+            self.pending.push_reserved(id);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EmptyShape {
     proto: ObjId,
@@ -136,6 +152,7 @@ pub struct Heap {
     pub atoms: AtomTable,
     pub symbol_registry: SymbolRegistry,
     pub(crate) persistent_roots: Arena<PersistentRoot>,
+    persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
     pub(crate) kept_objects: TrackedVec<WeakKey>,
     pub(crate) collections: usize,
     empty_shapes: EmptyShapeCache,
@@ -192,6 +209,7 @@ impl Heap {
             atoms: AtomTable::default(),
             symbol_registry: SymbolRegistry::default(),
             persistent_roots: Arena::new(),
+            persistent_releases: None,
             kept_objects: TrackedVec::new(),
             collections: 0,
             empty_shapes: EmptyShapeCache::default(),
@@ -208,6 +226,39 @@ impl Heap {
             )?;
         }
         Ok(heap)
+    }
+
+    pub(crate) fn persist(
+        &mut self,
+        value: Value,
+    ) -> AllocResult<(PersistentId, Weak<Mutex<PersistentReleases>>)> {
+        self.persistent_roots.try_reserve_slot(&self.ledger)?;
+        if self.persistent_releases.is_none() {
+            let bytes = size_of::<Mutex<PersistentReleases>>() + 2 * size_of::<usize>();
+            let charge = HeapCharge::new(&self.ledger, bytes)?;
+            self.persistent_releases = Some(Arc::new(Mutex::new(PersistentReleases {
+                pending: TrackedVec::new(),
+                live: 0,
+                _charge: charge,
+            })));
+        }
+        let owner = self.persistent_releases.as_ref().unwrap();
+        let mut queue = owner.lock().unwrap();
+        // Every live token has a reserved place for its id when dropped.
+        let additional = queue.live + 1;
+        queue.pending.try_reserve(&self.ledger, additional)?;
+        let id = self.persistent_roots.insert_reserved(PersistentRoot(value));
+        queue.live += 1;
+        Ok((id, Arc::downgrade(owner)))
+    }
+
+    pub(crate) fn drain_persistent_releases(&mut self) {
+        if let Some(owner) = &self.persistent_releases {
+            let mut queue = owner.lock().unwrap();
+            while let Some(id) = queue.pending.pop() {
+                self.persistent_roots.remove(id);
+            }
+        }
     }
 
     /// Whether every cell `value` names is alive.

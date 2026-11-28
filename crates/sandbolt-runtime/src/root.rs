@@ -1,7 +1,9 @@
+use std::cell::Cell;
 use std::marker::PhantomData;
+use std::sync::{Mutex, Weak};
 
 use crate::atom::PropKey;
-use crate::heap::{Heap, HeapId, PersistentRoot};
+use crate::heap::{Heap, HeapId, PersistentReleases};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
@@ -120,10 +122,14 @@ impl<'s> Args<'s> {
     }
 }
 
-/// A host root. Release it through the runtime when the host no longer needs the value.
+/// A root that keeps a JavaScript value alive outside a scope.
+/// Dropping it lets the owning engine collect the value, even if the root
+/// is dropped on another thread. The root can outlive the engine.
 pub struct Persistent {
     id: PersistentId,
     heap: HeapId,
+    releases: Weak<Mutex<PersistentReleases>>,
+    not_sync: PhantomData<Cell<()>>,
 }
 impl Persistent {
     pub(crate) fn id(&self) -> PersistentId {
@@ -131,6 +137,22 @@ impl Persistent {
     }
     pub(crate) fn belongs_to(&self, heap: &Heap) -> bool {
         self.heap == heap.id
+    }
+
+    pub(crate) fn release_now(&mut self) {
+        self.release(None);
+    }
+
+    fn release(&mut self, pending: Option<PersistentId>) {
+        if let Some(owner) = std::mem::take(&mut self.releases).upgrade() {
+            owner.lock().unwrap().release(pending);
+        }
+    }
+}
+
+impl Drop for Persistent {
+    fn drop(&mut self) {
+        self.release(Some(self.id));
     }
 }
 
@@ -434,15 +456,12 @@ impl<'s> ExecCtx<'_, 's> {
 
     pub fn persist(&mut self, root: Handle<'s>) -> JsResult<Persistent> {
         let value = self.get(root);
-        let id = self.allocate(|runtime| {
-            runtime
-                .heap
-                .persistent_roots
-                .insert(&runtime.heap.ledger, PersistentRoot(value))
-        })?;
+        let (id, releases) = self.allocate(|runtime| runtime.heap.persist(value))?;
         Ok(Persistent {
             id,
             heap: self.heap().id,
+            releases,
+            not_sync: PhantomData,
         })
     }
 

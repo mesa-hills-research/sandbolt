@@ -743,6 +743,64 @@ fn a_dead_or_foreign_stored_value_throws_rather_than_panics() {
 }
 
 #[test]
+fn a_persistent_dropped_on_another_thread_releases_the_root() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let root = engine
+        .scope(|ctx| {
+            let value = ctx.new_host_object(
+                None,
+                Counter {
+                    ticks: 0,
+                    on_tick: None,
+                    _drops: drops.track(),
+                },
+            )?;
+            ctx.persist(value)
+        })
+        .unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 0);
+    std::thread::spawn(move || drop(root)).join().unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 1);
+}
+
+#[test]
+fn dropping_many_persistent_roots_preserves_the_ones_still_live() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let drops = Drops::default();
+    let mut roots = engine
+        .scope(|ctx| {
+            let object = ctx.new_host_object(
+                None,
+                Counter {
+                    ticks: 0,
+                    on_tick: None,
+                    _drops: drops.track(),
+                },
+            )?;
+            (0..65)
+                .map(|_| ctx.persist(object))
+                .collect::<JsResult<Vec<_>>>()
+        })
+        .unwrap();
+    let retained = roots.pop().unwrap();
+    std::thread::spawn(move || drop(roots)).join().unwrap();
+    engine.collect_garbage();
+    assert_eq!(drops.count(), 0);
+    engine
+        .scope(|ctx| {
+            assert!(ctx.get_persistent(&retained)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+    drop(engine);
+    assert_eq!(drops.count(), 1);
+    drop(retained);
+}
+
+#[test]
 fn finalizers_run_once_when_the_object_dies_or_the_engine_drops() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let drops = Drops::default();

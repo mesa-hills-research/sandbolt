@@ -148,6 +148,7 @@ impl Runtime {
         let collecting = Collecting(());
         let heap = &mut self.heap;
         heap.ledger.fold_releases();
+        heap.drain_persistent_releases();
         let mut weak_maps = None;
         let mut finalizers = None;
         let mut other_weak = None;

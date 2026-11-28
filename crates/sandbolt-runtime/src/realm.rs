@@ -966,10 +966,11 @@ impl Runtime {
         }
     }
 
-    pub fn release_persistent(&mut self, root: crate::root::Persistent) -> Option<Value> {
+    pub fn release_persistent(&mut self, mut root: crate::root::Persistent) -> Option<Value> {
         if !root.belongs_to(&self.heap) {
             return None;
         }
+        root.release_now();
         self.heap
             .persistent_roots
             .remove(root.id())
