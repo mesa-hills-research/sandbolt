@@ -264,6 +264,17 @@ impl Group {
         fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
     }
 
+    pub(super) fn fixtures(&self, directory: &str, extension: &str) -> Vec<String> {
+        let files = git(&self.checkout, &["ls-files", "--", directory]);
+        let mut paths: Vec<_> = files
+            .lines()
+            .filter(|name| name.ends_with(extension))
+            .map(str::to_owned)
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
     pub(super) fn exclude(&mut self, reason: &'static str) {
         *self.excluded.entry(reason).or_default() += 1;
     }

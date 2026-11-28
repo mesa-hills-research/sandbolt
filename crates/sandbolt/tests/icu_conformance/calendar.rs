@@ -2,14 +2,53 @@
 use std::collections::BTreeMap;
 
 use super::runner::{Group, Release, Suite, call, engine, function};
+use super::source::table;
 
 pub(super) fn register(suite: &mut Suite) {
     suite.add(Release::Cldr49, "calendar.txt", resource);
     suite.add(Release::Cldr49, "caltestdata.h", lunar);
+    suite.add(
+        Release::Cldr49,
+        "calendar-arithmetic/PersianTest.java",
+        persian,
+    );
 }
 
 fn month_code(month: i32, leap: i32) -> String {
     format!("M{month:02}{}", if leap == 1 { "L" } else { "" })
+}
+
+fn persian(group: &mut Group) {
+    let fixture = group
+        .fixture("icu4j/main/core/src/test/java/com/ibm/icu/dev/test/calendar/PersianTest.java");
+    let mut engine = engine();
+    let convert = function(
+        &mut engine,
+        r#"(calendar, year, month, day, target) => {
+        try {
+            const d = Temporal.PlainDate.from({calendar, year: +year, month: +month, day: +day}, {overflow:'reject'}).withCalendar(target);
+            return [d.year, d.month, d.day].join(' ');
+        } catch(e) {
+            if (e instanceof RangeError) return e.name;
+            throw e;
+        }
+    }"#,
+    );
+    for (line, row) in table(&fixture, "final int[] DATA =") {
+        let [gy, gm, gd, py, pm, pd]: [&str; 6] = row
+            .split(',')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        for (orig, target, [y, m, d], want) in [
+            ("iso8601", "persian", [gy, gm, gd], [py, pm, pd]),
+            ("persian", "iso8601", [py, pm, pd], [gy, gm, gd]),
+        ] {
+            let got = call(&mut engine, &convert, &[orig, y, m, d, target]);
+            group.compare(format_args!("{line}:{orig}"), want.join(" "), got);
+        }
+    }
 }
 
 fn lunar(group: &mut Group) {

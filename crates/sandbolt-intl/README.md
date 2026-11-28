@@ -11,7 +11,9 @@ crates/sandbolt-intl/tools/fetch-icu.sh
 cargo test -p sandbolt --test icu_conformance -- --ignored --nocapture
 ```
 
-The fetch script uses `$XDG_CACHE_HOME/sandbolt/icu` (or `~/.cache/sandbolt/icu`). To use another external cache, pass its path to the script and set `SANDBOLT_ICU_CACHE` to the same path for the test. Use `SANDBOLT_ICU_FILTER` to select groups by name and `SANDBOLT_ICU_REPORT` to save all unexpected results to a file. The check fails if a result differs from ICU or if an entry in [the expected differences list](../sandbolt/tests/icu_conformance/expected-differences.tsv) no longer matches.
+The fetch script uses `$XDG_CACHE_HOME/sandbolt/icu` (or `~/.cache/sandbolt/icu`). To use another external cache, pass its path to the script and set `SANDBOLT_ICU_CACHE` to the same path for the test. On Unix, set `TZDIR` to a nonexistent directory to use Sandbolt's bundled time-zone rules for the transition cases.
+
+Use `SANDBOLT_ICU_FILTER` to select groups by name and `SANDBOLT_ICU_REPORT` to save all unexpected results to a file. The check fails on an unlisted difference or if an entry in [the expected differences list](../sandbolt/tests/icu_conformance/expected-differences.tsv) no longer matches.
 
 The fixture selection and adapter mappings draw on [Ekuma's 0BSD ICU adapters](https://github.com/hajimehoshi/ekuma/tree/v0.2.0/internal/icutest).
 

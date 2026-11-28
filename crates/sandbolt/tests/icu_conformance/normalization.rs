@@ -49,6 +49,7 @@ fn run(group: &mut Group, path: &str, mut seen: HashSet<[String; 5]>) {
     let fixture = group.fixture(path);
     for (line, row) in rows(&fixture) {
         if path == HISTORIC && !seen.insert(row.clone()) {
+            group.exclude("Normalization row already tested");
             continue;
         }
         let mut want = Vec::new();

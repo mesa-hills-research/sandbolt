@@ -1,8 +1,36 @@
 # Group<TAB>Case<TAB>ICU result<TAB>Sandbolt result<TAB>Reason
 CollationTest_NON_IGNORABLE_SHORT.txt	205869	"<="	">"	Unicode 18 assigns U+2B81E to Extension D. ICU 78.3 sorts it as unassigned.
+calendar-arithmetic/OrdinalMonthTest.java	496	"12"	"13"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5515	"M12 11"	"M11L 11"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5516	"M12 30"	"M11L 30"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5517	"M01 1"	"M12 1"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5518	"M01 12"	"M12 12"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5519	"M02 1"	"M12 30"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5520	"M02 11"	"M01 10"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5521	"M02L 1"	"M02 1"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5522	"M02L 12"	"M02 12"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5523	"M02L 29"	"M02 29"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5524	"M03 1"	"M02 30"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/caltest.cpp	5525	"M03 2"	"M03 1"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+collationtest.txt	1639	"<"	"="	ICU includes shifted punctuation at quaternary strength. Intl.Collator does not expose it.
+collationtest.txt	1645	"<"	"="	ICU includes shifted punctuation at quaternary strength. Intl.Collator does not expose it.
+locale-info/coll/root.txt	7	"compat dict emoji eor phonebk phonetic pinyin searchjl stroke trad unihan zhuyin"	"compat dict emoji eor phonebk pinyin searchjl stroke trad unihan zhuyin"	ICU includes the Lingala phonetic tailoring. Lingala is outside Sandbolt's modern locale coverage.
 CollationTest_SHIFTED_SHORT.txt	227294	"<="	">"	Unicode 18 assigns U+2B81E to Extension D. ICU 78.3 sorts it as unassigned.
 calendar.txt	158:dangi	"1880 M11 3"	"1880 M11 2"	Dangi uses a mean-sun and mean-moon approximation before the 1900 table.
 calendar.txt	158:gregory	"1880 M10 1"	"1880 M10 2"	Dangi uses a mean-sun and mean-moon approximation before the 1900 table.
+locale-collation/cmsccoll.c	2996:2997	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2996:3001	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2996:3002	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2996:3003	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2998:3001	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2998:3002	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2998:3003	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2999:3001	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2999:3002	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	2999:3003	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	3000:3001	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	3000:3002	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
+locale-collation/cmsccoll.c	3000:3003	"<"	">"	ICU splits numeric runs at 254 digits. Sandbolt compares the whole integer.
 localeDisplayName.txt	2161	"ჩინური (გამარტივებული, fonipa)"	"ჩინური (გამარტივებული, IPA)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
 localeDisplayName.txt	2180	"გამარტივებული ჩინური (fonipa)"	"გამარტივებული ჩინური (IPA)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
 localeDisplayName.txt	2389	"중국어(간체, fonipa)"	"중국어(간체, IPA 음성학)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
