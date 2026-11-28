@@ -133,6 +133,9 @@ impl Runtime {
             let tracer = Tracer { heap };
             self.vm.stack.trace(&tracer);
             self.vm.frames.trace(&tracer);
+            for (_, result) in self.vm.construction_results.iter() {
+                result.trace(&tracer);
+            }
             self.vm.exception.trace(&tracer);
             self.vm.stack_capture.trace(&tracer);
             self.realms.trace(&tracer);

@@ -62,6 +62,22 @@ impl Emitter<'_> {
         self.descent(|e| e.expr(id, None))
     }
 
+    /// Compiles an expression whose value the function returns at once, so
+    /// that a call in its tail position (ECMA-262 15.10.2) replaces the
+    /// caller's frame. The caller has checked that the function's calls can
+    /// be in tail position at all ([`Emitter::in_tail_position`]).
+    pub(crate) fn tail_expression(&mut self, id: ExprId) -> Result {
+        self.descent(|e| e.expr_at(id, None, true))
+    }
+
+    fn operand(&mut self, id: ExprId, tail: bool) -> Result {
+        if tail {
+            self.tail_expression(id)
+        } else {
+            self.expression(id)
+        }
+    }
+
     pub(crate) fn unparen(&self, mut id: ExprId) -> ExprId {
         while let Expr::Parenthesized(inner) = self.ast().expr(id).kind {
             id = inner;
@@ -93,6 +109,10 @@ impl Emitter<'_> {
     }
 
     fn expr(&mut self, id: ExprId, chain: Option<u32>) -> Result {
+        self.expr_at(id, chain, false)
+    }
+
+    fn expr_at(&mut self, id: ExprId, chain: Option<u32>, tail: bool) -> Result {
         use Opcode::*;
         let node = self.ast().expr(id);
         self.source_loc(node.span);
@@ -150,12 +170,13 @@ impl Emitter<'_> {
             }
             Expr::Class(c) => self.class(c, node.span, None)?,
             Expr::Template(t) => self.template(t)?,
-            Expr::TaggedTemplate { tag, template } => self.tagged_template(*tag, template)?,
-            Expr::Parenthesized(id) => self.expression(*id)?,
+            Expr::TaggedTemplate { tag, template } => self.tagged_template(*tag, template, tail)?,
+            Expr::Parenthesized(id) => self.operand(*id, tail)?,
             Expr::Sequence(items) => {
                 for (i, expr) in items.iter().enumerate() {
-                    self.expression(*expr)?;
-                    if i + 1 != items.len() {
+                    let last = i + 1 == items.len();
+                    self.operand(*expr, tail && last)?;
+                    if !last {
                         self.plain(Drop);
                     }
                 }
@@ -166,7 +187,7 @@ impl Emitter<'_> {
                 argument,
                 prefix,
             } => self.update(*op, *argument, *prefix)?,
-            Expr::Binary { op, left, right } => self.binary(*op, *left, *right)?,
+            Expr::Binary { op, left, right } => self.binary(*op, *left, *right, tail)?,
             Expr::Conditional {
                 test,
                 consequent,
@@ -176,10 +197,10 @@ impl Emitter<'_> {
                 let done = self.label();
                 self.expression(*test)?;
                 self.if_false(no);
-                self.expression(*consequent)?;
+                self.operand(*consequent, tail)?;
                 self.jump(done);
                 self.mark(no);
-                self.expression(*alternate)?;
+                self.operand(*alternate, tail)?;
                 self.mark(done);
             }
             Expr::Assignment { op, target, value } => self.assignment(*op, *target, *value)?,
@@ -192,9 +213,11 @@ impl Emitter<'_> {
                 callee,
                 arguments,
                 optional,
-            } => self.call(*callee, arguments, *optional, chain, false)?,
-            Expr::Chain(inner) => self.chain(*inner, false)?,
-            Expr::New { callee, arguments } => self.call(*callee, arguments, false, None, true)?,
+            } => self.call(*callee, arguments, *optional, chain, false, tail)?,
+            Expr::Chain(inner) => self.chain(*inner, false, tail)?,
+            Expr::New { callee, arguments } => {
+                self.call(*callee, arguments, false, None, true, false)?
+            }
             Expr::ImportMeta => self.unsigned(SpecialObject, 6),
             Expr::ImportCall { specifier, options } => {
                 self.expression(*specifier)?;
@@ -419,7 +442,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn tagged_template(&mut self, tag: ExprId, t: &Template) -> Result {
+    fn tagged_template(&mut self, tag: ExprId, t: &Template, tail: bool) -> Result {
         let this = self.callee(tag, None)?;
         let c = self.constant(ConstEntry::TemplateObject(TemplateObject {
             cooked: t
@@ -435,18 +458,17 @@ impl Emitter<'_> {
         }
         let argc =
             u16::try_from(t.substitutions.len() + 1).map_err(|_| CompileError::StackOverflow)?;
-        self.op(
-            if this {
-                Opcode::CallMethod
-            } else {
-                Opcode::Call
-            },
-            Operands::Call(argc),
-        );
+        let opcode = match (this, tail) {
+            (true, true) => Opcode::TailCallMethod,
+            (true, false) => Opcode::CallMethod,
+            (false, true) => Opcode::TailCall,
+            (false, false) => Opcode::Call,
+        };
+        self.op(opcode, Operands::Call(argc));
         Ok(())
     }
 
-    fn binary(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> Result {
+    fn binary(&mut self, op: BinaryOp, left: ExprId, right: ExprId, tail: bool) -> Result {
         use Opcode::*;
         if op == BinaryOp::In
             && let Expr::PrivateIdentifier(id) = &self.ast().expr(left).kind
@@ -471,7 +493,7 @@ impl Emitter<'_> {
                     }
                 }
                 self.plain(Drop);
-                self.expression(right)?;
+                self.operand(right, tail)?;
                 self.mark(done);
             }
             _ => {
@@ -523,7 +545,7 @@ impl Emitter<'_> {
         use Opcode::*;
         let node = self.ast().expr(id);
         match &node.kind {
-            Expr::Chain(inner) => self.chain(*inner, true)?,
+            Expr::Chain(inner) => self.chain(*inner, true, false)?,
             Expr::Identifier(i) => {
                 let atom = self.atom(&i.name)?;
                 self.ir(IrOp::ScopeDeleteVar(self.scoped(atom)));
@@ -556,13 +578,13 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn chain(&mut self, id: ExprId, deleting: bool) -> Result {
+    fn chain(&mut self, id: ExprId, deleting: bool, tail: bool) -> Result {
         let short = self.label();
         let done = self.label();
         if deleting {
             self.delete(id, Some(short))?;
         } else {
-            self.descent(|e| e.expr(id, Some(short)))?;
+            self.descent(|e| e.expr_at(id, Some(short), tail))?;
         }
         self.jump(done);
         self.mark(short);
@@ -687,6 +709,12 @@ impl Emitter<'_> {
         }
     }
 
+    /// Compiles a call, or with `constructor` a `new` expression. A call in
+    /// `tail` position becomes `tail_call` or `tail_call_method`, which
+    /// replace the function's frame. The spread and `eval` forms have no tail
+    /// opcodes, so a `return` follows them at once, which marks them for the
+    /// VM. (It skips closing the bindings of enclosing blocks, which a
+    /// returning frame closes anyway.)
     fn call(
         &mut self,
         callee: ExprId,
@@ -694,9 +722,11 @@ impl Emitter<'_> {
         optional: bool,
         chain: Option<u32>,
         constructor: bool,
+        tail: bool,
     ) -> Result {
         use Opcode::*;
         let super_call = self.is_super(callee);
+        let tail = tail && !constructor && !super_call;
         let constructor_site =
             (constructor || super_call).then(|| self.ast().expr(self.unparen(callee)).span);
         let direct = !constructor
@@ -739,6 +769,9 @@ impl Emitter<'_> {
             } else {
                 self.unsigned(Apply, u32::from(constructor || super_call));
             }
+            if tail {
+                self.plain(Return);
+            }
         } else {
             for &arg in args {
                 if let Item::Value(expr) = arg {
@@ -754,10 +787,17 @@ impl Emitter<'_> {
                     arguments: argc,
                     scope: self.f().scope,
                 });
+                if tail {
+                    self.plain(Return);
+                }
             } else {
                 self.op(
                     if constructor || super_call {
                         CallConstructor
+                    } else if tail && receiver {
+                        TailCallMethod
+                    } else if tail {
+                        TailCall
                     } else if receiver {
                         CallMethod
                     } else {

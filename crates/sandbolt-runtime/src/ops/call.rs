@@ -6,7 +6,7 @@ use crate::object::{ObjectData, ObjectFlags};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::value::*;
-use crate::vm::{CallFrame, CompiledFunc, MiniOp, VmState, exec};
+use crate::vm::{CallFrame, CompiledFunc, MiniOp, TailCall, VmState, exec};
 
 const FINALLY: u32 = 1 << 31;
 
@@ -281,6 +281,20 @@ pub(crate) fn enter(
     result
 }
 
+/// Enters the call in tail position that replaced its caller. Errors thrown
+/// on entry belong to the replaced function's realm.
+fn enter_tail(ctx: &mut ExecCtx<'_, '_>, call: TailCall) -> JsResult<()> {
+    ctx.realm = call.realm;
+    let index = ctx.runtime.vm.frames.len();
+    let result = enter_call(ctx, call.base, call.count, None);
+    if result.is_err() && ctx.runtime.vm.frames.len() == index {
+        ctx.runtime
+            .vm
+            .take_construction_result(call.base as u32, index);
+    }
+    result
+}
+
 fn enter_call(
     ctx: &mut ExecCtx<'_, '_>,
     base: usize,
@@ -352,13 +366,17 @@ fn enter_call(
                 if !ctx.runtime.vm.check_budget(0, 1, 0) {
                     return Err(ctx.stack_overflow());
                 }
-                // Keep the builtin on the VM stack without recursing into Rust.
                 push_forwarding_frame(ctx, callee, realm, base)?;
                 ctx.realm = realm;
                 (count, new_target) = exec::transform_native_call(ctx, forward, base, count)?;
                 callee = ctx.runtime.vm.stack[base]
                     .as_object()
                     .ok_or_else(|| ctx.throw_type_error("not a function"))?;
+                // Validation and argument getters run in the builtin's frame.
+                // The forwarded call replaces it, except for Reflect.construct.
+                if !matches!(forward, exec::NativeForward::ReflectConstruct) {
+                    ctx.runtime.vm.frames.pop();
+                }
                 ctx.check_interrupt()?;
             }
             ObjectData::BytecodeFunction(_) | ObjectData::NativeFunction(_) => break,
@@ -524,6 +542,17 @@ fn proxy_call(
 }
 
 pub(crate) fn drive(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
+    let results = ctx.runtime.vm.construction_results.len();
+    let status = drive_frames(ctx, depth);
+    if status.is_err() {
+        ctx.runtime.vm.construction_results.truncate(results);
+    } else {
+        debug_assert_eq!(ctx.runtime.vm.construction_results.len(), results);
+    }
+    status
+}
+
+fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
     while ctx.runtime.vm.frames.len() > depth {
         let index = ctx.runtime.vm.frames.len() - 1;
         let frame = ctx.runtime.vm.frames[index];
@@ -560,13 +589,28 @@ pub(crate) fn drive(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
                 .map(|value| exec::coroutines::finish(ctx, frame, value))
                 .transpose()
         });
-        match step {
+        let step = match step {
             Ok(Some(value)) => {
-                ctx.runtime.vm.frames.pop();
-                ctx.runtime.vm.stack.truncate(frame.base as usize);
-                ctx.runtime.vm.stack.push_reserved(value);
+                let vm = &mut ctx.runtime.vm;
+                vm.frames.pop();
+                let result = match vm.take_construction_result(frame.base, index) {
+                    Some(action) => exec::finish_construction(ctx, action, value),
+                    None => Ok(value),
+                };
+                let stack = &mut ctx.runtime.vm.stack;
+                stack.truncate(frame.base as usize);
+                result.map(|value| stack.push_reserved(value))
             }
-            Ok(None) => {}
+            // A call in tail position has replaced the frame that made it.
+            Ok(None) => match ctx.runtime.vm.tail_call.take() {
+                Some(call) => enter_tail(ctx, call),
+                None => Ok(()),
+            },
+            Err(error) => Err(error),
+        };
+        debug_assert!(ctx.runtime.vm.tail_call.is_none());
+        match step {
+            Ok(()) => {}
             Err(Abrupt::Interrupted) => {
                 ctx.take_exception();
                 return Err(Abrupt::Interrupted);
@@ -771,6 +815,7 @@ pub(crate) fn unwind(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<bool> 
         }
         let handled = exec::coroutines::reject_if_async(ctx, frame)?;
         ctx.runtime.vm.frames.pop();
+        ctx.runtime.vm.take_construction_result(frame.base, index);
         exec::coroutines::abort_frame(ctx, frame);
         ctx.runtime.vm.stack.truncate(frame.base as usize);
         if let Some(result) = handled {

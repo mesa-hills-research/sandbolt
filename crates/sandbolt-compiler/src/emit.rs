@@ -772,6 +772,9 @@ impl<'a> Emitter<'a> {
                 self.scoped_body(body, true)?;
                 self.plain(Opcode::Undefined);
             }
+            FunctionBody::Expression(expr) if self.in_tail_position() => {
+                self.tail_expression(*expr)?
+            }
             FunctionBody::Expression(expr) => self.expression(*expr)?,
         }
         self.return_value()?;

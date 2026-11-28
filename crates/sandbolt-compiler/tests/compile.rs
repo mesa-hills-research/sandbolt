@@ -530,3 +530,145 @@ fn short_forms_encode_and_verify() {
         );
     }
 }
+
+/// The calls a function makes in tail position: `tail_call` and
+/// `tail_call_method`, and in strict code the spread and `eval` forms
+/// followed at once by `return`.
+fn tail_calls(image: &ProgramImage, function: usize) -> usize {
+    let strict = image.functions[function].strict;
+    let insns = instructions(image, function);
+    insns
+        .iter()
+        .zip(insns.iter().skip(1).map(Some).chain([None]))
+        .filter(|(insn, next)| match insn.opcode {
+            Opcode::TailCall | Opcode::TailCallMethod => true,
+            Opcode::Apply | Opcode::Eval | Opcode::ApplyEval => {
+                strict && next.is_some_and(|next| next.opcode == Opcode::Return)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn strict_calls_in_tail_position_are_marked() {
+    for (text, expected) in [
+        ("function f() { 'use strict'; return g(); }", 1),
+        ("function f() { 'use strict'; return o.m(1, 2); }", 1),
+        ("function f() { 'use strict'; return o?.m(); }", 1),
+        ("function f() { 'use strict'; return g?.(); }", 1),
+        ("function f() { 'use strict'; return (a, g()); }", 1),
+        ("function f() { 'use strict'; return (g()); }", 1),
+        ("function f() { 'use strict'; return a ? g() : o.h(); }", 2),
+        ("function f() { 'use strict'; return a && g() || h(); }", 1),
+        ("function f() { 'use strict'; return a || g(); }", 1),
+        ("function f() { 'use strict'; return a ?? g(); }", 1),
+        ("function f() { 'use strict'; return g`x${1}`; }", 1),
+        ("function f() { 'use strict'; return o.g`x`; }", 1),
+        ("function f() { 'use strict'; return g(...a); }", 1),
+        ("function f() { 'use strict'; return o.m(...a); }", 1),
+        ("function f() { 'use strict'; return eval(x); }", 1),
+        ("function f() { 'use strict'; return eval(...x); }", 1),
+        (
+            "function f() { 'use strict'; return a ? eval(x) : g(...a); }",
+            2,
+        ),
+        ("var f = () => { 'use strict'; return g(); }", 1),
+        ("var f = (x) => { 'use strict'; return x => g(x); }", 1),
+        ("'use strict'; var f = x => g(x);", 1),
+        ("'use strict'; var f = x => x ? g() : h(...x);", 2),
+        (
+            "function f() { 'use strict'; try { } catch { return g(); } }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; try { } finally { return g(); } }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; try { } catch { } finally { return g(); } }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; for (var k in o) return g(k); }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; for (let i = 0; ; ) { let j = () => i; return g(j); } }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; while (a) { do { return g(); } while (b); } }",
+            1,
+        ),
+        (
+            "function f() { 'use strict'; switch (a) { case 1: return g(); default: return h(); } }",
+            2,
+        ),
+        (
+            "function f() { 'use strict'; l: { if (a) return g(); else return h(); } }",
+            2,
+        ),
+        (
+            "'use strict'; var o = { m() { return super.m(); }, get g() { return h(); } };",
+            2,
+        ),
+        (
+            "'use strict'; class C { m() { return this.#p(); } #p() { return super.m(); } }",
+            2,
+        ),
+        ("class C { constructor() { return g(); } }", 1),
+        (
+            "class B extends A { constructor() { super(); return g(...args); } }",
+            1,
+        ),
+        // Not in tail position, or not a call that may be one.
+        ("function f() { return g(); }", 0),
+        ("function f() { return g(...a); }", 0),
+        ("function f() { return eval(x); }", 0),
+        ("function f() { 'use strict'; return g() + 1; }", 0),
+        ("function f() { 'use strict'; return [g()]; }", 0),
+        ("function f() { 'use strict'; return new G(); }", 0),
+        ("function f() { 'use strict'; return o.m().n; }", 0),
+        ("function f() { 'use strict'; return o?.m().n; }", 0),
+        ("function f() { 'use strict'; return x = g(); }", 0),
+        ("function f() { 'use strict'; return typeof g(); }", 0),
+        ("function f() { 'use strict'; return import(g()); }", 0),
+        ("function f() { 'use strict'; g(); }", 0),
+        (
+            "function f() { 'use strict'; try { return g(); } catch { } }",
+            0,
+        ),
+        (
+            "function f() { 'use strict'; try { return g(); } finally { } }",
+            0,
+        ),
+        (
+            "function f() { 'use strict'; try { } catch { return g(); } finally { } }",
+            0,
+        ),
+        (
+            "function f() { 'use strict'; for (const x of o) return g(x); }",
+            0,
+        ),
+        (
+            "function f() { 'use strict'; { using r = g(); return h(); } }",
+            0,
+        ),
+        ("async function f() { 'use strict'; return g(); }", 0),
+        ("function* f() { 'use strict'; return g(); }", 0),
+        ("async function* f() { 'use strict'; return g(); }", 0),
+        ("'use strict'; var f = async () => g();", 0),
+        (
+            "'use strict'; class B extends A { constructor() { return super(); } }",
+            0,
+        ),
+    ] {
+        let image = script(text);
+        let marked: usize = (1..image.functions.len())
+            .map(|function| tail_calls(&image, function))
+            .sum();
+        assert_eq!(marked, expected, "{text}");
+        assert_eq!(tail_calls(&image, 0), 0, "{text}");
+    }
+}
