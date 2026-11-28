@@ -783,6 +783,7 @@ impl Format {
             );
         }
         let join_style = date_style.unwrap_or(match request.get(Field::Month) {
+            Some(Width::Numeric | Width::TwoDigit) => Style::Short,
             Some(Width::Long) if request.get(Field::Day).is_some() => {
                 if request.get(Field::Weekday).is_some() {
                     Style::Full

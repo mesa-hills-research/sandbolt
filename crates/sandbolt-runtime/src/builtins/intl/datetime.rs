@@ -550,6 +550,20 @@ fn format_to_parts<'s>(
 
 #[cfg(test)]
 #[test]
+fn numeric_months_use_the_short_date_time_join() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('fr', {
+            timeZone:'UTC', year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'
+        });
+        f.format(Date.UTC(2006,2,4,1,5));
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "04/03/2006 01:05");
+}
+
+#[cfg(test)]
+#[test]
 fn minutes_and_fractional_seconds_include_the_seconds_field() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
