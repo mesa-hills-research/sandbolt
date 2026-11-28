@@ -105,8 +105,7 @@ impl Zones {
         line: usize,
         zone: &str,
         wall: &str,
-        earlier: i64,
-        later: i64,
+        (earlier, later): (i64, i64),
         gap: bool,
     ) {
         for (mode, want) in [
@@ -199,7 +198,7 @@ fn wall_times(group: &mut Group) {
                 zones.unix(&fields[2]),
                 zones.unix(&fields[1]),
             );
-            zones.disambiguate(group, line, &zone, &fields[0], earlier, later, skipped);
+            zones.disambiguate(group, line, &zone, &fields[0], (earlier, later), skipped);
             if earlier != later && previous == Some(w - 1) {
                 let (a, b) = (w - earlier, w - later);
                 let (before, after) = if skipped { (b, a) } else { (a, b) };
@@ -263,8 +262,7 @@ fn offsets(group: &mut Group) {
             line,
             &zone,
             &wall,
-            earlier,
-            later,
+            (earlier, later),
             !unique && previous == std.min(dst),
         );
         if unique_before && !unique {
