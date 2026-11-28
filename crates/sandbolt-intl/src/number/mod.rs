@@ -805,6 +805,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_patterns_keep_direction_marks_outside_the_annotation() {
+        let locale = NumberLocale::lookup(&crate::Locale::parse("he").unwrap()).unwrap();
+        let latin = NumberingSystem::lookup("latn").unwrap();
+        assert_eq!(
+            locale.compact(latin, Width::Long, 3, "other"),
+            Some((3, "\u{200f}\x01 \x06אלף\x07"))
+        );
+    }
+
+    #[test]
     fn standalone_unit_patterns_do_not_take_an_inflected_form() {
         let locale = NumberLocale::lookup(&crate::Locale::parse("el-GR").unwrap()).unwrap();
         assert_eq!(

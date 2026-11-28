@@ -411,11 +411,14 @@ def compile_name(value, operation, unquote=False):
     def affix(text):
         if unquote:
             text = "".join(c for c, _ in tokenize(text))
-        stripped = text.strip()
-        if not stripped:
+        # Direction marks and spacing at the edge are literal parts.
+        marks = "\u061c\u200e\u200f"
+        a = next((i for i, c in enumerate(text) if not c.isspace() and c not in marks), None)
+        if a is None:
             return text
-        a = len(text) - len(text.lstrip())
-        return text[:a] + operation + stripped + LITERAL + text[a + len(stripped):]
+        suffix = next(i for i, c in enumerate(reversed(text)) if not c.isspace() and c not in marks)
+        b = len(text) - suffix
+        return text[:a] + operation + text[a:b] + LITERAL + text[b:]
     return VALUE.join(map(affix, value.split("{0}")))
 
 
