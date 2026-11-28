@@ -1012,18 +1012,30 @@ impl Format {
                 ) {
                     smallest_clock = smallest_clock.max(Some(field));
                 }
-                let mut text = Text::<384>::default();
-                self.part(op, start, Source::Shared, &mut |_, value, _| {
-                    text.write_str(value)
-                })
-                .unwrap();
-                self.part(op, end, Source::Shared, &mut |_, value, _| {
-                    if value != text.as_str() {
-                        changed |= field.bit();
+                let differs = match field {
+                    Field::Era => start.era != end.era,
+                    Field::Year => start.year != end.year,
+                    Field::Month => (start.month, start.month_leap) != (end.month, end.month_leap),
+                    Field::Day => start.day != end.day,
+                    Field::Weekday => start.weekday != end.weekday,
+                    _ => {
+                        let mut text = Text::<384>::default();
+                        self.part(op, start, Source::Shared, &mut |_, value, _| {
+                            text.write_str(value)
+                        })
+                        .unwrap();
+                        let mut differs = false;
+                        self.part(op, end, Source::Shared, &mut |_, value, _| {
+                            differs = value != text.as_str();
+                            Ok::<(), std::convert::Infallible>(())
+                        })
+                        .unwrap();
+                        differs
                     }
-                    Ok::<(), std::convert::Infallible>(())
-                })
-                .unwrap();
+                };
+                if differs {
+                    changed |= field.bit();
+                }
             }
             Ok::<(), std::convert::Infallible>(())
         })
@@ -1035,16 +1047,19 @@ impl Format {
         // field can repeat after an unreported hour, minute or second changes.
         let clock_changed =
             smallest_clock.is_some_and(|field| start.clock_at(field) != end.clock_at(field));
-        if changed == 0 && !clock_changed {
+        let date_changed = if used & (Field::Day.bit() | Field::Weekday.bit()) != 0 {
+            !start.same_day(end)
+        } else if used & Field::Month.bit() != 0 {
+            (start.era, start.year, start.month, start.month_leap)
+                != (end.era, end.year, end.month, end.month_leap)
+        } else if used & Field::Year.bit() != 0 {
+            (start.era, start.year) != (end.era, end.year)
+        } else {
+            changed & Field::Era.bit() != 0
+        };
+        if changed == 0 && !clock_changed && !date_changed {
             return self.parts(start, emit);
         }
-        let date_changed = changed
-            & (Field::Weekday.bit()
-                | Field::Era.bit()
-                | Field::Year.bit()
-                | Field::Month.bit()
-                | Field::Day.bit())
-            != 0;
         let difference = Field::DIFFERENCE
             .iter()
             .find_map(|(f, letter)| (changed & f.bit() != 0).then_some(*letter));

@@ -768,6 +768,30 @@ fn omitted_calendar_fields_can_distinguish_day_ranges() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_checks_calendar_fields_before_rendering() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const y = new Intl.DateTimeFormat('en', {timeZone:'UTC', year:'2-digit'});
+        const m = new Intl.DateTimeFormat('en', {timeZone:'UTC', month:'long'});
+        const e = new Intl.DateTimeFormat('en', {timeZone:'UTC', weekday:'narrow'});
+        const a = Date.UTC(2000,0,1), b = Date.UTC(2100,0,1);
+        [y.formatRange(a,b), m.formatRange(a,b), m.formatRange(a,a+86400000),
+         e.formatRange(Date.UTC(2026,0,1),Date.UTC(2026,0,8))].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "00\u{2009}–\u{2009}00|January\u{2009}–\u{2009}January|January|T\u{2009}–\u{2009}T"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
