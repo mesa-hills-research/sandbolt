@@ -227,60 +227,143 @@ fn overflow<'s>(ctx: &mut ExecCtx<'_, 's>, value: Option<Handle<'s>>) -> JsResul
     .unwrap_or(true))
 }
 
-fn calendar_is_iso(ctx: &ExecCtx<'_, '_>, id: StrId, span: Range<usize>) -> bool {
-    span.len() == 7
-        && ctx
-            .heap()
-            .string_units(id)
-            .skip(span.start)
-            .take(7)
-            .zip(b"iso8601")
-            .all(|(unit, ch)| u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(ch)))
+#[cfg(feature = "intl")]
+use sandbolt_intl::calendar::Calendar;
+
+#[cfg(not(feature = "intl"))]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum Calendar {
+    #[default]
+    Iso,
 }
 
-fn has_iso_calendar<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> bool {
-    matches!(
-        object_data(ctx, value),
-        Some(
-            ObjectData::PlainDate(_)
-                | ObjectData::PlainDateTime(_)
-                | ObjectData::PlainYearMonth(_)
-                | ObjectData::PlainMonthDay(_)
-                | ObjectData::ZonedDateTime(_)
-        )
-    )
-}
-
-fn calendar_from_fields<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<()> {
-    if !has_iso_calendar(ctx, item) {
-        let cal = get(ctx, item, "calendar")?;
-        if ctx.get(cal) != Value::UNDEFINED {
-            calendar(ctx, cal, true)?;
-        }
+#[cfg(not(feature = "intl"))]
+impl Calendar {
+    const fn id(self) -> &'static str {
+        "iso8601"
     }
-    Ok(())
+
+    fn parse(text: &str) -> Option<Self> {
+        text.eq_ignore_ascii_case("iso8601").then_some(Self::Iso)
+    }
+
+    const fn has_eras(self) -> bool {
+        false
+    }
 }
 
-fn calendar<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, allow_string: bool) -> JsResult<()> {
+fn calendar_span(ctx: &ExecCtx<'_, '_>, id: StrId, span: Range<usize>) -> Option<Calendar> {
+    let mut bytes = [0; 32];
+    let out = bytes.get_mut(..span.len())?;
+    for (dst, src) in out
+        .iter_mut()
+        .zip(ctx.heap().string_units(id).skip(span.start))
+    {
+        *dst = u8::try_from(src).ok()?;
+    }
+    Calendar::parse(std::str::from_utf8(out).ok()?)
+}
+
+fn annotation_calendar(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: StrId,
+    span: Option<Range<usize>>,
+) -> JsResult<Calendar> {
+    span.map_or(Ok(Calendar::Iso), |span| {
+        calendar_span(ctx, id, span)
+            .ok_or_else(|| ctx.throw_range_error("Unsupported Temporal calendar"))
+    })
+}
+
+fn slot_calendar<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> Option<Calendar> {
+    Some(match object_data(ctx, value)? {
+        ObjectData::PlainDate(value) => value.0.calendar,
+        ObjectData::PlainDateTime(value) => value.0.date.calendar,
+        ObjectData::PlainYearMonth(value) => value.0.calendar,
+        ObjectData::PlainMonthDay(value) => value.0.calendar,
+        ObjectData::ZonedDateTime(value) => value.zoned.calendar,
+        _ => return None,
+    })
+}
+
+fn calendar_from_fields<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<Calendar> {
+    if let Some(cal) = slot_calendar(ctx, item) {
+        return Ok(cal);
+    }
+    let cal = get(ctx, item, "calendar")?;
+    if ctx.get(cal) == Value::UNDEFINED {
+        Ok(Calendar::Iso)
+    } else {
+        calendar(ctx, cal, true)
+    }
+}
+
+fn calendar<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: Handle<'s>,
+    allow_string: bool,
+) -> JsResult<Calendar> {
     let Some(id) = string_id(ctx.get(value)) else {
-        if allow_string && has_iso_calendar(ctx, value) {
-            return Ok(());
+        if allow_string && let Some(cal) = slot_calendar(ctx, value) {
+            return Ok(cal);
         }
         return Err(ctx.throw_type_error("Expected a Temporal calendar identifier"));
     };
-    if calendar_is_iso(ctx, id, 0..ctx.heap().string(id).len() as usize) {
-        return Ok(());
+    if let Some(cal) = calendar_span(ctx, id, 0..ctx.heap().string(id).len() as usize) {
+        return Ok(cal);
     }
     if allow_string
         && let Some(parsed) =
             parse::read(ctx, id, |input| parse::iso(parse::Goal::Calendar, input))?
-        && parsed
-            .calendar
-            .is_none_or(|span| calendar_is_iso(ctx, id, span))
     {
-        return Ok(());
+        return annotation_calendar(ctx, id, parsed.calendar);
     }
     Err(ctx.throw_range_error("Unsupported Temporal calendar"))
+}
+
+#[derive(Clone, Copy, Default)]
+enum CalendarName {
+    #[default]
+    Auto,
+    Never,
+    Always,
+    Critical,
+}
+
+impl CalendarName {
+    fn read<'s>(ctx: &mut ExecCtx<'_, 's>, opts: Option<Handle<'s>>) -> JsResult<Self> {
+        Ok(string_option(
+            ctx,
+            opts,
+            "calendarName",
+            &[
+                ("auto", Self::Auto),
+                ("never", Self::Never),
+                ("always", Self::Always),
+                ("critical", Self::Critical),
+            ],
+        )?
+        .unwrap_or_default())
+    }
+
+    fn show(self, cal: Calendar) -> bool {
+        match self {
+            Self::Always | Self::Critical => true,
+            Self::Auto => cal != Calendar::Iso,
+            Self::Never => false,
+        }
+    }
+
+    fn write(self, text: &mut Text, cal: Calendar) {
+        if self.show(cal) {
+            let mark = if matches!(self, Self::Critical) {
+                "!"
+            } else {
+                ""
+            };
+            text.push(format_args!("[{mark}u-ca={}]", cal.id()));
+        }
+    }
 }
 
 fn incompatible(ctx: &mut ExecCtx<'_, '_>) -> Abrupt {

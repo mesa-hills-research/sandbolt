@@ -282,6 +282,26 @@ fn temporal_partial_dates_keep_references_and_convert_without_time() {
     );
 }
 
+#[cfg(feature = "intl")]
+#[test]
+fn temporal_calendar_follows_the_date_across_time_zone_conversions() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        "const date = Temporal.PlainDate.from({ calendar: 'japanese', era: 'heisei',
+            eraYear: 1, monthCode: 'M01', day: 7 });
+         const next = date.toZonedDateTime('UTC').add({ days: 1 });
+         [date.era, date.eraYear, next.era, next.eraYear,
+          next.toPlainDateTime().calendarId,
+          next.toPlainDate().withCalendar('roc').year,
+          date.toPlainYearMonth().toString()].join('/')",
+    );
+    assert_eq!(
+        result,
+        "showa/64/heisei/1/japanese/78/1989-01-01[u-ca=japanese]"
+    );
+}
+
 #[test]
 fn year_month_rounding_checks_the_far_end_of_an_exact_difference() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();

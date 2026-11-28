@@ -1,3 +1,4 @@
+use super::Calendar;
 use super::round::{DAY, Unit};
 
 pub(super) const EPOCH_LIMIT: i128 = 100_000_000 * DAY;
@@ -9,6 +10,7 @@ pub(super) struct Date {
     pub year: i32,
     pub month: u8,
     pub day: u8,
+    pub calendar: Calendar,
 }
 
 impl Date {
@@ -24,6 +26,7 @@ impl Date {
             year,
             month: month as u8,
             day: day as u8,
+            calendar: Calendar::Iso,
         })
     }
 
@@ -52,7 +55,22 @@ impl Date {
             year: i32::try_from(era * 400 + year + i64::from(month <= 2)).ok()?,
             month,
             day: (day - (153 * march_month + 2) / 5 + 1) as u8,
+            calendar: Calendar::Iso,
         })
+    }
+
+    pub(super) fn with_calendar(self, calendar: Calendar) -> Self {
+        Self { calendar, ..self }
+    }
+
+    pub(super) fn first_of_month(self) -> Self {
+        #[cfg(feature = "intl")]
+        if self.calendar != Calendar::Iso {
+            return Self::from_days(self.calendar.first_of_month(self.days()))
+                .unwrap()
+                .with_calendar(self.calendar);
+        }
+        Self { day: 1, ..self }
     }
 
     pub(super) fn weekday(self) -> i64 {
@@ -83,6 +101,13 @@ impl Date {
         days: i128,
         constrain: bool,
     ) -> Option<Self> {
+        #[cfg(feature = "intl")]
+        if self.calendar != Calendar::Iso {
+            let day = self
+                .calendar
+                .add(self.days(), years, months, weeks * 7 + days, constrain)?;
+            return Some(Self::from_days(day)?.with_calendar(self.calendar));
+        }
         let month_index =
             (i128::from(self.year) + years) * 12 + i128::from(self.month) - 1 + months;
         let year = i64::try_from(month_index.div_euclid(12)).ok()?;

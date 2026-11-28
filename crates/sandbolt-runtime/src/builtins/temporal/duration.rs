@@ -534,6 +534,57 @@ fn anchor(start: DateTime, fields: Duration) -> Option<DateTime> {
     Some(DateTime { date, ..start })
 }
 
+#[cfg(feature = "intl")]
+fn calendar_anchor(
+    start: DateTime,
+    end: DateTime,
+    largest: Unit,
+    fields: &mut Duration,
+) -> DateTime {
+    let cal = start.date.calendar;
+    let start_fields = cal.fields(start.date.days());
+    let end_fields = cal.fields(end.date.days());
+    let direction = (end.nanos() - start.nanos()).signum();
+    let end_position = (end_fields.year, end_fields.month, end_fields.day, end.time);
+    let move_position = |year: i32, month: u8| (year, month, start_fields.day, start.time);
+    let mut cursor = start;
+    if largest == Unit::Year {
+        fields.0[0] = i128::from(end_fields.year - start_fields.year);
+        cursor = anchor(start, *fields).unwrap();
+        let candidate = cal.fields(cursor.date.days());
+        let raw = (
+            candidate.year,
+            start_fields.month_code,
+            start_fields.day,
+            start.time,
+        );
+        let end_code = (
+            end_fields.year,
+            end_fields.month_code,
+            end_fields.day,
+            end.time,
+        );
+        if raw.cmp(&end_code) as i128 == direction
+            || move_position(candidate.year, candidate.month).cmp(&end_position) as i128
+                == direction
+        {
+            fields.0[0] -= direction;
+            cursor = anchor(start, *fields).unwrap();
+        }
+    }
+    let after_years = cal.fields(cursor.date.days());
+    let months = cal.month_index(end_fields.year, end_fields.month)
+        - cal.month_index(after_years.year, after_years.month);
+    fields.0[1] = i128::from(months);
+    // Count whole months before constraining the last day to a shorter month.
+    if months != 0
+        && move_position(end_fields.year, end_fields.month).cmp(&end_position) as i128 == direction
+    {
+        fields.0[1] -= direction;
+    }
+    anchor(start, *fields).unwrap()
+}
+
 pub(super) fn difference_unrounded(
     start: DateTime,
     end: DateTime,
@@ -544,27 +595,33 @@ pub(super) fn difference_unrounded(
     let mut fields = Duration([0; 10]);
     let mut cursor = start;
     if largest <= Unit::Month && direction != 0 {
-        let Date {
-            year: y1,
-            month: m1,
-            ..
-        } = start.date;
-        let Date {
-            year: y2,
-            month: m2,
-            ..
-        } = end.date;
-        let mut months = i128::from(y2 - y1) * 12 + i128::from(m2) - i128::from(m1);
-        fields.0[1] = months;
-        cursor = anchor(start, fields).unwrap();
-        if (cursor.nanos() - end.nanos()).signum() == direction {
-            months -= direction;
+        #[cfg(feature = "intl")]
+        if start.date.calendar != Calendar::Iso {
+            cursor = calendar_anchor(start, end, largest, &mut fields);
+        }
+        if start.date.calendar == Calendar::Iso {
+            let Date {
+                year: y1,
+                month: m1,
+                ..
+            } = start.date;
+            let Date {
+                year: y2,
+                month: m2,
+                ..
+            } = end.date;
+            let mut months = i128::from(y2 - y1) * 12 + i128::from(m2) - i128::from(m1);
             fields.0[1] = months;
             cursor = anchor(start, fields).unwrap();
-        }
-        if largest == Unit::Year {
-            fields.0[0] = months / 12;
-            fields.0[1] = months % 12;
+            if (cursor.nanos() - end.nanos()).signum() == direction {
+                months -= direction;
+                fields.0[1] = months;
+                cursor = anchor(start, fields).unwrap();
+            }
+            if largest == Unit::Year {
+                fields.0[0] = months / 12;
+                fields.0[1] = months % 12;
+            }
         }
     }
     let mut delta = end.nanos() - cursor.nanos();

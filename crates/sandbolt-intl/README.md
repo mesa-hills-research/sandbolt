@@ -13,3 +13,7 @@ Generate the `Intl.Segmenter` tables with `python3 -I tools/generate_segmenter.p
 Segmentation follows the default Unicode grapheme, word and sentence rules. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
 
 Generate the `Intl.DisplayNames` tables with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. Use `--check` to compare the output with the checked-in files. The tables store local names and follow CLDR parent locales for inherited names.
+
+The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/tree/031d9e89f6a3fd26a14491e090729d46094328fd). Pass the source checkout to `python3 -I tools/generate_calendars.py --only ummalqura`, or add `--check` to compare it with the checked-in tables. The generator verifies the SHA-256 of each input. No tool or network access is needed at build time. The calendar data uses the Unicode License v3 in `LICENSE-ICU4X`.
+
+Umm al-Qura uses the KACST month starts supplied by ICU4C for 1300–1600 AH (2,107 bytes). Outside those years it uses the civil Hijri calendar.
