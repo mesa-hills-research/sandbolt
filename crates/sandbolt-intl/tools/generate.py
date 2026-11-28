@@ -225,10 +225,14 @@ class Cldr:
                       for k, _, _, _, _, _, v, *_ in self.properties("scriptMetadata.txt") if v in ("YES", "NO")}))
         zones = defaultdict(set)
         for _, zone in self.types("bcp47/timezone.xml"):
-            if zone.get("deprecated") != "true" and zone.get("alias") and zone["name"][:2] != "zz":
+            if zone.get("deprecated") == "true" or not zone.get("alias"):
+                continue
+            region = zone.get("region")
+            if region is None and len(zone["name"]) == 5:
+                region = zone["name"][:2]
+            if region is not None:
                 primary = zone.get("iana", zone["alias"].split()[0])
-                if "/" in primary:
-                    zones[zone["name"][:2]].add(primary)
+                zones[region.lower()].add(primary)
         output.append(self.regional_arrays("ZONES", {k: sorted(v) for k, v in zones.items()}))
         return {"src/tables.rs": "\n".join(output).encode(),
                 "data/likely.bin": likely.finish(), "data/lists.bin": lists.finish()}

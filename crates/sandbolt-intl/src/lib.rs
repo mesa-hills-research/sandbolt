@@ -407,6 +407,23 @@ mod tests {
     }
 
     #[test]
+    fn regional_time_zones_follow_cldr_region_attributes() {
+        for (tag, expected) in [
+            ("und-CW", &["America/Curacao"][..]),
+            ("und-FI", &["Europe/Helsinki"]),
+            ("und-GM", &["Africa/Banjul"]),
+            ("und-IL", &["Asia/Jerusalem"]),
+            ("und-PS", &["Asia/Gaza", "Asia/Hebron"]),
+        ] {
+            assert_eq!(
+                Locale::parse(tag).unwrap().time_zones(),
+                Some(expected),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
     fn region_overrides_need_data_for_the_service() {
         let th = Locale::parse("th-TH-u-rg-uszzzz").unwrap();
         let us = Locale::parse("en-US-u-rg-zzzzzz").unwrap();
