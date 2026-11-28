@@ -938,14 +938,40 @@ fn exec_reuses_source_only_when_it_is_the_literal_match() {
             let result = regexp::fast_regexp_exec(ctx, id, val_as_string(ctx.get(input)), false)
                 .unwrap()
                 .unwrap();
-            let ObjectData::Array(result) = &ctx.heap().object(result.as_object().unwrap()).data
+            let ObjectData::Array(array) = &ctx.heap().object(result.as_object().unwrap()).data
             else {
                 panic!("expected a match array");
             };
-            assert_text(ctx, result.elements[0], expected);
-            assert_eq!(result.elements[0] == ctx.get(source), reuse, "{pattern}");
+            assert_eq!(array.elements.capacity() == 0, reuse, "{pattern}");
+            let result = ctx.root(result).unwrap();
+            let first = crate::ops::property::get_property(ctx, result, PropKey::index(0).unwrap())
+                .unwrap();
+            assert_text(ctx, first, expected);
+            assert_eq!(first == ctx.get(source), reuse, "{pattern}");
         }
     });
+}
+
+#[test]
+fn single_literal_matches_have_ordinary_array_properties() {
+    assert_eq!(
+        eval_fresh(
+            r#"
+            const result = /fox/.exec('afox');
+            const d = Object.getOwnPropertyDescriptor(result, '0');
+            const before = [Array.isArray(result), Object.getPrototypeOf(result) === Array.prototype,
+                Reflect.ownKeys(result), d.value, d.writable, d.enumerable, d.configurable];
+            result.push('tail');
+            result[0] = 'changed';
+            result.extra = 8;
+            const after = [...result];
+            delete result[0];
+            result.length = 0;
+            JSON.stringify([before, after, Reflect.ownKeys(result), result.length, result.extra]);
+            "#,
+        ),
+        r#"[[true,true,["0","length","index","input","groups"],"fox",true,true,true],["changed","tail"],["length","index","input","groups","extra"],0,8]"#,
+    );
 }
 
 #[test]

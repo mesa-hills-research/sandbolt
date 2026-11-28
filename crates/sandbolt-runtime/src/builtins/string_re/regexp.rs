@@ -810,13 +810,11 @@ fn fast_exec<const LITERAL: bool>(
             return Ok(Some(Value::NULL));
         };
         let array = if literal_source {
-            Value::object(alloc_result_array(
+            Value::object(alloc_literal_result(
                 ctx,
-                1,
-                Some(source),
+                source,
                 start,
                 Value::string(input),
-                Value::UNDEFINED,
             )?)
         } else {
             build_single_result(ctx, input, start, end)?
@@ -1072,6 +1070,43 @@ fn groups<'s>(
 }
 
 #[inline]
+fn alloc_literal_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    capture: Value,
+    start: usize,
+    input: Value,
+) -> JsResult<ObjId> {
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, true)?;
+    let realm = ctx.realm_id();
+    ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let array = TrackedBox::new(
+            &heap.ledger,
+            ArrayData {
+                elements: TrackedVec::new(),
+                length: 1,
+                length_writable: true,
+                realm,
+            },
+        )?;
+        let mut props = PropSlots::new();
+        props.try_reserve_exact(&heap.ledger, 4)?;
+        props.push_reserved(Value::int32(start as i32));
+        props.push_reserved(input);
+        props.push_reserved(Value::UNDEFINED);
+        props.push_reserved(capture);
+        heap.objects.insert(
+            &heap.ledger,
+            JsObject {
+                shape,
+                props,
+                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
+                data: ObjectData::Array(array),
+            },
+        )
+    })
+}
+
 fn alloc_result_array<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     len: usize,
@@ -1080,7 +1115,7 @@ fn alloc_result_array<'s>(
     input: Value,
     groups_val: Value,
 ) -> JsResult<ObjId> {
-    let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, false)?;
     let realm = ctx.realm_id();
     ctx.allocate(|rt| {
         let heap = &mut rt.heap;
@@ -1205,7 +1240,7 @@ fn build_spans_result(
     input_id: StrId,
     spans: &[Option<(usize, usize)>],
 ) -> JsResult<Value> {
-    let shape = crate::realm::ensure_regexp_result_shape(ctx)?;
+    let shape = crate::realm::ensure_regexp_result_shape(ctx, false)?;
     let realm = ctx.realm_id();
     let (start, _) = spans[0].expect("a match");
     let obj = ctx.allocate(|rt| {
