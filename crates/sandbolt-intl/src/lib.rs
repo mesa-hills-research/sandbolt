@@ -8,6 +8,7 @@ pub mod datetime;
 pub mod decimal;
 pub mod display_names;
 mod display_names_locales;
+pub mod duration;
 mod locale;
 pub mod number;
 mod packed;

@@ -95,6 +95,10 @@ impl NumberLocale {
         NUMBER_LOCALES[usize::from(self.0)].1
     }
 
+    pub fn data_name(self) -> &'static str {
+        NUMBER_LOCALES[usize::from(self.0)].3[0]
+    }
+
     pub fn numbering_system(self) -> NumberingSystem {
         NumberingSystem(NUMBER_LOCALES[usize::from(self.0)].2)
     }

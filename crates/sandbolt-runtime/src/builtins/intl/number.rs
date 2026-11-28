@@ -660,8 +660,22 @@ impl Output {
         }
     }
 
-    fn text(&self) -> &str {
+    pub(super) fn text(&self) -> &str {
         std::str::from_utf8(&self.bytes).unwrap()
+    }
+
+    pub(super) fn literal(&mut self, ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<()> {
+        self.emit(ctx, "literal", text, None, None)
+    }
+
+    pub(super) fn append(&mut self, ctx: &mut ExecCtx<'_, '_>, element: &Self) -> JsResult<()> {
+        if !self.parts {
+            return self.literal(ctx, element.text());
+        }
+        for (span, text) in element.fields() {
+            self.emit(ctx, span.kind, text, span.source, span.unit)?;
+        }
+        Ok(())
     }
 
     pub(super) fn sink<'a, 'rt, 's>(

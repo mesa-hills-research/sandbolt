@@ -3,9 +3,9 @@ use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 use crate::arena::ArenaItem;
 #[cfg(feature = "intl")]
 use crate::builtins::intl::{
-    CollatorData, DateTimeFormatData, DisplayNamesData, ListFormatData, LocaleData,
-    NumberFormatData, PluralRulesData, RelativeTimeFormatData, SegmentIteratorData, SegmenterData,
-    SegmentsData,
+    CollatorData, DateTimeFormatData, DisplayNamesData, DurationFormatData, ListFormatData,
+    LocaleData, NumberFormatData, PluralRulesData, RelativeTimeFormatData, SegmentIteratorData,
+    SegmenterData, SegmentsData,
 };
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
@@ -428,6 +428,8 @@ object_data!(
     PluralRules(PluralRulesData),
     #[cfg(feature = "intl")]
     RelativeTimeFormat(RelativeTimeFormatData),
+    #[cfg(feature = "intl")]
+    DurationFormat(DurationFormatData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),
