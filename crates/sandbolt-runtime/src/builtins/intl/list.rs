@@ -72,23 +72,7 @@ fn supported_locales<'s>(
     _: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
-    let names = locale_list(ctx, args.get(0))?;
-    let options = options(ctx, args.get(1), true)?;
-    matcher(ctx, options)?;
-    let result = ctx.new_array()?;
-    let output = ctx.get(result);
-    let mut index = 0;
-    for name in names.iter() {
-        if match_name(ctx, name, ListLocale::lookup)?.is_some() {
-            ctx.with_scope(|ctx| {
-                let result = ctx.root(output)?;
-                let value = ctx.new_string(name)?;
-                array_push(ctx, result, index, value)
-            })?;
-            index += 1;
-        }
-    }
-    Ok(output)
+    super::supported_locales(ctx, args, ListLocale::lookup)
 }
 
 fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<ListFormatData> {

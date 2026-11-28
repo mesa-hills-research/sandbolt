@@ -4,6 +4,7 @@
 
 mod locale;
 mod packed;
+pub mod segment;
 mod tables;
 
 use std::fmt;

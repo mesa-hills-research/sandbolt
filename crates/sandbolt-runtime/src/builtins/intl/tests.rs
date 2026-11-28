@@ -116,6 +116,57 @@ fn list_parts_keep_unpaired_surrogates_and_empty_elements() {
 }
 
 #[test]
+fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"const makeSegments = () => new Intl.Segmenter('en').segment('A' + '👩‍👩‍👧' + '\ud800' + 'Z');
+            const segments = makeSegments();
+            const a = segments[Symbol.iterator](), b = segments[Symbol.iterator]();
+            [a.next().value.segment, segments.containing(2).segment, b.next().value.index].join('|')"#,
+        ),
+        "A|👩‍👩‍👧|0"
+    );
+    engine.collect_garbage();
+    assert_eq!(
+        eval(
+            &mut engine,
+            "[a.next().value.index, a.next().value.segment.charCodeAt(0), a.next().value.index, a.next().done, b.next().value.index].join('|')",
+        ),
+        "1|55296|10|true|1"
+    );
+}
+
+#[test]
+fn segment_scans_and_lookahead_can_be_interrupted() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        r#"const word = new Intl.Segmenter('en', {granularity: 'word'});
+        const segments = word.segment('a.' + '\u0301'.repeat(100000) + 'b');
+        const iter = segments[Symbol.iterator]();
+        true"#,
+    );
+    for source in ["iter.next()", "segments.containing(50000)"] {
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            polls > 3
+        })));
+        assert_eq!(
+            engine.eval_to_string(source, EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+    }
+    engine.set_interrupt_handler(None);
+    assert_eq!(
+        eval(&mut engine, "iter.next().value.segment.length"),
+        "100003"
+    );
+}
+
+#[test]
 fn case_mapping_uses_the_first_locale_and_keeps_utf16() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_locale("tr-CY").unwrap();

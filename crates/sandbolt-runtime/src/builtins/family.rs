@@ -255,9 +255,11 @@ families! {
     ShadowRealm: super::shadow_realm::create => [SHADOW_REALM_CTOR, SHADOW_REALM_PROTO]
         natives [super::shadow_realm::METHODS, super::shadow_realm::JOBS];
     #[cfg(feature = "intl")]
-    Intl: super::intl::create => [INTL, LOCALE_CTOR, LOCALE_PROTO, LIST_FORMAT_CTOR, LIST_FORMAT_PROTO]
+    Intl: super::intl::create => [INTL, LOCALE_CTOR, LOCALE_PROTO, LIST_FORMAT_CTOR, LIST_FORMAT_PROTO,
+        SEGMENTER_CTOR, SEGMENTER_PROTO, SEGMENTS_PROTO, SEGMENT_ITERATOR_PROTO]
         natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT,
-            super::intl::LIST_STATICS];
+            super::intl::LIST_STATICS, super::intl::SEGMENTER, super::intl::SEGMENTER_STATICS,
+            super::intl::SEGMENTS, super::intl::SEGMENT_ITERATOR];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]
