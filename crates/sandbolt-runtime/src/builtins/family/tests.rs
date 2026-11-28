@@ -293,7 +293,7 @@ fn temporal_partial_dates_keep_references_and_convert_without_time() {
     );
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-calendars")]
 #[test]
 fn temporal_calendar_follows_the_date_across_time_zone_conversions() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();

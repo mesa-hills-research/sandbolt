@@ -90,9 +90,9 @@ pub(in crate::builtins) static DURATION: [Native; 24] = [
     Native::method("total", 1, total),
     Native::method("toString", 0, to_string::<true>),
     Native::method("toJSON", 0, to_string::<false>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-number"))]
     Native::method("toLocaleString", 0, to_string::<false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-number")]
     Native::method("toLocaleString", 0, locale_string),
     Native::method("valueOf", 0, value_of),
 ];
@@ -471,7 +471,7 @@ pub(super) fn ratio(num: i128, den: i128) -> f64 {
     ((q + i128::from(extra)) as f64) * 2_f64.powi(-shift) * (num.signum() as f64)
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-number")]
 fn locale_string<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
@@ -547,7 +547,7 @@ fn anchor(start: DateTime, fields: Duration) -> Option<DateTime> {
     Some(DateTime { date, ..start })
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-calendars")]
 fn calendar_anchor(
     start: DateTime,
     end: DateTime,
@@ -608,7 +608,7 @@ pub(super) fn difference_unrounded(
     let mut fields = Duration([0; 10]);
     let mut cursor = start;
     if largest <= Unit::Month && direction != 0 {
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-calendars")]
         if start.date.calendar != Calendar::Iso {
             cursor = calendar_anchor(start, end, largest, &mut fields);
         }

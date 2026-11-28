@@ -1,25 +1,43 @@
 //! Locale identifiers and locale data for Sandbolt.
 
 #![deny(unsafe_code)]
+#![cfg(feature = "_intl")]
 
+#[cfg(any(feature = "intl-calendars", feature = "intl-datetime"))]
 pub mod calendar;
+#[cfg(feature = "intl-collator")]
 pub mod collation;
+#[cfg(any(feature = "intl-number", feature = "intl-displaynames"))]
 mod currency_names;
+#[cfg(feature = "intl-datetime")]
 pub mod datetime;
+#[cfg(feature = "intl-number")]
 pub mod decimal;
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+#[path = "number/digits.rs"]
+mod digits;
+#[cfg(feature = "intl-displaynames")]
 pub mod display_names;
+#[cfg(feature = "intl-displaynames")]
 mod display_names_locales;
+#[cfg(feature = "intl-number")]
 pub mod duration;
 mod locale;
+#[cfg(feature = "intl-number")]
 pub mod number;
 mod packed;
+#[cfg(feature = "intl-number")]
 pub mod plural;
+#[cfg(feature = "intl-number")]
 pub mod relative_time;
+#[cfg(feature = "intl-segmenter")]
 pub mod segment;
 mod tables;
 
 use std::fmt;
 
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+pub use digits::{NumberLocale, NumberingSystem, generated::SUPPORTED_NUMBERING_SYSTEMS};
 pub use locale::Locale;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,6 +264,7 @@ impl Locale {
     }
 
     pub fn collations(&self) -> impl Iterator<Item = &str> {
+        #[cfg(feature = "intl-collator")]
         let values = match self.keyword("co") {
             Some(value) => vec![value],
             None => collation::CollationLocale::lookup(self).map_or_else(
@@ -253,6 +272,8 @@ impl Locale {
                 |locale| locale.sort_collations().collect(),
             ),
         };
+        #[cfg(not(feature = "intl-collator"))]
+        let values = Vec::new();
         values.into_iter()
     }
 

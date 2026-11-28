@@ -9,7 +9,7 @@ use crate::value::{JsResult, Value};
 
 mod errors;
 mod function;
-#[cfg(feature = "intl")]
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
 pub(super) use function::ordinary_has_instance;
 pub(crate) use function::{LegacyFunctionProperties, THROW_TYPE_ERROR};
 mod object;

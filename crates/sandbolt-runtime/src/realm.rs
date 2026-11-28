@@ -144,7 +144,7 @@ macro_rules! intrinsics {
             pub(crate) regexp_shape: Option<ShapeId>,
             pub(crate) regexp_result_shapes: [Option<ShapeId>; 2],
             pub(crate) legacy_regexp: LegacyRegExpState,
-            #[cfg(feature = "intl")]
+            #[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
             pub(crate) intl_legacy: Option<SymId>,
             pub(crate) null_proto_shape: Option<ShapeId>,
             uri_error: Option<(ShapeId, StrId)>,
@@ -183,7 +183,7 @@ macro_rules! intrinsics {
                 self.regexp_shape.trace(tracer);
                 self.regexp_result_shapes.trace(tracer);
                 self.legacy_regexp.trace(tracer);
-                #[cfg(feature = "intl")]
+                #[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
                 self.intl_legacy.trace(tracer);
                 self.null_proto_shape.trace(tracer);
                 if let Some((shape, message)) = self.uri_error {
@@ -290,7 +290,7 @@ macro_rules! intrinsics {
                 native_fn_shape, ctor_proto_shape, ctor_shape,
                 regexp_shape: None, regexp_result_shapes: [None; 2], null_proto_shape: None,
                 legacy_regexp: LegacyRegExpState::new(),
-                #[cfg(feature = "intl")]
+                #[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
                 intl_legacy: None,
                 uri_error: None,
                 lazy: TrackedVec::new(),
@@ -773,7 +773,7 @@ pub struct Runtime {
     pub(crate) native_dispatch: &'static [NativeFn],
     pub(crate) time_zone: Option<crate::builtins::time_zone::TimeZone>,
     pub(crate) platform_time_zone: Option<crate::builtins::time_zone::TimeZone>,
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "_intl")]
     pub(crate) locale: Option<crate::builtins::intl::HostLocale>,
     /// Whether `install_builtins` also defines the families kept for tests.
     #[cfg(test)]
@@ -822,7 +822,7 @@ impl Runtime {
             native_dispatch: &[],
             time_zone: None,
             platform_time_zone: None,
-            #[cfg(feature = "intl")]
+            #[cfg(feature = "_intl")]
             locale: None,
             #[cfg(test)]
             test_families: false,

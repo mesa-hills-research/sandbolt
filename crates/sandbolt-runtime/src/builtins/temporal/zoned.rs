@@ -127,9 +127,9 @@ pub(in crate::builtins) static ZONED: [Native; 49] = [
     Native::method("round", 1, round_zoned),
     Native::method("equals", 1, equals),
     Native::method("toString", 0, to_string::<true>),
-    #[cfg(not(feature = "intl"))]
+    #[cfg(not(feature = "intl-datetime"))]
     Native::method("toLocaleString", 0, to_string::<false>),
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     Native::method(
         "toLocaleString",
         0,

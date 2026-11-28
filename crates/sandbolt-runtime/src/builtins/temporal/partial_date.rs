@@ -11,7 +11,7 @@ pub(super) fn canonical<const YEAR_MONTH: bool>(
     if YEAR_MONTH {
         return Ok(date.first_of_month());
     }
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     if date.calendar != Calendar::Iso {
         let cal = date.calendar;
         let f = cal.fields(date.days());
@@ -24,7 +24,7 @@ pub(super) fn canonical<const YEAR_MONTH: bool>(
     })
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-calendars")]
 fn reference_date(
     ctx: &mut ExecCtx<'_, '_>,
     cal: Calendar,
@@ -190,7 +190,7 @@ fn resolve_fields<const YEAR_MONTH: bool>(
                 .map_or(f64::from(REFERENCE_YEAR), |year| year % 400.0),
         );
     }
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-calendars")]
     if !YEAR_MONTH && fields.calendar != Calendar::Iso {
         let cal = fields.calendar;
         let previous = base.map(|date| cal.fields(date.days()));
@@ -330,7 +330,7 @@ pub(super) fn to_string<'s, const YEAR_MONTH: bool, const OPTIONS: bool>(
     text.finish(ctx)
 }
 
-#[cfg(all(test, feature = "intl"))]
+#[cfg(all(test, feature = "intl-calendars"))]
 mod tests {
     use super::*;
     use crate::EngineLimits;

@@ -52,10 +52,12 @@ fn name(mut locale: u16, key: u16, include_number_only: bool) -> Option<&'static
     None
 }
 
+#[cfg(feature = "intl-displaynames")]
 pub(crate) fn for_display(locale: u16, code: &str) -> Option<&'static str> {
     name(locale, find_code(code)?, false)
 }
 
+#[cfg(feature = "intl-number")]
 pub(crate) fn for_number(locale: &str, code: &str) -> Option<&'static str> {
     let pool = &DATA[POOL_START..];
     let locale = locales()
@@ -65,6 +67,7 @@ pub(crate) fn for_number(locale: &str, code: &str) -> Option<&'static str> {
 }
 
 // The highest offset bit selects the currency pool instead of the number pool.
+#[cfg(feature = "intl-number")]
 pub(crate) fn number_text(pool: &'static [u8], mut reference: [u8; 4]) -> &'static str {
     if reference[2] & 0x80 == 0 {
         return text(pool, &reference);
@@ -73,6 +76,7 @@ pub(crate) fn number_text(pool: &'static [u8], mut reference: [u8; 4]) -> &'stat
     text(&DATA[POOL_START..], &reference)
 }
 
+#[cfg(feature = "intl-displaynames")]
 pub(crate) fn display_codes(locale: u16) -> impl Iterator<Item = &'static str> {
     codes().iter().enumerate().filter_map(move |(i, code)| {
         name(locale, i as u16, false)?;
@@ -80,7 +84,7 @@ pub(crate) fn display_codes(locale: u16) -> impl Iterator<Item = &'static str> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "intl-number", feature = "intl-displaynames"))]
 mod tests {
     use super::*;
 

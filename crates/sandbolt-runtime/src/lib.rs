@@ -29,7 +29,7 @@ pub mod symbol;
 pub mod value;
 pub mod vm;
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "_intl")]
 pub use builtins::intl::LocaleError;
 pub use realm::{NativeFnId, Runtime};
 pub use root::{Args, ExecCtx, Handle, MutRoot, Persistent};

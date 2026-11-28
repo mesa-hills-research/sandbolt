@@ -254,7 +254,7 @@ pub fn dispatch<'s>(
         if id == NumberValueOf.id() {
             return Ok(value);
         }
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-number")]
         if id == ToLocaleString.id() {
             return super::intl::number::locale_string(ctx, value, args);
         }

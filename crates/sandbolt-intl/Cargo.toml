@@ -10,8 +10,19 @@ readme = "README.md"
 keywords = ["javascript", "ecmascript", "cldr", "locale", "internationalization"]
 categories = ["internationalization", "text-processing"]
 
+[features]
+default = []
+intl = ["intl-number", "intl-datetime", "intl-collator", "intl-displaynames", "intl-segmenter", "intl-calendars"]
+intl-number = ["_intl"]
+intl-datetime = ["_intl"]
+intl-collator = ["_intl", "dep:sandbolt-unicode"]
+intl-displaynames = ["_intl"]
+intl-segmenter = ["_intl"]
+intl-calendars = ["_intl"]
+_intl = []
+
 [dependencies]
-sandbolt-unicode.workspace = true
+sandbolt-unicode = { workspace = true, optional = true }
 
 [lints]
 workspace = true

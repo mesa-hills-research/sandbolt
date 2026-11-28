@@ -64,7 +64,7 @@ impl Date {
     }
 
     pub(super) fn first_of_month(self) -> Self {
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-calendars")]
         if self.calendar != Calendar::Iso {
             return Self::from_days(self.calendar.first_of_month(self.days()))
                 .unwrap()
@@ -101,7 +101,7 @@ impl Date {
         days: i128,
         constrain: bool,
     ) -> Option<Self> {
-        #[cfg(feature = "intl")]
+        #[cfg(feature = "intl-calendars")]
         if self.calendar != Calendar::Iso {
             let day = self
                 .calendar

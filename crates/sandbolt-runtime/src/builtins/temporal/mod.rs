@@ -44,7 +44,7 @@ pub struct PlainDateTimeData(iso::DateTime);
 #[derive(Clone, Copy, Debug)]
 pub struct DurationData(duration::Duration);
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-number")]
 pub(in crate::builtins) fn duration_for_intl<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     value: Handle<'s>,
@@ -58,7 +58,7 @@ pub struct PlainMonthDayData(iso::Date);
 #[derive(Clone, Copy, Debug)]
 pub struct InstantData(i128);
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-datetime")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::builtins) enum LocaleKind {
     Date,
@@ -70,23 +70,32 @@ pub(in crate::builtins) enum LocaleKind {
     Zoned,
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-datetime")]
 pub(in crate::builtins) struct LocaleInput {
     pub kind: LocaleKind,
     pub nanos: i128,
-    pub calendar: Option<Calendar>,
+    pub calendar: Option<sandbolt_intl::calendar::Calendar>,
     pub zone: Option<super::time_zone::TimeZone>,
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-datetime")]
 pub(in crate::builtins) fn locale_input(
     ctx: &ExecCtx<'_, '_>,
     value: Value,
 ) -> Option<LocaleInput> {
+    fn format_calendar(calendar: Calendar) -> sandbolt_intl::calendar::Calendar {
+        #[cfg(feature = "intl-calendars")]
+        return calendar;
+        #[cfg(not(feature = "intl-calendars"))]
+        match calendar {
+            Calendar::Iso => sandbolt_intl::calendar::Calendar::Iso,
+        }
+    }
+
     let date = |date: iso::Date, kind| LocaleInput {
         kind,
         nanos: i128::from(date.days()) * round::DAY,
-        calendar: Some(date.calendar),
+        calendar: Some(format_calendar(date.calendar)),
         zone: None,
     };
     Some(match &ctx.heap().object(value.as_object()?).data {
@@ -102,7 +111,7 @@ pub(in crate::builtins) fn locale_input(
         ObjectData::PlainDateTime(data) => LocaleInput {
             kind: LocaleKind::DateTime,
             nanos: data.0.nanos(),
-            calendar: Some(data.0.date.calendar),
+            calendar: Some(format_calendar(data.0.date.calendar)),
             zone: None,
         },
         ObjectData::Instant(data) => LocaleInput {
@@ -114,14 +123,14 @@ pub(in crate::builtins) fn locale_input(
         ObjectData::ZonedDateTime(data) => LocaleInput {
             kind: LocaleKind::Zoned,
             nanos: data.zoned.ns,
-            calendar: Some(data.zoned.calendar),
+            calendar: Some(format_calendar(data.zoned.calendar)),
             zone: Some(data.zoned.zone.clone()),
         },
         _ => return None,
     })
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-datetime")]
 fn locale_string<'s, const KIND: u8>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
@@ -310,17 +319,17 @@ fn overflow<'s>(ctx: &mut ExecCtx<'_, 's>, value: Option<Handle<'s>>) -> JsResul
     .unwrap_or(true))
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "intl-calendars")]
 use sandbolt_intl::calendar::Calendar;
 
-#[cfg(not(feature = "intl"))]
+#[cfg(not(feature = "intl-calendars"))]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 enum Calendar {
     #[default]
     Iso,
 }
 
-#[cfg(not(feature = "intl"))]
+#[cfg(not(feature = "intl-calendars"))]
 impl Calendar {
     const fn id(self) -> &'static str {
         "iso8601"

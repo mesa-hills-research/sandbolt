@@ -1249,7 +1249,7 @@ fn the_global_object_holds_only_the_allowed_names() {
          console decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval \
          globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask tools \
          undefined unescape".split_ascii_whitespace().collect();
-    if cfg!(feature = "intl") {
+    if cfg!(feature = "_intl") {
         let index = expected.binary_search(&"Intl").unwrap_err();
         expected.insert(index, "Intl");
     }

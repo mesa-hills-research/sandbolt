@@ -8,7 +8,15 @@ Sandbolt is a pure-Rust port of [QuickJS-ng](https://github.com/quickjs-ng/quick
 cargo add sandbolt
 ```
 
-Enable `intl` for `Intl.Locale`, `Intl.getCanonicalLocales` and `Intl.ListFormat`. Embedders can set the default locale with `JsEngine::set_locale`.
+The default build includes all six `intl-*` features. Use `JsEngine::set_locale` to set the engine's default locale.
+
+For the small sandbox build, turn off default features:
+
+```sh
+cargo add sandbolt --no-default-features
+```
+
+Add back only the services you need, for example `cargo add sandbolt --no-default-features --features intl-collator`. Every Intl feature also enables `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and `Intl.supportedValuesOf`.
 
 ## Example
 
@@ -64,7 +72,7 @@ C stays ahead on cold engine startup and bootstrap heap because Sandbolt builds 
 
 ## Test262
 
-Sandbolt passes 45,104 of the 53,795 files of `tc39/test262` at `2e58f87`, with every feature turned on and nothing skipped. [`expected-failures.txt`](crates/sandbolt-test262/expected-failures.txt) lists the other 8,691 under the reasons they fail, most of them Temporal (6,738) and Intl (1,258), and [the runner's README](crates/sandbolt-test262/README.md) says how to check a run against it.
+The default build passes all ECMA-262 tests and 53,792 of 53,795 files overall in `tc39/test262` at `2e58f87`, with nothing skipped. The [three expected failures](crates/sandbolt-test262/expected-failures-intl.txt) are one Intl Temporal test and two SpiderMonkey staging tests. See [the runner's README](crates/sandbolt-test262/README.md) to reproduce the run.
 
 On `tc39/test262` (`5ef1e57`) using QuickJS-ng's `test262.conf` (`-a -m --phase-strict`), with the same 4,802 excluded and 5,736 skipped tests as upstream, Sandbolt passes all 82,224 executed variants with 0 errors. Upstream C QuickJS-ng v0.17.0 reports 49 errors on the same configuration without `--phase-strict`. Its runner executes 82,220 variants, because it treats files whose names differ only in leading zeros, such as `escaped-hash-u0023.js` and `escaped-hash-u23.js`, as one file.
 

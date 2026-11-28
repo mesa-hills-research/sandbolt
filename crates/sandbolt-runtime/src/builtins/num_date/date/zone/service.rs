@@ -160,7 +160,7 @@ impl TimeZone {
         }
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     pub(crate) fn primary_id(&self) -> ZoneId {
         match self {
             Self::Utc(_) => Self::UTC.id(),
@@ -220,7 +220,7 @@ impl TimeZone {
             return Ok(Self::Utc(utc));
         }
         let zone = lookup(name, ledger, &mut poll);
-        #[cfg(all(unix, feature = "intl"))]
+        #[cfg(all(unix, feature = "_intl"))]
         if matches!(zone, Err(TimeZoneError::Unavailable)) {
             return embedded(name, ledger, &mut poll);
         }
@@ -235,7 +235,7 @@ impl TimeZone {
         }
     }
 
-    #[cfg(feature = "intl")]
+    #[cfg(feature = "intl-datetime")]
     pub(crate) fn is_daylight(&self, utc: i64) -> bool {
         match self {
             Self::Named(zone) => zone.rules.is_daylight(utc),
@@ -533,7 +533,7 @@ fn tzdb_entry(name: &str) -> Option<tzdb::Entry> {
     Some(tzdb::INDEX[i])
 }
 
-#[cfg(feature = "intl")]
+#[cfg(feature = "_intl")]
 pub(crate) fn primary_identifiers() -> impl Iterator<Item = &'static str> {
     tzdb::INDEX.iter().filter_map(|&(id, primary, ..)| {
         (id == "UTC" || id == primary && !matches!(id, "Etc/UTC" | "Etc/GMT")).then_some(id)
@@ -543,7 +543,7 @@ pub(crate) fn primary_identifiers() -> impl Iterator<Item = &'static str> {
 #[cfg(not(unix))]
 use embedded as lookup;
 
-#[cfg(any(not(unix), test, feature = "intl"))]
+#[cfg(any(not(unix), test, feature = "_intl"))]
 fn embedded(
     name: &str,
     ledger: &HeapLedger,

@@ -1,7 +1,15 @@
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+use sandbolt_intl::SUPPORTED_NUMBERING_SYSTEMS;
+#[cfg(any(feature = "intl-calendars", feature = "intl-datetime"))]
 use sandbolt_intl::calendar::SUPPORTED_CALENDARS;
+#[cfg(feature = "intl-collator")]
 use sandbolt_intl::collation::SUPPORTED_COLLATIONS;
+#[cfg(feature = "intl-displaynames")]
 use sandbolt_intl::display_names::currency_codes;
-use sandbolt_intl::number::{SUPPORTED_NUMBERING_SYSTEMS, SUPPORTED_UNITS};
+#[cfg(all(feature = "intl-number", not(feature = "intl-displaynames")))]
+use sandbolt_intl::number::SUPPORTED_CURRENCIES;
+#[cfg(feature = "intl-number")]
+use sandbolt_intl::number::SUPPORTED_UNITS;
 
 use crate::builtins::time_zone::primary_identifiers;
 
@@ -23,15 +31,37 @@ pub(super) fn supported_values<'s>(
             && heap.string_units(key).eq(text.bytes().map(u16::from))
     };
     let array = if is_key("calendar") {
-        string_array(ctx, SUPPORTED_CALENDARS.iter().copied())?
+        #[cfg(any(feature = "intl-calendars", feature = "intl-datetime"))]
+        let calendars = SUPPORTED_CALENDARS;
+        #[cfg(not(any(feature = "intl-calendars", feature = "intl-datetime")))]
+        let calendars = ["iso8601"];
+        string_array(ctx, calendars.iter().copied())?
     } else if is_key("currency") {
-        string_array(ctx, currency_codes())?
+        #[cfg(feature = "intl-displaynames")]
+        let currencies = currency_codes();
+        #[cfg(all(feature = "intl-number", not(feature = "intl-displaynames")))]
+        let currencies = SUPPORTED_CURRENCIES.iter().copied();
+        #[cfg(not(any(feature = "intl-number", feature = "intl-displaynames")))]
+        let currencies = std::iter::empty();
+        string_array(ctx, currencies)?
     } else if is_key("collation") {
-        string_array(ctx, SUPPORTED_COLLATIONS.iter().copied())?
+        #[cfg(feature = "intl-collator")]
+        let collations = SUPPORTED_COLLATIONS;
+        #[cfg(not(feature = "intl-collator"))]
+        let collations = [];
+        string_array(ctx, collations.iter().copied())?
     } else if is_key("numberingSystem") {
-        string_array(ctx, SUPPORTED_NUMBERING_SYSTEMS.iter().copied())?
+        #[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+        let systems = SUPPORTED_NUMBERING_SYSTEMS;
+        #[cfg(not(any(feature = "intl-number", feature = "intl-datetime")))]
+        let systems = [];
+        string_array(ctx, systems.iter().copied())?
     } else if is_key("unit") {
-        string_array(ctx, SUPPORTED_UNITS.iter().copied())?
+        #[cfg(feature = "intl-number")]
+        let units = SUPPORTED_UNITS;
+        #[cfg(not(feature = "intl-number"))]
+        let units = [];
+        string_array(ctx, units.iter().copied())?
     } else if is_key("timeZone") {
         // The zone database is ordered for case-insensitive lookup.
         let mut names = TrackedVec::new();
