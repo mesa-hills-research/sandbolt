@@ -1523,27 +1523,25 @@ impl Format {
         let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");
         let (prefix, suffix) = template.split_once("{0}").unwrap();
         buf.write_str(prefix).unwrap();
-        if date.zone.offset != 0 {
-            let min = date.zone.offset.unsigned_abs() / 60;
-            let format = self.locale.value("z/hourFormat").unwrap_or("+HH:mm;-HH:mm");
-            let (pos, neg) = format.split_once(';').unwrap();
-            let format = if date.zone.offset < 0 { neg } else { pos };
-            let start = format.find('H').unwrap();
-            let tail = format[start..].trim_start_matches('H');
-            let split = tail.find('m').unwrap();
-            buf.write_str(&format[..start]).unwrap();
+        let min = date.zone.offset.unsigned_abs() / 60;
+        let format = self.locale.value("z/hourFormat").unwrap_or("+HH:mm;-HH:mm");
+        let (pos, neg) = format.split_once(';').unwrap();
+        let format = if date.zone.offset < 0 { neg } else { pos };
+        let start = format.find('H').unwrap();
+        let tail = format[start..].trim_start_matches('H');
+        let split = tail.find('m').unwrap();
+        buf.write_str(&format[..start]).unwrap();
+        self.digits
+            .write_unsigned(u64::from(min / 60), if long { 2 } else { 1 }, buf)
+            .unwrap();
+        if long || !min.is_multiple_of(60) {
+            buf.write_str(&tail[..split]).unwrap();
             self.digits
-                .write_unsigned(u64::from(min / 60), if long { 2 } else { 1 }, buf)
-                .unwrap();
-            if long || !min.is_multiple_of(60) {
-                buf.write_str(&tail[..split]).unwrap();
-                self.digits
-                    .write_unsigned(u64::from(min % 60), 2, buf)
-                    .unwrap();
-            }
-            buf.write_str(tail[split..].trim_start_matches('m'))
+                .write_unsigned(u64::from(min % 60), 2, buf)
                 .unwrap();
         }
+        buf.write_str(tail[split..].trim_start_matches('m'))
+            .unwrap();
         buf.write_str(suffix).unwrap();
         buf.as_str()
     }

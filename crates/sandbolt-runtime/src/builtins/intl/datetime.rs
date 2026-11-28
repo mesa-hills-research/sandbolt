@@ -853,6 +853,19 @@ fn unrequested_era_can_be_omitted_by_a_calendar_interval() {
     assert_eq!(actual, "พ.ศ. 2550|2550–2551|true");
 }
 
+#[cfg(test)]
+#[test]
+fn zone_names_include_the_signed_zero_when_formatted_as_offsets() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        ['shortOffset','longOffset','short','long'].map(timeZoneName => new Intl.DateTimeFormat('en', {
+            timeZone:'Europe/London', timeZoneName
+        }).formatToParts(Date.UTC(2004,0,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "GMT+0|GMT+00:00|GMT+0|GMT+00:00");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
