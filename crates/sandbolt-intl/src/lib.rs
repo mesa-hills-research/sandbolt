@@ -5,10 +5,13 @@
 pub mod calendar;
 pub mod collation;
 pub mod datetime;
+pub mod decimal;
 pub mod display_names;
 mod display_names_locales;
 mod locale;
+pub mod number;
 mod packed;
+pub mod plural;
 pub mod segment;
 mod tables;
 

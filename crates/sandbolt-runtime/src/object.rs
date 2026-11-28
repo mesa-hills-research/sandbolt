@@ -4,7 +4,7 @@ use crate::arena::ArenaItem;
 #[cfg(feature = "intl")]
 use crate::builtins::intl::{
     CollatorData, DateTimeFormatData, DisplayNamesData, ListFormatData, LocaleData,
-    SegmentIteratorData, SegmenterData, SegmentsData,
+    NumberFormatData, SegmentIteratorData, SegmenterData, SegmentsData,
 };
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
@@ -421,6 +421,8 @@ object_data!(
     SegmentIterator(SegmentIteratorData),
     #[cfg(feature = "intl")]
     DisplayNames(DisplayNamesData),
+    #[cfg(feature = "intl")]
+    NumberFormat(NumberFormatData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),

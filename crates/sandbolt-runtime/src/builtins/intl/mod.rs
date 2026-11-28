@@ -3,6 +3,7 @@ pub(super) mod datetime;
 mod display_names;
 mod list;
 mod locale;
+pub(in crate::builtins) mod number;
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,8 @@ pub(crate) use self::list::ListFormatData;
 pub(super) use self::list::{LIST_FORMAT, LIST_STATICS};
 pub(super) use self::locale::LOCALE;
 pub(crate) use self::locale::LocaleData;
+pub(crate) use self::number::NumberFormatData;
+pub(super) use self::number::{NUMBER_BOUND, NUMBER_FORMAT, NUMBER_STATICS};
 pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
 pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
@@ -83,6 +86,15 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.Collator",
         &COLLATOR,
         &COLLATOR_STATICS,
+    )?;
+    install_class(
+        ctx,
+        namespace,
+        family::NUMBER_FORMAT_CTOR,
+        family::NUMBER_FORMAT_PROTO,
+        "Intl.NumberFormat",
+        &NUMBER_FORMAT,
+        &NUMBER_STATICS,
     )
 }
 

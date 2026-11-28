@@ -254,6 +254,10 @@ pub fn dispatch<'s>(
         if id == NumberValueOf.id() {
             return Ok(value);
         }
+        #[cfg(feature = "intl")]
+        if id == ToLocaleString.id() {
+            return super::intl::number::locale_string(ctx, value, args);
+        }
         return format_number(ctx, id, value.as_number().unwrap(), args.get(0));
     }
     let arg = argument(ctx, args, 0)?;
