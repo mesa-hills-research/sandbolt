@@ -730,8 +730,3 @@ test/staging/sm/Function/invalid-parameter-list.js
 # The spec leaves the parsing of such strings to the implementation.
 test/staging/sm/Date/non-iso.js
 test/staging/sm/Date/two-digit-years.js
-
-# Math.atanh is less accurate than this test allows.
-# Math.atanh(-0.9999983310699463) is 392 units in the last place from the exact result, where the
-# test allows 2. The spec leaves the accuracy of Math.atanh to the implementation.
-test/staging/sm/Math/atanh-approx.js
