@@ -1,12 +1,25 @@
 //! Calendar fields and arithmetic on days since 1970-01-01.
 
 mod alexandrian;
+mod hijri;
+mod lunar_data;
 mod solar;
 
 /// Calendar identifiers supported by Temporal.
 pub const SUPPORTED_CALENDARS: &[&str] = &[
-    "buddhist", "coptic", "ethioaa", "ethiopic", "gregory", "indian", "iso8601", "japanese",
-    "persian", "roc",
+    "buddhist",
+    "coptic",
+    "ethioaa",
+    "ethiopic",
+    "gregory",
+    "indian",
+    "islamic-civil",
+    "islamic-tbla",
+    "islamic-umalqura",
+    "iso8601",
+    "japanese",
+    "persian",
+    "roc",
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -17,6 +30,9 @@ pub enum Calendar {
     Ethiopic,
     Gregorian,
     Indian,
+    IslamicCivil,
+    IslamicTabular,
+    IslamicUmmAlQura,
     #[default]
     Iso,
     Japanese,
@@ -64,6 +80,9 @@ const JAPANESE_ERAS: &[(&str, i32, u8, u8, i32)] = &[
 
 impl Calendar {
     pub fn parse(id: &str) -> Option<Self> {
+        if id.eq_ignore_ascii_case("islamicc") {
+            return Some(Self::IslamicCivil);
+        }
         if id.eq_ignore_ascii_case("ethiopic-amete-alem") {
             return Some(Self::Ethioaa);
         }
@@ -74,6 +93,9 @@ impl Calendar {
             Self::Ethiopic,
             Self::Gregorian,
             Self::Indian,
+            Self::IslamicCivil,
+            Self::IslamicTabular,
+            Self::IslamicUmmAlQura,
             Self::Iso,
             Self::Japanese,
             Self::Persian,
@@ -91,6 +113,9 @@ impl Calendar {
             Self::Ethiopic => "ethiopic",
             Self::Gregorian => "gregory",
             Self::Indian => "indian",
+            Self::IslamicCivil => "islamic-civil",
+            Self::IslamicTabular => "islamic-tbla",
+            Self::IslamicUmmAlQura => "islamic-umalqura",
             Self::Iso => "iso8601",
             Self::Japanese => "japanese",
             Self::Persian => "persian",
@@ -109,11 +134,12 @@ impl Calendar {
             | (Self::Coptic | Self::Ethiopic, "am")
             | (Self::Ethioaa, "aa")
             | (Self::Indian, "shaka")
+            | (Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura, "ah")
             | (Self::Persian, "ap")
             | (Self::Roc, "roc") => Some(era_year),
-            (Self::Gregorian | Self::Japanese, "bce" | "bc") | (Self::Roc, "broc") => {
-                1_i64.checked_sub(era_year)
-            }
+            (Self::Gregorian | Self::Japanese, "bce" | "bc")
+            | (Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura, "bh")
+            | (Self::Roc, "broc") => 1_i64.checked_sub(era_year),
             (Self::Ethiopic, "aa") => era_year.checked_sub(5500),
             (Self::Japanese, _) => JAPANESE_ERAS
                 .iter()
@@ -129,6 +155,10 @@ impl Calendar {
             Self::Buddhist => ("be", year),
             Self::Coptic => ("am", year),
             Self::Indian => ("shaka", year),
+            Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura if year > 0 => {
+                ("ah", year)
+            }
+            Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => ("bh", 1 - year),
             Self::Persian => ("ap", year),
             Self::Ethioaa => ("aa", year),
             Self::Ethiopic if year > 0 => ("am", year),
@@ -158,6 +188,14 @@ impl Calendar {
             Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
                 alexandrian::fields(day, self != Self::Coptic, self == Self::Ethioaa)
             }
+            Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => {
+                let year = hijri::year_at(
+                    day,
+                    self == Self::IslamicTabular,
+                    self == Self::IslamicUmmAlQura,
+                );
+                self.fields_in_year(year, day)
+            }
             Self::Indian => self.fields_in_year(solar::indian_year_at(day), day),
             Self::Persian => self.fields_in_year(solar::persian_year_at(day), day),
             _ => {
@@ -179,7 +217,12 @@ impl Calendar {
             days_in_month: self.month_length(year, month),
             days_in_year,
             months_in_year: self.months_in_year(year),
-            in_leap_year: days_in_year == 366,
+            in_leap_year: match self {
+                Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => {
+                    days_in_year == 355
+                }
+                _ => days_in_year == 366,
+            },
         }
     }
 
@@ -307,6 +350,14 @@ impl Calendar {
         match self {
             Self::Coptic | Self::Ethiopic | Self::Ethioaa => {
                 alexandrian::month_start(year, month, self != Self::Coptic, self == Self::Ethioaa)
+            }
+            Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => {
+                hijri::month_start(
+                    year,
+                    month,
+                    self == Self::IslamicTabular,
+                    self == Self::IslamicUmmAlQura,
+                )
             }
             Self::Indian => solar::indian_month_start(year, month),
             Self::Persian => solar::persian_month_start(year, month),
