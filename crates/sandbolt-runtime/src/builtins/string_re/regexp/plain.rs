@@ -224,49 +224,51 @@ fn collect(
     };
     let mut spans = SpanBuffer::new();
     let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
-    let mut index = if global {
-        store_last_index(ctx, id, 0);
-        0
-    } else if update {
+    let mut index = if !global && update {
         usize::try_from(last_index(ctx, id)).unwrap_or(usize::MAX)
     } else {
         0
     };
-    loop {
-        ctx.check_interrupt()?;
-        let found = if index > len {
-            None
-        } else {
-            find(
-                ctx,
-                program,
-                input,
-                index..=usize::MAX,
-                captures,
-                legacy,
-                &mut spans,
-            )?
-        };
-        let Some((start, end)) = found else {
-            if update {
-                store_last_index(ctx, id, 0);
+    // No script runs while these matches are collected. Store the final index
+    // on exit, including when a scan or allocation stops the loop early.
+    let mut last = global.then_some(0);
+    let result = (|| {
+        loop {
+            ctx.check_interrupt()?;
+            let found = if index > len {
+                None
+            } else {
+                find(
+                    ctx,
+                    program,
+                    input,
+                    index..=usize::MAX,
+                    captures,
+                    legacy,
+                    &mut spans,
+                )?
+            };
+            let Some((start, end)) = found else {
+                last = update.then_some(0);
+                break;
+            };
+            if !global {
+                last = update.then_some(end);
+                break;
             }
-            break;
-        };
-        if update {
-            store_last_index(ctx, id, end);
+            index = if start == end {
+                advance_flat(ctx, input, end, unicode)
+            } else {
+                end
+            };
+            last = Some(index);
         }
-        if !global {
-            break;
-        }
-        index = if start == end {
-            let next = advance_flat(ctx, input, end, unicode);
-            store_last_index(ctx, id, next);
-            next
-        } else {
-            end
-        };
+        Ok(())
+    })();
+    if let Some(last) = last {
+        store_last_index(ctx, id, last);
     }
+    result?;
     Ok(Matches { spans, width })
 }
 
@@ -669,6 +671,41 @@ pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> J
         store_last_index(ctx, id, found.map_or(0, |(_, end)| end));
     }
     Ok(found.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use crate::{Abrupt, EngineLimits, Runtime};
+
+    use super::*;
+
+    #[test]
+    fn collected_matches_store_last_index_on_interrupt() {
+        let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+        let realm = runtime.default_realm();
+        runtime.install_builtins(realm).unwrap();
+        runtime.with_scope(realm, |ctx| {
+            let pattern = ctx.new_string("b").unwrap();
+            let flags = ctx.new_string("g").unwrap();
+            let re = create(ctx, pattern, flags).unwrap();
+            ctx.root(re).unwrap();
+            let id = re.as_object().unwrap();
+            let subject = ctx.new_string("abbb").unwrap();
+            let empty = ctx.new_string("").unwrap();
+            let polls = Cell::new(0);
+            ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
+                polls.set(polls.get() + 1);
+                polls.get() == 3
+            })));
+            assert_eq!(
+                replace(ctx, id, subject, empty, Some(&[])),
+                Err(Abrupt::Interrupted)
+            );
+            assert_eq!(last_index(ctx, id), 3);
+        });
+    }
 }
 
 /// Appends `value` to the fast array `array`, which only the caller holds.
