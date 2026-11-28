@@ -13,11 +13,11 @@ fn table<const N: usize>(blob: &'static [u8]) -> (&'static [[u8; N]], &'static [
     (rows, pool)
 }
 
-fn read_u32(bytes: &[u8]) -> u32 {
+pub(crate) fn read_u32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes.try_into().expect("packed locale table field"))
 }
 
-fn text(pool: &'static [u8], reference: &[u8]) -> &'static str {
+pub(crate) fn text(pool: &'static [u8], reference: &[u8]) -> &'static str {
     let reference = read_u32(reference);
     let offset = (reference & 0x00ff_ffff) as usize;
     let length = (reference >> 24) as usize;

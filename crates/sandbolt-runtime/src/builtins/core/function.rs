@@ -241,7 +241,7 @@ fn native_name(heap: &Heap, name: StrId) -> bool {
     !computed
 }
 
-fn ordinary_has_instance<'s>(
+pub(in crate::builtins) fn ordinary_has_instance<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     function: Handle<'s>,
     object: Handle<'s>,

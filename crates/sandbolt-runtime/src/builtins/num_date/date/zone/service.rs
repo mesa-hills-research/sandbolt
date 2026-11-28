@@ -160,6 +160,15 @@ impl TimeZone {
         }
     }
 
+    #[cfg(feature = "intl")]
+    pub(crate) fn primary_id(&self) -> ZoneId {
+        match self {
+            Self::Utc(_) => Self::UTC.id(),
+            Self::Fixed(_) => self.id(),
+            Self::Named(zone) => zone.primary,
+        }
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Fixed(a), Self::Fixed(b)) => a == b,
@@ -223,6 +232,14 @@ impl TimeZone {
             Self::Utc(_) => 0,
             Self::Fixed(seconds) => *seconds,
             Self::Named(zone) => zone.rules.offset(utc),
+        }
+    }
+
+    #[cfg(feature = "intl")]
+    pub(crate) fn is_daylight(&self, utc: i64) -> bool {
+        match self {
+            Self::Named(zone) => zone.rules.is_daylight(utc),
+            _ => false,
         }
     }
 
