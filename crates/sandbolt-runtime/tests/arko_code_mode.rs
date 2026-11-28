@@ -1231,7 +1231,7 @@ fn the_global_object_holds_only_the_allowed_names() {
          FinalizationRegistry Float16Array Float32Array Float64Array Function Infinity \
          Int16Array Int32Array Int8Array InternalError Iterator JSON Map Math NaN Number Object \
          Promise Proxy RangeError ReferenceError Reflect RegExp Set SharedArrayBuffer String \
-         SuppressedError Symbol SyntaxError TypeError URIError Uint16Array Uint32Array \
+         SuppressedError Symbol SyntaxError Temporal TypeError URIError Uint16Array Uint32Array \
          Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet __rethrow __run __settle atob btoa \
          console decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval \
          globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask tools \

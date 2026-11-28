@@ -2591,7 +2591,7 @@ fn is_private(heap: &Heap, key: PropKey) -> bool {
             .from_token(token)
             .and_then(|id| heap.symbols.get(id))
             .is_some_and(|symbol| symbol.is_private),
-        KeyKind::String(atom) => atom.0 == sandbolt_bytecode::BuiltinAtom::PrivateBrand as u32,
+        KeyKind::String(atom) => atom == Atom::PRIVATE_BRAND,
         KeyKind::Index(_) => false,
     }
 }

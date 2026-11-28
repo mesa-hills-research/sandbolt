@@ -23,6 +23,7 @@ impl Atom {
     pub const TO_STRING: Self = Self(59);
     pub const VALUE_OF: Self = Self(61);
     pub const PROTOTYPE: Self = Self(63);
+    pub(crate) const PRIVATE_BRAND: Self = Self(FIRST_SYMBOL_ATOM);
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -640,7 +641,7 @@ mod tests {
         ] {
             assert_eq!(AtomTable::builtin(id), Some(name));
         }
-        assert_eq!(AtomTable::builtin(Atom(FIRST_SYMBOL_ATOM)), Some("<brand>"));
+        assert_eq!(AtomTable::builtin(Atom::PRIVATE_BRAND), Some("<brand>"));
         assert_eq!(
             AtomTable::builtin(Atom(FIRST_SYMBOL_ATOM - 1)),
             Some("Temporal")

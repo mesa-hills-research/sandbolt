@@ -1,4 +1,4 @@
-use sandbolt_bytecode::{BuiltinAtom, Instruction, Opcode, Operands};
+use sandbolt_bytecode::{Instruction, Opcode, Operands};
 
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::object::{
@@ -532,7 +532,7 @@ fn private_key<'s>(ctx: &mut ExecCtx<'_, 's>, key: Handle<'s>) -> JsResult<PropK
 }
 
 pub(crate) fn brand_key() -> PropKey {
-    PropKey::atom(Atom(BuiltinAtom::PrivateBrand as u32))
+    PropKey::atom(Atom::PRIVATE_BRAND)
 }
 
 fn has_brand<'s>(ctx: &mut ExecCtx<'_, 's>, target: ObjId, method: Handle<'s>) -> JsResult<bool> {

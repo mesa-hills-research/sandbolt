@@ -266,13 +266,21 @@ fn listing_global_names_creates_nothing() {
     let listed = eval(
         &mut engine,
         "const names = Object.getOwnPropertyNames(globalThis);
-         [names.indexOf('CallSite') === names.indexOf('eval') + 1,
+         [names.indexOf('eval') < names.indexOf('CallSite'),
           Reflect.ownKeys(globalThis).includes('CallSite'),
-          'CallSite' in globalThis].join()",
+          'CallSite' in globalThis, names.includes('Temporal')].join()",
     );
-    assert_eq!(listed, "true,true,true");
+    assert_eq!(listed, "true,true,true,true");
     assert!(!created(&engine));
     assert!(pending(&mut engine));
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        assert!(is_pending(
+            ctx,
+            ctx.realm().global_object,
+            Atom::get("Temporal")
+        ));
+    });
 }
 
 #[test]
