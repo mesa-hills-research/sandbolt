@@ -28,8 +28,8 @@ const STACK_SLACK: usize = 64 * FRAME_COST;
 enum Kind {
     /// Resume at `pc`.
     Split,
-    /// A `Star` run: resume at `pc`, and keep a frame one character back
-    /// while `pos` is past `aux`, the run's first position.
+    /// Resume at `pc`. Keep a choice one character back until `aux`, the
+    /// run's first position.
     Run,
     /// A `LazyStar` at `pc`: match one more character, then resume at `pc + 1`.
     Lazy,
@@ -584,6 +584,31 @@ impl Vm<'_, '_> {
     }
 
     #[inline]
+    fn push_split<T: Text>(&mut self, text: T, pc: usize, pos: usize) -> Result<()> {
+        // Consecutive choices can share one frame if they restore the same slots.
+        let undo = self.undo.len();
+        if let Some(frame) = self.frames.as_mut_slice().last_mut()
+            && frame.pc as usize == pc
+            && frame.undo as usize == undo
+        {
+            let first = match frame.kind {
+                Kind::Split => Some(frame.pos),
+                Kind::Run => Some(frame.aux),
+                _ => None,
+            };
+            if let Some(first) = first
+                && text.prev(pos, first as usize).map(|(_, prev)| prev) == Some(frame.pos as usize)
+            {
+                frame.pos = pos as u32;
+                frame.aux = first;
+                frame.kind = Kind::Run;
+                return Ok(());
+            }
+        }
+        self.push(pc, pos, Kind::Split, 0)
+    }
+
+    #[inline]
     fn push(&mut self, pc: usize, pos: usize, kind: Kind, aux: usize) -> Result<()> {
         self.check_depth(self.frames.len() + 1, self.undo.len())?;
         let undo = u32::try_from(self.undo.len()).map_err(|_| RegExpError::OutOfMemory)?;
@@ -907,11 +932,11 @@ impl Vm<'_, '_> {
                     continue;
                 }
                 Inst::SplitNext(target) => {
-                    self.push(target as usize, pos, Kind::Split, 0)?;
+                    self.push_split(text, target as usize, pos)?;
                     true
                 }
                 Inst::SplitGoto(target) => {
-                    self.push(pc + 1, pos, Kind::Split, 0)?;
+                    self.push_split(text, pc + 1, pos)?;
                     if target as usize <= pc {
                         self.tick()?;
                     }
@@ -984,12 +1009,12 @@ impl Vm<'_, '_> {
                     } else if counter == 0 {
                         true
                     } else if goto_first {
-                        self.push(pc + 1, pos, Kind::Split, 0)?;
+                        self.push_split(text, pc + 1, pos)?;
                         self.tick()?;
                         pc = target as usize;
                         continue;
                     } else {
-                        self.push(target as usize, pos, Kind::Split, 0)?;
+                        self.push_split(text, target as usize, pos)?;
                         true
                     }
                 }

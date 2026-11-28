@@ -497,6 +497,57 @@ fn long_character_repeats_use_bounded_backtracking_space() {
 }
 
 #[test]
+fn long_character_repeats_with_assertions_use_bounded_backtracking_space() {
+    let word = format!("{}b", "a".repeat(30_000));
+    let lines = format!("{}b", "\n".repeat(30_000));
+    let pairs: Vec<_> = format!("{}b", "😀".repeat(30_000)).encode_utf16().collect();
+    for (pattern, flags, input, expected) in [
+        (
+            br"(?:\Ba)*b".as_slice(),
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (1, word.len()),
+        ),
+        (
+            br"(?:\Ba)+b",
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (1, word.len()),
+        ),
+        (
+            br"(?:a\B)*b",
+            0,
+            RegExpInput::Latin1(word.as_bytes()),
+            (0, word.len()),
+        ),
+        (
+            br"(?:^\n)*b",
+            F::MULTILINE,
+            RegExpInput::Latin1(lines.as_bytes()),
+            (0, lines.len()),
+        ),
+        (
+            br"^(?:\B\u{1f600})*\u{1f600}b$",
+            F::UNICODE,
+            RegExpInput::Utf16(&pairs),
+            (0, pairs.len()),
+        ),
+    ] {
+        let mut host = Host {
+            stack_limit: Some(1024),
+            limit: Some(1024),
+            ..Default::default()
+        };
+        assert_eq!(
+            exec(&compiled(pattern, flags), input, 0, &mut host).map(|m| m.map(|m| m.captures)),
+            Ok(Some(vec![Some(expected)])),
+            "{pattern:?}"
+        );
+        assert_eq!(host.bytes, 0);
+    }
+}
+
+#[test]
 fn start_loops_and_scans_poll_the_host() {
     // Each of these runs long without backtracking: a scan for a first
     // character, a run of one character, a lazy run, a start loop and a scan
