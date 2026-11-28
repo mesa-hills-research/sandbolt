@@ -5287,7 +5287,14 @@ pub(crate) fn transform_native_call(
     };
     if matches!(forward, NativeForward::Call) {
         let this = arg(ctx, 0);
-        ctx.runtime.vm.stack[base] = ctx.runtime.vm.stack[base + 1];
+        let callee = ctx.runtime.vm.stack[base + 1];
+        if !callee
+            .as_object()
+            .is_some_and(|id| call::is_callable(ctx.heap(), id))
+        {
+            return Err(ctx.throw_type_error("not a function"));
+        }
+        ctx.runtime.vm.stack[base] = callee;
         ctx.runtime.vm.stack[base + 1] = this;
         if count > 0 {
             ctx.runtime.vm.stack.remove(base + 2);

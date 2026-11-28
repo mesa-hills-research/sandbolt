@@ -276,18 +276,16 @@ pub(crate) fn enter(
     new_target: Option<ObjId>,
 ) -> JsResult<()> {
     let realm = ctx.realm;
-    let result = enter_call(ctx, base, count, new_target, false);
+    let result = enter_call(ctx, base, count, new_target);
     ctx.realm = realm;
     result
 }
 
-/// Enters the call in tail position that replaced the frame below it. Errors
-/// thrown on entry belong to the replaced function's realm, and the forwarding
-/// built-ins (`call`, `apply` and `Reflect.apply`) leave no frame, as they
-/// call their target in tail position too.
+/// Enters the call in tail position that replaced its caller. Errors thrown
+/// on entry belong to the replaced function's realm.
 fn enter_tail(ctx: &mut ExecCtx<'_, '_>, call: TailCall) -> JsResult<()> {
     ctx.realm = call.realm;
-    enter_call(ctx, call.base, call.count, None, true)
+    enter_call(ctx, call.base, call.count, None)
 }
 
 fn enter_call(
@@ -295,7 +293,6 @@ fn enter_call(
     base: usize,
     mut count: usize,
     mut new_target: Option<ObjId>,
-    tail: bool,
 ) -> JsResult<()> {
     ctx.tick_interrupt(1)?;
     let mut require_object = false;
@@ -359,18 +356,20 @@ fn enter_call(
                     break;
                 };
                 let realm = native.realm;
-                if !tail {
-                    if !ctx.runtime.vm.check_budget(0, 1, 0) {
-                        return Err(ctx.stack_overflow());
-                    }
-                    // Keep the builtin on the VM stack without recursing into Rust.
-                    push_forwarding_frame(ctx, callee, realm, base)?;
+                if !ctx.runtime.vm.check_budget(0, 1, 0) {
+                    return Err(ctx.stack_overflow());
                 }
+                push_forwarding_frame(ctx, callee, realm, base)?;
                 ctx.realm = realm;
                 (count, new_target) = exec::transform_native_call(ctx, forward, base, count)?;
                 callee = ctx.runtime.vm.stack[base]
                     .as_object()
                     .ok_or_else(|| ctx.throw_type_error("not a function"))?;
+                // Validation and argument getters run in the builtin's frame.
+                // The forwarded call replaces it, except for Reflect.construct.
+                if !matches!(forward, exec::NativeForward::ReflectConstruct) {
+                    ctx.runtime.vm.frames.pop();
+                }
                 ctx.check_interrupt()?;
             }
             ObjectData::BytecodeFunction(_) | ObjectData::NativeFunction(_) => break,

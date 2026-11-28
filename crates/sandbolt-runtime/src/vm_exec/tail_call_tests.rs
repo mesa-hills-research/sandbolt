@@ -418,6 +418,40 @@ fn error_stacks_lose_replaced_frames() {
     );
 }
 
+#[test]
+fn forwarding_builtins_drop_their_frames_even_from_ordinary_code() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 1024 * 1024,
+        stack_bytes: 64 * 1024,
+    })
+    .unwrap();
+    let polls = Rc::new(Cell::new(0));
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() == 4096
+        }
+    })));
+    let script = "
+        const apply = Reflect.apply;
+        const args = [apply, null];
+        args.push(args);
+        apply(apply, null, args);
+    ";
+    assert_eq!(
+        engine.eval(script, EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+    assert_eq!(polls.get(), 4096);
+    assert_eq!(
+        engine
+            .eval_to_string("1 + 1", EvalOptions::default())
+            .as_deref(),
+        Ok("2")
+    );
+}
+
 /// A tail-recursive loop that never ends still meets the interrupt, through
 /// every form of call.
 #[test]
