@@ -884,6 +884,18 @@ fn zone_names_respect_cldr_no_inheritance_markers() {
     assert_eq!(actual, "PST|GMT-8");
 }
 
+#[cfg(test)]
+#[test]
+fn zone_names_use_metazone_offsets_for_daylight_labels() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('en', {timeZone:'Europe/Dublin', timeZoneName:'long'});
+        [0,6].map(month => f.formatToParts(Date.UTC(2013,month,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "GMT+00:00|Irish Standard Time");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,

@@ -296,10 +296,22 @@ class Dates:
     def zones(self):
         def timestamp(text):
             return int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()) if text else ""
+        def offset(text):
+            sign = -1 if text[0] == "-" else 1
+            seconds = 0
+            for value, unit in zip(text[1:].split(":"), (3600, 60, 1)):
+                seconds += int(value) * unit
+            return sign * seconds
+
+        def interval(entry):
+            value = f"{timestamp(entry.get('from'))}/{timestamp(entry.get('to'))}/{entry.get('mzone')}"
+            if "stdOffset" in entry.attrib:
+                value += f"/{offset(entry.attrib['stdOffset'])}/{offset(entry.attrib['dstOffset'])}"
+            return value
+
         zones = {}
         for zone in self.cldr.xml("supplemental/metaZones.xml").findall("metaZones/metazoneInfo/timezone"):
-            zones[zone.get("type")] = " ".join(
-                f"{timestamp(e.get('from'))}/{timestamp(e.get('to'))}/{e.get('mzone')}" for e in zone)
+            zones[zone.get("type")] = [interval(entry) for entry in zone]
         for _, item in self.cldr.types("bcp47/timezone.xml"):
             aliases = item.get("alias", "").split()
             target = next((name for name in aliases if name in zones), None)
@@ -307,7 +319,7 @@ class Dates:
                 for name in aliases:
                     zones.setdefault(name, zones[target])
         return {f"{name}/{i}": interval for name, intervals in zones.items()
-                for i, interval in enumerate(intervals.split())}
+                for i, interval in enumerate(intervals)}
 
     def generate(self):
         local = set(self.cldr.locales)

@@ -1494,18 +1494,22 @@ impl Format {
     ) -> &'a str {
         let long = width >= 4;
         let size = if long { "long" } else { "short" };
-        let variant = if letter == b'v' || letter == b'V' {
-            "generic"
-        } else if date.zone.daylight {
-            "daylight"
-        } else {
-            "standard"
-        };
         if letter != b'O' && !date.zone.id.is_empty() {
             let id = if date.zone.utc {
                 "Etc/UTC"
             } else {
                 date.zone.id
+            };
+            let meta = metazone(id, date.zone.epoch_seconds);
+            let daylight = meta
+                .and_then(|meta| meta.daylight(date.zone.offset))
+                .unwrap_or(date.zone.daylight);
+            let variant = if matches!(letter, b'v' | b'V') {
+                "generic"
+            } else if daylight {
+                "daylight"
+            } else {
+                "standard"
             };
             let mut key = Text::<128>::default();
             write!(key, "z/{id}/{size}/{variant}").unwrap();
@@ -1516,9 +1520,9 @@ impl Format {
             {
                 return name;
             }
-            if let Some(metazone) = metazone(id, date.zone.epoch_seconds) {
+            if let Some(meta) = meta {
                 key.clear();
-                write!(key, "m/{metazone}/{size}/{variant}").unwrap();
+                write!(key, "m/{}/{size}/{variant}", meta.name).unwrap();
                 if let Some(name) = self
                     .locale
                     .value(key.as_str())
@@ -1641,18 +1645,46 @@ fn text_width(width: u8) -> Width {
     }
 }
 
-fn metazone(id: &str, time: i64) -> Option<&'static str> {
+#[derive(Clone, Copy)]
+struct Metazone {
+    name: &'static str,
+    offsets: Option<(i32, i32)>,
+}
+
+impl Metazone {
+    fn daylight(self, offset: i32) -> Option<bool> {
+        let (standard, daylight) = self.offsets?;
+        if offset == standard {
+            Some(false)
+        } else if offset == daylight {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+fn metazone(id: &str, time: i64) -> Option<Metazone> {
     let table = DateLocale::find("#zones").unwrap();
     for i in 0.. {
         let mut key = Text::<128>::default();
         write!(key, "{id}/{i}").unwrap();
         let value = table.local_value(key.as_str())?;
         let (start, rest) = value.split_once('/').unwrap();
-        let (end, name) = rest.split_once('/').unwrap();
+        let (end, rest) = rest.split_once('/').unwrap();
         if start.parse().ok().is_none_or(|start: i64| time >= start)
             && end.parse().ok().is_none_or(|end: i64| time < end)
         {
-            return Some(name);
+            let (name, offsets) = rest
+                .split_once('/')
+                .map_or((rest, None), |(name, offsets)| {
+                    let (standard, daylight) = offsets.split_once('/').unwrap();
+                    (
+                        name,
+                        Some((standard.parse().unwrap(), daylight.parse().unwrap())),
+                    )
+                });
+            return Some(Metazone { name, offsets });
         }
     }
     unreachable!()
@@ -1804,13 +1836,14 @@ mod tests {
 
     #[test]
     fn metazones_follow_historical_intervals_and_aliases() {
-        assert_eq!(metazone("Africa/Algiers", 0), Some("Europe_Western"));
+        let name = |id, time| metazone(id, time).map(|meta| meta.name);
+        assert_eq!(name("Africa/Algiers", 0), Some("Europe_Western"));
         assert_eq!(
-            metazone("Africa/Algiers", 1_710_700_998),
+            name("Africa/Algiers", 1_710_700_998),
             Some("Europe_Central")
         );
-        assert_eq!(metazone("Asia/Calcutta", 0), metazone("Asia/Kolkata", 0));
-        assert_eq!(metazone("Africa/Bissau", 0), None);
+        assert_eq!(name("Asia/Calcutta", 0), name("Asia/Kolkata", 0));
+        assert_eq!(name("Africa/Bissau", 0), None);
     }
 
     #[test]
