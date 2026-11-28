@@ -65,6 +65,14 @@ fn every_tail_position_reuses_the_frame() {
             "reflect",
         ),
         (
+            "'use strict'; function f(n) { return n === 0 ? 'spread' : f(...[n - 1]); } f(DEPTH)",
+            "spread",
+        ),
+        (
+            "'use strict'; var o = { m(n) { if (n === 0) return 'spread method'; return this.m(...[n - 1]); } }; o.m(DEPTH)",
+            "spread method",
+        ),
+        (
             "'use strict'; function f(n) { return n !== 0 && f(n - 1); } f(DEPTH)",
             "false",
         ),
@@ -147,6 +155,38 @@ fn every_tail_position_reuses_the_frame() {
         (
             "'use strict'; var log; function f(n) { return n === 0 ? (log = 'setter') : f(n - 1); } var o = { set s(v) { return f(v); } }; o.s = DEPTH; log",
             "setter",
+        ),
+    ] {
+        assert_eq!(run(script).as_deref(), Ok(expected), "{script}");
+    }
+}
+
+#[test]
+fn calls_named_eval_replace_the_frame_unless_they_are_direct_eval() {
+    for (script, expected) in [
+        (
+            "(function () { var eval = function f(n) { 'use strict'; return n === 0 ? 'local' : eval(n - 1); }; return eval(DEPTH); })()",
+            "local",
+        ),
+        (
+            "function f(n) { 'use strict'; return n === 0 ? 'global' : eval(n - 1); } eval = f; f(DEPTH)",
+            "global",
+        ),
+        (
+            "var scope = {}; with (scope) { var f = function (n) { 'use strict'; return n === 0 ? 'with' : eval(n - 1); }; } scope.eval = f; f(DEPTH)",
+            "with",
+        ),
+        (
+            "(function () { var eval = function f(n) { 'use strict'; return n === 0 ? 'spread' : eval(...[n - 1]); }; return eval(DEPTH); })()",
+            "spread",
+        ),
+        (
+            "function f(n) { 'use strict'; var x = 'direct'; return eval('x'); } f(0)",
+            "direct",
+        ),
+        (
+            "function f(n) { 'use strict'; let x = 'direct spread'; return eval(...['x']); } f(0)",
+            "direct spread",
         ),
     ] {
         assert_eq!(run(script).as_deref(), Ok(expected), "{script}");
@@ -346,6 +386,7 @@ fn endless_tail_recursion_is_interrupted() {
         "'use strict'; function spin(n) { return spin(n + 1); } spin(0)",
         "'use strict'; function spin(n) { return spin.call(null, n + 1); } spin(0)",
         "'use strict'; function spin(n) { return Reflect.apply(spin, null, [n + 1]); } spin(0)",
+        "'use strict'; function spin(n) { return spin(...[n + 1]); } spin(0)",
         "'use strict'; var spin = n => n < 0 || spin(n + 1); spin(0)",
     ] {
         let mut engine = small_stack();
@@ -393,6 +434,7 @@ fn tail_recursion_respects_the_heap_cap() {
         ),
         Err(EngineError::OutOfMemory)
     );
+    let mut engine = JsEngine::new(limits).unwrap();
     assert_eq!(
         engine
             .eval_to_string(
@@ -422,6 +464,23 @@ fn entry_errors_belong_to_the_replaced_functions_realm() {
             "
         ),
         "true"
+    );
+}
+
+/// An image that the compiler wrote before it marked calls in tail position
+/// (at cd9e56c, from `fixtures/strict-calls.js`) still loads and runs. Its
+/// strict spread call that `return` follows becomes a tail call.
+#[test]
+fn images_from_before_tail_calls_still_run() {
+    let bytes = include_bytes!("fixtures/strict-calls-cd9e56c.qjsrbc");
+    let image = sandbolt_bytecode::decode_image(bytes).unwrap();
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.execute_image(&image, None).unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string("result", EvalOptions::default())
+            .as_deref(),
+        Ok("count,spread,method,arrow")
     );
 }
 

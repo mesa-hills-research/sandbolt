@@ -650,12 +650,6 @@ test/built-ins/Promise/allSettledKeyed/symbol-keys.js
 # ShadowRealm is not implemented.
 test/built-ins/ShadowRealm/
 
-# Calls named eval keep their frame in tail position, so these tests run out of stack.
-test/language/expressions/call/tco-non-eval-function-dynamic.js
-test/language/expressions/call/tco-non-eval-function.js
-test/language/expressions/call/tco-non-eval-global.js
-test/language/expressions/call/tco-non-eval-with.js
-
 # Decorators and auto-accessors (the accessor keyword) are not implemented.
 test/language/expressions/class/decorator/
 test/language/expressions/class/elements/syntax/valid/grammar-field-accessor.js

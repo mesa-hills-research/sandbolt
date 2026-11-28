@@ -711,7 +711,10 @@ impl Emitter<'_> {
 
     /// Compiles a call, or with `constructor` a `new` expression. A call in
     /// `tail` position becomes `tail_call` or `tail_call_method`, which
-    /// replace the function's frame.
+    /// replace the function's frame. The spread and `eval` forms have no tail
+    /// opcodes, so a `return` follows them at once, which marks them for the
+    /// VM. (It skips closing the bindings of enclosing blocks, which a
+    /// returning frame closes anyway.)
     fn call(
         &mut self,
         callee: ExprId,
@@ -766,6 +769,9 @@ impl Emitter<'_> {
             } else {
                 self.unsigned(Apply, u32::from(constructor || super_call));
             }
+            if tail {
+                self.plain(Return);
+            }
         } else {
             for &arg in args {
                 if let Item::Value(expr) = arg {
@@ -781,6 +787,9 @@ impl Emitter<'_> {
                     arguments: argc,
                     scope: self.f().scope,
                 });
+                if tail {
+                    self.plain(Return);
+                }
             } else {
                 self.op(
                     if constructor || super_call {

@@ -4729,7 +4729,16 @@ fn slow_op(
             let Operands::Unsigned(mode) = inst.operands else {
                 unreachable!()
             };
-            spread_call(ctx, tail - 3, handle(3), handle(2), handle(1), mode)?;
+            let replaces = (mode == 0 && strict && returns_at(ctx, code, next)).then_some(index);
+            spread_call(
+                ctx,
+                tail - 3,
+                handle(3),
+                handle(2),
+                handle(1),
+                mode,
+                replaces,
+            )?;
         }
         Throw => return Err(ctx.throw_value(value(ctx, 1), false)),
         ThrowError => {
@@ -4988,7 +4997,10 @@ fn slow_op(
                 };
                 let result = ctx.with_scope(|ctx| eval::execute(ctx, frame, scope, input))?;
                 replace(ctx, count + 2, &[result]);
-            } else {
+            } else if !(strict
+                && returns_at(ctx, code, next)
+                && replace_frame(ctx, index, start, count))
+            {
                 call::enter(ctx, start, count, None)?;
             }
         }
@@ -5096,6 +5108,9 @@ fn slow_op(
     Ok(None)
 }
 
+/// Calls `callee` with the elements of `array`, or constructs with them when
+/// `mode` is 1. A call that frame `replaces` returns at once replaces that
+/// frame when it can ([`replace_frame`]).
 fn spread_call<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     base: usize,
@@ -5103,6 +5118,7 @@ fn spread_call<'s>(
     this: Handle<'s>,
     array: Handle<'s>,
     mode: u32,
+    replaces: Option<usize>,
 ) -> JsResult<()> {
     let this_value = ctx.get(this);
     let new_target = (mode == 1)
@@ -5121,7 +5137,19 @@ fn spread_call<'s>(
         return Err(ctx.throw_type_error("not a function"));
     }
     let count = expand_array_like(ctx, base, ctx.get(callee), this_value, array, mode != 1)?;
+    if let Some(index) = replaces
+        && replace_frame(ctx, index, base, count)
+    {
+        return Ok(());
+    }
     call::enter(ctx, base, count, new_target)
+}
+
+/// Whether the instruction at `pc` is `return`. In strict code, an `apply`,
+/// `eval` or `apply_eval` that `return` follows at once is a call in tail
+/// position, as QuickJS-ng's instruction set has no tail forms of them.
+fn returns_at(ctx: &ExecCtx<'_, '_>, code: BcId, pc: u32) -> bool {
+    compiled(ctx, code).code.get(pc as usize) == Some(&(Opcode::Return as u8))
 }
 
 /// Replaces frame `index`, the innermost, with the call in tail position
