@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
 use crate::value::{ModId, Value};
 
@@ -75,7 +76,7 @@ pub enum HostObjectData {
     },
     AggregateElement {
         state: Value,
-        index: u64,
+        key: PropKey,
         called: bool,
     },
     RawJson(Value),
@@ -125,7 +126,10 @@ impl Trace for HostObjectData {
                 values.trace(tracer);
                 settle.trace(tracer);
             }
-            Self::AggregateElement { state, .. } => state.trace(tracer),
+            Self::AggregateElement { state, key, .. } => {
+                state.trace(tracer);
+                key.trace(tracer);
+            }
             Self::RawJson(value) | Self::JsonParseNode { value, .. } => value.trace(tracer),
         }
     }
