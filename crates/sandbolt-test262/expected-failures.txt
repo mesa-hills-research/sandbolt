@@ -700,12 +700,6 @@ test/staging/sm/regress/regress-610026.js
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
 
-# A labelled function declaration in a sloppy block isn't hoisted to the start of the block.
-# So it can't be called before it, and it doesn't replace an earlier declaration of the same
-# name.
-test/staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js
-test/staging/sm/lexical-environment/block-scoped-functions-deprecated-redecl.js
-
 # A block function in a sloppy direct eval inside a with statement is assigned to the with object.
 # It should go to the variable of the function around the with statement.
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js

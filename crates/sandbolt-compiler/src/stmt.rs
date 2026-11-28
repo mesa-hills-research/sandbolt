@@ -5,7 +5,7 @@ use crate::{
 use sandbolt_bytecode::*;
 use sandbolt_syntax::*;
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     pub(crate) fn predeclare_vars(&mut self, body: &[StmtId], scope: u16) -> Result {
         for &id in body {
             self.scan_var(id, scope)?;
@@ -83,9 +83,22 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn declaration_node(&self, mut id: StmtId) -> &'a Node<Stmt> {
+        loop {
+            let node = self.ast().stmt(id);
+            id = match node.kind {
+                Stmt::Label { body, .. } => body,
+                Stmt::Export(
+                    ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
+                ) => id,
+                _ => return node,
+            };
+        }
+    }
+
     fn predeclare_stmt(&mut self, id: StmtId, top: bool) -> Result {
         let scope = self.f().scope;
-        let node = self.ast().stmt(id);
+        let node = self.declaration_node(id);
         match &node.kind {
             Stmt::Declaration(decl) if decl.kind != DeclKind::Var => self.declare(decl, scope)?,
             Stmt::Function(f) => {
@@ -118,9 +131,6 @@ impl Emitter<'_> {
                     .unwrap_or(BuiltinAtom::DefaultExport.id());
                 self.bind(name, VarKind::Let, scope)?;
             }
-            Stmt::Export(
-                ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
-            ) => self.predeclare_stmt(*id, top)?,
             Stmt::Export(ExportDeclaration::DefaultExpression(_)) => {
                 self.bind(BuiltinAtom::DefaultExport.id(), VarKind::Const, scope)?;
             }
@@ -132,13 +142,7 @@ impl Emitter<'_> {
     fn hoist(&mut self, body: &[StmtId], top: bool) -> Result {
         let mut initialized = std::collections::HashSet::new();
         for &id in body {
-            let node = self.ast().stmt(id);
-            let node = match node.kind {
-                Stmt::Export(
-                    ExportDeclaration::Declaration(id) | ExportDeclaration::DefaultDeclaration(id),
-                ) => self.ast().stmt(id),
-                _ => node,
-            };
+            let node = self.declaration_node(id);
             if let Stmt::Function(function) = &node.kind {
                 let name = function
                     .name
@@ -425,7 +429,7 @@ impl Emitter<'_> {
                         for name in labels {
                             self.control(Some(name), exit, None, depth, false);
                         }
-                        self.single_statement(*body)?;
+                        self.statement(*body)?;
                         self.fm().control.truncate(before);
                         self.mark(exit);
                     }
