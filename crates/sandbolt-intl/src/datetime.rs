@@ -998,12 +998,14 @@ impl Format {
             self.join = self.locale.style(Calendar::Gregorian, "join", Style::Short);
             return self.fallback_range(self.calendar, None, start, end, &mut emit);
         }
+        let mut used = 0;
         let mut changed = 0;
         let mut smallest_clock = None;
         self.ops(|op| {
             if let Op::Field(letter, _) = op
                 && let Some(field) = Field::of(letter)
             {
+                used |= field.bit();
                 if matches!(
                     field,
                     Field::Hour | Field::Minute | Field::Second | Field::Fraction
@@ -1026,6 +1028,9 @@ impl Format {
             Ok::<(), std::convert::Infallible>(())
         })
         .unwrap();
+        if let Some(with_context) = self.day_range_context(used, start, end) {
+            return with_context.fallback_range(self.calendar, None, start, end, &mut emit);
+        }
         // Equal clock text need not mean equal times: a finer displayed
         // field can repeat after an unreported hour, minute or second changes.
         let clock_changed =
@@ -1138,6 +1143,41 @@ impl Format {
             Calendar::Gregorian
         };
         self.fallback_range(range_calendar, None, start, end, &mut emit)
+    }
+
+    fn day_range_context(mut self, used: u16, start: DateFields, end: DateFields) -> Option<Self> {
+        // Day-with-weekday and day-with-year patterns can keep those
+        // contextual fields without introducing a month for the range.
+        if used & Field::Day.bit() == 0
+            || used & Field::Month.bit() == 0
+                && used & (Field::Weekday.bit() | Field::Year.bit()) != 0
+        {
+            return None;
+        }
+        let year_changed = (start.era, start.year) != (end.era, end.year);
+        let month_changed = (start.month, start.month_leap) != (end.month, end.month_leap);
+        let add_year = year_changed && used & Field::Year.bit() == 0;
+        let add_month = (year_changed || month_changed) && used & Field::Month.bit() == 0;
+        if !add_year && !add_month {
+            return None;
+        }
+        if add_year {
+            self.request.set(Field::Year, Width::Numeric);
+        }
+        if add_month {
+            self.request.set(Field::Month, Width::Numeric);
+        }
+        self.date = choose(
+            self.locale,
+            self.calendar,
+            self.request,
+            self.cycle,
+            &Field::DATE,
+            false,
+            &mut || Ok::<(), std::convert::Infallible>(()),
+        )
+        .unwrap();
+        Some(self)
     }
 
     fn fallback_range<E>(

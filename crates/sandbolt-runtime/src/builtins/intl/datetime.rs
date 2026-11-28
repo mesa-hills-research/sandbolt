@@ -745,6 +745,29 @@ fn date_range_checks_clock_fields_above_the_displayed_precision() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn omitted_calendar_fields_can_distinguish_day_ranges() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const d = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric'});
+        const md = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric', month:'long'});
+        const ed = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric', weekday:'short'});
+        const a = Date.UTC(2007,9,10), b = Date.UTC(2007,10,10), c = Date.UTC(2008,9,10);
+        [d.formatRange(a,b), d.formatRange(a,c), md.formatRange(a,c), ed.formatRange(a,c), d.format(a)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "10/10\u{2009}–\u{2009}11/10|10/10/2007\u{2009}–\u{2009}10/10/2008|October 10, 2007\u{2009}–\u{2009}October 10, 2008|10 Wed\u{2009}–\u{2009}10 Fri|10"
+    );
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
