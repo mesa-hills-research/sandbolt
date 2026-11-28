@@ -708,10 +708,6 @@ test/staging/sm/lexical-environment/block-scoped-functions-annex-b-eval.js
 # So a write that strict code rejects goes through. Class bodies are strict code.
 test/staging/sm/class/strictExecution.js non-strict
 
-# super() in a direct eval in a derived class constructor doesn't bind the constructor's this.
-test/staging/sm/class/derivedConstructorArrowEvalNestedSuperCall.js
-test/staging/sm/class/derivedConstructorArrowEvalSuperCall.js
-
 # The Function constructor parses its parameters and body as one text.
 # So it accepts parameters that open a comment the body closes, as in new Function("/*", "*/) {").
 # The spec parses them apart.

@@ -273,7 +273,15 @@ impl Emitter<'_> {
         {
             match key {
                 "<this>" => {
-                    if self.f().module.is_some() {
+                    if matches!(
+                        self.options.goal,
+                        ParseGoal::DirectEval {
+                            allow_super_call: true,
+                            ..
+                        }
+                    ) {
+                        self.read(name);
+                    } else if self.f().module.is_some() {
                         self.plain(Opcode::Undefined);
                     } else {
                         self.plain(Opcode::PushThis);

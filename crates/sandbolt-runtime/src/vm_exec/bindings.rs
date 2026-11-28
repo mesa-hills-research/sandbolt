@@ -432,8 +432,14 @@ fn write_binding<'s>(
 ) -> JsResult<()> {
     let object = match ctx.get(binding).decode() {
         ValueKind::VarRef(id) => {
-            if !initialize {
-                if read_ref(ctx, id) == Value::UNINITIALIZED {
+            let uninitialized = read_ref(ctx, id) == Value::UNINITIALIZED;
+            if initialize {
+                if !uninitialized {
+                    let name = binding_name(ctx, key);
+                    return Err(throw_already_initialized(ctx, Some(&name)));
+                }
+            } else {
+                if uninitialized {
                     let name = binding_name(ctx, key);
                     return Err(throw_uninitialized(ctx, Some(&name)));
                 }

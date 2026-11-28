@@ -468,7 +468,14 @@ impl<'a> Emitter<'a> {
         }
         self.start_scope(None)?;
         self.inherit_private_names()?;
-        if !matches!(self.options.goal, ParseGoal::FunctionBody { .. }) {
+        if !matches!(
+            self.options.goal,
+            ParseGoal::FunctionBody { .. }
+                | ParseGoal::DirectEval {
+                    allow_super_call: true,
+                    ..
+                }
+        ) {
             let opcode = if self.f().module.is_some() {
                 Opcode::Undefined
             } else {
