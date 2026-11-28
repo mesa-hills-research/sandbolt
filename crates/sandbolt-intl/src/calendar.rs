@@ -1,6 +1,7 @@
 //! Calendar fields and arithmetic on days since 1970-01-01.
 
 mod alexandrian;
+mod east_asian;
 mod hebrew;
 mod hijri;
 mod lunar_data;
@@ -9,7 +10,9 @@ mod solar;
 /// Calendar identifiers supported by Temporal.
 pub const SUPPORTED_CALENDARS: &[&str] = &[
     "buddhist",
+    "chinese",
     "coptic",
+    "dangi",
     "ethioaa",
     "ethiopic",
     "gregory",
@@ -27,7 +30,9 @@ pub const SUPPORTED_CALENDARS: &[&str] = &[
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Calendar {
     Buddhist,
+    Chinese,
     Coptic,
+    Dangi,
     Ethioaa,
     Ethiopic,
     Gregorian,
@@ -91,7 +96,9 @@ impl Calendar {
         }
         [
             Self::Buddhist,
+            Self::Chinese,
             Self::Coptic,
+            Self::Dangi,
             Self::Ethioaa,
             Self::Ethiopic,
             Self::Gregorian,
@@ -112,7 +119,9 @@ impl Calendar {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Buddhist => "buddhist",
+            Self::Chinese => "chinese",
             Self::Coptic => "coptic",
+            Self::Dangi => "dangi",
             Self::Ethioaa => "ethioaa",
             Self::Ethiopic => "ethiopic",
             Self::Gregorian => "gregory",
@@ -129,7 +138,7 @@ impl Calendar {
     }
 
     pub const fn has_eras(self) -> bool {
-        !matches!(self, Self::Iso)
+        !matches!(self, Self::Iso | Self::Chinese | Self::Dangi)
     }
 
     pub fn year_from_era(self, era: &str, era_year: i64) -> Option<i64> {
@@ -156,7 +165,7 @@ impl Calendar {
 
     fn era(self, year: i32, month: u8, day: u8) -> (Option<&'static str>, Option<i32>) {
         let (era, y) = match self {
-            Self::Iso => return (None, None),
+            Self::Iso | Self::Chinese | Self::Dangi => return (None, None),
             Self::Buddhist => ("be", year),
             Self::Coptic | Self::Hebrew => ("am", year),
             Self::Indian => ("shaka", year),
@@ -201,6 +210,9 @@ impl Calendar {
                 );
                 self.fields_in_year(year, day)
             }
+            Self::Chinese | Self::Dangi => {
+                self.fields_in_year(east_asian::year_at(day, self == Self::Dangi), day)
+            }
             Self::Hebrew => self.fields_in_year(hebrew::year_at(day), day),
             Self::Indian => self.fields_in_year(solar::indian_year_at(day), day),
             Self::Persian => self.fields_in_year(solar::persian_year_at(day), day),
@@ -224,7 +236,7 @@ impl Calendar {
             days_in_year,
             months_in_year: self.months_in_year(year),
             in_leap_year: match self {
-                Self::Hebrew => hebrew::leap(year),
+                Self::Chinese | Self::Dangi | Self::Hebrew => self.months_in_year(year) == 13,
                 Self::IslamicCivil | Self::IslamicTabular | Self::IslamicUmmAlQura => {
                     days_in_year == 355
                 }
@@ -332,44 +344,45 @@ impl Calendar {
     pub fn months_in_year(self, year: i32) -> u8 {
         match self {
             Self::Hebrew => 12 + u8::from(hebrew::leap(year)),
+            Self::Chinese | Self::Dangi => east_asian::data(year, self == Self::Dangi).months(),
             _ => self.fixed_months() as u8,
         }
     }
 
     pub fn month_code(self, year: i32, month: u8) -> MonthCode {
-        if self == Self::Hebrew {
-            hebrew::month_code(year, month)
-        } else {
-            MonthCode::regular(month)
+        match self {
+            Self::Chinese | Self::Dangi => east_asian::month_code(year, month, self == Self::Dangi),
+            Self::Hebrew => hebrew::month_code(year, month),
+            _ => MonthCode::regular(month),
         }
     }
 
     fn common_month_code(self, code: MonthCode) -> Option<MonthCode> {
-        if self == Self::Hebrew && code.leap && code.number == 5 {
-            Some(MonthCode::regular(6))
-        } else {
-            None
+        match (self, code.number, code.leap) {
+            (Self::Hebrew, 5, true) => Some(MonthCode::regular(6)),
+            (Self::Chinese | Self::Dangi, 1..=12, true) => Some(MonthCode::regular(code.number)),
+            _ => None,
         }
     }
 
     fn months_before_year(self, year: i32) -> i64 {
-        if self == Self::Hebrew {
-            hebrew::months_before_year(year)
-        } else {
-            i64::from(year) * self.fixed_months()
+        match self {
+            Self::Chinese | Self::Dangi => {
+                east_asian::months_before_year(year, self == Self::Dangi)
+            }
+            Self::Hebrew => hebrew::months_before_year(year),
+            _ => i64::from(year) * self.fixed_months(),
         }
     }
 
     fn year_month_at(self, index: i64) -> Option<(i32, u8)> {
-        if self == Self::Hebrew {
-            let year = i32::try_from((19 * i128::from(index) + 252).div_euclid(235)).ok()?;
-            return Some((year, (index - self.months_before_year(year)) as u8 + 1));
-        }
-        let count = self.fixed_months();
-        Some((
-            i32::try_from(index.div_euclid(count)).ok()?,
-            index.rem_euclid(count) as u8 + 1,
-        ))
+        let year = match self {
+            Self::Hebrew => i32::try_from((19 * i128::from(index) + 252).div_euclid(235)).ok()?,
+            Self::Chinese | Self::Dangi => east_asian::year_for_month(index, self == Self::Dangi)?,
+            _ => i32::try_from(index.div_euclid(self.fixed_months())).ok()?,
+        };
+        let month = u8::try_from(index - self.months_before_year(year) + 1).ok()?;
+        Some((year, month))
     }
 
     fn year_offset(self) -> i64 {
@@ -393,11 +406,33 @@ impl Calendar {
                     self == Self::IslamicUmmAlQura,
                 )
             }
+            Self::Chinese | Self::Dangi => {
+                east_asian::data(year, self == Self::Dangi).month_start(month)
+            }
             Self::Hebrew => hebrew::month_start(year, month),
             Self::Indian => solar::indian_month_start(year, month),
             Self::Persian => solar::persian_month_start(year, month),
             _ => gregorian_day(i64::from(year) - self.year_offset(), i64::from(month), 1),
         }
+    }
+
+    /// Resolves a month-day using the Chinese and Dangi reference years.
+    pub fn east_asian_reference(self, code: MonthCode, day: i64, constrain: bool) -> Option<i64> {
+        let dangi = self == Self::Dangi;
+        let day = if constrain { day.min(30) } else { day };
+        if !(1..=30).contains(&day) {
+            return None;
+        }
+        let (year, code) = if let Some(year) = east_asian::reference_year(code, day, dangi) {
+            (year, code)
+        } else if constrain {
+            let common = self.common_month_code(code)?;
+            (east_asian::reference_year(common, day, dangi)?, common)
+        } else {
+            return None;
+        };
+        let month = self.resolve_month(year, None, Some(code), false)?;
+        self.date(year, month, day, false)
     }
 
     fn month_length(self, year: i32, month: u8) -> u8 {
@@ -439,7 +474,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gregorian_calendars_preserve_the_epoch_day() {
+    fn all_calendars_preserve_the_epoch_day() {
         for &id in SUPPORTED_CALENDARS {
             let calendar = Calendar::parse(id).unwrap();
             for day in [-100_000_001, -719_528, -1, 0, 11_016, 100_000_000] {
@@ -455,5 +490,54 @@ mod tests {
         let cutoff = gregorian_day(1989, 1, 8);
         assert_eq!(Calendar::Japanese.fields(cutoff - 1).era, Some("showa"));
         assert_eq!(Calendar::Japanese.fields(cutoff).era, Some("heisei"));
+    }
+
+    #[test]
+    fn lunar_months_remain_consecutive_at_table_edges() {
+        for (cal, years) in [
+            (Calendar::Chinese, [1899, 1900, 2102, 2103]),
+            (Calendar::Dangi, [1899, 1900, 2102, 2103]),
+            (Calendar::IslamicUmmAlQura, [1299, 1300, 1600, 1601]),
+        ] {
+            for year in years {
+                let months = cal.months_in_year(year);
+                let next = cal.date(year + 1, 1, 1, false).unwrap();
+                let last = cal.fields(next - 1);
+                assert_eq!((last.year, last.month), (year, months));
+                assert_eq!(last.day, last.days_in_month);
+                assert!((29..=30).contains(&last.day));
+                assert_eq!(
+                    cal.month_index(year + 1, 1),
+                    cal.month_index(year, months) + 1
+                );
+                let start = cal.date(year, 1, 1, false).unwrap();
+                assert_eq!(cal.add(start, 0, i128::from(months), 0, false), Some(next));
+            }
+        }
+    }
+
+    #[test]
+    fn leap_months_keep_their_code_when_the_ordinal_changes() {
+        let adar = Calendar::Hebrew.fields(gregorian_day(2024, 2, 10));
+        assert_eq!((adar.year, adar.month, adar.day), (5784, 6, 1));
+        assert_eq!(
+            adar.month_code,
+            MonthCode {
+                number: 5,
+                leap: true
+            }
+        );
+        let leap_month = Calendar::Chinese.fields(gregorian_day(2023, 3, 22));
+        assert_eq!(
+            (leap_month.year, leap_month.month, leap_month.day),
+            (2023, 3, 1)
+        );
+        assert_eq!(
+            leap_month.month_code,
+            MonthCode {
+                number: 2,
+                leap: true
+            }
+        );
     }
 }

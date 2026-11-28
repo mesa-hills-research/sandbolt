@@ -1,3 +1,4 @@
+use sandbolt_intl::calendar::SUPPORTED_CALENDARS;
 use sandbolt_intl::display_names::currency_codes;
 
 use crate::builtins::time_zone::primary_identifiers;
@@ -19,7 +20,9 @@ pub(super) fn supported_values<'s>(
         heap.string(key).len() as usize == text.len()
             && heap.string_units(key).eq(text.bytes().map(u16::from))
     };
-    let array = if is_key("currency") {
+    let array = if is_key("calendar") {
+        string_array(ctx, SUPPORTED_CALENDARS.iter().copied())?
+    } else if is_key("currency") {
         string_array(ctx, currency_codes())?
     } else if is_key("timeZone") {
         // The zone database is ordered for case-insensitive lookup.

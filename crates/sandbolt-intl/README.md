@@ -14,6 +14,8 @@ Segmentation follows the default Unicode grapheme, word and sentence rules. Word
 
 Generate the `Intl.DisplayNames` tables with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. Use `--check` to compare the output with the checked-in files. The tables store local names and follow CLDR parent locales for inherited names.
 
-The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/tree/031d9e89f6a3fd26a14491e090729d46094328fd). Pass the source checkout to `python3 -I tools/generate_calendars.py --only ummalqura`, or add `--check` to compare it with the checked-in tables. The generator verifies the SHA-256 of each input. No tool or network access is needed at build time. The calendar data uses the Unicode License v3 in `LICENSE-ICU4X`.
+The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/tree/031d9e89f6a3fd26a14491e090729d46094328fd). Pass the source checkout to `python3 -I tools/generate_calendars.py`, or add `--check` to compare it with the checked-in tables. The generator verifies the SHA-256 of each input. No tool or network access is needed at build time. The calendar data uses the Unicode License v3 in `LICENSE-ICU4X`.
 
 Umm al-Qura uses the KACST month starts supplied by ICU4C for 1300–1600 AH (2,107 bytes). Outside those years it uses the civil Hijri calendar.
+
+Chinese and Dangi use the ICU4X lunisolar tables for 1900–2102 (1,421 bytes each). They cover Qing rules through 1911 and the modern Chinese and Korean rules from 1912. Outside the tables, mean solar terms and new moons approximate the calendar, with the calculated years anchored to the recorded dates at both ends.
