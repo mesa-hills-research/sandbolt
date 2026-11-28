@@ -283,6 +283,23 @@ fn temporal_partial_dates_keep_references_and_convert_without_time() {
 }
 
 #[test]
+fn year_month_rounding_checks_the_far_end_of_an_exact_difference() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = eval(
+        &mut engine,
+        "const a = Temporal.PlainYearMonth.from('+275759-09');
+         const b = Temporal.PlainYearMonth.from('+275760-09');
+         try {
+           a.until(b, { smallestUnit: 'year' });
+           'returned';
+         } catch (error) {
+           a.until(b).toString() + '/' + error.name;
+         }",
+    );
+    assert_eq!(result, "P1Y/RangeError");
+}
+
+#[test]
 fn listing_global_names_creates_nothing() {
     let mut engine = engine();
     let listed = eval(

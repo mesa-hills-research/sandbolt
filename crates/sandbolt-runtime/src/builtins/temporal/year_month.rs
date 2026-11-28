@@ -112,14 +112,18 @@ fn difference<'s, const SINCE: bool>(
         date: first_of_month(ctx, to)?,
         time: Time(0),
     };
-    let result = duration::date_difference(
-        ctx,
-        start,
-        end,
-        largest,
-        smallest,
-        increment,
-        mode.negate_if(SINCE),
-    )?;
+    let result = if smallest == Unit::Month && increment == 1 {
+        duration::difference_unrounded(start, end, largest, false)
+    } else {
+        duration::date_difference(
+            ctx,
+            start,
+            end,
+            largest,
+            smallest,
+            increment,
+            mode.negate_if(SINCE),
+        )?
+    };
     duration::make_duration(ctx, None, if SINCE { result.negated() } else { result })
 }

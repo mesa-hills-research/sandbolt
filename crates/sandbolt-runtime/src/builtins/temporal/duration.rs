@@ -400,7 +400,7 @@ fn total<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsR
         if let Some(scale) = unit.nanos() {
             (end.nanos() - start.nanos(), scale)
         } else {
-            let (whole, nearer, farther) = calendar_window(ctx, start, end, unit, unit, 1)?;
+            let (whole, nearer, farther) = calendar_window(ctx, start, end, unit, unit, 1, false)?;
             let Some((farther, step)) = farther else {
                 return Ok(Value::number(whole.0[unit as usize] as f64));
             };
@@ -512,7 +512,12 @@ fn anchor(start: DateTime, fields: Duration) -> Option<DateTime> {
     Some(DateTime { date, ..start })
 }
 
-fn difference_unrounded(start: DateTime, end: DateTime, largest: Unit, weeks: bool) -> Duration {
+pub(super) fn difference_unrounded(
+    start: DateTime,
+    end: DateTime,
+    largest: Unit,
+    weeks: bool,
+) -> Duration {
     let direction = (end.nanos() - start.nanos()).signum();
     let mut fields = Duration([0; 10]);
     let mut cursor = start;
@@ -559,6 +564,7 @@ fn calendar_window(
     largest: Unit,
     smallest: Unit,
     increment: i128,
+    check_exact: bool,
 ) -> JsResult<CalendarWindow> {
     let mut low = difference_unrounded(
         start,
@@ -570,6 +576,12 @@ fn calendar_window(
     low.0[smallest as usize] = low.0[smallest as usize] / increment * increment;
     let nearer = anchor(start, low).ok_or_else(|| range(ctx))?.nanos();
     let sign = (end.nanos() - nearer).signum();
+    let sign = if sign == 0 && check_exact {
+        // Calendar rounding validates both ends even when the nearer end is exact.
+        (end.nanos() - start.nanos()).signum()
+    } else {
+        sign
+    };
     if sign == 0 {
         return Ok((low, nearer, None));
     }
@@ -601,8 +613,15 @@ pub(super) fn date_difference(
         ));
     }
     if smallest <= Unit::Day {
-        let (mut low, nearer, farther) =
-            calendar_window(ctx, start, end, largest, smallest, increment)?;
+        let (mut low, nearer, farther) = calendar_window(
+            ctx,
+            start,
+            end,
+            largest,
+            smallest,
+            increment,
+            smallest != Unit::Day,
+        )?;
         if let Some((farther, sign)) = farther {
             let width = (farther - nearer).abs();
             let index = low.0[smallest as usize] / increment;

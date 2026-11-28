@@ -743,9 +743,7 @@ test/built-ins/Temporal/PlainYearMonth/compare/calendar-temporal-object.js
 test/built-ins/Temporal/PlainYearMonth/from/calendar-temporal-object.js
 test/built-ins/Temporal/PlainYearMonth/prototype/equals/calendar-temporal-object.js
 test/built-ins/Temporal/PlainYearMonth/prototype/since/calendar-temporal-object.js
-test/built-ins/Temporal/PlainYearMonth/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js
 test/built-ins/Temporal/PlainYearMonth/prototype/until/calendar-temporal-object.js
-test/built-ins/Temporal/PlainYearMonth/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js
 test/built-ins/Temporal/PlainYearMonth/prototype/with/yearmonthlike-invalid.js
 test/built-ins/Temporal/ZonedDateTime/argument-convert.js
 test/built-ins/Temporal/ZonedDateTime/builtin.js
