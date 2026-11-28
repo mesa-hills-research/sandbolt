@@ -435,8 +435,14 @@ fn data_view_rechecks_bounds_and_preserves_byte_order() {
         let shrink = resize_during(ctx, buf, 1, number(0));
         let result = invoke(ctx, view, "setUint16", &[zero, shrink]);
         error(ctx, result, ErrorKind::Type);
+        assert_eq!(number_prop(ctx, view, "byteLength"), 0.0);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 0.0);
+        call_method(ctx, buf, "resize", &[grow]);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 2.0);
         let id = ctx.object_id(buf).unwrap();
         detach_array_buffer(ctx, id).unwrap();
+        assert_eq!(number_prop(ctx, view, "byteLength"), 0.0);
+        assert_eq!(number_prop(ctx, view, "byteOffset"), 0.0);
         let result = invoke(ctx, view, "getFloat16", &[zero]);
         error(ctx, result, ErrorKind::Type);
         assert_eq!(named(ctx, view, "buffer").unwrap(), ctx.get(buf));

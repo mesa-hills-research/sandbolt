@@ -124,8 +124,9 @@ pub(super) fn dispatch<'s>(
         return Ok(Value::object(view.buffer));
     }
     if op < 3 {
-        let len = length(ctx.heap(), view)
-            .ok_or_else(|| ctx.throw_type_error("DataView is out of bounds"))?;
+        let Some(len) = length(ctx.heap(), view) else {
+            return Ok(number(0));
+        };
         return Ok(number(if op == 1 { len } else { view.byte_offset }));
     }
     let op = op - 3;

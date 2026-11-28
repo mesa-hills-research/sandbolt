@@ -666,16 +666,6 @@ test/annexB/built-ins/RegExp/prototype/compile/this-cross-realm-instance.js
 test/annexB/built-ins/RegExp/prototype/compile/this-subclass-instance.js
 test/staging/sm/statements/regress-642975.js
 
-# DataView byteLength and byteOffset throw for a detached or out-of-bounds view.
-# They throw a TypeError when the buffer is detached or has shrunk past the view. The spec now has
-# them return 0.
-test/built-ins/DataView/prototype/byteLength/detached-buffer.js
-test/built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js
-test/built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js
-test/built-ins/DataView/prototype/byteOffset/detached-buffer.js
-test/built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js
-test/built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js
-
 # Atomics functions read the typed array's length after converting their arguments.
 # When the conversion detaches or shrinks the buffer, they throw a RangeError for the index. The
 # spec reads the length first, then throws a TypeError for a detached buffer, and Atomics.notify
