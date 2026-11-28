@@ -548,6 +548,431 @@ fn format_to_parts<'s>(
     format_inputs::<true>(ctx, &state, input, None)
 }
 
+#[cfg(test)]
+#[test]
+fn a_date_style_can_be_a_closer_component_match() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('ha', {
+            timeZone:'UTC', weekday:'long', year:'numeric', month:'long', day:'numeric',
+            hour:'2-digit', minute:'2-digit'
+        });
+        f.formatToParts(Date.UTC(2006,2,4,1,5)).map(p => p.type).join(' ');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "weekday literal day literal month literal year literal hour literal minute"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_months_use_the_short_date_time_join() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('fr', {
+            timeZone:'UTC', year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'
+        });
+        f.format(Date.UTC(2006,2,4,1,5));
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "04/03/2006 01:05");
+}
+
+#[cfg(test)]
+#[test]
+fn minutes_and_fractional_seconds_include_the_seconds_field() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('ckb-IR', {
+            timeZone:'UTC', calendar:'persian', numberingSystem:'arab', minute:'2-digit', fractionalSecondDigits:3
+        });
+        f.formatToParts(Date.UTC(2006,2,4,1,5,7,891)).map(p => p.type + ':' + p.value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "minute:٠٥|literal::|second:٠٧|literal:٫|fractionalSecond:٨٩١"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_skeletons_treat_one_to_three_weekday_letters_as_short() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const instant = Date.UTC(1999, 0, 13, 23, 58);
+        const ja = new Intl.DateTimeFormat('ja', {timeZone:'UTC', weekday:'short', month:'short', day:'numeric'});
+        const en = new Intl.DateTimeFormat('en-u-ca-japanese', {timeZone:'UTC', weekday:'short', day:'numeric'});
+        [ja.format(instant), en.format(instant)].join('|')
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "1月13日(水)|13 Wed");
+}
+
+#[cfg(test)]
+#[test]
+fn flexible_day_periods_keep_language_rules_across_scripts() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('zh-TW', {
+            timeZone:'UTC', hour:'numeric', minute:'2-digit', dayPeriod:'short'
+        });
+        [1, 10].map(hour => f.formatToParts(Date.UTC(2006,2,4,hour,5)).find(p => p.type === 'dayPeriod').value).join('|')
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "凌晨|上午");
+}
+
+#[cfg(test)]
+#[test]
+fn time_ranges_spanning_local_dates_show_both_dates() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'America/Los_Angeles', hour:'2-digit', minute:'2-digit'
+        });
+        const start = 1285599629000;
+        const end = start + 31 * 86400000;
+        const dateSources = f.formatRangeToParts(start, end)
+            .filter(p => p.type === 'day').map(p => p.source).join(',');
+        [f.formatRange(start, end), dateSources, f.formatRange(start, start + 1)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "27.9.2010, 08:00\u{2009}–\u{2009}28.10.2010, 08:00|startRange,endRange|08:00"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_uses_the_standard_join_for_a_shared_date() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'UTC', day:'numeric', month:'long', year:'numeric', hour:'2-digit', minute:'2-digit'
+        });
+        const start = 1285599629000;
+        [f.format(start), f.formatRange(start, start + 7 * 3600000)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "27. September 2010 um 15:00|27. September 2010, 15:00–22:00 Uhr"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_marks_literals_outside_endpoint_spans_as_shared() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'UTC', hour:'2-digit', minute:'2-digit'
+        });
+        const start = Date.UTC(2010,8,27,15);
+        f.formatRangeToParts(start, start + 7 * 3600000).map(p => p.source + ':' + p.value).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "startRange:15|startRange::|startRange:00|shared:–|endRange:22|endRange::|endRange:00|shared: Uhr"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_keeps_cldr_numeric_day_and_month_widths() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('en', {
+            timeZone:'UTC', day:'2-digit', month:'2-digit', year:'2-digit'
+        });
+        const start = Date.UTC(2014,10,20), end = Date.UTC(2014,11,6);
+        [f.format(end), f.formatRange(start, end)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "12/06/14|11/20/14\u{2009}–\u{2009}12/6/14");
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_checks_clock_fields_above_the_displayed_precision() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const a = Date.UTC(2019,2,10,1,23,45,321);
+        const seconds = new Intl.DateTimeFormat('en', {timeZone:'UTC', second:'numeric'});
+        const fraction = new Intl.DateTimeFormat('en', {timeZone:'UTC', fractionalSecondDigits:1});
+        [seconds.formatRange(a, a + 100), seconds.formatRange(a, a + 3660000),
+         fraction.formatRange(a, a + 1000), fraction.formatRange(a, a + 1)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "45|45\u{2009}–\u{2009}45|3\u{2009}–\u{2009}3|3\u{2009}–\u{2009}3"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn omitted_calendar_fields_can_distinguish_day_ranges() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const d = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric'});
+        const md = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric', month:'long'});
+        const ed = new Intl.DateTimeFormat('en', {timeZone:'UTC', day:'numeric', weekday:'short'});
+        const a = Date.UTC(2007,9,10), b = Date.UTC(2007,10,10), c = Date.UTC(2008,9,10);
+        [d.formatRange(a,b), d.formatRange(a,c), md.formatRange(a,c), ed.formatRange(a,c), d.format(a)].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "10/10\u{2009}–\u{2009}11/10|10/10/2007\u{2009}–\u{2009}10/10/2008|October 10, 2007\u{2009}–\u{2009}October 10, 2008|10 Wed\u{2009}–\u{2009}10 Fri|10"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_checks_calendar_fields_before_rendering() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const y = new Intl.DateTimeFormat('en', {timeZone:'UTC', year:'2-digit'});
+        const m = new Intl.DateTimeFormat('en', {timeZone:'UTC', month:'long'});
+        const e = new Intl.DateTimeFormat('en', {timeZone:'UTC', weekday:'narrow'});
+        const a = Date.UTC(2000,0,1), b = Date.UTC(2100,0,1);
+        [y.formatRange(a,b), m.formatRange(a,b), m.formatRange(a,a+86400000),
+         e.formatRange(Date.UTC(2026,0,1),Date.UTC(2026,0,8))].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "00\u{2009}–\u{2009}00|January\u{2009}–\u{2009}January|January|T\u{2009}–\u{2009}T"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_matches_patterns_for_date_components_from_a_style() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('en', {
+            timeZone:'UTC', year:'numeric', month:'long', day:'numeric', weekday:'long'
+        });
+        f.formatRange(Date.UTC(2007,9,10),Date.UTC(2007,10,10));
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "Wednesday, October 10\u{2009}–\u{2009}Saturday, November 10, 2007"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn date_range_uses_flexible_day_period_interval_patterns() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('zh-HK', {
+            timeZone:'UTC', hour:'numeric', hour12:true, dayPeriod:'short'
+        });
+        f.formatRange(Date.UTC(2010,8,27,10),Date.UTC(2010,8,27,13));
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "上午10時 – 下午1時");
+}
+
+#[cfg(test)]
+#[test]
+fn unrequested_era_can_be_omitted_by_a_calendar_interval() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const implicit = new Intl.DateTimeFormat('th', {timeZone:'UTC', year:'numeric'});
+        const explicit = new Intl.DateTimeFormat('th', {timeZone:'UTC', year:'numeric', era:'short'});
+        const start = Date.UTC(2007,9,10), end = Date.UTC(2008,9,10);
+        [implicit.format(start), implicit.formatRange(start,end),
+         explicit.formatRangeToParts(start,end).some(p => p.type==='era')].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "พ.ศ. 2550|2550–2551|true");
+}
+
+#[cfg(test)]
+#[test]
+fn zone_names_include_the_signed_zero_when_formatted_as_offsets() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        ['shortOffset','longOffset','short','long'].map(timeZoneName => new Intl.DateTimeFormat('en', {
+            timeZone:'Europe/London', timeZoneName
+        }).formatToParts(Date.UTC(2004,0,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "GMT+0|GMT+00:00|GMT+0|GMT+00:00");
+}
+
+#[cfg(test)]
+#[test]
+fn zone_names_respect_cldr_no_inheritance_markers() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        ['en-US','en-GB'].map(locale => new Intl.DateTimeFormat(locale, {
+            timeZone:'America/Los_Angeles', timeZoneName:'short'
+        }).formatToParts(Date.UTC(2004,0,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "PST|GMT-8");
+}
+
+#[cfg(test)]
+#[test]
+fn zone_names_use_metazone_offsets_for_daylight_labels() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('en', {timeZone:'Europe/Dublin', timeZoneName:'long'});
+        [0,6].map(month => f.formatToParts(Date.UTC(2013,month,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "GMT+00:00|Irish Standard Time");
+}
+
+#[cfg(test)]
+#[test]
+fn zone_names_use_the_standard_name_without_nearby_daylight_time() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const names = [ ['en','America/Phoenix','shortGeneric',2004,6], ['en','America/Denver','shortGeneric',2004,6],
+                        ['en','America/Denver','shortGeneric',2004,0], ['en','America/Denver','shortGeneric',2500,0],
+                        ['en','Asia/Kolkata','longGeneric',2004,6], ['ja','Asia/Tokyo','longGeneric',2004,6] ];
+        names.map(([locale,timeZone,timeZoneName,year,month]) => new Intl.DateTimeFormat(locale, {
+            timeZone,timeZoneName
+        }).formatToParts(Date.UTC(year,month,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "MST|MT|MT|MT|India Standard Time|日本標準時");
+}
+
+#[cfg(test)]
+#[test]
+fn japanese_textual_era_years_use_their_cldr_numbering() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const make = options => new Intl.DateTimeFormat('ja-u-ca-japanese', {timeZone:'UTC', ...options});
+        const after = Date.UTC(1989,0,15), before = Date.UTC(1989,0,5), next = Date.UTC(1990,0,15);
+        const full = make({year:'numeric',era:'short',month:'short',day:'numeric'});
+        const long = make({dateStyle:'long', numberingSystem:'arab'});
+        const short = make({dateStyle:'short', numberingSystem:'arab'});
+        [full.formatRange(before,after), long.format(after), long.format(next), short.format(after)].join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "昭和64年1月5日～平成元年1月15日|平成元年١月١٥日|平成2年١月١٥日|H١/١/١٥"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn lunisolar_ranges_track_related_year_and_year_name_independently() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        ['chinese','dangi'].map(calendar => {
+            const f = new Intl.DateTimeFormat('en-US', {calendar,timeZone:'UTC'});
+            return f.formatRangeToParts(Date.UTC(2000,0,1),Date.UTC(1900,0,1))
+                .filter(p => p.type === 'relatedYear').map(p => p.source+':'+p.value).join(',');
+        }).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        "startRange:1999,endRange:1899|startRange:1999,endRange:1899"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn unnamed_zero_offset_keeps_its_default_zone_name() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const zdt = new Temporal.ZonedDateTime(0n, '+00:00');
+        const f = new Intl.DateTimeFormat('en', {timeZone:'+00:00', timeZoneName:'longOffset'});
+        [zdt.toLocaleString('en').split(' ').at(-1),
+         f.formatToParts(0).find(p => p.type === 'timeZoneName').value].join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "GMT|GMT+00:00");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
@@ -594,7 +1019,7 @@ pub(in crate::builtins) fn temporal_locale_string<'s>(
     let state = create(ctx, args, required, Defaults::Date, input.zone.take())?;
     let format = temporal_format(ctx, &state, input.kind, input.calendar)?;
     let id = state.zone_id();
-    let date = temporal_fields(format.calendar, &state.zone, id.as_str(), &input);
+    let date = temporal_fields(format, &state.zone, id.as_str(), &input);
     output::<false>(ctx, format, date, None)
 }
 
@@ -711,9 +1136,13 @@ fn format_inputs<const PARTS: bool>(
             } else {
                 None
             };
-            let calendar = state.format.calendar;
             let make = |timestamp: i64| {
-                fields(calendar, &state.zone, id, i128::from(timestamp) * 1_000_000)
+                fields(
+                    state.format,
+                    &state.zone,
+                    id,
+                    i128::from(timestamp) * 1_000_000,
+                )
             };
             output::<PARTS>(ctx, state.format, make(start), end.map(make))
         }
@@ -739,7 +1168,7 @@ fn format_inputs<const PARTS: bool>(
                 );
             }
             let format = temporal_format(ctx, state, start.kind, start.calendar)?;
-            let make = |input| temporal_fields(format.calendar, &state.zone, id, input);
+            let make = |input| temporal_fields(format, &state.zone, id, input);
             output::<PARTS>(ctx, format, make(&start), end.as_ref().map(make))
         }
         _ => Err(ctx.throw_type_error("The date range endpoints have different types")),
@@ -747,22 +1176,23 @@ fn format_inputs<const PARTS: bool>(
 }
 
 fn temporal_fields<'a>(
-    calendar: Calendar,
+    format: Format,
     zone: &'a time_zone::TimeZone,
     zone_id: &'a str,
     input: &LocaleInput,
 ) -> DateFields<'a> {
     if matches!(input.kind, LocaleKind::Instant | LocaleKind::Zoned) {
-        fields(calendar, zone, zone_id, input.nanos)
+        fields(format, zone, zone_id, input.nanos)
     } else {
         local_fields(
-            calendar,
+            format.calendar,
             input.nanos,
             ZoneFields {
                 id: "",
                 utc: false,
                 offset: 0,
                 daylight: false,
+                stable_standard: false,
                 epoch_seconds: 0,
             },
         )
@@ -770,7 +1200,7 @@ fn temporal_fields<'a>(
 }
 
 fn fields<'a>(
-    calendar: Calendar,
+    format: Format,
     zone: &'a time_zone::TimeZone,
     zone_id: &'a str,
     timestamp: i128,
@@ -786,10 +1216,11 @@ fn fields<'a>(
         utc: matches!(zone, time_zone::TimeZone::Utc(_)),
         offset,
         daylight: zone.is_daylight(epoch_seconds),
+        stable_standard: format.uses_generic_zone() && zone.has_stable_standard_time(epoch_seconds),
         epoch_seconds,
     };
     local_fields(
-        calendar,
+        format.calendar,
         timestamp + i128::from(offset) * 1_000_000_000,
         zone,
     )

@@ -36,8 +36,10 @@ FIELD = re.compile(r"[a-zA-Z]")
 PATH_STEP = re.compile(r"([\w-]+)(?:\[@(\w+)='([^']+)'\])?")
 
 
-def compile_pattern(pattern):
+def compile_pattern(pattern, japanese_year=False):
     """Encode a field as NUL, field letter and width. Other bytes are literal."""
+    # Japanese year notation uses jpanyear only in a textual era date.
+    japanese_year = japanese_year and "年" in pattern
     output = []
     i, quoted = 0, False
     while i < len(pattern):
@@ -56,7 +58,7 @@ def compile_pattern(pattern):
             start = i
             while i < len(pattern) and pattern[i] == c:
                 i += 1
-            output.append("\0" + c + chr(33 + i - start))
+            output.append("\0" + ("f" if c == "y" and japanese_year else c) + chr(33 + i - start))
         else:
             output.append(c)
     if quoted:
@@ -85,6 +87,9 @@ def flatten(node, key, values, aliases):
         if len(node):
             for child in node:
                 flatten(child, key, values, aliases)
+        elif node.text == "∅∅∅" and len(key) == 4 and key[0][0] == "timeZoneNames":
+            # A suppressed zone name stops inheritance; it is not a missing row.
+            values[key] = ""
         elif node.text not in (None, "↑↑↑", "∅∅∅"):
             values[key] = node.text
 
@@ -166,11 +171,14 @@ class Dates:
         calendar = path(f"calendars/calendar[@type='{kind}']")
         time = calendar + path("dateTimeFormats")
         result = {}
+        japanese_year = kind == "japanese" and locale.partition("_")[0] == "ja"
         for style in STYLES:
-            source = self.find(locale, calendar + path(
-                f"dateFormats/dateFormatLength[@type='{style}']/dateFormat/pattern"), prefer_ascii=True)
+            stem = calendar + path(f"dateFormats/dateFormatLength[@type='{style}']/dateFormat")
+            source = self.find(locale, stem + (step("pattern", numbers="y=jpanyear"),)) if japanese_year else None
+            if source is None:
+                source = self.find(locale, stem + path("pattern"), prefer_ascii=True)
             if source is not None:
-                result[f"#date/{style}"] = compile_pattern(source)
+                result[f"#date/{style}"] = compile_pattern(source, japanese_year)
         candidates = time + path("availableFormats")
         for key in self.alias_keys(locale, candidates):
             attrs = dict(key[-1][1])
@@ -178,8 +186,8 @@ class Dates:
             if "alt" not in attrs and all(c in "GyUrMLdEec" for c in skeleton):
                 value = self.find(locale, key, prefer_ascii=True)
                 if value is not None:
-                    result[f"p/{skeleton}"] = compile_pattern(value)
-        self.intervals(locale, time, result, self.alias_keys)
+                    result[f"p/{skeleton}"] = compile_pattern(value, japanese_year)
+        self.intervals(locale, time, result, self.alias_keys, japanese_year)
         for width, variant in NAME_WIDTHS:
             for context, local_kind in (("format", "M"), ("stand-alone", "L")):
                 stem = calendar + path(f"months/monthContext[@type='{context}']/monthWidth[@type='{width}']")
@@ -206,7 +214,7 @@ class Dates:
                 result[f"n/U/3/{year}"] = self.find(locale, stem + path(f"cyclicName[@type='{year}']"))
         return result
 
-    def intervals(self, locale, time, output, keys):
+    def intervals(self, locale, time, output, keys, japanese_year=False):
         intervals = time + path("intervalFormats")
         fallback = self.find(locale, intervals + path("intervalFormatFallback"))
         if fallback is not None:
@@ -225,14 +233,20 @@ class Dates:
                     if prefix == "latestFirst:":
                         difference += "!"
                     break
-            output[f"r/{skeleton}/{difference}"] = compile_pattern(value)
+            output[f"r/{skeleton}/{difference}"] = compile_pattern(value, japanese_year)
 
     def locale(self, locale):
         out = {}
-        for ancestor in self.ancestors(locale):
-            if ancestor in self.periods:
-                out["#periods"] = self.periods[ancestor]
-                break
+        if locale == "ja":
+            rules = self.cldr.xml("rbnf/ja.xml").findtext("rbnf/rulesetGrouping[@type='SpelloutRules']/rbnfRules")
+            year = rules.split("%spellout-numbering-year-latn:\n", 1)[1].split("\n%", 1)[0]
+            out["#first-year"] = re.search(r"^1: (.+);$", year, re.MULTILINE)[1]
+        # Only the names use main locale inheritance. The supplemental
+        # clock rules can carry across scripts without mixing their text.
+        rules_locale = locale
+        while rules_locale not in self.periods:
+            rules_locale = rules_locale.rpartition("_")[0] or "root"
+        out["#periods"] = self.periods[rules_locale]
         calendar = path("calendars/calendar[@type='gregorian']")
         date_time = calendar + path("dateTimeFormats")
         for style in STYLES:
@@ -246,6 +260,8 @@ class Dates:
                        self.find(locale, stem + path("dateTimeFormat[@type='standard']/pattern")))
             at_time = self.find(locale, stem + path("dateTimeFormat[@type='atTime']/pattern"))
             out[f"#join/{style}"] = compile_pattern(at_time or default)
+            if style == "medium":
+                out["#join/interval"] = compile_pattern(default)
         for key in self.under(locale, date_time + path("availableFormats")):
             attrs = dict(key[-1][1])
             skeleton = attrs["id"]
@@ -289,10 +305,22 @@ class Dates:
     def zones(self):
         def timestamp(text):
             return int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()) if text else ""
+        def offset(text):
+            sign = -1 if text[0] == "-" else 1
+            seconds = 0
+            for value, unit in zip(text[1:].split(":"), (3600, 60, 1)):
+                seconds += int(value) * unit
+            return sign * seconds
+
+        def interval(entry):
+            value = f"{timestamp(entry.get('from'))}/{timestamp(entry.get('to'))}/{entry.get('mzone')}"
+            if "stdOffset" in entry.attrib:
+                value += f"/{offset(entry.attrib['stdOffset'])}/{offset(entry.attrib['dstOffset'])}"
+            return value
+
         zones = {}
         for zone in self.cldr.xml("supplemental/metaZones.xml").findall("metaZones/metazoneInfo/timezone"):
-            zones[zone.get("type")] = " ".join(
-                f"{timestamp(e.get('from'))}/{timestamp(e.get('to'))}/{e.get('mzone')}" for e in zone)
+            zones[zone.get("type")] = [interval(entry) for entry in zone]
         for _, item in self.cldr.types("bcp47/timezone.xml"):
             aliases = item.get("alias", "").split()
             target = next((name for name in aliases if name in zones), None)
@@ -300,13 +328,25 @@ class Dates:
                 for name in aliases:
                     zones.setdefault(name, zones[target])
         return {f"{name}/{i}": interval for name, intervals in zones.items()
-                for i, interval in enumerate(intervals.split())}
+                for i, interval in enumerate(intervals)}
 
     def generate(self):
         local = set(self.cldr.locales)
         locales = {ancestor for locale in local for ancestor in self.ancestors(locale)}
         data = {locale: self.locale(locale) for locale in locales}
         data["#zones"] = self.zones()
+        # Lookup can match a region without a script when CLDR supplies the
+        # likely script's patterns. The alias inherits the target's records.
+        aliases = {}
+        for locale in sorted(local):
+            match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
+            if match:
+                language, _, region = match.groups()
+                short = f"{language}_{region}"
+                if short not in data and self.cldr.likely.get(tag(short)) == locale.replace("_", "-"):
+                    aliases[short] = locale
+        for alias, target in aliases.items():
+            data[alias] = data[target]
         ordered = sorted(data, key=tag)
         ids = {locale: i for i, locale in enumerate(ordered)}
         assert len(ids) <= 0x7fff
@@ -325,9 +365,10 @@ class Dates:
         lists_bytes = bytearray()
         for locale in ordered:
             name = tag(locale)
-            parent = None if locale in ("#zones", "root") else self.cldr.parent(locale)
+            parent = None if locale in ("#zones", "root") else aliases.get(locale, self.cldr.parent(locale))
             inherited = data[parent] if parent is not None else {}
-            parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if locale not in local else 0)
+            parent_only = locale not in local and locale not in aliases
+            parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if parent_only else 0)
             entries = tuple(sorted((k, v) for k, v in data[locale].items() if inherited.get(k) != v))
             if entries not in lists:
                 start = len(lists_bytes)

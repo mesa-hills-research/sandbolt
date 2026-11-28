@@ -52,6 +52,8 @@ def currency_field(key):
         return code, "n" if alt else "s"
     if field == "displayName" and not alt:
         return code, attrs.get("count", "name")
+    if field in ("decimal", "group") and not alt:
+        return code, field
     return None
 
 
@@ -225,7 +227,8 @@ class NumberData:
                     width = dict(key[1][1]).get("type")
                     unit = dict(key[2][1]).get("type", "").partition("-")[2]
                     field, attrs = key[3][0], dict(key[3][1])
-                    if attrs.get("alt") or not width:
+                    # A stand-alone number or duration does not select a grammatical case.
+                    if attrs.get("alt") or "case" in attrs or not width:
                         continue
                     if key[2][0] == "compoundUnit" and dict(key[2][1]).get("type") == "per" and field == "compoundUnitPattern":
                         records[f"{tag(locale)}|{width[0]}|per"] = compile_pair(value)
@@ -410,11 +413,14 @@ def compile_name(value, operation, unquote=False):
     def affix(text):
         if unquote:
             text = "".join(c for c, _ in tokenize(text))
-        stripped = text.strip()
-        if not stripped:
+        # Direction marks and spacing at the edge are literal parts.
+        marks = "\u061c\u200e\u200f"
+        a = next((i for i, c in enumerate(text) if not c.isspace() and c not in marks), None)
+        if a is None:
             return text
-        a = len(text) - len(text.lstrip())
-        return text[:a] + operation + stripped + LITERAL + text[a + len(stripped):]
+        suffix = next(i for i, c in enumerate(reversed(text)) if not c.isspace() and c not in marks)
+        b = len(text) - suffix
+        return text[:a] + operation + text[a:b] + LITERAL + text[b:]
     return VALUE.join(map(affix, value.split("{0}")))
 
 

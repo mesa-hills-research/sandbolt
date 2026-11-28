@@ -6,6 +6,7 @@ mod calendar_arithmetic;
 mod casing;
 mod collation;
 mod display_names;
+mod formatting;
 mod locale;
 mod locale_values;
 mod normalization;
@@ -23,6 +24,7 @@ fn icu_conformance() {
     casing::register(&mut suite);
     collation::register(&mut suite);
     display_names::register(&mut suite);
+    formatting::register(&mut suite);
     locale::register(&mut suite);
     locale_values::register(&mut suite);
     normalization::register(&mut suite);

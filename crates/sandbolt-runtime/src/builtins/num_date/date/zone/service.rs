@@ -243,6 +243,11 @@ impl TimeZone {
         }
     }
 
+    #[cfg(feature = "intl-datetime")]
+    pub(crate) fn has_stable_standard_time(&self, utc: i64) -> bool {
+        matches!(self, Self::Named(zone) if !zone.rules.has_nearby_daylight(utc))
+    }
+
     pub(crate) fn offset(&self, ns: i128) -> i128 {
         i128::from(self.offset_seconds(ns.div_euclid(SECOND) as i64)) * SECOND
     }

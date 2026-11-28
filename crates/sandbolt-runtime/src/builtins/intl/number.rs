@@ -1,7 +1,7 @@
 use sandbolt_intl::decimal::{DigitOptions, MathematicalValue, RoundingMode, RoundingPriority};
 use sandbolt_intl::number::{
-    CurrencyDisplay, Grouping, Notation, NumberFormat, NumberLocale, NumberingSystem, SignDisplay,
-    Sink, Style, Unit, Width, currency_digits,
+    CurrencyDisplay, Grouping, Notation, NumberFormat, NumberLocale, NumberingSystem, RangeLayer,
+    SignDisplay, Sink, Style, Unit, Width, currency_digits,
 };
 
 use super::*;
@@ -685,7 +685,17 @@ impl Output {
             ctx,
             unit: None,
             source: None,
+            capture_range: false,
         }
+    }
+
+    fn range_sink<'a, 'rt, 's>(
+        &'a mut self,
+        ctx: &'a mut ExecCtx<'rt, 's>,
+    ) -> OutputSink<'a, 'rt, 's> {
+        let mut sink = self.sink(ctx);
+        sink.capture_range = true;
+        sink
     }
 
     fn emit(
@@ -767,6 +777,16 @@ pub(super) struct OutputSink<'a, 'rt, 's> {
     ctx: &'a mut ExecCtx<'rt, 's>,
     pub unit: Option<&'static str>,
     pub source: Option<&'static str>,
+    capture_range: bool,
+}
+
+fn layer_name(layer: RangeLayer) -> Option<&'static str> {
+    match layer {
+        RangeLayer::Number => None,
+        RangeLayer::Exponent => Some("exponent"),
+        RangeLayer::Affix => Some("affix"),
+        RangeLayer::Unit => Some("unit"),
+    }
 }
 
 impl Sink for OutputSink<'_, '_, '_> {
@@ -778,6 +798,128 @@ impl Sink for OutputSink<'_, '_, '_> {
     fn poll(&mut self) -> JsResult<()> {
         self.ctx.tick_interrupt(1024)
     }
+    fn range_layer(&mut self, layer: RangeLayer) {
+        // Endpoint buffers record render layers in the source slot. The
+        // assembled output assigns the ECMA-402 range sources.
+        if self.capture_range {
+            self.source = layer_name(layer);
+        }
+    }
+}
+
+struct RangeLayers {
+    inside_unit: (usize, usize),
+    body: (usize, usize),
+    exponent: bool,
+}
+
+impl RangeLayers {
+    fn of(output: &Output) -> Self {
+        let take = |(start, end): (usize, usize), layer| {
+            let spans = &output.spans[start..end];
+            let layer = layer_name(layer);
+            let head = spans.iter().take_while(|p| p.source == layer).count();
+            let tail = spans[head..]
+                .iter()
+                .rev()
+                .take_while(|p| p.source == layer)
+                .count();
+            (start + head, end - tail)
+        };
+        let inside_unit = take((0, output.spans.len()), RangeLayer::Unit);
+        let body = take(inside_unit, RangeLayer::Affix);
+        Self {
+            inside_unit,
+            body,
+            exponent: output
+                .spans
+                .iter()
+                .any(|span| span.source == layer_name(RangeLayer::Exponent)),
+        }
+    }
+}
+
+fn assemble_range(
+    ctx: &mut ExecCtx<'_, '_>,
+    format: NumberFormat,
+    first: &Output,
+    second: &Output,
+    result: &mut Output,
+) -> JsResult<()> {
+    let a = RangeLayers::of(first);
+    let b = RangeLayers::of(second);
+    let same = |a: (usize, usize), b: (usize, usize)| {
+        let (a_start, a_end) = a;
+        let (b_start, b_end) = b;
+        first
+            .fields()
+            .take(a_start)
+            .map(|(p, s)| (p.kind, s))
+            .eq(second.fields().take(b_start).map(|(p, s)| (p.kind, s)))
+            && first
+                .fields()
+                .skip(a_end)
+                .map(|(p, s)| (p.kind, s))
+                .eq(second.fields().skip(b_end).map(|(p, s)| (p.kind, s)))
+    };
+    let share_unit = same(a.inside_unit, b.inside_unit);
+    let affix = || {
+        first
+            .fields()
+            .take(a.body.0)
+            .skip(a.inside_unit.0)
+            .chain(first.fields().take(a.inside_unit.1).skip(a.body.1))
+    };
+    let share_affix = share_unit
+        && same(a.body, b.body)
+        && affix().map(|(_, text)| text.chars().count()).sum::<usize>() > 1;
+    let bounds = if share_affix {
+        [a.body, b.body]
+    } else if share_unit {
+        [a.inside_unit, b.inside_unit]
+    } else {
+        [(0, first.spans.len()), (0, second.spans.len())]
+    };
+    let spaced = a.exponent
+        || !share_affix && affix().next().is_some()
+        || !share_unit && a.inside_unit != (0, first.spans.len());
+    let shared = Some("shared");
+    for (span, text) in first.fields().take(bounds[0].0) {
+        result.emit(ctx, span.kind, text, shared, None)?;
+    }
+    let mut seen = 0;
+    let mut status = Ok(());
+    format.for_each_range_token(|arg, literal| {
+        if status.is_err() {
+            return;
+        }
+        status = (|| {
+            if let Some(end) = arg {
+                seen += 1;
+                let input = if end { second } else { first };
+                let (start, stop) = bounds[usize::from(end)];
+                let source = Some(if end { "endRange" } else { "startRange" });
+                for (span, text) in input.fields().take(stop).skip(start) {
+                    result.emit(ctx, span.kind, text, source, None)?;
+                }
+            } else {
+                let pad = spaced && seen == 1;
+                if pad && !literal.starts_with(char::is_whitespace) {
+                    result.emit(ctx, "literal", " ", shared, None)?;
+                }
+                result.emit(ctx, "literal", literal, shared, None)?;
+                if pad && !literal.ends_with(char::is_whitespace) {
+                    result.emit(ctx, "literal", " ", shared, None)?;
+                }
+            }
+            Ok(())
+        })();
+    });
+    status?;
+    for (span, text) in first.fields().skip(bounds[0].1) {
+        result.emit(ctx, span.kind, text, shared, None)?;
+    }
+    Ok(())
 }
 
 fn format_range<'s, const PARTS: bool>(
@@ -803,78 +945,72 @@ fn format_range<'s, const PARTS: bool>(
             }
             let mut first = Output::new(true);
             let mut second = Output::new(true);
-            format.format(&start, &mut first.sink(ctx))?;
-            format.format(&end, &mut second.sink(ctx))?;
+            format.format(&start, &mut first.range_sink(ctx))?;
+            format.format(&end, &mut second.range_sink(ctx))?;
             let mut result = Output::new(PARTS);
             if first.text() == second.text() {
                 let mut sink = result.sink(ctx);
                 sink.source = Some("shared");
-                format.approximate(&mut sink)?;
-                for (span, text) in first.fields() {
-                    sink.part(span.kind, text)?;
-                }
+                format.format_approximate(&start, &mut sink)?;
             } else {
-                let leading: usize = first
-                    .fields()
-                    .zip(second.fields())
-                    .take_while(|((a, x), (b, y))| {
-                        a.kind == b.kind
-                            && x == y
-                            && matches!(a.kind, "plusSign" | "minusSign" | "currency" | "literal")
-                            && (matches!(format.sign, SignDisplay::Always) || a.kind == "literal")
-                    })
-                    .count();
-                let trailing: usize = first
-                    .fields()
-                    .rev()
-                    .zip(second.fields().rev())
-                    .take_while(|((a, x), (b, y))| {
-                        a.kind == b.kind
-                            && x == y
-                            && matches!(a.kind, "percentSign" | "unit" | "currency" | "literal")
-                    })
-                    .count();
-                for (span, text) in first.fields().take(leading) {
-                    result.emit(ctx, span.kind, text, Some("shared"), None)?;
-                }
-                let spaced = leading == 0
-                    && trailing == 0
-                    && [first.spans.first(), second.spans.first()]
-                        .into_iter()
-                        .flatten()
-                        .any(|p| matches!(p.kind, "currency" | "plusSign" | "minusSign"));
-                let mut status = Ok(());
-                format.for_each_range_token(|arg, literal| {
-                    if status.is_err() {
-                        return;
-                    }
-                    status = if let Some(end) = arg {
-                        let fields = if end { &second } else { &first };
-                        let source = if end { "endRange" } else { "startRange" };
-                        fields
-                            .fields()
-                            .skip(leading)
-                            .take(fields.spans.len().saturating_sub(leading + trailing))
-                            .try_for_each(|(span, text)| {
-                                result.emit(ctx, span.kind, text, Some(source), None)
-                            })
-                    } else if spaced && literal == "–" {
-                        result.emit(ctx, "literal", " – ", Some("shared"), None)
-                    } else {
-                        result.emit(ctx, "literal", literal, Some("shared"), None)
-                    };
-                });
-                status?;
-                for (span, text) in first
-                    .fields()
-                    .skip(first.spans.len().saturating_sub(trailing))
+                if let Some(category) =
+                    format.range_plural(&start, &end, || ctx.tick_interrupt(1024))?
                 {
-                    result.emit(ctx, span.kind, text, Some("shared"), None)?;
+                    first = Output::new(true);
+                    second = Output::new(true);
+                    format.format_with_range_plural(
+                        &start,
+                        category,
+                        &mut first.range_sink(ctx),
+                    )?;
+                    format.format_with_range_plural(&end, category, &mut second.range_sink(ctx))?;
                 }
+                assemble_range(ctx, format, &first, &second, &mut result)?;
             }
             result.finish(ctx)
         })
     })
+}
+
+#[cfg(test)]
+#[test]
+fn currency_can_have_its_own_decimal_and_grouping_symbols() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.NumberFormat('pt-PT', {style:'currency', currency:'PTE'});
+        [f.formatToParts(5000000), f.formatRangeToParts(1,5)].map(parts =>
+            parts.filter(p => p.type === 'decimal' || p.type === 'group').map(p => p.value).join('')
+        ).join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, ",,$|$$");
+}
+
+#[cfg(test)]
+#[test]
+fn number_ranges_share_whole_affixes_and_select_the_range_plural() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const metres = new Intl.NumberFormat('en', {style:'unit', unit:'meter', unitDisplay:'long'});
+        const fahrenheit = new Intl.NumberFormat('zh-Hant', {style:'unit', unit:'fahrenheit', unitDisplay:'long'});
+        const francs = new Intl.NumberFormat('de-CH', {style:'currency', currency:'CHF'});
+        const scientific = new Intl.NumberFormat('en', {notation:'scientific'});
+        const percent = new Intl.NumberFormat('en', {style:'percent'});
+        const signs = new Intl.NumberFormat('de-CH');
+        [metres.formatRange(1,5), fahrenheit.formatRange(1,5), fahrenheit.formatRange(1,1),
+         francs.formatRange(1,5), francs.formatRange(1,1), scientific.formatRange(1,5),
+         percent.formatRange(1,5), signs.formatRange(2,-3)].join('|')
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "1–5 meters|華氏 1-5 度|華氏 ~1 度|CHF\u{a0}1.00–5.00|CHF≈1.00|1E0 – 5E0|100% – 500%|2–-3"
+    );
 }
 
 pub(super) fn define_text<'s>(

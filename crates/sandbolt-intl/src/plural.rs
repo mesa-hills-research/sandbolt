@@ -42,15 +42,18 @@ pub struct PluralRules {
 
 impl PluralRules {
     pub fn new(locale: NumberLocale, ordinal: bool) -> Self {
-        Self::select_rules(locale.parents(), ordinal)
+        Self::select_rules(locale.data_name(), ordinal)
     }
 
-    fn select_rules(names: impl Iterator<Item = &'static str>, ordinal: bool) -> Self {
+    fn select_rules(locale: &str, ordinal: bool) -> Self {
         let (rows, pool) = table::<32>(RULES);
         let (ranges, rp) = table::<8>(RANGES);
         let mut row = None;
         let mut range = None;
-        for name in names {
+        // Supplemental plural data has its own CLDR parent component.
+        // Its fallback strips subtags even if main data changes script or region.
+        let names = std::iter::successors(Some(locale), |name| name.rsplit_once('-').map(|x| x.0));
+        for name in names.chain(std::iter::once("root")) {
             row = row.or_else(|| search(rows, pool, name, ordinal));
             range = range.or_else(|| {
                 ranges
@@ -151,9 +154,7 @@ impl PluralLocale {
     pub fn rules(self, ordinal: bool) -> PluralRules {
         match self {
             Self::Number(locale) => PluralRules::new(locale, ordinal),
-            Self::Supplemental(name) => {
-                PluralRules::select_rules([name, "root"].into_iter(), ordinal)
-            }
+            Self::Supplemental(name) => PluralRules::select_rules(name, ordinal),
         }
     }
 
@@ -229,6 +230,19 @@ mod tests {
             .round(&input, &mut || Ok::<_, std::convert::Infallible>(()))
             .unwrap();
         PluralRules::new(locale, ordinal).select(&rounded, 0)
+    }
+
+    #[test]
+    fn supplemental_rules_inherit_by_locale_subtag() {
+        let digits = DigitOptions::default();
+        assert_eq!(select("sr-Latn", false, "2", digits), Category::Few);
+        assert_eq!(select("pt-AO", false, "0", digits), Category::One);
+        assert_eq!(select("pt-PT", false, "0", digits), Category::Other);
+        let sr = NumberLocale::lookup(&Locale::parse("sr-Latn").unwrap()).unwrap();
+        assert_eq!(
+            PluralRules::new(sr, false).range(Category::One, Category::Few),
+            Category::Few
+        );
     }
 
     #[test]

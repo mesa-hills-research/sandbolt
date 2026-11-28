@@ -323,10 +323,25 @@ pub struct NumberFormat {
     pub compact_display: Width,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum RangeLayer {
+    Number,
+    Exponent,
+    Affix,
+    Unit,
+}
+
 pub trait Sink {
     type Error;
     fn part(&mut self, kind: &'static str, value: &str) -> Result<(), Self::Error>;
     fn poll(&mut self) -> Result<(), Self::Error>;
+    fn range_layer(&mut self, _: RangeLayer) {}
+}
+
+#[derive(Clone, Copy, Default)]
+struct RangeRender {
+    unit_plural: Option<Category>,
+    approximate: bool,
 }
 
 impl NumberFormat {
@@ -351,7 +366,7 @@ impl NumberFormat {
         self.locale.layout(self.system).get(24)
     }
 
-    pub fn approximate<S: Sink>(self, sink: &mut S) -> Result<(), S::Error> {
+    fn approximate<S: Sink>(self, sink: &mut S) -> Result<(), S::Error> {
         emit_symbol(
             self.locale.layout(self.system).get(11),
             ANNOTATION,
@@ -434,12 +449,83 @@ impl NumberFormat {
         value: &MathematicalValue<'_>,
         sink: &mut S,
     ) -> Result<(), S::Error> {
+        self.format_with(value, RangeRender::default(), sink)
+    }
+
+    pub fn format_approximate<S: Sink>(
+        self,
+        value: &MathematicalValue<'_>,
+        sink: &mut S,
+    ) -> Result<(), S::Error> {
+        self.format_with(
+            value,
+            RangeRender {
+                approximate: true,
+                ..RangeRender::default()
+            },
+            sink,
+        )
+    }
+
+    pub fn format_with_range_plural<S: Sink>(
+        self,
+        value: &MathematicalValue<'_>,
+        category: Category,
+        sink: &mut S,
+    ) -> Result<(), S::Error> {
+        self.format_with(
+            value,
+            RangeRender {
+                unit_plural: Some(category),
+                approximate: false,
+            },
+            sink,
+        )
+    }
+
+    pub fn range_plural<E>(
+        self,
+        a: &MathematicalValue<'_>,
+        b: &MathematicalValue<'_>,
+        mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Category>, E> {
+        if !matches!(
+            self.style,
+            Style::Unit { .. }
+                | Style::Currency {
+                    display: CurrencyDisplay::Name,
+                    ..
+                }
+        ) {
+            return Ok(None);
+        }
+        let rules = PluralRules::new(self.locale, false);
+        let mut select = |value| {
+            self.with_rounded(
+                value,
+                &mut poll,
+                |poll| poll(),
+                |_, _, _, r| Ok(r.map_or(Category::Other, |r| rules.select(r, 0))),
+            )
+        };
+        let a = select(a)?;
+        let b = select(b)?;
+        let range = rules.range(a, b);
+        Ok((range != a || range != b).then_some(range))
+    }
+
+    fn format_with<S: Sink>(
+        self,
+        value: &MathematicalValue<'_>,
+        range: RangeRender,
+        sink: &mut S,
+    ) -> Result<(), S::Error> {
         self.with_rounded(
             value,
             sink,
             S::poll,
             |sink, magnitude, exponent, rounded| {
-                self.render_rounded(value, magnitude, exponent, rounded, sink)
+                self.render_rounded(value, magnitude, exponent, rounded, range, sink)
             },
         )
     }
@@ -450,6 +536,7 @@ impl NumberFormat {
         magnitude: i64,
         exponent: i64,
         rounded: Option<&Rounded<'_>>,
+        range: RangeRender,
         sink: &mut S,
     ) -> Result<(), S::Error> {
         let layout = self.locale.layout(self.system);
@@ -461,7 +548,7 @@ impl NumberFormat {
             MathematicalValue::Infinity { negative } => (*negative, false, false),
             MathematicalValue::Nan => (false, false, false),
         };
-        let mut negative = minus
+        let negative = minus
             && match self.sign {
                 SignDisplay::Never => false,
                 SignDisplay::ExceptZero | SignDisplay::Negative => !zero,
@@ -478,6 +565,7 @@ impl NumberFormat {
                 PluralRules::new(self.locale, false).select(r, 0)
             })
         };
+        let unit_category = || range.unit_plural.unwrap_or_else(category);
         let compact = if finite && matches!(self.notation, Notation::Compact) && exponent != 0 {
             let lookup = |category| {
                 self.locale
@@ -510,7 +598,7 @@ impl NumberFormat {
                 currency = match display {
                     CurrencyDisplay::Name => self
                         .locale
-                        .name_field(code, category().name())
+                        .name_field(code, unit_category().name())
                         .or_else(|| self.locale.name_field(code, "other"))
                         .or_else(|| currency_names::for_number(self.locale.data_name(), code))
                         .unwrap_or(code),
@@ -542,14 +630,21 @@ impl NumberFormat {
                 base += 4;
             }
         }
-        let body = |sink: &mut S| {
-            let mut digits = |sink: &mut S| match rounded {
-                Some(r) => self.digits(r, exponent, &layout, sink),
-                None => match value {
-                    MathematicalValue::Infinity { .. } => sink.part("infinity", layout.get(5)),
-                    MathematicalValue::Nan => sink.part("nan", layout.get(4)),
-                    _ => unreachable!(),
-                },
+        let mut body = |sink: &mut S| {
+            let mut digits = |sink: &mut S| {
+                sink.range_layer(RangeLayer::Number);
+                match rounded {
+                    Some(r) => self.digits(r, exponent, &layout, sink)?,
+                    None => match value {
+                        MathematicalValue::Infinity { .. } => {
+                            sink.part("infinity", layout.get(5))?
+                        }
+                        MathematicalValue::Nan => sink.part("nan", layout.get(4))?,
+                        _ => unreachable!(),
+                    },
+                }
+                sink.range_layer(RangeLayer::Affix);
+                Ok(())
             };
             if compact.is_empty() {
                 digits(sink)
@@ -565,34 +660,48 @@ impl NumberFormat {
             }
         };
         let mut number = |sink: &mut S| {
-            let mut body = body;
-            let positive_in_place = positive && layout.get(base + 1).contains(MINUS);
-            if positive_in_place {
-                negative = true;
+            sink.range_layer(RangeLayer::Affix);
+            let sign_in_pattern = layout.get(base + 1).contains(MINUS);
+            let use_negative = negative || sign_in_pattern && (positive || range.approximate);
+            if !sign_in_pattern && range.approximate {
+                self.approximate(sink)?;
             }
-            if positive && !positive_in_place {
+            if positive && !sign_in_pattern {
                 emit_symbol(layout.get(8), PLUS, "plusSign", sink)?;
             }
             emit(
-                layout.get(base + usize::from(negative)),
+                layout.get(base + usize::from(use_negative)),
                 "literal",
                 sink,
                 &mut body,
                 |_| Ok(()),
                 |op, sink| match op {
-                    MINUS if positive_in_place => {
-                        emit_symbol(layout.get(8), PLUS, "plusSign", sink)
+                    MINUS => {
+                        if range.approximate {
+                            self.approximate(sink)?;
+                        }
+                        if positive {
+                            emit_symbol(layout.get(8), PLUS, "plusSign", sink)
+                        } else if negative {
+                            emit_symbol(layout.get(9), MINUS, "minusSign", sink)
+                        } else {
+                            Ok(())
+                        }
                     }
-                    MINUS => emit_symbol(layout.get(9), MINUS, "minusSign", sink),
                     PLUS => emit_symbol(layout.get(8), PLUS, "plusSign", sink),
                     PERCENT => emit_symbol(layout.get(10), PERCENT, "percentSign", sink),
                     CURRENCY => sink.part("currency", currency),
                     _ => unreachable!(),
                 },
-            )
+            )?;
+            sink.range_layer(RangeLayer::Unit);
+            Ok(())
         };
+        sink.range_layer(RangeLayer::Unit);
         match self.style {
-            Style::Unit { unit, width } => self.unit(unit, width, category(), &mut number, sink),
+            Style::Unit { unit, width } => {
+                self.unit(unit, width, unit_category(), &mut number, sink)
+            }
             _ if !wrapper.is_empty() => emit(
                 wrapper,
                 "literal",
@@ -634,7 +743,14 @@ impl NumberFormat {
             && !matches!(self.notation, Notation::Scientific | Notation::Engineering);
         let mut rest = count;
         let mut buffer = String::new();
-        let symbol = |currency_index, standard| {
+        let symbol = |kind, currency_index, standard| {
+            if let Style::Currency { ref code, .. } = self.style
+                && let Some(override_symbol) = self
+                    .locale
+                    .name_field(std::str::from_utf8(code).unwrap(), kind)
+            {
+                return override_symbol;
+            }
             let alternative = layout.get(currency_index);
             if currency && !alternative.is_empty() {
                 alternative
@@ -642,6 +758,7 @@ impl NumberFormat {
                 layout.get(standard)
             }
         };
+        let group_symbol = grouping.then(|| symbol("group", 3, 1));
         while rest > 0 {
             let chunk = if !grouping || rest <= primary {
                 rest
@@ -658,7 +775,7 @@ impl NumberFormat {
             sink.part("integer", &buffer)?;
             rest -= chunk;
             if rest > 0 {
-                sink.part("group", symbol(3, 1))?;
+                sink.part("group", group_symbol.unwrap())?;
             }
         }
         if value.fraction_len != 0 {
@@ -666,10 +783,11 @@ impl NumberFormat {
             for i in 1..=value.fraction_len {
                 buffer.push(self.system.digit(decimal.digit(-(i as i64))));
             }
-            sink.part("decimal", symbol(2, 0))?;
+            sink.part("decimal", symbol("decimal", 2, 0))?;
             sink.part("fraction", &buffer)?;
         }
         if matches!(self.notation, Notation::Scientific | Notation::Engineering) {
+            sink.range_layer(RangeLayer::Exponent);
             sink.part("exponentSeparator", layout.get(6))?;
             if exponent < 0 {
                 emit_symbol(layout.get(9), MINUS, "exponentMinusSign", sink)?;
@@ -803,6 +921,25 @@ fn emit<S: Sink>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_patterns_keep_direction_marks_outside_the_annotation() {
+        let locale = NumberLocale::lookup(&crate::Locale::parse("he").unwrap()).unwrap();
+        let latin = NumberingSystem::lookup("latn").unwrap();
+        assert_eq!(
+            locale.compact(latin, Width::Long, 3, "other"),
+            Some((3, "\u{200f}\x01 \x06אלף\x07"))
+        );
+    }
+
+    #[test]
+    fn standalone_unit_patterns_do_not_take_an_inflected_form() {
+        let locale = NumberLocale::lookup(&crate::Locale::parse("el-GR").unwrap()).unwrap();
+        assert_eq!(
+            locale.unit_field("second", Width::Long, "one"),
+            Some("\x01 \x06δευτερόλεπτο\x07")
+        );
+    }
 
     #[test]
     fn a_plural_currency_name_can_reuse_the_unqualified_name() {
