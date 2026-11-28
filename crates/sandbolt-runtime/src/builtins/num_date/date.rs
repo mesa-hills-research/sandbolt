@@ -183,7 +183,7 @@ pub(super) fn dispatch<'s>(
             Ok(Value::number(if t.is_nan() {
                 t
             } else {
-                fields(ctx, t as i64, true).parts[0] as f64 - 1900.0
+                fields(ctx, t as i64, true)?.parts[0] as f64 - 1900.0
             }))
         }
         GET_OFFSET => {
@@ -191,7 +191,7 @@ pub(super) fn dispatch<'s>(
             Ok(Value::number(if t.is_nan() {
                 t
             } else {
-                f64::from(-offset_seconds(ctx, t as i64) / 60)
+                f64::from(-offset_seconds(ctx, t as i64)? / 60)
             }))
         }
         SET_TIME => {
@@ -215,7 +215,7 @@ pub(super) fn dispatch<'s>(
                 return Ok(Value::number(t));
             }
             let n = offset - GET;
-            let fields = fields(ctx, t as i64, n.is_multiple_of(2));
+            let fields = fields(ctx, t as i64, n.is_multiple_of(2))?;
             let n = (n / 2) as usize;
             Ok(Value::number(if n < 7 {
                 fields.parts[n] as f64
@@ -249,7 +249,7 @@ fn now() -> f64 {
 
 fn parse_string(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<f64> {
     let bytes = ascii_text(ctx, string, true)?;
-    Ok(parse::parse(ctx, text_ref(&bytes)))
+    parse::parse(ctx, text_ref(&bytes))
 }
 
 fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
@@ -349,14 +349,12 @@ struct Fields {
     offset: i32,
 }
 
-fn offset_seconds(ctx: &ExecCtx<'_, '_>, time: i64) -> i32 {
-    zone::with_default(ctx.runtime.time_zone.as_ref(), |zone| {
-        zone.offset_seconds(time.div_euclid(1000))
-    })
+fn offset_seconds(ctx: &mut ExecCtx<'_, '_>, time: i64) -> JsResult<i32> {
+    Ok(zone::default_zone(ctx)?.offset_seconds(time.div_euclid(1000)))
 }
 
-fn fields(ctx: &ExecCtx<'_, '_>, time: i64, local: bool) -> Fields {
-    let offset = if local { offset_seconds(ctx, time) } else { 0 };
+fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields> {
+    let offset = if local { offset_seconds(ctx, time)? } else { 0 };
     let t = time + i64::from(offset) * 1000;
     let days = t.div_euclid(DAY_MS);
     let time = t.rem_euclid(DAY_MS);
@@ -367,7 +365,7 @@ fn fields(ctx: &ExecCtx<'_, '_>, time: i64, local: bool) -> Fields {
         day -= month_days(year, month);
         month += 1;
     }
-    Fields {
+    Ok(Fields {
         parts: [
             year,
             month as i64,
@@ -379,13 +377,13 @@ fn fields(ctx: &ExecCtx<'_, '_>, time: i64, local: bool) -> Fields {
         ],
         weekday: (days + 4).rem_euclid(7) as usize,
         offset,
-    }
+    })
 }
 
-fn make_time(ctx: &ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> f64 {
+fn make_time(ctx: &mut ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> JsResult<f64> {
     let [y, m, d, h, min, s, ms] = fields.map(f64::trunc);
     if !fields.iter().all(|value| value.is_finite()) {
-        return f64::NAN;
+        return Ok(f64::NAN);
     }
     let year = y + (m / 12.0).floor();
     let month = m.rem_euclid(12.0) as usize;
@@ -393,7 +391,7 @@ fn make_time(ctx: &ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> f64 {
     // when the day or time overflows. Bound the integer calendar calculation.
     let max_year = (i64::MAX / 366 - 1970) as f64;
     if !(-max_year..=max_year).contains(&year) {
-        return f64::NAN;
+        return Ok(f64::NAN);
     }
     let year = year as i64;
     let days = days_from_year(year) + (0..month).map(|m| month_days(year, m)).sum::<i64>();
@@ -401,18 +399,18 @@ fn make_time(ctx: &ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> f64 {
     let time = ((h * 3_600_000.0 + min * MIN_MS as f64) + s * 1000.0) + ms;
     let t = day * DAY_MS as f64 + time;
     if local && t.is_finite() && t.abs() <= 8.65e15 {
-        zone::with_default(ctx.runtime.time_zone.as_ref(), |zone| {
-            zone.resolve(
+        let zone = zone::default_zone(ctx)?;
+        let local = zone
+            .resolve(
                 t as i128 * 1_000_000,
                 zone::Disambiguation::Compatible,
                 false,
-                &mut || Ok(()),
+                &mut || zone::poll(ctx),
             )
-            .unwrap()
-            .map_or(f64::NAN, |ns| (ns / 1_000_000) as f64)
-        })
+            .map_err(|error| zone::zone_error(ctx, error))?;
+        Ok(local.map_or(f64::NAN, |ns| (ns / 1_000_000) as f64))
     } else {
-        t
+        Ok(t)
     }
 }
 
@@ -431,7 +429,7 @@ fn from_parts<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, local: bool) -> JsR
         *field = to_number(ctx, args.get(i).unwrap())?;
     }
     fields[0] = legacy_year(fields[0]);
-    Ok(make_time(ctx, fields, local))
+    make_time(ctx, fields, local)
 }
 
 fn set_fields<'s>(
@@ -448,7 +446,7 @@ fn set_fields<'s>(
         fields(ctx, 0, false)
     } else {
         fields(ctx, current as i64, local)
-    }
+    }?
     .parts
     .map(|x| x as f64);
     for i in 0..args.len().clamp(1, count) {
@@ -461,7 +459,7 @@ fn set_fields<'s>(
     if year {
         next[0] = legacy_year(next[0]);
     }
-    let time = clip(make_time(ctx, next, local));
+    let time = clip(make_time(ctx, next, local)?);
     Ok(set_time(ctx, this, time))
 }
 
@@ -476,7 +474,7 @@ fn format_string<'s>(
         ctx.new_string("Invalid Date")?
     } else {
         let local = matches!(format, Format::Local | Format::Locale);
-        let fields = fields(ctx, t as i64, local);
+        let fields = fields(ctx, t as i64, local)?;
         let [y, m, d, h, min, s, ms] = fields.parts;
         let weekday = WEEKDAYS[fields.weekday];
         let month = MONTHS[m as usize];

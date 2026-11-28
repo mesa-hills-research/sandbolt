@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::builtins::time_zone::{TimeZone, with_default};
+use crate::builtins::time_zone::default_zone;
 
 use super::civil;
 use super::instant::make_instant;
@@ -31,7 +31,7 @@ pub(super) fn install<'s>(ctx: &mut ExecCtx<'_, 's>, temporal: Handle<'s>) -> Js
 }
 
 fn time_zone_id<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
-    let id = with_default(ctx.runtime.time_zone.as_ref(), TimeZone::id);
+    let id = default_zone(ctx)?.id();
     let value = ctx.new_string(id.as_str())?;
     Ok(ctx.get(value))
 }
@@ -57,7 +57,7 @@ fn local<'s, const KIND: u8>(
         .filter(|&item| ctx.get(item) != Value::UNDEFINED)
     {
         Some(item) => zone::from_value(ctx, item)?,
-        None => with_default(ctx.runtime.time_zone.as_ref(), Clone::clone),
+        None => default_zone(ctx)?,
     };
     let ns = epoch::check(ctx, now())?;
     if KIND == 1 {

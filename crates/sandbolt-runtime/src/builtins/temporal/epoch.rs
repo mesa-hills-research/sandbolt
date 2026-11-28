@@ -148,3 +148,24 @@ pub(super) fn round_as_positive(mode: Mode, ns: i128, increment: i128) -> i128 {
     // rounding boundary and half-even tie in place.
     mode.round(ns + EPOCH_LIMIT, increment) - EPOCH_LIMIT
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EngineLimits, api::JsEngine};
+
+    #[test]
+    fn epoch_bigint_string_checks_for_stop_while_reading_digits() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let item = ctx.new_string(&"9".repeat(4096)).unwrap();
+            let mut calls = 0;
+            ctx.runtime.set_interrupt_handler(Some(Box::new(move || {
+                calls += 1;
+                calls == 3
+            })));
+            assert!(matches!(from_bigint(ctx, item), Err(Abrupt::Interrupted)));
+        });
+    }
+}

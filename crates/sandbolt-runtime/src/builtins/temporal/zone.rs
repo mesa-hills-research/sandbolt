@@ -1,25 +1,7 @@
 use super::*;
-use crate::builtins::time_zone::{Disambiguation, TimeZone, TimeZoneError, ZoneId};
+use crate::builtins::time_zone::{Disambiguation, TimeZone, TimeZoneError, ZoneId, load_name};
 
-pub(super) fn load(ctx: &mut ExecCtx<'_, '_>, name: &str) -> JsResult<TimeZone> {
-    let result = TimeZone::get(name, &ctx.heap().ledger.clone(), || poll(ctx));
-    result.map_err(|error| zone_error(ctx, error))
-}
-
-pub(super) fn poll(ctx: &mut ExecCtx<'_, '_>) -> Result<(), TimeZoneError> {
-    ctx.check_interrupt()
-        .map_err(|_| TimeZoneError::Interrupted)
-}
-
-pub(super) fn zone_error(ctx: &mut ExecCtx<'_, '_>, error: TimeZoneError) -> Abrupt {
-    match error {
-        TimeZoneError::InvalidIdentifier | TimeZoneError::Unavailable => {
-            ctx.throw_range_error("Unknown or invalid time zone")
-        }
-        TimeZoneError::HeapLimit => ctx.throw_oom(),
-        TimeZoneError::Interrupted => Abrupt::Interrupted,
-    }
-}
+pub(super) use crate::builtins::time_zone::{poll, zone_error};
 
 fn zone_text(ctx: &ExecCtx<'_, '_>, id: StrId, span: Range<usize>) -> Option<ZoneId> {
     let mut bytes = [0; ZoneId::LIMIT];
@@ -39,7 +21,7 @@ pub(super) fn annotation(
     span: Range<usize>,
 ) -> JsResult<TimeZone> {
     let text = zone_text(ctx, id, span).ok_or_else(|| range(ctx))?;
-    load(ctx, text.as_str())
+    load_name(ctx, text.as_str()).map_err(|error| zone_error(ctx, error))
 }
 
 pub(super) fn from_value<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<TimeZone> {
@@ -61,7 +43,7 @@ fn from_string<'s>(ctx: &mut ExecCtx<'_, 's>, item: Handle<'s>) -> JsResult<Time
         .ok_or_else(|| ctx.throw_type_error("Expected a time zone identifier"))?;
     let length = ctx.heap().string(id).len() as usize;
     if let Some(text) = zone_text(ctx, id, 0..length) {
-        let result = TimeZone::get(text.as_str(), &ctx.heap().ledger.clone(), || poll(ctx));
+        let result = load_name(ctx, text.as_str());
         match result {
             Ok(zone) => return Ok(zone),
             Err(TimeZoneError::InvalidIdentifier | TimeZoneError::Unavailable) => {}

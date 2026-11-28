@@ -1,6 +1,9 @@
 use std::fmt;
 use std::rc::Rc;
 
+use crate::root::ExecCtx;
+use crate::value::{Abrupt, JsResult};
+
 use super::*;
 
 const SECOND: i128 = 1_000_000_000;
@@ -527,45 +530,99 @@ fn embedded(
     )
 }
 
-thread_local! {
-    static LOCAL: TimeZone = load_platform();
+pub(crate) fn poll(ctx: &mut ExecCtx<'_, '_>) -> Result<(), TimeZoneError> {
+    ctx.check_interrupt()
+        .map_err(|_| TimeZoneError::Interrupted)
 }
 
-pub(crate) fn with_default<T>(
-    overridden: Option<&TimeZone>,
-    use_zone: impl FnOnce(&TimeZone) -> T,
-) -> T {
-    if let Some(zone) = overridden {
-        use_zone(zone)
-    } else {
-        LOCAL.with(use_zone)
+pub(crate) fn zone_error(ctx: &mut ExecCtx<'_, '_>, error: TimeZoneError) -> Abrupt {
+    match error {
+        TimeZoneError::InvalidIdentifier | TimeZoneError::Unavailable => {
+            ctx.throw_range_error("Unknown or invalid time zone")
+        }
+        TimeZoneError::HeapLimit => ctx.throw_oom(),
+        TimeZoneError::Interrupted => Abrupt::Interrupted,
     }
 }
 
+fn load_in_context(
+    ctx: &mut ExecCtx<'_, '_>,
+    mut load: impl FnMut(&mut ExecCtx<'_, '_>, &HeapLedger) -> Result<TimeZone, TimeZoneError>,
+) -> Result<TimeZone, TimeZoneError> {
+    let ledger = ctx.heap().ledger.clone();
+    let failpoint = ledger.failpoint_armed();
+    let result = load(ctx, &ledger);
+    if matches!(result, Err(TimeZoneError::HeapLimit)) && !failpoint {
+        ctx.collect();
+        load(ctx, &ledger)
+    } else {
+        result
+    }
+}
+
+pub(crate) fn load_name(ctx: &mut ExecCtx<'_, '_>, name: &str) -> Result<TimeZone, TimeZoneError> {
+    load_in_context(ctx, |ctx, ledger| TimeZone::get(name, ledger, || poll(ctx)))
+}
+
+pub(crate) fn default_zone(ctx: &mut ExecCtx<'_, '_>) -> JsResult<TimeZone> {
+    if let Some(zone) = ctx
+        .runtime
+        .time_zone
+        .as_ref()
+        .or(ctx.runtime.platform_time_zone.as_ref())
+    {
+        return Ok(zone.clone());
+    }
+    let zone = load_in_context(ctx, |ctx, ledger| load_platform(ledger, &mut || poll(ctx)))
+        .map_err(|error| zone_error(ctx, error))?;
+    ctx.runtime.platform_time_zone = Some(zone.clone());
+    Ok(zone)
+}
+
 #[cfg(unix)]
-fn load_platform() -> TimeZone {
-    let ledger = HeapLedger::new(4 * MAX_FILE, 0).unwrap();
-    let mut poll = || Ok(());
-    let tz = std::env::var_os("TZ");
+fn load_platform(
+    ledger: &HeapLedger,
+    poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
+) -> Result<TimeZone, TimeZoneError> {
+    load_selected(std::env::var_os("TZ").as_deref(), ledger, poll)
+}
+
+#[cfg(unix)]
+fn load_selected(
+    tz: Option<&std::ffi::OsStr>,
+    ledger: &HeapLedger,
+    poll: &mut impl FnMut() -> Result<(), TimeZoneError>,
+) -> Result<TimeZone, TimeZoneError> {
+    fn available<T>(result: Result<T, TimeZoneError>) -> Result<Option<T>, TimeZoneError> {
+        match result {
+            Err(TimeZoneError::InvalidIdentifier | TimeZoneError::Unavailable) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    poll()?;
     let mut path = PathBuf::from("/etc/localtime");
-    if let Some(tz) = &tz {
+    let fallback_id = TimeZone::UTC.id();
+    if let Some(tz) = tz {
         if let Some(text) = tz.to_str() {
             let text = text.strip_prefix(':').unwrap_or(text);
             if text.is_empty() {
-                return TimeZone::UTC;
+                return Ok(TimeZone::UTC);
             }
-            if let Ok(zone) = TimeZone::get(text, &ledger, &mut poll) {
-                return zone;
-            }
-            if let Some(rule) = Rule::parse(text) {
-                let id = ZoneId::from_text("UTC").unwrap();
+            path = zoneinfo().join(text);
+            if !path.is_file()
+                && text.len() <= 1024
+                && let Some(rule) = Rule::parse(text)
+            {
                 let zone = Zone {
                     future: Some(rule),
                     ..Zone::default()
                 };
-                return Named::shared(zone, id, id, &ledger).unwrap_or(TimeZone::UTC);
+                return Named::shared(zone, fallback_id, fallback_id, ledger);
             }
-            path = zoneinfo().join(text);
+            if let Some(zone) = available(TimeZone::get(text, ledger, &mut *poll))? {
+                return Ok(zone);
+            }
         } else {
             path = zoneinfo().join(tz);
         }
@@ -574,25 +631,94 @@ fn load_platform() -> TimeZone {
         && let Ok(root) = zoneinfo().canonicalize()
         && let Ok(name) = id.strip_prefix(root)
         && let Some(name) = name.to_str()
-        && let Ok(zone) = TimeZone::get(name, &ledger, &mut poll)
+        && let Some(zone) = available(TimeZone::get(name, ledger, &mut *poll))?
     {
-        return zone;
+        return Ok(zone);
     }
     // A copied localtime file and a POSIX rule have no IANA name.
-    let id = ZoneId::from_text("UTC").unwrap();
-    Zone::read(&path, &ledger, &mut poll)
-        .and_then(|rules| Named::shared(rules, id, id, &ledger))
-        .unwrap_or(TimeZone::UTC)
+    let Some(rules) = available(Zone::read(&path, ledger, poll))? else {
+        return Ok(TimeZone::UTC);
+    };
+    Named::shared(rules, fallback_id, fallback_id, ledger)
 }
 
 #[cfg(not(unix))]
-fn load_platform() -> TimeZone {
-    TimeZone::UTC
+fn load_platform(
+    _: &HeapLedger,
+    _: &mut impl FnMut() -> Result<(), TimeZoneError>,
+) -> Result<TimeZone, TimeZoneError> {
+    Ok(TimeZone::UTC)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_zone_reads_can_be_stopped_and_use_the_supplied_ledger() {
+        use std::ffi::OsStr;
+
+        let ledger = HeapLedger::new(65_536, 0).unwrap();
+        let baseline = ledger.used_bytes();
+        let mut calls = 0;
+        let input = Some(OsStr::new("America/New_York"));
+        let result = load_selected(input, &ledger, &mut || {
+            calls += 1;
+            if calls == 2 {
+                Err(TimeZoneError::Interrupted)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(TimeZoneError::Interrupted)));
+        assert_eq!(ledger.used_bytes(), baseline);
+        let zone = load_selected(input, &ledger, &mut || Ok(())).unwrap();
+        assert_eq!(zone.id().as_str(), "America/New_York");
+        assert!(ledger.used_bytes() > baseline);
+        drop(zone);
+        assert_eq!(ledger.used_bytes(), baseline);
+
+        let input = Some(OsStr::new("EST5EDT,M3.2.0,M11.1.0"));
+        let zone = load_selected(input, &ledger, &mut || Ok(())).unwrap();
+        assert_eq!(zone.id().as_str(), "UTC");
+        assert_eq!(zone.offset_seconds(2_540_246_400), -14_400);
+    }
+
+    #[test]
+    fn platform_zone_is_loaded_only_when_the_engine_needs_local_time() {
+        use crate::{
+            EngineLimits,
+            api::{EvalOptions, JsEngine},
+        };
+
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        assert!(engine.runtime().platform_time_zone.is_none());
+        engine
+            .eval(
+                "new Date(0).getUTCHours(); Temporal.Instant.fromEpochMilliseconds(0);",
+                EvalOptions::default(),
+            )
+            .unwrap();
+        assert!(engine.runtime().platform_time_zone.is_none());
+        engine
+            .eval("new Date(0).getHours()", EvalOptions::default())
+            .unwrap();
+        assert!(engine.runtime().platform_time_zone.is_some());
+    }
+
+    #[test]
+    fn a_posix_tail_beyond_the_epoch_range_does_not_supply_a_transition() {
+        let ledger = HeapLedger::new(65_536, 0).unwrap();
+        let mut rules = Zone {
+            future: Rule::parse("EST5EDT,M3.2.0,M11.1.0"),
+            ..Zone::default()
+        };
+        rules.transitions.push(&ledger, (i64::MAX, 0)).unwrap();
+        let id = ZoneId::from_text("Example/City").unwrap();
+        let zone = Named::shared(rules, id, id, &ledger).unwrap();
+        assert!(zone.transition(0, true, &mut || Ok(())).unwrap().is_none());
+    }
 
     #[test]
     fn embedded_tzif_covers_links_and_named_zones() {

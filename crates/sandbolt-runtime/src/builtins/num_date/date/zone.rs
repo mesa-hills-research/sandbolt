@@ -11,7 +11,9 @@ use super::{days_from_year, leap, month_days, year_from_days};
 
 mod service;
 pub use service::TimeZoneError;
-pub(crate) use service::{Disambiguation, TimeZone, ZoneId, with_default, write_offset};
+pub(crate) use service::{
+    Disambiguation, TimeZone, ZoneId, default_zone, load_name, poll, write_offset, zone_error,
+};
 
 const DAY: i64 = 86_400;
 #[cfg(unix)]
@@ -236,8 +238,8 @@ impl Rule {
     fn transitions(&self, year: i64) -> [Option<i64>; 2] {
         match &self.daylight {
             Some(dst) if self.standard != dst.offset => [
-                Some(dst.start.utc(year, self.standard, self.standard)),
-                Some(dst.end.utc(year, self.standard, dst.offset)),
+                dst.start.utc(year, self.standard, self.standard),
+                dst.end.utc(year, self.standard, dst.offset),
             ],
             _ => [None, None],
         }
@@ -279,11 +281,15 @@ impl Rule {
         let year = year_from_days(utc.div_euclid(DAY));
         let mut result = (i64::MIN, self.standard);
         for y in year - 1..=year + 1 {
-            for (t, offset) in [
-                (dst.start.utc(y, self.standard, self.standard), dst.offset),
-                (dst.end.utc(y, self.standard, dst.offset), self.standard),
-            ] {
-                if t <= utc && t >= result.0 {
+            for (t, offset) in self
+                .transitions(y)
+                .into_iter()
+                .zip([dst.offset, self.standard])
+            {
+                if let Some(t) = t
+                    && t <= utc
+                    && t >= result.0
+                {
                     result = (t, offset);
                 }
             }
@@ -293,7 +299,7 @@ impl Rule {
 }
 
 impl Transition {
-    fn utc(&self, year: i64, standard: i32, prior: i32) -> i64 {
+    fn utc(&self, year: i64, standard: i32, prior: i32) -> Option<i64> {
         let year_start = days_from_year(year);
         let day = match self.day {
             RuleDay::JulianWithoutLeap(n) => year_start + n - 1 + i64::from(n >= 60 && leap(year)),
@@ -316,7 +322,10 @@ impl Transition {
             Basis::Standard => standard,
             Basis::Utc => 0,
         };
-        day * DAY + i64::from(self.seconds) - i64::from(offset)
+        i64::try_from(
+            i128::from(day) * i128::from(DAY) + i128::from(self.seconds) - i128::from(offset),
+        )
+        .ok()
     }
 }
 
