@@ -178,7 +178,11 @@ impl JsEngine {
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
     ) -> Result<Self, EngineError> {
-        ledger.share();
+        if !ledger.is_shared() {
+            return Err(EngineError::Failed(
+                "A dedicated ledger belongs to one engine".into(),
+            ));
+        }
         Self::from_ledger(limits, ledger)
     }
 
@@ -186,15 +190,18 @@ impl JsEngine {
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
     ) -> Result<Self, EngineError> {
-        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
-            .map_err(|_| EngineError::OutOfMemory)?;
-        let realm = runtime.default_realm();
-        runtime
-            .install_builtins(realm)
-            .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-        Ok(Self {
-            runtime,
-            print_installed: false,
+        let owner = ledger.clone();
+        owner.with_local_counts(|| {
+            let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
+                .map_err(|_| EngineError::OutOfMemory)?;
+            let realm = runtime.default_realm();
+            runtime
+                .install_builtins(realm)
+                .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
+            Ok(Self {
+                runtime,
+                print_installed: false,
+            })
         })
     }
 
@@ -274,7 +281,7 @@ impl JsEngine {
     /// resumes here, after the VM has unwound, so the engine stays usable.
     fn entry<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let ledger = self.runtime.heap.ledger.clone();
-        let result = ledger.with_local_credit(|| run(self));
+        let result = ledger.with_local_counts(|| run(self));
         if let Some(payload) = self.runtime.vm.interrupts.take_panic() {
             std::panic::resume_unwind(payload);
         }

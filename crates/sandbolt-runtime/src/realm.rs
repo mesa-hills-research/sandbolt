@@ -791,6 +791,9 @@ impl Runtime {
     }
 
     pub fn with_ledger(limits: EngineLimits, ledger: HeapLedger) -> AllocResult<Self> {
+        if !ledger.is_shared() {
+            return Err(AllocError::Limit);
+        }
         Self::with_ledger_inner(limits, ledger, false)
     }
 
@@ -957,7 +960,12 @@ impl Runtime {
         f: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> R,
     ) -> R {
         self.heap.realm(realm);
-        RootScope::new(self, realm).run(f)
+        if self.heap.ledger.needs_local_counts() {
+            let ledger = self.heap.ledger.clone();
+            ledger.with_local_counts(|| RootScope::new(self, realm).run(f))
+        } else {
+            RootScope::new(self, realm).run(f)
+        }
     }
 
     pub fn release_persistent(&mut self, root: crate::root::Persistent) -> Option<Value> {

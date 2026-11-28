@@ -220,6 +220,17 @@ fn a_panicking_module_loader_reaches_the_host_and_leaves_the_engine_usable() {
 }
 
 #[test]
+fn an_engine_cannot_adopt_another_engines_dedicated_ledger() {
+    let limits = EngineLimits::default();
+    let engine = JsEngine::new(limits).unwrap();
+    let ledger = engine.runtime().heap().ledger.clone();
+    assert!(matches!(
+        JsEngine::new_with_ledger(limits, ledger),
+        Err(EngineError::Failed(_))
+    ));
+}
+
+#[test]
 fn engines_sharing_a_ledger_keep_their_roots_apart() {
     let limits = EngineLimits::default();
     let ledger = HeapLedger::new(limits.heap_bytes, 4096).unwrap();
