@@ -1124,6 +1124,67 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
 }
 
 #[test]
+fn deferred_imports_share_a_namespace_without_running_its_body() {
+    use crate::api::{ModuleLoader, ResolvedModule};
+    struct Loader;
+    impl ModuleLoader for Loader {
+        fn resolve(
+            &mut self,
+            _referrer: &str,
+            specifier: &str,
+            _module_type: Option<&str>,
+        ) -> Result<ResolvedModule, String> {
+            let source = match specifier {
+                "leaf" => "events.push('start'); await 0; events.push('end');",
+                "root" => "import 'leaf'; events.push('root'); export let value = 42;",
+                _ => return Err(format!("unknown module {specifier}")),
+            };
+            Ok(ResolvedModule::Source {
+                name: specifier.into(),
+                source: source.into(),
+            })
+        }
+    }
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_module_loader(Box::new(Loader));
+    let script = EvalOptions::default();
+    engine.eval("var events = []", script.clone()).unwrap();
+    engine
+        .eval(
+            "import defer * as ns from 'root';
+         globalThis.deferred = ns;
+         events.push(ns[Symbol.toStringTag]);",
+            EvalOptions {
+                module: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    engine.collect_garbage();
+    assert_eq!(
+        engine
+            .eval_to_string("events.join(',')", script.clone())
+            .unwrap(),
+        "start,end,Deferred Module"
+    );
+    engine
+        .eval(
+            "import.defer('root').then(async ns => {
+            events.push(ns === deferred, ns.value);
+            events.push(ns !== await import('root'));
+         });",
+            script.clone(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval_to_string("events.join(',')", script).unwrap(),
+        "start,end,Deferred Module,true,root,42,true"
+    );
+}
+
+#[test]
 fn direct_eval_shares_lexical_bindings_and_sloppy_variables() {
     assert_eq!(
         run(r#"

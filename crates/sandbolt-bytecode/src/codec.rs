@@ -667,6 +667,7 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
         w.byte(match request.phase {
             ImportPhase::Evaluation => 0,
             ImportPhase::Source => 1,
+            ImportPhase::Defer => 2,
         })?;
         w.list(&request.attributes, |w, attr| {
             w.atom(attr.key)?;
@@ -714,6 +715,7 @@ fn read_module(r: &mut Reader<'_>, version: u32) -> Result<ModuleRecord> {
             let phase = match if version == 2 { 0 } else { r.byte()? } {
                 0 => ImportPhase::Evaluation,
                 1 => ImportPhase::Source,
+                2 => ImportPhase::Defer,
                 tag => return Err(r.error(CodecErrorKind::InvalidTag("import phase", tag))),
             };
             Ok(RequestedModule {

@@ -214,6 +214,7 @@ pub enum ImportPhase {
     #[default]
     Evaluation,
     Source,
+    Defer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

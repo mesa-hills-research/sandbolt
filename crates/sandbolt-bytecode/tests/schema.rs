@@ -68,9 +68,10 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         })
         .collect::<Vec<_>>();
     assert_eq!(table.len(), 252);
-    assert_eq!(Opcode::ALL.len(), table.len());
-    assert_eq!(OPCODE_INFO.len(), table.len());
-    assert_eq!(OPCODE_COUNT, 251);
+    let extensions = [Opcode::ImportSource, Opcode::ImportDefer];
+    assert_eq!(&Opcode::ALL[table.len()..], extensions);
+    assert_eq!(Opcode::ALL.len(), OPCODE_INFO.len());
+    assert_eq!(OPCODE_COUNT, Opcode::ALL.len() - 1);
     for (byte, fields) in table.into_iter().enumerate() {
         let op = Opcode::ALL[byte];
         let info = op.info();
@@ -90,7 +91,7 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         }
     }
     assert_eq!(Opcode::from_u8(0), None);
-    for invalid in 252..=255 {
+    for invalid in Opcode::ALL.len() as u8..=255 {
         assert_eq!(Opcode::from_u8(invalid), None);
     }
 }

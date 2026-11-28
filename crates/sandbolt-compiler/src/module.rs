@@ -29,6 +29,7 @@ impl Emitter<'_> {
         let phase = match request.phase {
             sandbolt_syntax::ImportPhase::Evaluation => sandbolt_bytecode::ImportPhase::Evaluation,
             sandbolt_syntax::ImportPhase::Source => sandbolt_bytecode::ImportPhase::Source,
+            sandbolt_syntax::ImportPhase::Defer => sandbolt_bytecode::ImportPhase::Defer,
         };
         let request = RequestedModule {
             name,

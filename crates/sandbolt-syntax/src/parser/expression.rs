@@ -361,8 +361,12 @@ impl Parser<'_> {
                     if self.eat_word("meta")? {
                         return self.expr(start, Expr::ImportMeta);
                     }
-                    self.expect_word("source")?;
-                    ImportPhase::Source
+                    if self.eat_word("defer")? {
+                        ImportPhase::Defer
+                    } else {
+                        self.expect_word("source")?;
+                        ImportPhase::Source
+                    }
                 } else {
                     ImportPhase::Evaluation
                 };

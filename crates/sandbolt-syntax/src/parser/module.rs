@@ -10,6 +10,14 @@ impl Parser<'_> {
             self.push(&mut bindings, ImportBinding::Namespace(local))?;
             self.expect_word("from")?;
             ImportPhase::Source
+        } else if self.word("defer") && self.peek()?.kind == TokenKind::Punct("*") {
+            self.next()?;
+            self.expect("*")?;
+            self.expect_word("as")?;
+            let local = self.ident()?;
+            self.push(&mut bindings, ImportBinding::Namespace(local))?;
+            self.expect_word("from")?;
+            ImportPhase::Defer
         } else {
             ImportPhase::Evaluation
         };

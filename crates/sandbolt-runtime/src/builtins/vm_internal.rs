@@ -43,6 +43,8 @@ pub(crate) const MODULE_FAILED: NativeFnId = NativeFnId(BASE + 29);
 pub(crate) const MODULE_IMPORT_DONE: NativeFnId = NativeFnId(BASE + 30);
 pub(crate) const MODULE_IMPORT_FAILED: NativeFnId = NativeFnId(BASE + 31);
 const SELF: NativeFnId = NativeFnId(BASE + 32);
+pub(crate) const MODULE_IMPORT_READY: NativeFnId = NativeFnId(BASE + 33);
+pub(crate) const MODULE_IMPORT_REJECT: NativeFnId = NativeFnId(BASE + 34);
 
 pub fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let global = ctx.root(Value::object(ctx.realm().global_object))?;
@@ -271,6 +273,9 @@ pub fn dispatch<'s>(
             exec::modules::module_job(ctx, id, this, args)
         }
         MODULE_IMPORT_DONE | MODULE_IMPORT_FAILED => exec::modules::finish_import(ctx, this, args),
+        MODULE_IMPORT_READY | MODULE_IMPORT_REJECT => {
+            exec::modules::import_dependency_job(ctx, id, this, args)
+        }
         FOR_IN_NEXT => {
             let [value, done] = exec::for_in_next(ctx, this)?;
             let value = ctx.root(value)?;

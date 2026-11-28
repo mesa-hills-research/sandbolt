@@ -11,12 +11,12 @@ use crate::builtins::promise_json_extras::{
 };
 use crate::builtins::vm_internal::{
     DYNAMIC_IMPORT_JOB, MODULE_DONE, MODULE_FAILED, MODULE_IMPORT_DONE, MODULE_IMPORT_FAILED,
-    MODULE_READY,
+    MODULE_IMPORT_READY, MODULE_IMPORT_REJECT, MODULE_READY,
 };
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    ArrayBufferData, ErrorKind, ModuleNamespaceData, ObjectData, ObjectFlags, TypedArrayData,
-    TypedArrayKind,
+    ArrayBufferData, ErrorKind, HostObjectData, ModuleNamespaceData, ObjectData, ObjectFlags,
+    TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
 use crate::realm::NativeFnId;
@@ -269,8 +269,13 @@ fn new_cell(ctx: &mut ExecCtx<'_, '_>, initial: Value) -> JsResult<VarRefId> {
     })
 }
 
-fn namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<ObjId> {
-    if let Some(object) = record(ctx, id).namespace {
+fn namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId, deferred: bool) -> JsResult<ObjId> {
+    let cached = if deferred {
+        record(ctx, id).deferred_namespace.map(|(object, _)| object)
+    } else {
+        record(ctx, id).namespace
+    };
+    if let Some(object) = cached {
         return Ok(object);
     }
     let tag = well_known(ctx, WellKnown::ToStringTag);
@@ -280,18 +285,29 @@ fn namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<ObjId> {
         |ledger| {
             Ok(ObjectData::ModuleNamespace(TrackedBox::new(
                 ledger,
-                ModuleNamespaceData { module: None },
+                ModuleNamespaceData {
+                    module: None,
+                    deferred,
+                },
             )?))
         },
     )?;
-    let name = ctx.new_string("Module")?;
+    let name = ctx.new_string(if deferred {
+        "Deferred Module"
+    } else {
+        "Module"
+    })?;
     define_flags(ctx, object, tag, name, PropFlags::default())?;
     property::prevent_extensions(ctx, object)?;
     let object = ctx.object_id(object)?;
     let cell = new_cell(ctx, Value::object(object))?;
     let record = record_mut(ctx, id);
-    record.namespace = Some(object);
-    record.namespace_ref = Some(cell);
+    if deferred {
+        record.deferred_namespace = Some((object, cell));
+    } else {
+        record.namespace = Some(object);
+        record.namespace_ref = Some(cell);
+    }
     let ObjectData::ModuleNamespace(data) =
         &mut ctx.runtime.heap.objects.write(object).unwrap().data
     else {
@@ -623,7 +639,7 @@ fn discover(ctx: &mut ExecCtx<'_, '_>, id: ModId, graph: &mut TrackedVec<ModId>)
     }
     ctx.allocate(|rt| graph.push(&rt.heap.ledger, id))?;
     record_mut(ctx, id).status = ModuleStatus::Linking;
-    namespace(ctx, id)?;
+    namespace(ctx, id, false)?;
     let referrer = atom_text(ctx, record(ctx, id).name.unwrap())?;
     let count = record(ctx, id).requests.len();
     for index in 0..count {
@@ -752,10 +768,16 @@ fn resolve_import(
     phase: ImportPhase,
     visited: &mut TrackedVec<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
-    if phase == ImportPhase::Source {
-        return Ok(Resolution::Binding(module_source(ctx, id)?));
+    match phase {
+        ImportPhase::Evaluation => resolve_from(ctx, id, name, visited),
+        ImportPhase::Source => Ok(Resolution::Binding(module_source(ctx, id)?)),
+        ImportPhase::Defer => {
+            namespace(ctx, id, true)?;
+            Ok(Resolution::Binding(
+                record(ctx, id).deferred_namespace.unwrap().1,
+            ))
+        }
     }
-    resolve_from(ctx, id, name, visited)
 }
 
 fn require_export(
@@ -878,6 +900,109 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
     Ok(Value::object(object))
 }
 
+fn scc_status(ctx: &ExecCtx<'_, '_>, id: ModId) -> ModuleStatus {
+    let module = record(ctx, id);
+    if let Some(root) = module.cycle_root {
+        return record(ctx, root).status;
+    }
+    if module.status == ModuleStatus::Evaluated && module.eval_index.is_some() {
+        return ModuleStatus::Visiting;
+    }
+    module.status
+}
+
+fn ready_for_sync(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ModId,
+    seen: &mut TrackedVec<ModId>,
+) -> JsResult<bool> {
+    match scc_status(ctx, id) {
+        ModuleStatus::Evaluated | ModuleStatus::Error => return Ok(true),
+        ModuleStatus::Linked if !record(ctx, id).has_await => {}
+        _ => return Ok(false),
+    }
+    if seen.contains(&id) {
+        return Ok(true);
+    }
+    ctx.allocate(|rt| seen.push(&rt.heap.ledger, id))?;
+    for index in 0..record(ctx, id).dependencies.len() {
+        let module = record(ctx, id);
+        if module.requests[index].phase != ImportPhase::Source {
+            let dep = module.dependencies[index];
+            if !with_graph_depth(ctx, |ctx| ready_for_sync(ctx, dep, seen))? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn evaluate_deferred_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
+    with_graph_depth(ctx, |ctx| {
+        if !ready_for_sync(ctx, id, &mut TrackedVec::new())? {
+            return Err(ctx.throw_type_error("module cannot be evaluated synchronously"));
+        }
+        let result = evaluate(ctx, id)?;
+        debug_assert_eq!(result, Value::UNDEFINED);
+        Ok(())
+    })
+}
+
+fn gather_async_dependencies(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: ModId,
+    seen: &mut TrackedVec<ModId>,
+    dependencies: &mut TrackedVec<ModId>,
+) -> JsResult<()> {
+    if seen.contains(&id)
+        || matches!(
+            scc_status(ctx, id),
+            ModuleStatus::Evaluated | ModuleStatus::Error | ModuleStatus::Visiting
+        )
+    {
+        return Ok(());
+    }
+    ctx.allocate(|rt| seen.push(&rt.heap.ledger, id))?;
+    if record(ctx, id).has_await {
+        if !dependencies.contains(&id) {
+            ctx.allocate(|rt| dependencies.push(&rt.heap.ledger, id))?;
+        }
+        return Ok(());
+    }
+    for index in 0..record(ctx, id).dependencies.len() {
+        let module = record(ctx, id);
+        if module.requests[index].phase != ImportPhase::Source {
+            let dep = module.dependencies[index];
+            with_graph_depth(ctx, |ctx| {
+                gather_async_dependencies(ctx, dep, seen, dependencies)
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn evaluation_dependencies(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<TrackedVec<ModId>> {
+    let mut dependencies = TrackedVec::new();
+    let mut seen = TrackedVec::new();
+    for index in 0..record(ctx, id).dependencies.len() {
+        let module = record(ctx, id);
+        let dep = module.dependencies[index];
+        match module.requests[index].phase {
+            ImportPhase::Source => {}
+            ImportPhase::Defer => {
+                with_graph_depth(ctx, |ctx| {
+                    gather_async_dependencies(ctx, dep, &mut seen, &mut dependencies)
+                })?;
+            }
+            ImportPhase::Evaluation if !dependencies.contains(&dep) => {
+                ctx.allocate(|rt| dependencies.push(&rt.heap.ledger, dep))?;
+            }
+            ImportPhase::Evaluation => {}
+        }
+    }
+    Ok(dependencies)
+}
+
 fn evaluate(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<Value> {
     let mut stack = TrackedVec::new();
     let result = evaluate_inner(ctx, id, &mut stack);
@@ -914,11 +1039,28 @@ fn evaluate_inner(
     module.status = ModuleStatus::Visiting;
     module.eval_index = Some(entered);
     module.eval_ancestor = entered;
-    for index in 0..record(ctx, id).dependencies.len() {
-        if record(ctx, id).requests[index].phase == ImportPhase::Source {
-            continue;
-        }
-        let dependency = record(ctx, id).dependencies[index];
+    let flattened = if record(ctx, id)
+        .requests
+        .iter()
+        .any(|r| r.phase == ImportPhase::Defer)
+    {
+        Some(evaluation_dependencies(ctx, id)?)
+    } else {
+        None
+    };
+    let count = flattened
+        .as_ref()
+        .map_or(record(ctx, id).dependencies.len(), |deps| deps.len());
+    for index in 0..count {
+        let dependency = if let Some(flattened) = &flattened {
+            flattened[index]
+        } else {
+            let module = record(ctx, id);
+            if module.requests[index].phase == ImportPhase::Source {
+                continue;
+            }
+            module.dependencies[index]
+        };
         let result = with_graph_depth(ctx, |ctx| evaluate_inner(ctx, dependency, stack));
         let result = match result {
             Ok(value) => value,
@@ -1187,7 +1329,7 @@ pub(super) fn dynamic_import<'s>(
         let source = String::from_utf8_lossy(&compiled(ctx, code).filename).into_owned();
         let name = ctx.new_string(&source)?;
         let kind = ctx.root(Value::int32(i32::from(attributes)))?;
-        let phase = ctx.root(Value::bool(phase == ImportPhase::Source))?;
+        let phase = ctx.root(Value::int32(phase as i32))?;
         let args = ctx.args(&[
             name,
             specifier,
@@ -1222,10 +1364,11 @@ pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsRe
         let name = utf16_lossy(ctx.heap(), name);
         let specifier = ctx.intern(args.get(1).unwrap())?;
         let attributes = ctx.get(args.get(2).unwrap()).as_number().unwrap() as u8;
-        let phase = if ctx.get(args.get(5).unwrap()) == Value::bool(true) {
-            ImportPhase::Source
-        } else {
-            ImportPhase::Evaluation
+        let phase = match ctx.get(args.get(5).unwrap()).decode() {
+            ValueKind::Int32(0) => ImportPhase::Evaluation,
+            ValueKind::Int32(1) => ImportPhase::Source,
+            ValueKind::Int32(2) => ImportPhase::Defer,
+            _ => unreachable!(),
         };
         let id = resolve_request(
             ctx,
@@ -1236,13 +1379,21 @@ pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsRe
                 phase,
             },
         )?;
-        let (result, object) = if phase == ImportPhase::Source {
-            let cell = module_source(ctx, id)?;
-            (Value::UNDEFINED, super::bindings::read_ref(ctx, cell))
-        } else {
-            link(ctx, id)?;
-            let result = evaluate(ctx, id)?;
-            (result, Value::object(record(ctx, id).namespace.unwrap()))
+        let (result, object) = match phase {
+            ImportPhase::Source => {
+                let cell = module_source(ctx, id)?;
+                (Value::UNDEFINED, super::bindings::read_ref(ctx, cell))
+            }
+            ImportPhase::Evaluation => {
+                link(ctx, id)?;
+                let result = evaluate(ctx, id)?;
+                (result, Value::object(record(ctx, id).namespace.unwrap()))
+            }
+            ImportPhase::Defer => {
+                link(ctx, id)?;
+                let object = Value::object(namespace(ctx, id, true)?);
+                (evaluate_async_dependencies(ctx, id)?, object)
+            }
         };
         let namespace = ctx.root(object)?;
         if result == Value::UNDEFINED {
@@ -1268,6 +1419,90 @@ pub(crate) fn dynamic_job<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsRe
         call::call(ctx, reject, undefined, args)?;
     } else {
         result?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn evaluate_async_dependencies(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<Value> {
+    let mut dependencies = TrackedVec::new();
+    gather_async_dependencies(ctx, id, &mut TrackedVec::new(), &mut dependencies)?;
+    if dependencies.is_empty() {
+        return Ok(Value::UNDEFINED);
+    }
+    let constructor = ctx.rooted_intrinsic(crate::builtins::family::PROMISE_CTOR)?;
+    let all = new_promise_capability(ctx, constructor)?.promise;
+    let promise = ctx.get(all);
+    let wait = ctx.make_object(None, ObjectFlags::default(), |ledger| {
+        Ok(ObjectData::HostObject(TrackedBox::new(
+            ledger,
+            HostObjectData::ModuleImportWait {
+                promise,
+                remaining: dependencies.len(),
+            },
+        )?))
+    })?;
+    let ready = ctx.new_native(MODULE_IMPORT_READY, false)?;
+    let ready = ctx.bind_function(ready, wait, Args::empty())?;
+    let rejected = ctx.new_native(MODULE_IMPORT_REJECT, false)?;
+    let rejected = ctx.bind_function(rejected, wait, Args::empty())?;
+    for &dep in dependencies.iter() {
+        let (ready, rejected, wait, all) = (
+            ctx.get(ready),
+            ctx.get(rejected),
+            ctx.get(wait),
+            ctx.get(all),
+        );
+        ctx.with_scope(|ctx| {
+            match evaluate(ctx, dep) {
+                Ok(Value::UNDEFINED) => {
+                    let wait = ctx.root(wait)?;
+                    import_dependency_job(ctx, MODULE_IMPORT_READY, wait, Args::empty())?;
+                }
+                Ok(promise) => {
+                    let promise = ctx.root(promise)?;
+                    let ready = ctx.root(ready)?;
+                    let rejected = ctx.root(rejected)?;
+                    perform_promise_then(ctx, promise, ready, rejected, None)?;
+                }
+                Err(Abrupt::Thrown) if !ctx.is_oom() => {
+                    let reason = ctx.take_exception().unwrap().0;
+                    let reason = ctx.root(reason)?;
+                    let all = ctx.root(all)?;
+                    reject_promise(ctx, all, reason)?;
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        })?;
+    }
+    Ok(ctx.get(all))
+}
+
+pub(crate) fn import_dependency_job<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    id: NativeFnId,
+    this: Handle<'s>,
+    args: Args<'s>,
+) -> JsResult<Value> {
+    let object = ctx.object_id(this)?;
+    let ObjectData::HostObject(state) = &mut ctx.runtime.heap.objects.write(object).unwrap().data
+    else {
+        unreachable!()
+    };
+    let HostObjectData::ModuleImportWait { promise, remaining } = &mut **state else {
+        unreachable!()
+    };
+    let promise = *promise;
+    if id == MODULE_IMPORT_REJECT {
+        let promise = ctx.root(promise)?;
+        reject_promise(ctx, promise, args.get(0).unwrap())?;
+    } else {
+        *remaining -= 1;
+        if *remaining == 0 {
+            let promise = ctx.root(promise)?;
+            let undefined = ctx.root(Value::UNDEFINED)?;
+            fulfill_promise(ctx, promise, undefined)?;
+        }
     }
     Ok(Value::UNDEFINED)
 }

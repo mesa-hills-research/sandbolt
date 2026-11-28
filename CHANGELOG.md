@@ -4,6 +4,7 @@
 
 ### Modules
 
+- `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.
 - `import source` and `import.source()` load a module's source object without evaluating it.
 
 ### Embedding

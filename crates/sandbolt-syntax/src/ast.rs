@@ -470,6 +470,7 @@ pub enum ModuleName {
 pub enum ImportPhase {
     Evaluation,
     Source,
+    Defer,
 }
 
 #[derive(Debug, Clone)]

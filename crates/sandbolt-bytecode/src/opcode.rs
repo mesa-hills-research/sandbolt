@@ -356,6 +356,7 @@ opcodes! {
     TypeofIsUndefined, "typeof_is_undefined", 1, 1, 1, None;
     TypeofIsFunction, "typeof_is_function", 1, 1, 1, None;
     ImportSource, "import_source", 1, 2, 1, None;
+    ImportDefer, "import_defer", 1, 2, 1, None;
 }
 
 /// Number of executable opcodes, excluding [`Opcode::Invalid`].

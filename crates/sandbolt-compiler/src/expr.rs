@@ -265,6 +265,7 @@ impl Emitter<'_> {
                 self.plain(match phase {
                     sandbolt_syntax::ImportPhase::Evaluation => Import,
                     sandbolt_syntax::ImportPhase::Source => ImportSource,
+                    sandbolt_syntax::ImportPhase::Defer => ImportDefer,
                 });
             }
             Expr::Yield { argument, delegate } => self.yield_expression(*argument, *delegate)?,
