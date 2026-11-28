@@ -13,7 +13,7 @@ pub enum Calendar {
     Roc,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct MonthCode {
     pub number: u8,
     pub leap: bool,

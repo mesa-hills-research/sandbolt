@@ -545,12 +545,29 @@ fn calendar_anchor(
     let start_fields = cal.fields(start.date.days());
     let end_fields = cal.fields(end.date.days());
     let direction = (end.nanos() - start.nanos()).signum();
-    let overshot = |dt: DateTime| (dt.nanos() - end.nanos()).signum() == direction;
+    let end_position = (end_fields.year, end_fields.month, end_fields.day, end.time);
+    let move_position = |year: i32, month: u8| (year, month, start_fields.day, start.time);
     let mut cursor = start;
     if largest == Unit::Year {
         fields.0[0] = i128::from(end_fields.year - start_fields.year);
         cursor = anchor(start, *fields).unwrap();
-        if overshot(cursor) {
+        let candidate = cal.fields(cursor.date.days());
+        let raw = (
+            candidate.year,
+            start_fields.month_code,
+            start_fields.day,
+            start.time,
+        );
+        let end_code = (
+            end_fields.year,
+            end_fields.month_code,
+            end_fields.day,
+            end.time,
+        );
+        if raw.cmp(&end_code) as i128 == direction
+            || move_position(candidate.year, candidate.month).cmp(&end_position) as i128
+                == direction
+        {
             fields.0[0] -= direction;
             cursor = anchor(start, *fields).unwrap();
         }
@@ -559,12 +576,13 @@ fn calendar_anchor(
     let months = cal.month_index(end_fields.year, end_fields.month)
         - cal.month_index(after_years.year, after_years.month);
     fields.0[1] = i128::from(months);
-    cursor = anchor(start, *fields).unwrap();
-    if overshot(cursor) {
+    // Count whole months before constraining the last day to a shorter month.
+    if months != 0
+        && move_position(end_fields.year, end_fields.month).cmp(&end_position) as i128 == direction
+    {
         fields.0[1] -= direction;
-        cursor = anchor(start, *fields).unwrap();
     }
-    cursor
+    anchor(start, *fields).unwrap()
 }
 
 pub(super) fn difference_unrounded(
