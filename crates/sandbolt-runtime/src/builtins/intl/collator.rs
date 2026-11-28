@@ -331,7 +331,7 @@ fn compare(ctx: &mut ExecCtx<'_, '_>, settings: Collation, a: StrId, b: StrId) -
         let heap = &runtime.heap;
         let vm = &mut runtime.vm;
         let mut poll = || {
-            if vm.interrupt_handler.as_mut().is_some_and(|stop| stop()) {
+            if vm.interrupts.poll() {
                 Err(CompareError::Interrupted)
             } else {
                 Ok(())
