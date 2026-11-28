@@ -57,6 +57,26 @@ pub(super) fn local_ref(
     Ok(value)
 }
 
+/// Reads the binding a derived constructor uses for its result. If a
+/// closure captured the binding, retain the cell rather than its value.
+pub(super) fn derived_this(ctx: &ExecCtx<'_, '_>, frame: CallFrame) -> Option<Value> {
+    let f = compiled(ctx, frame.code?);
+    let heap = ctx.heap();
+    let name = heap.atoms.find_str(&heap.strings, "<this>")?;
+    let local = f.vars[usize::from(f.arg_count)..]
+        .iter()
+        .position(|var| var.name != sandbolt_bytecode::UnitAtom::NONE && f.key(var.name) == name)?;
+    let slot = frame.base as usize + 2 + frame.arg_slots as usize + local;
+    let stack = &ctx.runtime.vm.stack;
+    if frame.capture_base != frame.floor {
+        let cached = stack[capture_slot(frame, slot)];
+        if matches!(cached.decode(), ValueKind::VarRef(_)) {
+            return Some(cached);
+        }
+    }
+    Some(stack[slot])
+}
+
 pub(super) fn close_local(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame, slot: usize) {
     close_slot(
         &mut ctx.runtime.heap.var_refs,

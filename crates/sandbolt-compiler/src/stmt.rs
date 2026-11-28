@@ -889,15 +889,11 @@ impl Emitter<'_> {
     /// Whether a call whose value is returned here can be in tail position
     /// (ECMA-262 15.10): in the strict body of an ordinary function or arrow,
     /// outside `try` blocks, `for`-`of` loops and the scopes of `using`
-    /// declarations, where the frame has nothing left to do once the call
-    /// returns. A class constructor's frame always does, as it supplies or
-    /// checks the object the construction returns, so its calls stay
-    /// ordinary.
+    /// declarations already reached in the statement list.
     pub(crate) fn in_tail_position(&self) -> bool {
         let f = self.f();
         f.bytecode.strict
             && self.kind() == FunctionKind::Normal
-            && !f.class_constructor
             && f.cleanup
                 .iter()
                 .all(|cleanup| matches!(cleanup, Cleanup::Drop | Cleanup::Scope(_)))

@@ -285,7 +285,14 @@ pub(crate) fn enter(
 /// on entry belong to the replaced function's realm.
 fn enter_tail(ctx: &mut ExecCtx<'_, '_>, call: TailCall) -> JsResult<()> {
     ctx.realm = call.realm;
-    enter_call(ctx, call.base, call.count, None)
+    let index = ctx.runtime.vm.frames.len();
+    let result = enter_call(ctx, call.base, call.count, None);
+    if result.is_err() && ctx.runtime.vm.frames.len() == index {
+        ctx.runtime
+            .vm
+            .take_construction_result(call.base as u32, index);
+    }
+    result
 }
 
 fn enter_call(
@@ -535,6 +542,17 @@ fn proxy_call(
 }
 
 pub(crate) fn drive(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
+    let results = ctx.runtime.vm.construction_results.len();
+    let status = drive_frames(ctx, depth);
+    if status.is_err() {
+        ctx.runtime.vm.construction_results.truncate(results);
+    } else {
+        debug_assert_eq!(ctx.runtime.vm.construction_results.len(), results);
+    }
+    status
+}
+
+fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
     while ctx.runtime.vm.frames.len() > depth {
         let index = ctx.runtime.vm.frames.len() - 1;
         let frame = ctx.runtime.vm.frames[index];
@@ -571,22 +589,28 @@ pub(crate) fn drive(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
                 .map(|value| exec::coroutines::finish(ctx, frame, value))
                 .transpose()
         });
-        // A call in tail position has replaced the frame that made it.
         let step = match step {
+            Ok(Some(value)) => {
+                let vm = &mut ctx.runtime.vm;
+                vm.frames.pop();
+                let result = match vm.take_construction_result(frame.base, index) {
+                    Some(action) => exec::finish_construction(ctx, action, value),
+                    None => Ok(value),
+                };
+                let stack = &mut ctx.runtime.vm.stack;
+                stack.truncate(frame.base as usize);
+                result.map(|value| stack.push_reserved(value))
+            }
+            // A call in tail position has replaced the frame that made it.
             Ok(None) => match ctx.runtime.vm.tail_call.take() {
-                Some(call) => enter_tail(ctx, call).map(|()| None),
-                None => Ok(None),
+                Some(call) => enter_tail(ctx, call),
+                None => Ok(()),
             },
-            step => step,
+            Err(error) => Err(error),
         };
         debug_assert!(ctx.runtime.vm.tail_call.is_none());
         match step {
-            Ok(Some(value)) => {
-                ctx.runtime.vm.frames.pop();
-                ctx.runtime.vm.stack.truncate(frame.base as usize);
-                ctx.runtime.vm.stack.push_reserved(value);
-            }
-            Ok(None) => {}
+            Ok(()) => {}
             Err(Abrupt::Interrupted) => {
                 ctx.take_exception();
                 return Err(Abrupt::Interrupted);
@@ -791,6 +815,7 @@ pub(crate) fn unwind(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<bool> 
         }
         let handled = exec::coroutines::reject_if_async(ctx, frame)?;
         ctx.runtime.vm.frames.pop();
+        ctx.runtime.vm.take_construction_result(frame.base, index);
         exec::coroutines::abort_frame(ctx, frame);
         ctx.runtime.vm.stack.truncate(frame.base as usize);
         if let Some(result) = handled {

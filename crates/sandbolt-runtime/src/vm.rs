@@ -267,6 +267,29 @@ pub(crate) struct TailCall {
     pub realm: RealmId,
 }
 
+/// The construction checks left after a tail call replaces a constructor or
+/// a proxy's construct trap. A live `this` binding may be a varref if the
+/// callee can initialize it by calling an escaped `super()` closure.
+#[derive(Clone, Copy)]
+pub(crate) enum ConstructionResult {
+    Base(Value),
+    Derived { this: Value, caller: RealmId },
+    Proxy(RealmId),
+}
+
+impl Trace for ConstructionResult {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        match *self {
+            Self::Base(this) => this.trace(tracer),
+            Self::Derived { this, caller } => {
+                this.trace(tracer);
+                caller.trace(tracer);
+            }
+            Self::Proxy(realm) => realm.trace(tracer),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CoroutineState {
     pub realm: RealmId,
@@ -513,6 +536,9 @@ pub struct VmState {
     /// A call in tail position that has replaced the frame that made it, for
     /// [`crate::ops::call::drive`] to enter.
     pub(crate) tail_call: Option<TailCall>,
+    /// Pending construction results, keyed by operand base and frame index.
+    /// Ordinary calls and tail calls outside construction need no entry.
+    pub(crate) construction_results: TrackedVec<((u32, usize), ConstructionResult)>,
     pub(crate) reentry_depth: usize,
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
@@ -536,6 +562,7 @@ impl VmState {
             stack: TrackedVec::new(),
             frames: TrackedVec::new(),
             tail_call: None,
+            construction_results: TrackedVec::new(),
             reentry_depth: 0,
             exception: None,
             oom_thrown: false,
@@ -551,6 +578,21 @@ impl VmState {
             resolution_failed: false,
             global_lexical_epoch: 0,
         }
+    }
+
+    pub(crate) fn take_construction_result(
+        &mut self,
+        base: u32,
+        index: usize,
+    ) -> Option<ConstructionResult> {
+        if self
+            .construction_results
+            .last()
+            .is_some_and(|&(key, _)| key == (base, index))
+        {
+            return self.construction_results.pop().map(|(_, result)| result);
+        }
+        None
     }
 
     pub fn stack_len(&self) -> usize {

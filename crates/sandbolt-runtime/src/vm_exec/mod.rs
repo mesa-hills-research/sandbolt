@@ -32,7 +32,7 @@ use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
 use crate::string::{INLINE_LATIN1_CAPACITY, JsString};
 use crate::value::*;
-use crate::vm::{CallFrame, CompiledFunc, VarRefState};
+use crate::vm::{CallFrame, CompiledFunc, ConstructionResult, VarRefState};
 
 pub(crate) use bindings::{read_ref, write_ref};
 pub(crate) use fast::FastProgram;
@@ -4716,7 +4716,7 @@ fn slow_op(
                 }
             };
             if matches!(op, TailCall | TailCallMethod) {
-                if !replace_frame(ctx, index, start, count) {
+                if !replace_frame(ctx, index, start, count)? {
                     // The frame stays and returns what the call returns.
                     call::enter(ctx, start, count, None)?;
                     ctx.runtime.vm.frames[index].return_call = true;
@@ -4999,7 +4999,7 @@ fn slow_op(
                 replace(ctx, count + 2, &[result]);
             } else if !(strict
                 && returns_at(ctx, code, next)
-                && replace_frame(ctx, index, start, count))
+                && replace_frame(ctx, index, start, count)?)
             {
                 call::enter(ctx, start, count, None)?;
             }
@@ -5138,7 +5138,7 @@ fn spread_call<'s>(
     }
     let count = expand_array_like(ctx, base, ctx.get(callee), this_value, array, mode != 1)?;
     if let Some(index) = replaces
-        && replace_frame(ctx, index, base, count)
+        && replace_frame(ctx, index, base, count)?
     {
         return Ok(());
     }
@@ -5156,22 +5156,21 @@ fn returns_at(ctx: &ExecCtx<'_, '_>, code: BcId, pc: u32) -> bool {
 /// whose callee, `this` and `count` arguments start at `start`
 /// (ECMA-262 PrepareForTailCall). The frame's captured variables are closed,
 /// the call moves down to the frame's base, the frame is popped, and
-/// [`call::drive`] enters the callee where the frame was. The frame stays,
-/// and this returns false, when it still has work once the call returns or
-/// when the call fails at once:
-///
-/// - a constructor's frame supplies `this` when the call returns no object,
-///   a construct trap's frame checks that it returns one, and a coroutine's
-///   frame settles its promise or generator;
-/// - an exception handler of the frame would catch the call's exception;
-/// - a callee that isn't callable, or is a class constructor, throws from
-///   the frame, so the error's stack still names it.
-fn replace_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, start: usize, count: usize) -> bool {
+/// [`call::drive`] enters the callee where the frame was. Any construction
+/// checks follow the call as a separate result action. This returns false
+/// if a handler or coroutine needs the frame, or if the call fails before
+/// it can enter the callee.
+fn replace_frame(
+    ctx: &mut ExecCtx<'_, '_>,
+    index: usize,
+    start: usize,
+    count: usize,
+) -> JsResult<bool> {
     let vm = &ctx.runtime.vm;
     let frame = vm.frames[index];
     debug_assert_eq!(index + 1, vm.frames.len());
-    if frame.new_target.is_some() || frame.require_object || frame.coroutine.is_some() {
-        return false;
+    if frame.coroutine.is_some() {
+        return Ok(false);
     }
     let enters = vm.stack[start].as_object().is_some_and(|id| {
         call::is_callable(ctx.heap(), id)
@@ -5190,7 +5189,41 @@ fn replace_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, start: usize, count: u
                 .any(|h| h.start_pc <= frame.last_pc && frame.last_pc < h.end_pc)
         });
     if !enters || guarded {
-        return false;
+        return Ok(false);
+    }
+    let action = if frame.new_target.is_some()
+        && frame
+            .code
+            .is_some_and(|code| compiled(ctx, code).flags.is_derived_class_constructor)
+    {
+        let Some(this) = bindings::derived_this(ctx, frame) else {
+            return Ok(false);
+        };
+        Some(ConstructionResult::Derived {
+            this,
+            caller: frame.caller_realm,
+        })
+    } else if frame.require_object {
+        Some(ConstructionResult::Proxy(frame.realm))
+    } else if frame.new_target.is_some() {
+        Some(ConstructionResult::Base(vm.stack[frame.base as usize + 1]))
+    } else {
+        None
+    };
+    if let Some(action) = action {
+        let key = (frame.base, index);
+        if let Some((current, result)) = ctx.runtime.vm.construction_results.last_mut()
+            && *current == key
+        {
+            // This check produces an object or throws before the earlier one.
+            *result = action;
+        } else {
+            ctx.allocate(|rt| {
+                rt.vm
+                    .construction_results
+                    .push(&rt.heap.ledger, (key, action))
+            })?;
+        }
     }
     bindings::close_frame(ctx, frame);
     let base = frame.base as usize;
@@ -5203,7 +5236,39 @@ fn replace_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, start: usize, count: u
         count,
         realm: frame.realm,
     });
-    true
+    Ok(true)
+}
+
+/// Applies the result rules after the tail callee and its locals are gone.
+pub(crate) fn finish_construction(
+    ctx: &mut ExecCtx<'_, '_>,
+    action: ConstructionResult,
+    value: Value,
+) -> JsResult<Value> {
+    if value.as_object().is_some() {
+        return Ok(value);
+    }
+    match action {
+        ConstructionResult::Base(this) => Ok(this),
+        ConstructionResult::Derived { this, caller } => ctx.with_realm(caller, |ctx| {
+            if value != Value::UNDEFINED {
+                return Err(ctx.throw_type_error(
+                    "derived class constructor must return an object or undefined",
+                ));
+            }
+            let this = match this.decode() {
+                ValueKind::VarRef(id) => bindings::read_ref(ctx, id),
+                _ => this,
+            };
+            if this == Value::UNINITIALIZED {
+                return Err(bindings::throw_uninitialized(ctx, Some("this")));
+            }
+            Ok(this)
+        }),
+        ConstructionResult::Proxy(realm) => ctx.with_realm(realm, |ctx| {
+            Err(ctx.throw_type_error("Proxy construct trap must return an object"))
+        }),
+    }
 }
 
 fn expand_array_like<'s>(

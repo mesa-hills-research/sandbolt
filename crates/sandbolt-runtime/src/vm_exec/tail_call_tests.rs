@@ -293,11 +293,37 @@ fn captured_variables_survive_the_frame() {
     );
 }
 
-/// A constructor's frame supplies `this` once the call returns, so a call
-/// it makes in tail position leaves the frame in place. The calls it makes
-/// in turn replace frames as usual.
 #[test]
-fn constructors_keep_their_frame_for_the_result() {
+fn constructor_tail_calls_keep_the_result_action_without_the_locals() {
+    let locals = (0..2500)
+        .map(|i| format!("x{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "
+        'use strict';
+        function target() {{ var {locals}; return {{ ok: 42 }}; }}
+        function ordinary() {{ var {locals}; return target(); }}
+        class Base {{ constructor() {{ var {locals}; return target(); }} }}
+        class Derived extends Base {{ constructor() {{ var {locals}; return target(); }} }}
+        [ordinary().ok, (new ordinary()).ok, (new Base()).ok, (new Derived()).ok].join();
+    "
+    );
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 8 * 1024 * 1024,
+        stack_bytes: 32 * 1024,
+    })
+    .unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string(&script, EvalOptions::default())
+            .as_deref(),
+        Ok("42,42,42,42")
+    );
+}
+
+#[test]
+fn constructor_tail_calls_preserve_the_result_rules() {
     assert_eq!(
         run("
             'use strict';
@@ -320,6 +346,30 @@ fn constructors_keep_their_frame_for_the_result() {
         ")
         .as_deref(),
         Ok("true")
+    );
+    assert_eq!(
+        run("
+            'use strict';
+            function finish(init, n) { if (n) return finish(init, n - 1); init(); }
+            function nothing() {}
+            function primitive() { return 3; }
+            async function reject() { throw 4; }
+            class Base { constructor() { this.from = 'super'; } }
+            class Late extends Base { constructor() { return finish(...[() => super(), DEPTH]); } }
+            class Ready extends Base { constructor() { super(); return nothing(); } }
+            class Missing extends Base { constructor() { return nothing(); } }
+            class Primitive extends Base { constructor() { return primitive(); } }
+            class Async extends Base { constructor() { return reject(); } }
+            const log = [(new Late()).from, (new Ready()).from, new Async() instanceof Promise];
+            for (const C of [Missing, Primitive]) {
+                try { new C(); } catch (e) { log.push(e.name, e.message); }
+            }
+            log.join();
+        ")
+        .as_deref(),
+        Ok(
+            "super,super,true,ReferenceError,this is not initialized,TypeError,derived class constructor must return an object or undefined"
+        )
     );
     assert_eq!(
         run("
@@ -415,6 +465,16 @@ fn error_stacks_lose_replaced_frames() {
              middle();"
         ),
         "middle:3 :4"
+    );
+    assert_eq!(
+        frames(
+            "'use strict';\n\
+             function primitive() { return 1; }\n\
+             class Derived extends Object { constructor() { return primitive(); } }\n\
+             function outer() { return new Derived(); }\n\
+             outer();"
+        ),
+        "outer:4 :5"
     );
 }
 
