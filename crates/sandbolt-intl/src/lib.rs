@@ -297,7 +297,7 @@ impl Locale {
 
     pub fn time_zones(&self) -> Option<&'static [&'static str]> {
         let region = self.region()?.to_ascii_lowercase();
-        lookup(tables::ZONES, &region)
+        Some(lookup(tables::ZONES, &region).unwrap_or_default())
     }
 
     pub fn week(&self) -> (u8, impl Iterator<Item = u8>) {
@@ -421,6 +421,12 @@ mod tests {
                 "{tag}"
             );
         }
+    }
+
+    #[test]
+    fn time_zone_lists_distinguish_an_empty_region_from_no_region() {
+        assert_eq!(Locale::parse("en-001").unwrap().time_zones(), Some(&[][..]));
+        assert_eq!(Locale::parse("en-u-rg-uszzzz").unwrap().time_zones(), None);
     }
 
     #[test]
