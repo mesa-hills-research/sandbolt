@@ -131,14 +131,38 @@ def generate(cldr, common):
         return strings[text]
 
     key_rows = b"".join(struct.pack("<I", offset(key)) for key in keys)
+    def inherited(locale, key):
+        while locale != "root":
+            locale = cldr.parent(locale)
+            if key in records[index[locale]]:
+                return records[index[locale]][key]
+        return None
+
     name_rows = bytearray()
     locale_rows = bytearray()
+    blocks = (len(keys) + 63) // 64
     for name, record in zip(locales, records, strict=True):
         parent = 0xffff if name == "root" else index[cldr.parent(name)]
-        locale_rows += struct.pack("<IHH", len(name_rows) // 6, len(record), parent)
-        for key, text in sorted(record.items()):
-            name_rows += struct.pack("<HI", key_id[key], offset(text))
-    header = struct.pack("<III", len(keys), len(locales), len(name_rows) // 6)
+        entries = [(key_id[key], offset(text)) for key, text in sorted(record.items())
+                   if inherited(name, key) != text]
+        count = len(entries)
+        assert count < 0x8000
+        dense = blocks * 10 < count * 2
+        locale_rows += struct.pack("<IHH", len(name_rows), count | (0x8000 if dense else 0), parent)
+        if dense:
+            # Each mask covers 64 keys. Its rank counts entries in earlier masks.
+            masks = [0] * blocks
+            for key, _ in entries:
+                masks[key // 64] |= 1 << (key % 64)
+            rank = 0
+            for mask in masks:
+                name_rows += struct.pack("<HQ", rank, mask)
+                rank += mask.bit_count()
+            assert rank == count
+            name_rows += b"".join(struct.pack("<I", ref) for _, ref in entries)
+        else:
+            name_rows += b"".join(struct.pack("<HI", key, ref) for key, ref in entries)
+    header = struct.pack("<III", len(keys), len(locales), len(name_rows))
     code = common["rows"]("LOCALES", "(&str, &str, u16)", (
         f'("{tag(name)}", "{name.replace("_", "-")}", {index[name]})'
         for name in locales if name in cldr.locales))
