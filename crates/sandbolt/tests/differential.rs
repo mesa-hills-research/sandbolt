@@ -161,11 +161,20 @@ fn math_distance(a: &str, b: &str) -> Option<u64> {
 }
 
 fn approximate(rows: [&Row<'_>; 3], sum: &mut Summary) -> bool {
-    let [sand, qjs, node] = rows;
+    fn value<'a>(row: &Row<'a>) -> &'a str {
+        if row.op != "~hypot" {
+            return row.result;
+        }
+        row.result
+            .strip_prefix('[')
+            .and_then(|s| s.split_once(','))
+            .map_or(row.result, |(n, _)| n)
+    }
+    let [sand, qjs, node] = rows.map(value);
     let pairs = [
-        ("Sandbolt/QuickJS", sand.result, qjs.result),
-        ("Sandbolt/Node", sand.result, node.result),
-        ("QuickJS/Node", qjs.result, node.result),
+        ("Sandbolt/QuickJS", sand, qjs),
+        ("Sandbolt/Node", sand, node),
+        ("QuickJS/Node", qjs, node),
     ];
     let mut near = false;
     for (i, (name, a, b)) in pairs.into_iter().enumerate() {
@@ -178,7 +187,7 @@ fn approximate(rows: [&Row<'_>; 3], sum: &mut Summary) -> bool {
             Some(5..) => 4,
             None => 5,
         };
-        sum.math.entry((sand.op.into(), name)).or_default()[bucket] += 1;
+        sum.math.entry((rows[0].op.into(), name)).or_default()[bucket] += 1;
         near |= i < 2 && matches!(d, Some(0..=1));
     }
     near
@@ -389,6 +398,10 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
                     }
                     continue;
                 }
+                if sand.op == "~hypot" && sand.result.ends_with(",true]") {
+                    *sum.allowed.entry("math-hypot-rounding").or_default() += 1;
+                    continue;
+                }
             } else if same_result {
                 continue;
             } else if let Some(reason) = allowed(cases, zone) {
@@ -491,12 +504,18 @@ fn differential() -> io::Result<()> {
             workers.push(scope.spawn(move || -> io::Result<_> {
                 let mut summaries: BTreeMap<_, Summary> = BTreeMap::new();
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let result = run(job, &path, qjs, node).map_err(|error| {
-                        io::Error::other(format!(
-                            "{} seed={:#x} TZ={} shard={}: {error}",
+                    let context = || {
+                        format!(
+                            "{} seed={:#x} TZ={} shard={}",
                             job.area, job.seed, job.zone, job.shard
-                        ))
-                    })?;
+                        )
+                    };
+                    let result = std::panic::catch_unwind(|| run(job, &path, qjs, node))
+                        .unwrap_or_else(|panic| {
+                            eprintln!("{} panicked", context());
+                            std::panic::resume_unwind(panic);
+                        })
+                        .map_err(|error| io::Error::other(format!("{}: {error}", context())))?;
                     summaries.entry(job.area).or_default().merge(result);
                 }
                 Ok(summaries)

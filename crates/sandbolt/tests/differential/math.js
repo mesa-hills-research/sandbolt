@@ -15,11 +15,34 @@ for (let i = 0; i < count; i++) {
     const x = number((next() & 0x800fffff) | (980 + int(43)) << 20, next());
     check('~atanh', x, () => Math.atanh(x));
 }
+// A finite double is an integer multiple of the smallest subnormal.
+// Square both rounding midpoints on that exact grid and compare the sum.
+function hypotWithProof(args) {
+    const out = Math.hypot(...args);
+    if (!(out > 0 && out < Infinity) || !args.every(Number.isFinite)) return [out, false];
+    function raw(n) {
+        bits.setFloat64(0, n);
+        return bits.getBigUint64(0) & 0x7fffffffffffffffn;
+    }
+    function grid(b) {
+        const exponent = b >> 52n;
+        const fraction = b & 0xfffffffffffffn;
+        return exponent === 0n ? fraction : (fraction | (1n << 52n)) << (exponent - 1n);
+    }
+    const b = raw(out);
+    const x = grid(b);
+    const lower = (x + grid(b - 1n)) ** 2n;
+    const upper = (x + grid(b + 1n)) ** 2n;
+    const sum = 4n * args.reduce((total, arg) => total + grid(raw(arg)) ** 2n, 0n);
+    const odd = (b & 1n) !== 0n;
+    return [out, odd ? lower < sum && sum < upper : lower <= sum && sum <= upper];
+}
+const apply = (op, args) => op === 'hypot' ? hypotWithProof(args) : Math[op](...args);
 for (const op of [...exact, ...approx, 'min', 'max', 'imul', 'atan2', 'pow', 'hypot']) {
     const label = (approx.includes(op) || ['atan2', 'pow', 'hypot'].includes(op) ? '~' : '') + op;
-    check(label, [], () => Math[op]());
-    check(label, 'coerce', () => Math[op]({valueOf() { return '0.125'; }}, '2'));
-    check(label, 'bigint', () => Math[op](1n, 2));
+    check(label, [], () => apply(op, []));
+    check(label, 'coerce', () => apply(op, [{valueOf() { return '0.125'; }}, '2']));
+    check(label, 'bigint', () => apply(op, [1n, 2]));
     const unary = exact.includes(op) || approx.includes(op);
     for (let i = 0; i < count + mathEdges.length; i++) {
         const x = i < mathEdges.length ? mathEdges[i] : i % 4 === 0 ? randomNumber()
@@ -31,7 +54,7 @@ for (const op of [...exact, ...approx, 'min', 'max', 'imul', 'atan2', 'pow', 'hy
             const y = i < mathEdges.length ? mathEdges[(i * 7 + 3) % mathEdges.length]
                 : i % 3 === 0 ? randomNumber() : i % 3 === 1 ? x * (1 + int(17)) / 13 : int(8193) - 4096;
             const args = op === 'hypot' || op === 'max' || op === 'min' ? [x, y, x / 8, -y / 8] : [x, y];
-            check(label, args, () => Math[op](...args));
+            check(label, args, () => apply(op, args));
         }
     }
 }
@@ -39,7 +62,7 @@ for (const op of ['min', 'max', 'imul', 'atan2', 'pow', 'hypot']) {
     const label = (['atan2', 'pow', 'hypot'].includes(op) ? '~' : '') + op;
     for (const a of [0, -0, -1, 1, -2, 2, NaN, Infinity, -Infinity]) {
         for (const b of [0, -0, -1, 1, -2, 2, NaN, Infinity, -Infinity, 0.5, -0.5]) {
-            check(label, [a, b], () => Math[op](a, b));
+            check(label, [a, b], () => apply(op, [a, b]));
         }
     }
 }

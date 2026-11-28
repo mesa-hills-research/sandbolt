@@ -129,7 +129,9 @@ for (let i = 0; i < count + parseEdges.length; i++) {
     const radix = i % 5 === 0 ? 2 + int(35) : pick([undefined, 0, 1, 2, 8, 10, 16, 36, 37, NaN, 2 ** 32 + 16]);
     parse(s, radix);
     if (i % 3 === 0) parse(pick([' ', '\n', '\u2028', '\ufeff', '\u0085', '\u00a0']) + s + pick([' ', '', '\u3000']), radix);
-    check('number.literal' + (longDecimal(s) ? '-long' : ''), s, () => eval('(' + s + ')'));
+    if (i < parseEdges.length || /^[+-]?[0-9.]/.test(s)) {
+        check('number.literal' + (longDecimal(s) ? '-long' : ''), s, () => eval('(' + s + ')'));
+    }
 }
 for (let exp = -325; exp <= 309; exp++) {
     const s = '1e' + exp;

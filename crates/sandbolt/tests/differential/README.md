@@ -30,6 +30,7 @@ The Unicode suite checks all four normalization forms and upper/lower case mappi
 | `json-duplicate-source` | For a repeated JSON key, QuickJS-ng can omit `context.source` in the reviver. Sandbolt and Node use the source of the final value. |
 | `json-fractional-space` | `JSON.stringify` converts numeric indentation to an integer. For `0 < space < 1`, QuickJS-ng and Sandbolt emit no extra whitespace. Node can still emit newlines. |
 | `math-approximation` | ECMA-262 allows approximations for transcendental functions. Sandbolt must be within 1 ulp of at least one reference. Special values and exact functions are checked separately. |
+| `math-hypot-rounding` | Both references can be 2 ulps from the exact `Math.hypot` value on multi-argument inputs. The test squares the exact rounding midpoints with `BigInt` to verify that Sandbolt returned the correctly rounded double. |
 | `math-sumPrecise-missing` | Node.js 24 lacks `Math.sumPrecise`. QuickJS-ng still has to match. |
 | `number-long-decimal` | `RoundMVResult` permits decimal strings and literals with more than 20 significant digits to round differently. Decimal `parseInt` also permits replacing digits after the twentieth with zeroes. |
 | `number-parseInt-approximation` | `parseInt` permits an approximate integer for radices other than 2, 4, 8, 10, 16 and 32. |
