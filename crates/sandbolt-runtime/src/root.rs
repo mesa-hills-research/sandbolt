@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use std::sync::{Mutex, Weak};
 
 use crate::atom::PropKey;
+use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::heap::{Heap, HeapId, PersistentReleases};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
@@ -12,7 +13,7 @@ use crate::symbol::SymbolDescription;
 use crate::value::*;
 use crate::vm::{BytecodeFunc, Job, MiniOp};
 
-type Brand<'s> = PhantomData<fn(&'s Value) -> &'s Value>;
+type Brand<'s> = PhantomData<fn(&'s ()) -> &'s ()>;
 
 // The caller reserves space for the entire string before walking the rope.
 pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) {
@@ -181,6 +182,32 @@ impl<'rt> RootScope<'rt> {
             realm: self.realm,
             brand: PhantomData,
         })
+    }
+
+    pub(crate) fn run_scope<R>(&mut self, f: impl for<'s> FnOnce(&mut Scope<'s>) -> R) -> R {
+        f(&mut Scope(ExecCtx {
+            runtime: self.runtime,
+            realm: self.realm,
+            brand: PhantomData,
+        }))
+    }
+
+    pub(crate) fn run_escaping(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<Handle<'s>>,
+    ) -> ScopedResult<usize> {
+        let slot = self.base;
+        self.run_scope(|scope| {
+            let reserved = scope.0.mut_root(Value::UNDEFINED).map_err(ScopedError)?;
+            let handle = f(scope)?;
+            let value = scope.0.get(handle);
+            scope.0.set(&reserved, value);
+            Ok(())
+        })?;
+        // The scope retains the result slot only on success. Drop still
+        // removes every temporary root, including on an error or panic.
+        self.base += 1;
+        Ok(slot)
     }
 }
 

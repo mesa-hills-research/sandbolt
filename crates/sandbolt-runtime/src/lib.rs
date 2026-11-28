@@ -14,6 +14,7 @@ pub mod api;
 pub mod arena;
 pub mod atom;
 pub mod builtins;
+pub mod embed;
 pub mod gc;
 pub mod heap;
 pub mod host;
