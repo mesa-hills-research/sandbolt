@@ -1203,7 +1203,7 @@ impl Format {
             }
         }
         if let Some(text) = literal {
-            emit("literal", text, previous)?;
+            emit("literal", text, Source::Shared)?;
         }
         Ok(())
     }

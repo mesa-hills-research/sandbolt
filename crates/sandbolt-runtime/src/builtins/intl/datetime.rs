@@ -656,6 +656,26 @@ fn time_ranges_spanning_local_dates_show_both_dates() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn date_range_marks_literals_outside_endpoint_spans_as_shared() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('de', {
+            timeZone:'UTC', hour:'2-digit', minute:'2-digit'
+        });
+        const start = Date.UTC(2010,8,27,15);
+        f.formatRangeToParts(start, start + 7 * 3600000).map(p => p.source + ':' + p.value).join('|');
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "startRange:15|startRange::|startRange:00|shared:–|endRange:22|endRange::|endRange:00|shared: Uhr");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
