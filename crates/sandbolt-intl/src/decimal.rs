@@ -365,21 +365,35 @@ impl DigitOptions {
         let sig = self
             .significant
             .map(|(min, max)| (i64::from(min), input.magnitude() + 1 - i64::from(max)));
-        let significant = match (frac, sig) {
+        let power = match (frac, sig) {
             (Some((_, f)), Some((_, s))) => match self.priority {
-                RoundingPriority::More => s <= f,
-                RoundingPriority::Less => s > f,
+                RoundingPriority::More => f.min(s),
+                RoundingPriority::Less => f.max(s),
                 RoundingPriority::Auto => unreachable!(),
             },
+            (None, Some((_, s))) => s,
+            _ => frac.unwrap().1,
+        };
+        let decimal = input.quantize(power, self.increment, self.mode, poll)?;
+        let significant = match (frac, sig) {
+            (Some((_, f)), Some((_, s))) => {
+                // ToRawPrecision compares the exponent after rounding. A carry
+                // can break a tie without changing the rounded value.
+                let s = s + i64::from(s == f && decimal.magnitude() > input.magnitude());
+                match self.priority {
+                    RoundingPriority::More => s <= f,
+                    RoundingPriority::Less => s > f,
+                    RoundingPriority::Auto => unreachable!(),
+                }
+            }
             (None, Some(_)) => true,
             _ => false,
         };
-        let (min, power) = if significant {
-            sig.unwrap()
+        let min = if significant {
+            sig.unwrap().0
         } else {
-            frac.unwrap()
+            frac.unwrap().0
         };
-        let decimal = input.quantize(power, self.increment, self.mode, poll)?;
         let integral = decimal.exponent >= 0;
         let displayed_min = if significant {
             min - 1 - decimal.magnitude()
@@ -448,6 +462,28 @@ mod tests {
         assert_eq!(round("1.375", options), "1.50");
         assert_eq!(round("-1.625000000000000001", options), "-1.75");
         assert_eq!(round("-0.124999999999999999", options), "-0.00");
+    }
+
+    #[test]
+    fn rounding_carry_changes_significant_magnitude_at_a_precision_tie() {
+        let options = DigitOptions {
+            fraction: Some((1, 1)),
+            significant: Some((3, 3)),
+            priority: RoundingPriority::More,
+            mode: RoundingMode::HalfEven,
+            ..DigitOptions::default()
+        };
+        assert_eq!(round("99.999", options), "100.0");
+        assert_eq!(
+            round(
+                "99.999",
+                DigitOptions {
+                    priority: RoundingPriority::Less,
+                    ..options
+                }
+            ),
+            "100"
+        );
     }
 
     #[test]
