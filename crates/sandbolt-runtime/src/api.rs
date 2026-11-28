@@ -8,10 +8,11 @@ use sandbolt_bytecode::ProgramImage;
 use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
+use crate::embed::{JsResult as ScopedResult, Scope};
 use crate::host::HostData;
 use crate::object::{ErrorKind, ObjectData, ObjectFlags};
 use crate::ops::{call, convert, property};
-use crate::root::{ExecCtx, Handle, Persistent};
+use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Frame, Runtime};
@@ -166,6 +167,7 @@ pub struct InterruptHandle {
 }
 
 impl InterruptHandle {
+    /// Requests a stop unless this handle was disarmed by clearing an interrupt.
     pub fn interrupt(&self) {
         let armed = self.generation << 1;
         // Fails once the engine has cleared requests since this handle was made.
@@ -370,6 +372,23 @@ impl JsEngine {
         .map_err(|e| e.error)
     }
 
+    pub(crate) fn eval_public<R>(
+        &mut self,
+        source: &str,
+        options: EvalOptions,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.entry(|engine| {
+            engine.eval_source(source, options, |ctx, value| {
+                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
+                    let result = scope.0.root(value)?;
+                    read(scope, result).map_err(|error| error.0)
+                })
+            })
+        })
+        .map_err(|failure| failure.error)
+    }
+
     fn eval_source<T>(
         &mut self,
         source: &str,
@@ -512,10 +531,28 @@ impl JsEngine {
         &mut self,
         run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
+        self.scope_entry(|runtime, realm| runtime.with_scope(realm, run))
+    }
+
+    pub(crate) fn scope_public<R>(
+        &mut self,
+        run: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.scope_entry(|runtime, realm| {
+            RootScope::new(runtime, realm)
+                .run_scope(run)
+                .map_err(|error| error.0)
+        })
+    }
+
+    fn scope_entry<R>(
+        &mut self,
+        run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
         self.entry(|engine| {
             engine.begin_eval().map_err(|e| e.error)?;
             let realm = engine.default_realm();
-            let result = engine.runtime.with_scope(realm, run);
+            let result = run(&mut engine.runtime, realm);
             engine.runtime.clear_kept_objects();
             result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
         })

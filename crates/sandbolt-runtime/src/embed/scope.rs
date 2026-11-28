@@ -232,6 +232,7 @@ impl<'s> Scope<'s> {
         };
         let handle = self.0.root(value).map_err(JsError)?;
         self.0.take_exception();
+        self.0.runtime.vm.thrown_frames.clear();
         Ok(Some(handle))
     }
 
