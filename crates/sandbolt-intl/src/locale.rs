@@ -458,11 +458,11 @@ impl Locale {
         self.base = trial;
     }
 
-    pub(crate) fn effective_region(&self) -> String {
+    pub(crate) fn effective_region(&self, has_data: impl FnOnce(&str) -> bool) -> String {
         let override_region = self
             .keyword("rg")
             .and_then(|s| s.strip_suffix("zzzz"))
-            .filter(|s| region(s));
+            .filter(|s| region(s) && has_data(s));
         let subdivision = self.keyword("sd").and_then(subdivision_region);
         override_region
             .or(self.region())

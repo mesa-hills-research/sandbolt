@@ -235,7 +235,9 @@ impl Locale {
         let defaults = if keyword.is_some() {
             &[]
         } else {
-            lookup(tables::CALENDARS, &self.effective_region()).unwrap_or(&["gregory"])
+            let region =
+                self.effective_region(|region| lookup(tables::CALENDARS, region).is_some());
+            lookup(tables::CALENDARS, &region).unwrap_or(&["gregory"])
         };
         keyword.into_iter().chain(defaults.iter().copied())
     }
@@ -245,7 +247,7 @@ impl Locale {
         let defaults = if keyword.is_some() {
             &[]
         } else {
-            let region = self.effective_region();
+            let region = self.effective_region(|region| lookup(tables::HOURS, region).is_some());
             let key = format!("{}-{region}", self.language());
             lookup(tables::HOURS, &key)
                 .or_else(|| lookup(tables::HOURS, &region))
@@ -299,7 +301,11 @@ impl Locale {
     }
 
     pub fn week(&self) -> (u8, impl Iterator<Item = u8>) {
-        let region = self.effective_region();
+        let region = self.effective_region(|region| {
+            [tables::FIRSTDAY, tables::WEEKENDSTART, tables::WEEKENDEND]
+                .into_iter()
+                .any(|table| lookup(table, region).is_some())
+        });
         let day = |table| {
             lookup(table, &region)
                 .or_else(|| lookup(table, "001"))
@@ -398,6 +404,23 @@ mod tests {
             locale.minimize();
             assert_eq!(locale.to_string(), minimal);
         }
+    }
+
+    #[test]
+    fn region_overrides_need_data_for_the_service() {
+        let th = Locale::parse("th-TH-u-rg-uszzzz").unwrap();
+        let us = Locale::parse("en-US-u-rg-zzzzzz").unwrap();
+        let af = Locale::parse("en-AF-u-rg-zzzzzz").unwrap();
+        let (first, weekend) = af.week();
+        assert_eq!(
+            (
+                th.calendars().collect::<Vec<_>>(),
+                us.hour_cycles().next(),
+                first,
+                weekend.collect::<Vec<_>>(),
+            ),
+            (vec!["buddhist", "gregory"], Some("h12"), 6, vec![4, 5]),
+        );
     }
 
     #[test]
