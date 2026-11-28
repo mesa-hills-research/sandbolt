@@ -148,6 +148,39 @@ impl Zone {
             .map_or(self.initial_daylight, |index| self.daylight[index])
     }
 
+    #[cfg(feature = "intl-datetime")]
+    fn has_nearby_daylight(&self, utc: i64) -> bool {
+        const WINDOW: i64 = 184 * DAY;
+        if self.is_daylight(utc) {
+            return true;
+        }
+        let i = self.transitions.partition_point(|&(at, _)| at <= utc);
+        if self
+            .transitions
+            .get(i)
+            .is_some_and(|&(at, _)| at < utc + WINDOW && self.daylight[i])
+            || i.checked_sub(1).is_some_and(|index| {
+                self.transitions[index].0 > utc - WINDOW
+                    && index
+                        .checked_sub(1)
+                        .map_or(self.initial_daylight, |prior| self.daylight[prior])
+            })
+        {
+            return true;
+        }
+        // The POSIX footer supplies transitions after the explicit table.
+        let tail = self.transitions.last().map_or(i64::MIN, |&(at, _)| at);
+        if let Some(rule) = &self.future
+            && tail < utc + WINDOW
+        {
+            let year = year_from_days(utc.div_euclid(DAY));
+            return (year - 1..=year + 1)
+                .flat_map(|year| rule.transitions(year).into_iter().flatten())
+                .any(|at| at > tail && utc - WINDOW < at && at < utc + WINDOW);
+        }
+        false
+    }
+
     fn offset(&self, utc: i64) -> i32 {
         if let Some(rule) = &self.future
             && self.transitions.last().is_none_or(|&(at, _)| utc > at)

@@ -896,6 +896,22 @@ fn zone_names_use_metazone_offsets_for_daylight_labels() {
     assert_eq!(actual, "GMT+00:00|Irish Standard Time");
 }
 
+#[cfg(test)]
+#[test]
+fn zone_names_use_the_standard_name_without_nearby_daylight_time() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const names = [ ['en','America/Phoenix','shortGeneric',2004,6], ['en','America/Denver','shortGeneric',2004,6],
+                        ['en','America/Denver','shortGeneric',2004,0], ['en','America/Denver','shortGeneric',2500,0],
+                        ['en','Asia/Kolkata','longGeneric',2004,6], ['ja','Asia/Tokyo','longGeneric',2004,6] ];
+        names.map(([locale,timeZone,timeZoneName,year,month]) => new Intl.DateTimeFormat(locale, {
+            timeZone,timeZoneName
+        }).formatToParts(Date.UTC(year,month,15)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "MST|MT|MT|MT|India Standard Time|日本標準時");
+}
+
 fn format_range<'s, const PARTS: bool>(
     ctx: &mut ExecCtx<'_, 's>,
     this: Handle<'s>,
@@ -942,7 +958,7 @@ pub(in crate::builtins) fn temporal_locale_string<'s>(
     let state = create(ctx, args, required, Defaults::Date, input.zone.take())?;
     let format = temporal_format(ctx, &state, input.kind, input.calendar)?;
     let id = state.zone_id();
-    let date = temporal_fields(format.calendar, &state.zone, id.as_str(), &input);
+    let date = temporal_fields(format, &state.zone, id.as_str(), &input);
     output::<false>(ctx, format, date, None)
 }
 
@@ -1059,9 +1075,13 @@ fn format_inputs<const PARTS: bool>(
             } else {
                 None
             };
-            let calendar = state.format.calendar;
             let make = |timestamp: i64| {
-                fields(calendar, &state.zone, id, i128::from(timestamp) * 1_000_000)
+                fields(
+                    state.format,
+                    &state.zone,
+                    id,
+                    i128::from(timestamp) * 1_000_000,
+                )
             };
             output::<PARTS>(ctx, state.format, make(start), end.map(make))
         }
@@ -1087,7 +1107,7 @@ fn format_inputs<const PARTS: bool>(
                 );
             }
             let format = temporal_format(ctx, state, start.kind, start.calendar)?;
-            let make = |input| temporal_fields(format.calendar, &state.zone, id, input);
+            let make = |input| temporal_fields(format, &state.zone, id, input);
             output::<PARTS>(ctx, format, make(&start), end.as_ref().map(make))
         }
         _ => Err(ctx.throw_type_error("The date range endpoints have different types")),
@@ -1095,22 +1115,23 @@ fn format_inputs<const PARTS: bool>(
 }
 
 fn temporal_fields<'a>(
-    calendar: Calendar,
+    format: Format,
     zone: &'a time_zone::TimeZone,
     zone_id: &'a str,
     input: &LocaleInput,
 ) -> DateFields<'a> {
     if matches!(input.kind, LocaleKind::Instant | LocaleKind::Zoned) {
-        fields(calendar, zone, zone_id, input.nanos)
+        fields(format, zone, zone_id, input.nanos)
     } else {
         local_fields(
-            calendar,
+            format.calendar,
             input.nanos,
             ZoneFields {
                 id: "",
                 utc: false,
                 offset: 0,
                 daylight: false,
+                stable_standard: false,
                 epoch_seconds: 0,
             },
         )
@@ -1118,7 +1139,7 @@ fn temporal_fields<'a>(
 }
 
 fn fields<'a>(
-    calendar: Calendar,
+    format: Format,
     zone: &'a time_zone::TimeZone,
     zone_id: &'a str,
     timestamp: i128,
@@ -1134,10 +1155,11 @@ fn fields<'a>(
         utc: matches!(zone, time_zone::TimeZone::Utc(_)),
         offset,
         daylight: zone.is_daylight(epoch_seconds),
+        stable_standard: format.uses_generic_zone() && zone.has_stable_standard_time(epoch_seconds),
         epoch_seconds,
     };
     local_fields(
-        calendar,
+        format.calendar,
         timestamp + i128::from(offset) * 1_000_000_000,
         zone,
     )

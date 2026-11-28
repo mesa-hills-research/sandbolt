@@ -888,6 +888,18 @@ impl Format {
         Op::Field(letter, width)
     }
 
+    pub fn uses_generic_zone(self) -> bool {
+        !self.time.omit_zone
+            && (matches!(
+                self.request.get(Field::Zone),
+                Some(Width::ShortGeneric | Width::LongGeneric)
+            ) || self
+                .time
+                .pattern
+                .ops()
+                .any(|op| matches!(op, Op::Field(b'v' | b'V', _))))
+    }
+
     pub fn without_zone(mut self) -> Self {
         self.time.omit_zone = true;
         self.time.additions &= !Field::Zone.bit();
@@ -1512,22 +1524,26 @@ impl Format {
                 "standard"
             };
             let mut key = Text::<128>::default();
-            write!(key, "z/{id}/{size}/{variant}").unwrap();
-            if let Some(name) = self
-                .locale
-                .value(key.as_str())
-                .filter(|name| !name.is_empty())
-            {
+            let mut label = |kind, id, variant| {
+                key.clear();
+                write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
+                self.locale
+                    .value(key.as_str())
+                    .filter(|name| !name.is_empty())
+            };
+            if let Some(name) = label("z", id, variant) {
                 return name;
             }
             if let Some(meta) = meta {
-                key.clear();
-                write!(key, "m/{}/{size}/{variant}", meta.name).unwrap();
-                if let Some(name) = self
-                    .locale
-                    .value(key.as_str())
-                    .filter(|name| !name.is_empty())
+                if variant == "generic"
+                    && !daylight
+                    && date.zone.stable_standard
+                    && let Some(name) =
+                        label("z", id, "standard").or_else(|| label("m", meta.name, "standard"))
                 {
+                    return name;
+                }
+                if let Some(name) = label("m", meta.name, variant) {
                     return name;
                 }
             }
@@ -1617,6 +1633,7 @@ pub struct ZoneFields<'a> {
     pub utc: bool,
     pub offset: i32,
     pub daylight: bool,
+    pub stable_standard: bool,
     pub epoch_seconds: i64,
 }
 
@@ -1747,6 +1764,7 @@ mod tests {
                 utc: false,
                 offset: -5 * 3600 - 30 * 60,
                 daylight: false,
+                stable_standard: false,
                 epoch_seconds: 0,
             },
         }
