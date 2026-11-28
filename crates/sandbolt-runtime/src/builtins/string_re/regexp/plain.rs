@@ -9,7 +9,7 @@ use std::ops::RangeInclusive;
 
 const UNMATCHED: usize = usize::MAX;
 const COPY_POLL_CHUNK: usize = 1 << 16;
-const INLINE_SPANS: usize = 8;
+const INLINE_SPANS: usize = 16;
 
 /// Most operations collect only a few spans. Keep them on the stack until a
 /// longer search or a pattern with more captures needs room on the heap.
@@ -685,6 +685,23 @@ pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> J
     Ok(found.is_some())
 }
 
+/// Appends `value` to the fast array `array`, which only the caller holds.
+fn push_element(ctx: &mut ExecCtx<'_, '_>, array: ObjId, value: Value) -> JsResult<()> {
+    ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let ObjectData::Array(data) = &mut heap.objects.write(array).unwrap().data else {
+            unreachable!()
+        };
+        data.elements.try_reserve(&heap.ledger, 1)
+    })?;
+    let ObjectData::Array(data) = &mut ctx.runtime.heap.objects.write(array).unwrap().data else {
+        unreachable!()
+    };
+    data.elements.push_reserved(value);
+    data.length += 1;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -722,21 +739,4 @@ mod tests {
             assert!(ctx.heap().string_units(left).eq("ab".encode_utf16()));
         });
     }
-}
-
-/// Appends `value` to the fast array `array`, which only the caller holds.
-fn push_element(ctx: &mut ExecCtx<'_, '_>, array: ObjId, value: Value) -> JsResult<()> {
-    ctx.allocate(|rt| {
-        let heap = &mut rt.heap;
-        let ObjectData::Array(data) = &mut heap.objects.write(array).unwrap().data else {
-            unreachable!()
-        };
-        data.elements.try_reserve(&heap.ledger, 1)
-    })?;
-    let ObjectData::Array(data) = &mut ctx.runtime.heap.objects.write(array).unwrap().data else {
-        unreachable!()
-    };
-    data.elements.push_reserved(value);
-    data.length += 1;
-    Ok(())
 }

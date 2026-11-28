@@ -973,9 +973,9 @@ fn legacy_regexp_statics_follow_native_and_overridden_exec() {
         check(['ab cz!', 'cz', 'z', 'ab ', '!', 'c', 'z', '']);
         'a1b2!'.match(/([a-z])(\d)/g);
         check(['a1b2!', 'b2', '2', 'a1', '!', 'b', '2', '']);
-        const many = 'a1b2c3d4e5f6!'.match(/([a-z])(\d)/g);
-        if (many.join() !== 'a1,b2,c3,d4,e5,f6') throw Error(many);
-        check(['a1b2c3d4e5f6!', 'f6', '6', 'a1b2c3d4e5', '!', 'f', '6', '']);
+        const many = 'a1b2c3d4e5f6g7h8i9!'.match(/([a-z])(\d)/g);
+        if (many.join() !== 'a1,b2,c3,d4,e5,f6,g7,h8,i9') throw Error(many);
+        check(['a1b2c3d4e5f6g7h8i9!', 'i9', '9', 'a1b2c3d4e5f6g7h8', '!', 'i', '9', '']);
         'a1b2!'.replace(/([a-z])(\d)/g, '<$&>');
         check(['a1b2!', 'b2', '2', 'a1', '!', 'b', '2', '']);
         const seen = [];
