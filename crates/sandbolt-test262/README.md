@@ -12,6 +12,8 @@ cargo run --release -p sandbolt-test262 -- \
   -c crates/sandbolt-test262/test262.conf --check-expected
 ```
 
+Pass `--features intl` to Cargo to check the Intl build against `expected-failures-intl.txt`. `--update-expected` changes only the list selected by the build.
+
 The check exits with status 1 on a failure the list doesn't expect, on a listed file that passes and on an entry the suite doesn't have. A timeout, a runner panic or a test the runner couldn't set up fails the check too, even when the list holds its file. A test that the engine stops at its heap cap fails like any other, so the list can hold it.
 
 `--update-expected` rewrites the list to match a run. It keeps each entry's reason, adds new failures under a reason to fill in, and leaves the list as it is when an execution didn't finish. `--test262 DIR` runs a checkout somewhere else. To move the pin, change `revision` in `test262.conf`, run `fetch-test262.sh` again, add the features the new revision's `features.txt` adds, and update the list.

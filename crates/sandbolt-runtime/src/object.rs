@@ -1,6 +1,8 @@
 use std::ops::{BitOr, BitOrAssign, Deref, DerefMut};
 
 use crate::arena::ArenaItem;
+#[cfg(feature = "intl")]
+use crate::builtins::intl::{ListFormatData, LocaleData};
 use crate::builtins::temporal::{
     DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
     PlainYearMonthData, ZonedDateTimeData,
@@ -300,13 +302,13 @@ impl Trace for Accessor {
 }
 
 macro_rules! object_data {
-    ($( $variant:ident($payload:ident) ),+ $(,)?) => {
+    ($( $(#[$attr:meta])* $variant:ident($payload:ident) ),+ $(,)?) => {
         #[derive(Debug)]
         pub enum ObjectData {
             Ordinary,
             NativeFunction(NativeFunctionData),
             RegExp(RegExpData),
-            $( $variant(TrackedBox<$payload>), )+
+            $( $(#[$attr])* $variant(TrackedBox<$payload>), )+
         }
 
         impl Trace for ObjectData {
@@ -315,7 +317,7 @@ macro_rules! object_data {
                     Self::Ordinary => {},
                     Self::NativeFunction(data) => data.trace(tracer),
                     Self::RegExp(data) => data.trace(tracer),
-                    $( Self::$variant(data) => data.trace(tracer), )+
+                    $( $(#[$attr])* Self::$variant(data) => data.trace(tracer), )+
                 }
             }
         }
@@ -399,6 +401,10 @@ object_data!(
     Duration(DurationData),
     Instant(InstantData),
     ZonedDateTime(ZonedDateTimeData),
+    #[cfg(feature = "intl")]
+    Locale(LocaleData),
+    #[cfg(feature = "intl")]
+    ListFormat(ListFormatData),
     ArrayBuffer(ArrayBufferData),
     SharedArrayBuffer(SharedArrayBufferData),
     TypedArray(TypedArrayData),

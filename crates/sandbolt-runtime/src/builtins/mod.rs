@@ -18,6 +18,8 @@ pub mod array_iter;
 pub mod coll_weak;
 pub mod core;
 pub(crate) mod family;
+#[cfg(feature = "intl")]
+pub(crate) mod intl;
 pub(crate) mod module_source;
 pub mod num_date;
 pub mod promise_json_extras;
@@ -87,6 +89,13 @@ pub fn install_all(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
             family::define_lazy_global(ctx, "Temporal", family::TEMPORAL, flags)?;
         }
         shadow_realm::install(ctx)?;
+        #[cfg(feature = "intl")]
+        family::define_lazy_global(
+            ctx,
+            "Intl",
+            family::INTL,
+            PropFlags::WRITABLE | PropFlags::CONFIGURABLE,
+        )?;
         #[cfg(test)]
         if ctx.runtime.test_families {
             let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;

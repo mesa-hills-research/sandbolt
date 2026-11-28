@@ -131,15 +131,14 @@ impl Family {
 }
 
 /// Declares the families, each as `Name: create => [INTRINSIC, ...]`, with an
-/// optional `natives [TABLE, ...]`. A family under `#[cfg(...)]` goes last, and
-/// comments on a family are `//` comments.
+/// optional `natives [TABLE, ...]` and an optional `#[cfg(...)]`.
 macro_rules! families {
     ($(
-        $(#[$attr:meta])*
+        $(#[cfg($cfg:meta)])?
         $family:ident: $create:path => [$($slot:ident),+ $(,)?] $(natives [$($table:path),* $(,)?])?;
     )*) => {
         pub(crate) static FAMILIES: &[Family] = &[$(
-            $(#[$attr])*
+            $(#[cfg($cfg)])?
             Family {
                 name: stringify!($family),
                 first: $family::FIRST,
@@ -148,11 +147,11 @@ macro_rules! families {
                 natives: &[$($(&$table),*)?],
             },
         )*];
-        families!(@slots 0u16, 0u8; $($(#[$attr])* $family [$($slot),+])*);
+        families!(@slots 0u16, 0u8; $($(#[cfg($cfg)])? $family [$($slot),+])*);
     };
     (@slots $first:expr, $index:expr;) => {};
-    (@slots $first:expr, $index:expr; $(#[$attr:meta])* $family:ident [$($slot:ident),+] $($rest:tt)*) => {
-        $(#[$attr])*
+    (@slots $first:expr, $index:expr; $(#[cfg($cfg:meta)])? $family:ident [$($slot:ident),+] $($rest:tt)*) => {
+        $(#[cfg($cfg)])?
         #[allow(non_snake_case)]
         mod $family {
             use super::Intrinsic;
@@ -167,12 +166,23 @@ macro_rules! families {
             pub(super) const FIRST: u16 = $first;
             pub(super) const COUNT: u16 = Slot::Count as u16;
             pub(super) const INDEX: u8 = $index;
+            #[allow(dead_code)]
+            pub(super) const NEXT_INDEX: u8 = INDEX + 1;
             $(pub(crate) const $slot: Intrinsic = Intrinsic::new(FIRST + Slot::$slot as u16, INDEX);)+
         }
-        $(#[$attr])*
+        $(
+            #[cfg(not($cfg))]
+            #[allow(non_snake_case, dead_code)]
+            mod $family {
+                pub(super) const FIRST: u16 = $first;
+                pub(super) const COUNT: u16 = 0;
+                pub(super) const NEXT_INDEX: u8 = $index;
+            }
+        )?
+        $(#[cfg($cfg)])?
         #[allow(unused_imports)]
         pub(crate) use $family::{$($slot),+};
-        families!(@slots super::$family::FIRST + super::$family::COUNT, super::$family::INDEX + 1; $($rest)*);
+        families!(@slots super::$family::FIRST + super::$family::COUNT, super::$family::NEXT_INDEX; $($rest)*);
     };
 }
 
@@ -244,6 +254,10 @@ families! {
         natives [super::module_source::NATIVES];
     ShadowRealm: super::shadow_realm::create => [SHADOW_REALM_CTOR, SHADOW_REALM_PROTO]
         natives [super::shadow_realm::METHODS, super::shadow_realm::JOBS];
+    #[cfg(feature = "intl")]
+    Intl: super::intl::create => [INTL, LOCALE_CTOR, LOCALE_PROTO, LIST_FORMAT_CTOR, LIST_FORMAT_PROTO]
+        natives [super::intl::NAMESPACE, super::intl::LOCALE, super::intl::LIST_FORMAT,
+            super::intl::LIST_STATICS];
     // A test family shaped as Temporal, a namespace holding four constructors,
     // each with a prototype and methods.
     #[cfg(test)]

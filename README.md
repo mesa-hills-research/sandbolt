@@ -8,6 +8,8 @@ Sandbolt is a pure-Rust port of [QuickJS-ng](https://github.com/quickjs-ng/quick
 cargo add sandbolt
 ```
 
+Enable `intl` for `Intl.Locale`, `Intl.getCanonicalLocales` and `Intl.ListFormat`. Embedders can set the default locale with `JsEngine::set_locale`.
+
 ## Example
 
 ```rust

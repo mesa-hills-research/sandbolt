@@ -28,6 +28,8 @@ pub mod symbol;
 pub mod value;
 pub mod vm;
 
+#[cfg(feature = "intl")]
+pub use builtins::intl::LocaleError;
 pub use realm::{NativeFnId, Runtime};
 pub use root::{Args, ExecCtx, Handle, MutRoot, Persistent};
 pub use value::{Abrupt, JsResult, Value, ValueKind};

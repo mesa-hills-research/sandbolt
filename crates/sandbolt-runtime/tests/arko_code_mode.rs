@@ -1224,9 +1224,7 @@ fn the_global_object_holds_only_the_allowed_names() {
     let names = returned(&run(
         "return Object.getOwnPropertyNames(globalThis).sort().join(' ');",
     ));
-    assert_eq!(
-        names,
-        "AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array \
+    let mut expected: Vec<_> = "AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array \
          BigUint64Array Boolean DOMException DataView Date DisposableStack Error EvalError \
          FinalizationRegistry Float16Array Float32Array Float64Array Function Infinity \
          Int16Array Int32Array Int8Array InternalError Iterator JSON Map Math NaN Number Object \
@@ -1235,8 +1233,12 @@ fn the_global_object_holds_only_the_allowed_names() {
          Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet __rethrow __run __settle atob btoa \
          console decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval \
          globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask tools \
-         undefined unescape"
-    );
+         undefined unescape".split_ascii_whitespace().collect();
+    if cfg!(feature = "intl") {
+        let index = expected.binary_search(&"Intl").unwrap_err();
+        expected.insert(index, "Intl");
+    }
+    assert_eq!(names, expected.join(" "));
     let probes = returned(&run(
         "return [typeof require, typeof fetch, typeof std, typeof os, typeof process, typeof setTimeout, typeof print, typeof WebAssembly, typeof __host, typeof __setup].join(' ');",
     ));

@@ -758,6 +758,8 @@ pub struct Runtime {
     pub(crate) native_dispatch: &'static [NativeFn],
     pub(crate) time_zone: Option<crate::builtins::time_zone::TimeZone>,
     pub(crate) platform_time_zone: Option<crate::builtins::time_zone::TimeZone>,
+    #[cfg(feature = "intl")]
+    pub(crate) locale: Option<crate::builtins::intl::HostLocale>,
     /// Whether `install_builtins` also defines the families kept for tests.
     #[cfg(test)]
     pub(crate) test_families: bool,
@@ -802,6 +804,8 @@ impl Runtime {
             native_dispatch: &[],
             time_zone: None,
             platform_time_zone: None,
+            #[cfg(feature = "intl")]
+            locale: None,
             #[cfg(test)]
             test_families: false,
             #[cfg(test)]

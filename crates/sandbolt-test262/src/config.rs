@@ -46,6 +46,8 @@ pub(crate) struct Config {
     /// The full commit hash of Test262 that the config pins.
     pub revision: Option<String>,
     pub expect_file: Option<PathBuf>,
+    #[cfg(feature = "intl")]
+    intl_expect_file: Option<PathBuf>,
     pub mode: Mode,
     pub local: bool,
     pub verbose: usize,
@@ -132,6 +134,10 @@ impl Config {
                 Section::Other => {}
             }
         }
+        #[cfg(feature = "intl")]
+        if let Some(path) = config.intl_expect_file.take() {
+            config.expect_file = Some(path);
+        }
         if let Some(checkout) = test262 {
             if config.test262.is_none() {
                 return Err(format!(
@@ -178,6 +184,12 @@ impl Config {
                 self.revision = Some(value.into());
             }
             "expectfile" => self.expect_file = Some(normalize(&dir.join(value))),
+            "expectfile-intl" => {
+                #[cfg(feature = "intl")]
+                {
+                    self.intl_expect_file = Some(normalize(&dir.join(value)));
+                }
+            }
             "testdir" => suite.directories.push(value.into()),
             "harnessdir" => suite.harness = Some(value.into()),
             "errorfile" => self.error_file = Some(normalize(&dir.join(value))),
@@ -502,7 +514,12 @@ mod tests {
             .collect();
         assert_eq!(pins, [config.revision.as_deref().unwrap()]);
         let list = config.expect_file.unwrap();
-        assert_eq!(list, dir.join("expected-failures.txt"));
+        let name = if cfg!(feature = "intl") {
+            "expected-failures-intl.txt"
+        } else {
+            "expected-failures.txt"
+        };
+        assert_eq!(list, dir.join(name));
         crate::expected::Expectations::parse(&read(&list).unwrap()).unwrap();
     }
 
