@@ -147,6 +147,21 @@ fn date_uses_second_resolution_and_the_future_rule() {
         eval(&mut engine, "new Date('1890-01-01T00:00Z').getSeconds()"),
         21.0
     );
+    assert_eq!(
+        eval(
+            &mut engine,
+            "new Date('1890-01-01T00:00Z').getTimezoneOffset()"
+        ),
+        -9.35
+    );
+    engine.set_time_zone("UTC").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            "Object.is(new Date(0).getTimezoneOffset(), 0) ? 1 : 0"
+        ),
+        1.0
+    );
     engine.set_time_zone("America/New_York").unwrap();
     assert_eq!(
         eval(

@@ -191,7 +191,7 @@ pub(super) fn dispatch<'s>(
             Ok(Value::number(if t.is_nan() {
                 t
             } else {
-                f64::from(-offset_seconds(ctx, t as i64)? / 60)
+                f64::from(-offset_seconds(ctx, t as i64)?) / 60.0
             }))
         }
         SET_TIME => {
