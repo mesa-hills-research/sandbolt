@@ -5,7 +5,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use sandbolt_runtime::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
@@ -163,6 +163,79 @@ fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
     .unwrap_err();
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"print panic"));
     assert_eq!(eval(&mut engine, "f() + 1"), "2");
+}
+
+#[test]
+fn the_callback_adapters_install_ordinary_host_functions() {
+    use sandbolt_runtime::object::ObjectData;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_print_callback(Box::new(|_| {}));
+    engine.install_host_bridge(Box::new(str::to_owned)).unwrap();
+    engine
+        .scope(|ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object))?;
+            for name in ["print", "__host"] {
+                let key = ctx.intern_str(name)?;
+                let function = get_property(ctx, global, key)?.as_object().unwrap();
+                assert!(
+                    matches!(
+                        ctx.heap().object(function).data,
+                        ObjectData::HostFunction(_)
+                    ),
+                    "{name}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn print_converts_arguments_before_borrowing_its_callback() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(eval(&mut engine, "typeof print"), "undefined");
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    engine.set_print_callback(Box::new({
+        let lines = lines.clone();
+        move |line| lines.lock().unwrap().push(line.to_owned())
+    }));
+    eval(
+        &mut engine,
+        "const savedPrint = print; print({ toString() { print('inner'); return 'outer'; } }, 42)",
+    );
+    engine.set_print_callback(Box::new({
+        let lines = lines.clone();
+        move |line| lines.lock().unwrap().push(format!("new: {line}"))
+    }));
+    eval(&mut engine, "savedPrint('same function')");
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["inner", "outer 42", "new: same function"]
+    );
+}
+
+#[test]
+fn the_host_bridge_polls_the_handler_before_resuming_javascript() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let returned = Arc::new(AtomicBool::new(false));
+    engine
+        .install_host_bridge(Box::new({
+            let returned = returned.clone();
+            move |_| {
+                returned.store(true, Ordering::Relaxed);
+                "done".into()
+            }
+        }))
+        .unwrap();
+    engine.set_interrupt_handler(Some(Box::new(move || returned.load(Ordering::Relaxed))));
+    let result = engine.eval(
+        "var after = false; try { __host(''); } finally { after = true; }",
+        EvalOptions::default(),
+    );
+    assert_eq!(result, Err(EngineError::Interrupted));
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "after"), "false");
 }
 
 #[test]

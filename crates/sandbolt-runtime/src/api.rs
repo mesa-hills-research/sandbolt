@@ -321,11 +321,11 @@ impl JsEngine {
     }
 
     pub fn set_host_callback(&mut self, callback: HostCallback) {
-        self.runtime.vm.host_callback = Some(callback);
+        self.runtime.adapters.bridge = Some(callback);
     }
 
     pub fn set_print_callback(&mut self, callback: PrintCallback) {
-        self.runtime.vm.print_callback = Some(callback);
+        self.runtime.adapters.print = Some(callback);
     }
 
     pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
@@ -339,10 +339,10 @@ impl JsEngine {
         self.runtime.can_block()
     }
     pub fn host_callback_mut(&mut self) -> Option<&mut HostCallback> {
-        self.runtime.vm.host_callback.as_mut()
+        self.runtime.adapters.bridge.as_mut()
     }
     pub fn print_callback_mut(&mut self) -> Option<&mut PrintCallback> {
-        self.runtime.vm.print_callback.as_mut()
+        self.runtime.adapters.print.as_mut()
     }
     pub fn heap_bytes(&self) -> u64 {
         self.runtime.heap().ledger.used_bytes() as u64
@@ -427,10 +427,10 @@ impl JsEngine {
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();
         self.runtime.vm.resolution_failed = false;
-        if self.runtime.vm.print_callback.is_some() && !self.print_installed {
+        if self.runtime.adapters.print.is_some() && !self.print_installed {
             let realm = self.default_realm();
             self.runtime
-                .with_scope(realm, crate::builtins::vm_internal::install_print)
+                .with_scope(realm, crate::host::install_print)
                 .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
             self.print_installed = true;
         }
@@ -484,7 +484,7 @@ impl JsEngine {
             let realm = engine.default_realm();
             engine
                 .runtime
-                .with_scope(realm, crate::builtins::vm_internal::install_host)
+                .with_scope(realm, crate::host::install_bridge)
                 .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
         })?;
         self.set_host_callback(callback);
@@ -550,9 +550,8 @@ impl<'s> ExecCtx<'_, 's> {
             .map_err(|_| self.throw_oom())?;
         let setup = (|| {
             self.runtime.install_builtins(realm)?;
-            if self.runtime.vm.print_callback.is_some() {
-                self.runtime
-                    .with_scope(realm, crate::builtins::vm_internal::install_print)?;
+            if self.runtime.adapters.print.is_some() {
+                self.runtime.with_scope(realm, crate::host::install_print)?;
             }
             Ok(())
         })();

@@ -76,6 +76,7 @@ use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use crate::api::{HostCallback, PrintCallback, display_value};
 use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::gc::{Trace, Tracer};
@@ -84,8 +85,53 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox}
 use crate::object::{JsObject, ObjectData, ObjectFlags, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
-use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value};
+use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value, ValueKind};
 use crate::vm::CallFrame;
+
+#[derive(Default)]
+pub(crate) struct Adapters {
+    pub(crate) bridge: Option<HostCallback>,
+    pub(crate) print: Option<PrintCallback>,
+}
+
+pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let bridge = ctx.new_function("__host", 1, |ctx, call| {
+        let arg = call
+            .args
+            .get(0)
+            .ok_or_else(|| ctx.throw_type_error("__host expects a string"))?;
+        let ValueKind::String(id) = ctx.get(arg).decode() else {
+            return Err(ctx.throw_type_error("__host expects a string"));
+        };
+        let text = crate::vm::exec::utf16_lossy(ctx.heap(), id);
+        let Some(callback) = ctx.runtime.adapters.bridge.as_mut() else {
+            return Err(ctx.throw_type_error("host callback is not installed"));
+        };
+        let answer = callback(&text);
+        // Poll before using the answer rather than waiting for a VM tick.
+        ctx.check_interrupt()?;
+        ctx.new_string(&answer)
+    })?;
+    ctx.define_global("__host", bridge)
+}
+
+pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let print = ctx.new_function("print", 0, |ctx, call| {
+        let mut line = String::new();
+        for i in 0..call.args.len() {
+            if i != 0 {
+                line.push(' ');
+            }
+            line.push_str(&display_value(ctx, call.args.get(i).unwrap())?);
+        }
+        let result = ctx.root(Value::UNDEFINED)?;
+        if let Some(callback) = ctx.runtime.adapters.print.as_mut() {
+            callback(&line);
+        }
+        Ok(result)
+    })?;
+    ctx.define_global("print", print)
+}
 
 /// Rust data on a host object or function. Its `Drop` is the finalizer.
 ///

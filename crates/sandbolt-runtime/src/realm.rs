@@ -765,6 +765,7 @@ impl Trace for PendingAsyncWait {
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub vm: VmState,
+    pub(crate) adapters: crate::host::Adapters,
     pub(crate) job_queue: TrackedVec<Job>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
@@ -814,6 +815,7 @@ impl Runtime {
         let mut runtime = Self {
             heap: Heap::with_ledger(ledger)?,
             vm: VmState::new(limits),
+            adapters: Default::default(),
             job_queue: TrackedVec::new(),
             async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
