@@ -359,10 +359,20 @@ impl HeapLedger {
         }
     }
     #[inline]
-    pub(crate) fn gc_allocated(&self) -> usize {
+    pub(crate) fn should_collect(&self) -> bool {
+        let ceiling = self.0.limit - self.0.reserve;
         match &self.0.counts {
-            Counts::Dedicated(local) => local.read(|counts| counts.gc_allocated.get()),
-            Counts::Shared(shared) => shared.gc_allocated.load(Relaxed),
+            Counts::Dedicated(local) => local.read(|counts| {
+                let threshold = counts.gc_threshold.get();
+                threshold < ceiling
+                    && (counts.used.get() >= threshold || counts.gc_allocated.get() >= threshold)
+            }),
+            Counts::Shared(shared) => {
+                let threshold = shared.gc_threshold.load(Relaxed);
+                threshold < ceiling
+                    && (shared.used.load(Relaxed) >= threshold
+                        || shared.gc_allocated.load(Relaxed) >= threshold)
+            }
         }
     }
     #[inline]
