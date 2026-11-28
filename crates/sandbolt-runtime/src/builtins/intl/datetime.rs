@@ -550,6 +550,20 @@ fn format_to_parts<'s>(
 
 #[cfg(test)]
 #[test]
+fn date_skeletons_treat_one_to_three_weekday_letters_as_short() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const instant = Date.UTC(1999, 0, 13, 23, 58);
+        const ja = new Intl.DateTimeFormat('ja', {timeZone:'UTC', weekday:'short', month:'short', day:'numeric'});
+        const en = new Intl.DateTimeFormat('en-u-ca-japanese', {timeZone:'UTC', weekday:'short', day:'numeric'});
+        [ja.format(instant), en.format(instant)].join('|')
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "1月13日(水)|13 Wed");
+}
+
+#[cfg(test)]
+#[test]
 fn flexible_day_periods_keep_language_rules_across_scripts() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();

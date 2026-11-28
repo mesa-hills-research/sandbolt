@@ -596,6 +596,10 @@ fn score(
         if field == Field::Year && width > 2 {
             width = 1;
         }
+        // E, EE and EEE all stand for an abbreviated weekday in LDML.
+        if letter == b'E' && width < 3 {
+            width = 3;
+        }
         let distance = i32::from(length) - width;
         cost += if basic {
             match distance.clamp(-2, 2) {
