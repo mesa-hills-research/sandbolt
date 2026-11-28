@@ -170,8 +170,8 @@ fn matches(clause: &str, rounded: &Rounded<'_>, compact_exponent: i64) -> bool {
     let (head, ranges) = clause[1..].split_once('=').unwrap();
     let (modulo, negate) = head.strip_suffix('!').map_or((head, false), |n| (n, true));
     let modulus = modulo.parse::<u64>().ok();
-    let decimal = &rounded.decimal;
-    let visible = rounded.fraction_len as i64;
+    let decimal = rounded.decimal.shifted(compact_exponent);
+    let visible = (rounded.fraction_len as i64 - compact_exponent).max(0);
     let trimmed = (1..=visible)
         .rev()
         .find(|i| decimal.digit(-i) != 0)

@@ -58,6 +58,14 @@ pub(super) fn supported_locales<'s>(
     _: Handle<'s>,
     args: Args<'s>,
 ) -> JsResult<Value> {
+    supported_locales_with(ctx, args, NumberLocale::lookup)
+}
+
+pub(super) fn supported_locales_with<'s, T>(
+    ctx: &mut ExecCtx<'_, 's>,
+    args: Args<'s>,
+    lookup: impl Fn(&Locale) -> Option<T>,
+) -> JsResult<Value> {
     let names = locale_list(ctx, args.get(0))?;
     let options = options(ctx, args.get(1), true)?;
     matcher(ctx, options)?;
@@ -65,7 +73,7 @@ pub(super) fn supported_locales<'s>(
     let output = ctx.get(result);
     let mut index = 0;
     for name in names.iter() {
-        if match_name(ctx, name, NumberLocale::lookup)?.is_some() {
+        if match_name(ctx, name, &lookup)?.is_some() {
             ctx.with_scope(|ctx| {
                 let result = ctx.root(output)?;
                 let value = ctx.new_string(name)?;

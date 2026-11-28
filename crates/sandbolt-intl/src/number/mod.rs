@@ -586,19 +586,21 @@ impl NumberFormat {
                 SignDisplay::ExceptZero => !zero && !matches!(value, MathematicalValue::Nan),
                 _ => false,
             };
-        let category = |compact| {
+        let category = || {
             rounded.map_or(Category::Other, |r| {
-                PluralRules::new(self.locale, false).select(r, compact)
+                PluralRules::new(self.locale, false).select(r, 0)
             })
         };
         let compact = if finite && matches!(self.notation, Notation::Compact) && exponent != 0 {
-            self.locale
-                .compact(
-                    self.system,
-                    self.compact_display,
-                    magnitude,
-                    category(exponent).name(),
-                )
+            let lookup = |category| {
+                self.locale
+                    .compact(self.system, self.compact_display, magnitude, category)
+            };
+            rounded
+                .is_some_and(|r| r.decimal.is_abs_one())
+                .then(|| lookup("1"))
+                .flatten()
+                .or_else(|| lookup(category().name()))
                 .or_else(|| {
                     self.locale
                         .compact(self.system, self.compact_display, magnitude, "other")
@@ -621,7 +623,7 @@ impl NumberFormat {
                 currency = match display {
                     CurrencyDisplay::Name => self
                         .locale
-                        .name_field(code, category(exponent).name())
+                        .name_field(code, category().name())
                         .or_else(|| self.locale.name_field(code, "other"))
                         .or_else(|| self.locale.name_field(code, "name"))
                         .unwrap_or(code),
@@ -703,9 +705,7 @@ impl NumberFormat {
             )
         };
         match self.style {
-            Style::Unit { unit, width } => {
-                self.unit(unit, width, category(exponent), &mut number, sink)
-            }
+            Style::Unit { unit, width } => self.unit(unit, width, category(), &mut number, sink),
             _ if !wrapper.is_empty() => emit(
                 wrapper,
                 "literal",

@@ -4,6 +4,7 @@ mod display_names;
 mod list;
 mod locale;
 pub(in crate::builtins) mod number;
+mod plural;
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,8 @@ pub(super) use self::locale::LOCALE;
 pub(crate) use self::locale::LocaleData;
 pub(crate) use self::number::NumberFormatData;
 pub(super) use self::number::{NUMBER_BOUND, NUMBER_FORMAT, NUMBER_STATICS};
+pub(crate) use self::plural::PluralRulesData;
+pub(super) use self::plural::{PLURAL_RULES, PLURAL_STATICS};
 pub(super) use self::segment::{SEGMENT_ITERATOR, SEGMENTER, SEGMENTER_STATICS, SEGMENTS};
 pub(crate) use self::segment::{SegmentIteratorData, SegmenterData, SegmentsData};
 
@@ -95,6 +98,15 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         "Intl.NumberFormat",
         &NUMBER_FORMAT,
         &NUMBER_STATICS,
+    )?;
+    install_class(
+        ctx,
+        namespace,
+        family::PLURAL_RULES_CTOR,
+        family::PLURAL_RULES_PROTO,
+        "Intl.PluralRules",
+        &PLURAL_RULES,
+        &PLURAL_STATICS,
     )
 }
 

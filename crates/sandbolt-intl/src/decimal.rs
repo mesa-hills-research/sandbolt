@@ -119,6 +119,10 @@ impl<'a> Decimal<'a> {
         self.digits.is_empty()
     }
 
+    pub(crate) fn is_abs_one(&self) -> bool {
+        self.exponent == 0 && &*self.digits == b"1"
+    }
+
     pub fn magnitude(&self) -> i64 {
         if self.is_zero() {
             0
