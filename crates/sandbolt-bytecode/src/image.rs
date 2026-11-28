@@ -119,7 +119,7 @@ pub struct VarDef {
     pub name: UnitAtom,
     pub kind: VarKind,
     /// Index of the defining scope, if this function retains scope metadata.
-    pub scope_level: u16,
+    pub scope_level: u32,
     pub scope_next: ScopeLink,
     pub is_const: bool,
     pub lexical_tdz: bool,
@@ -167,7 +167,7 @@ pub struct ExceptionHandler {
 /// allowed because erasing scope markers can leave a scope with no code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeInfo {
-    pub parent: Option<u16>,
+    pub parent: Option<u32>,
     pub start_pc: u32,
     pub end_pc: u32,
     pub has_using: bool,

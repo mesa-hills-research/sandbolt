@@ -5,6 +5,7 @@ pub(crate) mod decorators;
 pub(crate) mod eval;
 mod fast;
 mod iterators;
+pub(crate) mod legacy;
 mod load;
 pub(crate) mod modules;
 pub(crate) mod numeric;

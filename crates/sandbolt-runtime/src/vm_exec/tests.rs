@@ -655,10 +655,97 @@ fn shares_a_frozen_throw_type_error_within_each_realm() {
                  callee(strict()).get === thrower, callee(strict()).set === thrower,
                  callee(nonSimple()).get === thrower, thrower !== otherThrower,
                  Object.getOwnPropertyNames(thrower).join(','), Object.isFrozen(thrower),
-                 thrower.call(sloppy) === undefined].join(';');
+                 (() => { try { thrower.call(sloppy); } catch(e) { return e instanceof TypeError; } })()].join(';');
                 "#
         ),
         "true;true;true;true;true;true;true;length,name;true;true"
+    );
+}
+
+#[test]
+fn legacy_function_arguments_snapshot_the_innermost_call() {
+    assert_eq!(
+        run(r#"
+            function f(a) {
+                if (a === 1) return [f(2, 'extra'), f.arguments[0]];
+                a = 3;
+                const first = f.arguments;
+                const second = f.arguments;
+                first[0] = 4;
+                return [first !== second, second[0], second[1], second.length,
+                        second.callee === f, f.arguments[0], a];
+            }
+            const descriptor = Object.getOwnPropertyDescriptor(f, 'arguments');
+            [f.arguments === null, f(1), f.arguments === null,
+             descriptor.enumerable, descriptor.configurable, descriptor.set === undefined].join(';');
+        "#),
+        "true;true,3,extra,2,true,3,3,1;true;false;false;true"
+    );
+}
+
+#[test]
+fn legacy_function_caller_respects_stack_boundaries() {
+    assert_eq!(
+        run_with_other_realm(
+            r#"
+            function observe() { return observe.caller; }
+            function parent() { return eval('eval(\"observe.call(null)\")'); }
+            function strict() { 'use strict'; const caller = observe(); return caller; }
+            function native() { return [0].map(observe)[0]; }
+            const foreign = other.Function('observe', 'return observe()');
+            function throws(f) {
+                try { f(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            }
+            const getter = Object.getOwnPropertyDescriptor(observe, 'caller').get;
+            const arrow = () => {};
+            const method = { m() { return observe(); } }.m;
+            [observe.caller === null, observe() === null, parent() === parent,
+             strict() === null, native() === null, foreign(observe) === null,
+             method() === method, throws(() => arrow.caller), throws(() => method.arguments),
+             throws(() => getter.call(foreign))].join(';');
+        "#
+        ),
+        "true;true;true;true;true;true;true;true;true;true"
+    );
+}
+
+#[test]
+fn legacy_function_caller_hides_host_functions() {
+    use crate::{Args, ExecCtx, Handle, JsResult, NativeFnId, Value};
+
+    fn relay<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
+        crate::ops::call::call(ctx, args.get(0).unwrap(), this, Args::empty())
+    }
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let realm = engine.default_realm();
+    engine.runtime_mut().set_native_dispatch(&[relay]);
+    engine
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let global = ctx.root(Value::object(ctx.realm().global_object))?;
+            let relay = ctx.new_native(NativeFnId(0), false)?;
+            let key = ctx.intern_str("relay")?;
+            crate::builtins::define_data(
+                ctx,
+                global,
+                key,
+                relay,
+                crate::shape::PropFlags::DEFAULT_DATA,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string(
+                "function observe() { return observe.caller; }
+             function parent() { return relay(observe); }
+             parent() === null",
+                EvalOptions::default(),
+            )
+            .unwrap(),
+        "true"
     );
 }
 

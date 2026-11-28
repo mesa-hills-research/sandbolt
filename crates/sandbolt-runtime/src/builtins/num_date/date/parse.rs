@@ -87,14 +87,34 @@ const OFFSETS: &[(&[u8], i32)] = &[
     (b"EEST", 180),
 ];
 
+#[derive(Clone, Copy, Default)]
+struct DateNumber {
+    value: i32,
+    literal_year: bool,
+}
+
+impl DateNumber {
+    fn leads_with_year(self) -> bool {
+        self.literal_year || !(1..=31).contains(&self.value)
+    }
+
+    fn year(self) -> i32 {
+        match self.value {
+            _ if self.literal_year => self.value,
+            0..=49 => 2000 + self.value,
+            50..=99 => 1900 + self.value,
+            _ => self.value,
+        }
+    }
+}
+
 fn legacy(text: &[u8]) -> Option<Parsed> {
     let mut s = Cursor(text);
     let mut fields = [2001, 1, 1, 0, 0, 0, 0];
     let mut offset = None;
-    let mut has_year = false;
-    let mut has_month = false;
+    let mut month = None;
     let mut has_time = false;
-    let mut numbers = [0; 3];
+    let mut numbers = [DateNumber::default(); 3];
     let mut n = 0;
     while !s.0.is_empty() {
         s.skip(|c| c == b' ');
@@ -102,47 +122,39 @@ fn legacy(text: &[u8]) -> Option<Parsed> {
             break;
         }
         match s.peek() {
-            b'+' | b'-' => {
-                let saved = s;
-                if let Some(minutes) = has_time.then(|| s.offset(false)).flatten() {
-                    offset = Some(minutes);
-                } else {
-                    s = saved;
-                    let negative = s.peek() == b'-';
-                    s.advance();
-                    if let Some(y) = s.digits(1, usize::MAX) {
-                        if negative && y == 0 {
-                            return None;
-                        }
-                        fields[0] = if negative { -y } else { y };
-                        has_year = true;
-                    }
-                }
-            }
-            b'0'..=b'9' => {
+            b'+' | b'-' if has_time => offset = Some(s.offset(false)?),
+            b'+' | b'-' | b'0'..=b'9' => {
+                let negative = s.eat(b'-');
+                let signed = negative || s.eat(b'+');
                 let start = s.0.len();
-                let num = s.digits(1, usize::MAX)?;
-                if s.eat(b':') {
-                    fields[3] = num;
+                let value = s.digits(1, usize::MAX)?;
+                let width = start - s.0.len();
+                if !signed && s.eat(b':') {
+                    if has_time || width > 2 {
+                        return None;
+                    }
+                    has_time = true;
+                    fields[3] = value;
                     fields[4] = s.digits(1, 2)?;
                     if s.eat(b':') {
                         fields[5] = s.digits(1, 2)?;
                         fields[6] = s.milliseconds();
-                    } else if !s.0.is_empty() && s.peek() != b' ' {
+                    }
+                } else {
+                    if negative && value == 0 {
                         return None;
                     }
-                    has_time = true;
-                } else if start - s.0.len() > 2 {
-                    fields[0] = num;
-                    has_year = true;
-                } else if !(1..=31).contains(&num) {
-                    fields[0] = short_year(num);
-                    has_year = true;
-                } else {
-                    *numbers.get_mut(n)? = num;
+                    *numbers.get_mut(n)? = DateNumber {
+                        value: if negative { -value } else { value },
+                        literal_year: signed || width > 2,
+                    };
                     n += 1;
+                    // A hyphen following a date field separates fields. After a time it
+                    // starts a UTC offset instead.
+                    s.skip(|c| b"-/.".contains(&c));
                 }
             }
+            b',' => s.advance(),
             b'(' => {
                 s.advance();
                 let mut depth = 1;
@@ -157,10 +169,12 @@ fn legacy(text: &[u8]) -> Option<Parsed> {
             }
             b')' => return None,
             _ => {
-                if let Some(month) = MONTHS.iter().position(|month| s.word(month.as_bytes())) {
-                    fields[1] = month as i32 + 1;
-                    has_month = true;
-                    s.skip(|c| !c.is_ascii_digit() && !b" -/(".contains(&c));
+                if let Some(index) = MONTHS.iter().position(|name| s.word(name.as_bytes())) {
+                    if month.replace(index as i32 + 1).is_some() {
+                        return None;
+                    }
+                    s.skip(|c| c.is_ascii_alphabetic());
+                    s.skip(|c| b"-/.".contains(&c));
                 } else if has_time && s.word(b"PM") {
                     if fields[3] != 12 {
                         fields[3] += 12;
@@ -177,44 +191,30 @@ fn legacy(text: &[u8]) -> Option<Parsed> {
                 } else if let Some((_, value)) = OFFSETS.iter().find(|(name, _)| s.word(name)) {
                     offset = Some(*value);
                     continue;
-                } else if has_year || has_month || has_time || n != 0 {
-                    return None;
+                } else if month.is_none() && !has_time && n == 0 && s.peek().is_ascii_alphabetic() {
+                    // Weekday names may precede the date.
+                    s.skip(|c| c.is_ascii_alphabetic());
                 } else {
-                    s.skip(|c| !b" -/(".contains(&c));
+                    return None;
                 }
             }
         }
-        s.skip(|c| b"-/.,".contains(&c));
     }
-    if n + usize::from(has_year) + usize::from(has_month) > 3 {
-        return None;
-    }
-    match numbers[..n] {
-        [] if !has_year => return None,
-        [] => {}
-        [a] if has_month => fields[2] = a,
-        [a] => fields[1] = a,
-        [a, b] if has_month => {
-            fields[0] = short_year(b);
-            fields[2] = a;
-        }
-        [a, b] => {
-            fields[1] = a;
-            fields[2] = b;
-        }
-        [a, b, c] => {
-            fields[0] = short_year(c);
-            fields[1] = a;
-            fields[2] = b;
-        }
-        _ => unreachable!(),
-    }
-    fields[1] -= 1;
+    let [year, month, day] = match (month, &numbers[..n]) {
+        (None, [a]) if a.leads_with_year() => [a.year(), 1, 1],
+        (None, [a]) => [2001, a.value, 1],
+        (None, [a, b]) if a.leads_with_year() => [a.year(), b.value, 1],
+        (None, [a, b]) => [2001, a.value, b.value],
+        (None, [a, b, c]) if a.leads_with_year() => [a.year(), b.value, c.value],
+        (None, [a, b, c]) => [c.year(), a.value, b.value],
+        (Some(month), [a]) if a.leads_with_year() => [a.year(), month, 1],
+        (Some(month), [a]) => [2001, month, a.value],
+        (Some(month), [a, b]) if a.leads_with_year() => [a.year(), month, b.value],
+        (Some(month), [a, b]) => [b.year(), month, a.value],
+        _ => return None,
+    };
+    fields[..3].copy_from_slice(&[year, month - 1, day]);
     Some(Parsed { fields, offset })
-}
-
-fn short_year(n: i32) -> i32 {
-    n + 1900 * i32::from(n < 100) + 100 * i32::from(n < 50)
 }
 
 #[derive(Clone, Copy)]
@@ -276,11 +276,8 @@ impl Cursor<'_> {
             *self = saved;
             return 0;
         }
-        for _ in 0..9 {
+        while self.peek().is_ascii_digit() {
             let digit = self.peek();
-            if !digit.is_ascii_digit() {
-                break;
-            }
             ms += i32::from(digit - b'0') * scale;
             scale /= 10;
             self.advance();
@@ -314,6 +311,8 @@ impl Cursor<'_> {
             min
         } else if self.eat(b':') {
             self.digits(2, 2)?
+        } else if strict {
+            return None;
         } else {
             0
         };

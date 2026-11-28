@@ -32,7 +32,7 @@ pub(crate) enum Cleanup {
     AsyncIterator(Span),
     Finally(u32),
     Dispose(u32, u16),
-    Scope(u16),
+    Scope(u32),
 }
 
 pub(crate) struct Control {
@@ -47,13 +47,13 @@ pub(crate) struct Control {
 #[derive(Default)]
 pub(crate) struct Draft {
     pub(crate) bytecode: FunctionBytecode,
-    pub(crate) parent: Option<(usize, u16)>,
+    pub(crate) parent: Option<(usize, u32)>,
     pub(crate) ir: Vec<IrOp>,
     pub(crate) prologue: Vec<IrOp>,
     pub(crate) globals: Vec<(UnitAtom, VarKind, Option<u32>)>,
     pub(crate) scopes: Vec<Scope>,
-    pub(crate) scope: u16,
-    pub(crate) vars_scope: u16,
+    pub(crate) scope: u32,
+    pub(crate) vars_scope: u32,
     pub(crate) labels: u32,
     pub(crate) capture_slots: HashMap<(u8, u16), u16>,
     pub(crate) control: Vec<Control>,
@@ -61,16 +61,16 @@ pub(crate) struct Draft {
     pub(crate) completion: Option<u16>,
     pub(crate) module: Option<ModuleRecord>,
     pub(crate) module_await: bool,
-    pub(crate) disposed: HashMap<(u16, UnitAtom), (u16, bool)>,
-    pub(crate) private_members: HashMap<(u16, UnitAtom), crate::class::PrivateMember>,
+    pub(crate) disposed: HashMap<(u32, UnitAtom), (u16, bool)>,
+    pub(crate) private_members: HashMap<(u32, UnitAtom), crate::class::PrivateMember>,
     pub(crate) annex_b: bool,
-    pub(crate) annex_mirrors: HashMap<(u16, UnitAtom), u16>,
+    pub(crate) annex_mirrors: HashMap<(u32, UnitAtom), u32>,
     pub(crate) annex_eval_vars: HashSet<UnitAtom>,
 }
 
 impl Draft {
     pub(crate) fn scope(&self) -> &Scope {
-        &self.scopes[usize::from(self.scope)]
+        &self.scopes[self.scope as usize]
     }
     pub(crate) fn local(&self, slot: u16) -> &VarDef {
         &self.bytecode.vars[usize::from(self.bytecode.arg_count) + usize::from(slot)]
@@ -331,14 +331,14 @@ impl<'a> Emitter<'a> {
         self.ir(IrOp::SourceLoc(span.start));
     }
 
-    pub(crate) fn strict_in(&self, scope: u16) -> bool {
-        self.f().bytecode.strict || self.f().scopes[usize::from(scope)].info.strict
+    pub(crate) fn strict_in(&self, scope: u32) -> bool {
+        self.f().bytecode.strict || self.f().scopes[scope as usize].info.strict
     }
 
-    pub(crate) fn start_scope(&mut self, parent: Option<u16>) -> Result<u16> {
+    pub(crate) fn start_scope(&mut self, parent: Option<u32>) -> Result<u32> {
         self.charge(size_of::<Scope>())?;
-        let index = u16::try_from(self.f().scopes.len()).map_err(|_| CompileError::OutOfMemory)?;
-        let strict = parent.is_some_and(|p| self.f().scopes[usize::from(p)].info.strict);
+        let index = u32::try_from(self.f().scopes.len()).map_err(|_| CompileError::OutOfMemory)?;
+        let strict = parent.is_some_and(|p| self.f().scopes[p as usize].info.strict);
         self.fm().scopes.push(Scope {
             info: ScopeInfo {
                 parent,
@@ -351,9 +351,9 @@ impl<'a> Emitter<'a> {
         self.ir(IrOp::EnterScope(index));
         Ok(index)
     }
-    pub(crate) fn end_scope(&mut self, index: u16) {
+    pub(crate) fn end_scope(&mut self, index: u32) {
         self.ir(IrOp::LeaveScope(index));
-        if let Some(parent) = self.f().scopes[usize::from(index)].info.parent {
+        if let Some(parent) = self.f().scopes[index as usize].info.parent {
             self.fm().scope = parent;
         }
     }
@@ -362,7 +362,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         name: UnitAtom,
         kind: VarKind,
-        scope: u16,
+        scope: u32,
         lexical_tdz: bool,
     ) -> Result<u16> {
         self.charge(size_of::<VarDef>() + 16)?;
@@ -388,13 +388,13 @@ impl<'a> Emitter<'a> {
             ..VarDef::default()
         });
         if lexical_tdz {
-            f.scopes[usize::from(scope)].lexical.push(slot);
+            f.scopes[scope as usize].lexical.push(slot);
         }
         Ok(slot)
     }
 
-    pub(crate) fn bind(&mut self, name: UnitAtom, kind: VarKind, scope: u16) -> Result<Slot> {
-        if let Some(slot) = self.f().scopes[usize::from(scope)].names.get(&name) {
+    pub(crate) fn bind(&mut self, name: UnitAtom, kind: VarKind, scope: u32) -> Result<Slot> {
+        if let Some(slot) = self.f().scopes[scope as usize].names.get(&name) {
             return Ok(*slot);
         }
         let is_global_scope = self.current == 0 && scope == 0;
@@ -423,9 +423,7 @@ impl<'a> Emitter<'a> {
         } else {
             Slot::Local(self.local(name, kind, scope, lexical)?)
         };
-        self.fm().scopes[usize::from(scope)]
-            .names
-            .insert(name, slot);
+        self.fm().scopes[scope as usize].names.insert(name, slot);
         Ok(slot)
     }
 
@@ -434,7 +432,7 @@ impl<'a> Emitter<'a> {
         span: Span,
         name: UnitAtom,
         strict: bool,
-        parent: Option<(usize, u16)>,
+        parent: Option<(usize, u32)>,
     ) -> Result<usize> {
         self.charge(size_of::<Draft>() + self.source.filename.len())?;
         let id = self.functions.len();
@@ -559,7 +557,7 @@ impl<'a> Emitter<'a> {
         let atom = self.atom(name)?;
         let scope = self.f().scope;
         let local = self.local(atom, VarKind::Var, scope, tdz)?;
-        self.fm().scopes[usize::from(scope)]
+        self.fm().scopes[scope as usize]
             .names
             .insert(atom, Slot::Local(local));
         if !tdz {
@@ -605,10 +603,10 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn copy_parameter_bindings(&mut self, parameters: u16, body: u16) {
+    fn copy_parameter_bindings(&mut self, parameters: u32, body: u32) {
         let f = self.f();
-        let param_names = &f.scopes[usize::from(parameters)].names;
-        let mut copies: Vec<_> = f.scopes[usize::from(body)]
+        let param_names = &f.scopes[parameters as usize].names;
+        let mut copies: Vec<_> = f.scopes[body as usize]
             .names
             .iter()
             .filter_map(|(&name, &slot)| {
@@ -711,14 +709,14 @@ impl<'a> Emitter<'a> {
             }
         }
         let params = self.start_scope(Some(0))?;
-        self.fm().scopes[usize::from(params)].parameter_end = parameter_expressions;
+        self.fm().scopes[params as usize].parameter_end = parameter_expressions;
         for (i, &p) in function.params.iter().enumerate() {
             if simple && let Pattern::Identifier(name) = &self.ast().pattern(p).kind {
                 let atom = self.atom(&name.name)?;
                 let arg = &mut self.fm().bytecode.vars[i];
                 arg.name = atom;
                 arg.scope_level = params;
-                self.fm().scopes[usize::from(params)]
+                self.fm().scopes[params as usize]
                     .names
                     .insert(atom, Slot::Arg(i as u16));
                 continue;
@@ -728,7 +726,7 @@ impl<'a> Emitter<'a> {
         if !simple && !parameter_expressions {
             // These parameters need TDZ checks during initialization but share the var scope.
             let f = self.fm();
-            for &slot in &f.scopes[usize::from(params)].lexical {
+            for &slot in &f.scopes[params as usize].lexical {
                 f.bytecode.vars[usize::from(f.bytecode.arg_count) + usize::from(slot)].kind =
                     VarKind::Var;
             }
@@ -755,7 +753,7 @@ impl<'a> Emitter<'a> {
                 let arguments = &mut self.fm().bytecode.vars[usize::from(argc) + usize::from(slot)];
                 arguments.kind = VarKind::Let;
                 arguments.lexical_tdz = true;
-                self.fm().scopes[usize::from(params)].lexical.push(slot);
+                self.fm().scopes[params as usize].lexical.push(slot);
             }
             if mapped {
                 for index in 0..argc {

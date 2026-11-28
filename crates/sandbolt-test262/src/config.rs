@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -60,6 +60,7 @@ pub(crate) struct Config {
     pub skip_features: BTreeSet<String>,
     pub directories: Vec<PathBuf>,
     pub tests: Vec<PathBuf>,
+    heap_overrides: BTreeMap<PathBuf, usize>,
     exclude_files: BTreeSet<PathBuf>,
     exclude_dirs: Vec<(PathBuf, bool)>,
 }
@@ -71,6 +72,7 @@ struct Suite {
     harness: Option<String>,
     tests: Vec<String>,
     excludes: Vec<String>,
+    heap_overrides: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -81,6 +83,7 @@ enum Section {
     Exclude,
     Features,
     Tests,
+    HeapMiB,
 }
 
 impl Config {
@@ -104,6 +107,7 @@ impl Config {
                     "exclude" => Section::Exclude,
                     "features" => Section::Features,
                     "tests" => Section::Tests,
+                    "heap-mib" => Section::HeapMiB,
                     _ => Section::Other,
                 };
                 continue;
@@ -131,6 +135,20 @@ impl Config {
                     set.insert(key.into());
                 }
                 Section::Tests => suite.tests.push(key.into()),
+                Section::HeapMiB => {
+                    let limit = value
+                        .and_then(|text| text.parse::<usize>().ok())
+                        .filter(|&mib| mib > 0)
+                        .and_then(|mib| mib.checked_mul(1024 * 1024))
+                        .ok_or_else(|| {
+                            format!(
+                                "{}:{}: expected path=MiB with a positive heap size",
+                                path.display(),
+                                index + 1
+                            )
+                        })?;
+                    suite.heap_overrides.push((key.trim_end().into(), limit));
+                }
                 Section::Other => {}
             }
         }
@@ -155,6 +173,11 @@ impl Config {
         config.directories = suite.directories.iter().map(resolve).collect();
         config.harness = suite.harness.as_ref().map(resolve);
         config.tests = suite.tests.iter().map(resolve).collect();
+        config.heap_overrides = suite
+            .heap_overrides
+            .into_iter()
+            .map(|(name, heap)| (resolve(&name), heap))
+            .collect();
         for name in &suite.excludes {
             config.exclude(&root, name);
         }
@@ -249,6 +272,11 @@ impl Config {
             }
         }
         self.exclude_files.contains(path) || exclude > include
+    }
+
+    #[cfg(feature = "integrated-runtime")]
+    pub(crate) fn heap_override(&self, path: &Path) -> Option<usize> {
+        self.heap_overrides.get(path).copied()
     }
 
     pub(crate) fn name(&self, path: &Path) -> String {

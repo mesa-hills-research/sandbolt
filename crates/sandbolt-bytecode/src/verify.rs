@@ -365,7 +365,7 @@ fn validate_metadata(
     for var in &func.vars {
         if (!var.name.is_none() && !var.name.is_in_bounds(func.atom_count))
             || matches!(var.scope_next, ScopeLink::Local(index) if index >= func.var_count)
-            || (!func.scopes.is_empty() && usize::from(var.scope_level) >= func.scopes.len())
+            || (!func.scopes.is_empty() && var.scope_level as usize >= func.scopes.len())
             || var.captured != var.var_ref_index.is_some()
             || var
                 .var_ref_index
@@ -391,10 +391,10 @@ fn validate_metadata(
             return Err(error(scope.start_pc, "invalid scope range"));
         }
         if let Some(parent) = scope.parent {
-            if usize::from(parent) >= i {
+            if parent as usize >= i {
                 return Err(error(scope.start_pc, "parent scope must precede its child"));
             }
-            let parent = &func.scopes[usize::from(parent)];
+            let parent = &func.scopes[parent as usize];
             if parent.start_pc > scope.start_pc || parent.end_pc < scope.end_pc {
                 return Err(error(scope.start_pc, "scope lies outside its parent"));
             }

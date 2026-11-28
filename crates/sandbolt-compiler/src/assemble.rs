@@ -175,8 +175,8 @@ pub(crate) fn assemble(mut draft: Draft) -> Result<FunctionBytecode> {
         let pc = positions[i];
         match op {
             IrOp::SourceLoc(offset) => source = offset,
-            IrOp::EnterScope(scope) => draft.scopes[usize::from(scope)].info.start_pc = pc,
-            IrOp::LeaveScope(scope) => draft.scopes[usize::from(scope)].info.end_pc = pc,
+            IrOp::EnterScope(scope) => draft.scopes[scope as usize].info.start_pc = pc,
+            IrOp::LeaveScope(scope) => draft.scopes[scope as usize].info.end_pc = pc,
             _ => (),
         }
         if let Some(mut instruction) = instructions[i] {

@@ -267,41 +267,8 @@ test/intl402/DurationFormat/supportedLocalesOf/
 test/intl402/Intl/supportedValuesOf/calendars-accepted-by-DateTimeFormat.js
 test/intl402/Locale/prototype/getCollations/collations-supported-by-collator.js
 
-# Reading caller or arguments on a sloppy function gives undefined.
-# These SpiderMonkey tests expect the legacy function reflection of SpiderMonkey and V8 (the
-# calling function, the active arguments object, or null), which the spec leaves out.
-test/staging/sm/Function/function-caller-restrictions.js
-test/staging/sm/extensions/arguments-property-access-in-function.js
-test/staging/sm/extensions/censor-strict-caller.js
-test/staging/sm/extensions/function-caller-skips-eval-frames.js
-test/staging/sm/extensions/function-properties.js
-test/staging/sm/regress/regress-577648-1.js
-test/staging/sm/regress/regress-577648-2.js
-test/staging/sm/regress/regress-584355.js
-test/staging/sm/regress/regress-586482-1.js
-test/staging/sm/regress/regress-586482-2.js
-test/staging/sm/regress/regress-586482-3.js
-test/staging/sm/regress/regress-586482-4.js
-
-# These tests need more than the engine's default 64 MiB heap.
-# The runner keeps that cap. Three build a 16 MiB string to parse as a literal or a pattern, and
-# the fourth is a 3 MiB file. They pass with a 1 GiB heap.
-test/staging/sm/RegExp/unicode-braced.js
-test/staging/sm/RegExp/unicode-class-braced.js
-test/staging/sm/String/string-upper-lower-mapping.js
-test/staging/sm/String/unicode-braced.js
-
-# The compiler gives up on more than 65,535 blocks in one function body.
-# It reports them as running out of memory. This test evals 2^21 empty blocks.
-test/staging/sm/regress/regress-610026.js
-
 # A block function named arguments replaces the arguments object in these SpiderMonkey tests.
 # The spec leaves such a function out when it hoists block functions, as
 # test/annexB/language/function-code/block-decl-func-skip-arguments.js checks.
 test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js
 test/staging/sm/regress/regress-602621.js
-
-# These tests expect SpiderMonkey's parsing of date strings outside the ISO format.
-# The spec leaves the parsing of such strings to the implementation.
-test/staging/sm/Date/non-iso.js
-test/staging/sm/Date/two-digit-years.js

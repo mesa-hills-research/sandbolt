@@ -5,7 +5,9 @@ use sandbolt_syntax::{SourceText, Span};
 
 use crate::atom::{Atom, PropKey};
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{BytecodeFunctionData, ErrorKind, ObjectData, ObjectFlags};
+use crate::object::{
+    BytecodeFunctionData, ErrorKind, JsObject, ObjectData, ObjectFlags, PropSlots,
+};
 use crate::ops::{convert, property};
 use crate::root::{ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -52,7 +54,8 @@ pub(super) fn load_functions(
     }
     let mut functions = TrackedVec::new();
     ctx.allocate(|rt| functions.try_reserve_exact(&rt.heap.ledger, image.functions.len()))?;
-    for function in &image.functions {
+    for (index, function) in image.functions.iter().enumerate() {
+        let is_entry = index == image.entry_function as usize;
         let (needs_arguments, needs_captures) = execution_metadata(&function.code);
         let atom = function.name;
         let name = if atom.is_none() {
@@ -94,7 +97,7 @@ pub(super) fn load_functions(
                     if scope.strict
                         && scope
                             .parent
-                            .is_none_or(|p| !function.scopes[usize::from(p)].strict)
+                            .is_none_or(|p| !function.scopes[p as usize].strict)
                     {
                         strict_ranges.push(ledger, (scope.start_pc, scope.end_pc))?;
                     }
@@ -128,6 +131,7 @@ pub(super) fn load_functions(
                         kind: function.kind.unwrap_or_default(),
                         needs_arguments,
                         needs_captures,
+                        is_entry,
                         strict: function.strict,
                         strict_ranges,
                         arg_count: function.arg_count,
@@ -317,6 +321,11 @@ pub(super) fn make_function<'s>(
         compiled.defined_arg_count,
         compiled.flags.has_prototype,
     );
+    let legacy = if super::legacy::eligible(compiled) {
+        ctx.realm().legacy_function
+    } else {
+        None
+    };
     let instance_proto = match kind {
         FunctionKind::Normal => None,
         FunctionKind::Generator => Some(ctx.realm().generator_proto),
@@ -329,8 +338,17 @@ pub(super) fn make_function<'s>(
         prototype && kind == FunctionKind::Normal,
     );
     let proto = crate::builtins::vm_internal::function_prototype(ctx, kind);
-    let function = ctx.make_object(Some(proto), flags, |ledger| {
-        Ok(ObjectData::BytecodeFunction(TrackedBox::new(
+    let length = Value::int32(i32::from(length));
+    let name = if let Some(key) = name {
+        convert::key_value(ctx, key)?
+    } else {
+        ctx.new_string("")?
+    };
+    let name_value = ctx.get(name);
+    let function = ctx.allocate(|rt| {
+        let heap = &mut rt.heap;
+        let ledger = &heap.ledger;
+        let data = ObjectData::BytecodeFunction(TrackedBox::new(
             ledger,
             BytecodeFunctionData {
                 code,
@@ -341,28 +359,44 @@ pub(super) fn make_function<'s>(
                 is_arrow: !prototype && kind == FunctionKind::Normal,
                 is_derived_constructor: false,
             },
-        )?))
+        )?);
+        if let Some(legacy) = legacy {
+            let mut props = PropSlots::two(length, name_value);
+            props.try_reserve_exact(ledger, 3)?;
+            props.push_reserved(legacy.arguments);
+            props.push_reserved(legacy.caller);
+            props.push_reserved(Value::UNDEFINED);
+            heap.objects.insert(
+                ledger,
+                JsObject {
+                    shape: legacy.shape,
+                    props,
+                    flags,
+                    data,
+                },
+            )
+        } else {
+            heap.insert_object(Some(proto), flags, data)
+        }
     })?;
-    let length = ctx.root(Value::int32(i32::from(length)))?;
-    let name = if let Some(key) = name {
-        convert::key_value(ctx, key)?
-    } else {
-        ctx.new_string("")?
-    };
-    crate::builtins::define_data(
-        ctx,
-        function,
-        Atom::get("length"),
-        length,
-        PropFlags::CONFIGURABLE,
-    )?;
-    crate::builtins::define_data(
-        ctx,
-        function,
-        Atom::get("name"),
-        name,
-        PropFlags::CONFIGURABLE,
-    )?;
+    let function = ctx.root(Value::object(function))?;
+    if legacy.is_none() {
+        let length = ctx.root(length)?;
+        crate::builtins::define_data(
+            ctx,
+            function,
+            Atom::get("length"),
+            length,
+            PropFlags::CONFIGURABLE,
+        )?;
+        crate::builtins::define_data(
+            ctx,
+            function,
+            Atom::get("name"),
+            name,
+            PropFlags::CONFIGURABLE,
+        )?;
+    }
     if prototype || instance_proto.is_some() {
         let base = instance_proto
             .map(|id| ctx.root(Value::object(id)))

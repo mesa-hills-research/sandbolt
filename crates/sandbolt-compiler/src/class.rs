@@ -68,7 +68,7 @@ impl Emitter<'_> {
                 ClassElement::StaticBlock(_) => false,
             });
         let outer = self.start_scope(Some(self.f().scope))?;
-        self.fm().scopes[usize::from(outer)].info.strict = true;
+        self.fm().scopes[outer as usize].info.strict = true;
         if let Some(identity) = identity {
             self.bind(identity, VarKind::Const, outer)?;
         }
@@ -409,7 +409,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn field_key(&mut self, key: &Name, span: Span, index: usize, scope: u16) -> Result<FieldKey> {
+    fn field_key(&mut self, key: &Name, span: Span, index: usize, scope: u32) -> Result<FieldKey> {
         if let Name::Private(id) = key {
             Ok(FieldKey::Private(self.private_atom(id)?))
         } else if let Some(key) = self.property_key(key)? {
@@ -480,7 +480,7 @@ impl Emitter<'_> {
         self.closure_constant(child, false)
     }
 
-    fn private_symbol(&mut self, name: UnitAtom, scope: u16, kind: VarKind) -> Result {
+    fn private_symbol(&mut self, name: UnitAtom, scope: u32, kind: VarKind) -> Result {
         self.bind(name, kind, scope)?;
         self.named(Opcode::PrivateSymbol, name);
         self.ir(IrOp::ScopePutVarInit(self.scoped(name)));
@@ -511,7 +511,7 @@ impl Emitter<'_> {
             if let Some(&member) = f.private_members.get(&(scope, name)) {
                 return member;
             }
-            if let Some(parent) = f.scopes[usize::from(scope)].info.parent {
+            if let Some(parent) = f.scopes[scope as usize].info.parent {
                 scope = parent;
             } else if let Some((parent, outer)) = f.parent {
                 id = parent;
