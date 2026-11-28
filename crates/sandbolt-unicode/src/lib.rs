@@ -10,7 +10,7 @@ mod sequence;
 mod tables;
 
 pub use case::{canonicalize, case_conv, is_cased};
-pub use normalize::{ccc as canonical_combining_class, normalize};
+pub use normalize::{canonical_decompose, ccc as canonical_combining_class, normalize};
 pub use props::{
     is_case_ignorable, is_id_continue, is_id_start, is_js_ident_continue, is_js_ident_start,
     is_soft_dotted, is_space, is_white_space, unicode_general_category, unicode_prop,

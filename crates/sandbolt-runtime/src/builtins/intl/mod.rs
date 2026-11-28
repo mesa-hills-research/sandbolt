@@ -1,3 +1,4 @@
+mod collator;
 mod display_names;
 mod list;
 mod locale;
@@ -22,6 +23,8 @@ use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
+pub(crate) use self::collator::CollatorData;
+pub(super) use self::collator::{COLLATOR, COLLATOR_COMPARE, COLLATOR_STATICS, locale_compare};
 pub(crate) use self::display_names::DisplayNamesData;
 pub(super) use self::display_names::{DISPLAY_NAME_STATICS, DISPLAY_NAMES};
 pub(crate) use self::list::ListFormatData;
@@ -59,7 +62,16 @@ pub(super) fn create(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         &LIST_STATICS,
     )?;
     segment::create(ctx, namespace)?;
-    display_names::create(ctx, namespace)
+    display_names::create(ctx, namespace)?;
+    install_class(
+        ctx,
+        namespace,
+        family::COLLATOR_CTOR,
+        family::COLLATOR_PROTO,
+        "Intl.Collator",
+        &COLLATOR,
+        &COLLATOR_STATICS,
+    )
 }
 
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {
@@ -178,6 +190,28 @@ fn define<'s>(
 ) -> JsResult<()> {
     let key = ctx.intern_str(key)?;
     super::define_data(ctx, object, key, value, PropFlags::DEFAULT_DATA)
+}
+
+pub(super) fn locale_string_args<'s>(ctx: &ExecCtx<'_, 's>, args: Args<'s>) -> [Value; 2] {
+    // Arguments may come from a scope with a different brand than the element call.
+    let args = args.as_slice(ctx);
+    std::array::from_fn(|i| args.get(i).copied().unwrap_or(Value::UNDEFINED))
+}
+
+pub(super) fn element_locale_string<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: Handle<'s>,
+    args: [Value; 2],
+) -> JsResult<Handle<'s>> {
+    let object = convert::to_object(ctx, value)?;
+    let key = ctx.intern_str("toLocaleString")?;
+    let method = property::get_property_with_receiver(ctx, object, key, value)?;
+    let method = ctx.root(method)?;
+    let locales = ctx.root(args[0])?;
+    let options = ctx.root(args[1])?;
+    let args = ctx.args(&[locales, options])?;
+    let result = crate::ops::call::call(ctx, method, value, args)?;
+    ctx.root(result)
 }
 
 fn options<'s>(

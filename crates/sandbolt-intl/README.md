@@ -19,3 +19,9 @@ The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/
 Umm al-Qura uses the KACST month starts supplied by ICU4C for 1300–1600 AH (2,107 bytes). Outside those years it uses the civil Hijri calendar.
 
 Chinese and Dangi use the ICU4X lunisolar tables for 1900–2102 (1,421 bytes each). They cover Qing rules through 1911 and the modern Chinese and Korean rules from 1912. Outside the tables, mean solar terms and new moons approximate the calendar, with the calculated years anchored to the recorded dates at both ends.
+
+### Collation
+
+Pass the CLDR archive and Unicode 18.0.0 [`UnicodeData.txt`](https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt) to `python3 -IB tools/generate_collation.py`. The separate generator pins both inputs and supports `--check`. It compiles FractionalUCA, locale overlays and canonical combining classes. The runtime derives ordinary implicit weights and Hangul decomposition. The radical-stroke table is shared by the Unihan collations.
+
+Extract the two `common/uca/CollationTest_CLDR_*_SHORT.txt` files from the CLDR archive. Set `CLDR_UCA_TESTS` to the directory containing those files and run `cargo test -p sandbolt-intl cldr_root_order -- --ignored` to check both root orders.
