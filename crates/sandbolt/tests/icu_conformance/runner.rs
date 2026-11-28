@@ -13,7 +13,6 @@ const EXPECTED: &str = include_str!("expected-differences.tsv");
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Release {
-    #[allow(dead_code)]
     Cldr49,
     Unicode17,
 }
@@ -185,12 +184,21 @@ impl Suite {
                 counts.expected,
                 group.problems.len()
             );
+            for (reason, count) in &group.excluded {
+                println!("  {count} excluded: {reason}");
+            }
             total.cases += counts.cases;
             total.expected += counts.expected;
             exact += usize::from(counts.expected == 0 && group.problems.is_empty());
             for (i, problem) in group.problems.iter().enumerate() {
                 if i < 10 {
-                    eprintln!("{problem}");
+                    let short = problem.chars().take(240).collect::<String>();
+                    let suffix = if short.len() < problem.len() {
+                        "…"
+                    } else {
+                        ""
+                    };
+                    eprintln!("{short}{suffix}");
                 }
                 writeln!(report, "{problem}").unwrap();
             }
@@ -232,6 +240,7 @@ pub(super) struct Group {
     remaining: BTreeMap<&'static str, Difference<'static>>,
     counts: Counts,
     problems: Vec<String>,
+    excluded: BTreeMap<&'static str, usize>,
 }
 
 impl Group {
@@ -246,12 +255,17 @@ impl Group {
             remaining: expected.clone(),
             counts: Counts::default(),
             problems: Vec::new(),
+            excluded: BTreeMap::new(),
         }
     }
 
     pub(super) fn fixture(&self, path: &str) -> String {
         let path = self.checkout.join(path);
         fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+    }
+
+    pub(super) fn exclude(&mut self, reason: &'static str) {
+        *self.excluded.entry(reason).or_default() += 1;
     }
 
     pub(super) fn compare<T: Debug + PartialEq>(
@@ -291,6 +305,16 @@ impl Group {
             ));
         }
     }
+}
+
+pub(super) fn rows(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let row = row.split('#').next().unwrap().trim();
+            (!row.is_empty()).then_some((i + 1, row))
+        })
 }
 
 pub(super) fn engine() -> JsEngine {
