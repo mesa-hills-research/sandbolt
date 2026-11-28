@@ -1490,6 +1490,16 @@ mod tests {
     }
 
     #[test]
+    fn regional_aliases_keep_the_likely_script() {
+        let locale = DateLocale::lookup(&Locale::parse("zh-TW").unwrap()).unwrap();
+        assert_eq!(locale.name(), "zh-tw");
+        assert_eq!(
+            locale.calendar_value(Calendar::Roc, "n/G/3/roc"),
+            Some("民國")
+        );
+    }
+
+    #[test]
     fn parent_only_locales_are_not_resolved() {
         let parent_only = DateLocale::find("zh-latn").unwrap();
         assert!(parent_only.parent_only());

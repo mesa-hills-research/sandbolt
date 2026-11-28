@@ -307,6 +307,18 @@ class Dates:
         locales = {ancestor for locale in local for ancestor in self.ancestors(locale)}
         data = {locale: self.locale(locale) for locale in locales}
         data["#zones"] = self.zones()
+        # Lookup can match a region without a script when CLDR supplies the
+        # likely script's patterns. The alias inherits the target's records.
+        aliases = {}
+        for locale in sorted(local):
+            match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
+            if match:
+                language, _, region = match.groups()
+                short = f"{language}_{region}"
+                if short not in data and self.cldr.likely.get(tag(short)) == locale.replace("_", "-"):
+                    aliases[short] = locale
+        for alias, target in aliases.items():
+            data[alias] = data[target]
         ordered = sorted(data, key=tag)
         ids = {locale: i for i, locale in enumerate(ordered)}
         assert len(ids) <= 0x7fff
@@ -325,9 +337,10 @@ class Dates:
         lists_bytes = bytearray()
         for locale in ordered:
             name = tag(locale)
-            parent = None if locale in ("#zones", "root") else self.cldr.parent(locale)
+            parent = None if locale in ("#zones", "root") else aliases.get(locale, self.cldr.parent(locale))
             inherited = data[parent] if parent is not None else {}
-            parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if locale not in local else 0)
+            parent_only = locale not in local and locale not in aliases
+            parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if parent_only else 0)
             entries = tuple(sorted((k, v) for k, v in data[locale].items() if inherited.get(k) != v))
             if entries not in lists:
                 start = len(lists_bytes)
