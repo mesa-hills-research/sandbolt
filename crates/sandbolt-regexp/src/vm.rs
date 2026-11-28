@@ -248,20 +248,33 @@ pub(crate) fn exec_single(
         return Ok(None);
     }
     let start = adjust_start(re, input, start);
-    let found = match re.plan.fast {
+    match &re.plan.fast {
         FastMatch::LiteralLatin1 { bytes, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, last, host)?
+            exec_literal_latin1_span(
+                &bytes[..usize::from(*len)],
+                *sticky,
+                input,
+                start,
+                last,
+                host,
+            )
         }
         FastMatch::LiteralUtf16 { units, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, last, host)?
+            exec_literal_utf16_span(
+                &units[..usize::from(*len)],
+                *sticky,
+                input,
+                start,
+                last,
+                host,
+            )
         }
         FastMatch::None => {
-            return run(re, input, start, last, host, |vm| Ok(vm.span())).map(Option::flatten);
+            run(re, input, start, last, host, |vm| Ok(vm.span())).map(Option::flatten)
         }
-    };
-    Ok(found)
+    }
 }
 
 pub(crate) fn exec_spans(
@@ -275,14 +288,28 @@ pub(crate) fn exec_spans(
         return Ok(None);
     }
     let start = adjust_start(re, input, start);
-    let found = match re.plan.fast {
+    let found = match &re.plan.fast {
         FastMatch::LiteralLatin1 { bytes, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_latin1_span(&bytes[..usize::from(len)], sticky, input, start, last, host)?
+            exec_literal_latin1_span(
+                &bytes[..usize::from(*len)],
+                *sticky,
+                input,
+                start,
+                last,
+                host,
+            )?
         }
         FastMatch::LiteralUtf16 { units, len, sticky } => {
             literal_depth(re, host)?;
-            exec_literal_utf16_span(&units[..usize::from(len)], sticky, input, start, last, host)?
+            exec_literal_utf16_span(
+                &units[..usize::from(*len)],
+                *sticky,
+                input,
+                start,
+                last,
+                host,
+            )?
         }
         FastMatch::None => return run(re, input, start, last, host, |vm| vm.result()),
     };
@@ -290,6 +317,8 @@ pub(crate) fn exec_spans(
 }
 
 /// Runs the VM and reads what `output` takes from a match.
+/// Keep the VM's stack buffers out of the literal path.
+#[inline(never)]
 fn run<R>(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
