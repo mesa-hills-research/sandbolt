@@ -55,12 +55,13 @@ fn index(link: NonZeroU32) -> usize {
     (link.get() - 1) as usize
 }
 
+#[repr(C)]
 struct Slot<T> {
-    value: Option<T>,
     generation: u16,
+    mark: Cell<Mark>,
     // Free slots link to one another. Live slots use the same link for GC lists.
     next: Cell<SlotLink>,
-    mark: Cell<Mark>,
+    value: Option<T>,
 }
 
 pub struct Arena<T: ArenaItem> {
@@ -504,6 +505,37 @@ pub(crate) mod barrier_log {
 mod tests {
     use super::*;
     use crate::value::ObjId;
+
+    // The previous layout let Rust place the fields. Comparing types instead of
+    // hard-coded sizes checks the same requirement on each target.
+    #[allow(dead_code)]
+    struct RustLayoutSlot<T> {
+        value: Option<T>,
+        generation: u16,
+        next: Cell<SlotLink>,
+        mark: Cell<Mark>,
+    }
+
+    const fn check_slot_layout<T>() {
+        assert!(std::mem::offset_of!(Slot<T>, generation) == 0);
+        assert!(size_of::<Slot<T>>() == size_of::<RustLayoutSlot<T>>());
+        assert!(align_of::<Slot<T>>() == align_of::<RustLayoutSlot<T>>());
+    }
+
+    const _: () = {
+        check_slot_layout::<crate::object::JsObject>();
+        check_slot_layout::<crate::string::JsString>();
+        check_slot_layout::<crate::shape::Shape>();
+        check_slot_layout::<crate::symbol::SymbolData>();
+        check_slot_layout::<crate::heap::BigIntData>();
+        check_slot_layout::<crate::vm::BytecodeFunc>();
+        check_slot_layout::<crate::vm::ModuleRecord>();
+        check_slot_layout::<crate::vm::VarRef>();
+        check_slot_layout::<crate::object::Accessor>();
+        check_slot_layout::<crate::vm::CoroutineState>();
+        check_slot_layout::<crate::realm::Realm>();
+        check_slot_layout::<crate::heap::PersistentRoot>();
+    };
 
     struct Item;
     impl ArenaItem for Item {
