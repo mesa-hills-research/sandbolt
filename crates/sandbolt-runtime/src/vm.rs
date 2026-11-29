@@ -118,6 +118,14 @@ pub(crate) enum InlineCache {
         holder_shape: ShapeId,
         slot: u32,
     },
+    Proto2 {
+        shape: ShapeId,
+        middle: ObjId,
+        middle_shape: ShapeId,
+        holder: ObjId,
+        holder_shape: ShapeId,
+        slot: u32,
+    },
     Primitive {
         tag: PrimCacheTag,
         realm: RealmId,
