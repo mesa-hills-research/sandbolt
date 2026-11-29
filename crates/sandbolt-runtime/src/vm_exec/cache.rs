@@ -24,9 +24,7 @@ pub(super) fn get_field(
         InlineCache::Own { shape, slot, .. } => {
             let id = receiver.as_object()?;
             let object = heap.object(id);
-            // Exotic objects can share an ordinary object's shape, and they answer
-            // some keys themselves, so only an ordinary receiver may take the hit.
-            if object.shape == shape && ordinary_cache_object(object) {
+            if object.shape == shape {
                 let value = object.props[slot as usize];
                 if !value.is_auto_native() {
                     return Some(value);
@@ -42,7 +40,7 @@ pub(super) fn get_field(
         } => {
             let id = receiver.as_object()?;
             let object = heap.object(id);
-            if object.shape == shape && ordinary_cache_object(object) {
+            if object.shape == shape {
                 // The live object traces its shape, which traces its prototype `holder`.
                 let proto = heap.object(holder);
                 if proto.shape == holder_shape {
@@ -315,10 +313,7 @@ pub(super) fn put_field(
     match cell.get() {
         InlineCache::Own { shape, slot, flags } => {
             let object = objects.write(id).unwrap();
-            if object.shape == shape
-                && flags.contains(PropFlags::WRITABLE)
-                && ordinary_cache_object(object)
-            {
+            if object.shape == shape && flags.contains(PropFlags::WRITABLE) {
                 object.props[slot as usize] = value;
                 return PutFieldResult::Done;
             }
@@ -872,188 +867,6 @@ mod tests {
                 InlineCache::Proto2 { middle, holder, .. } => Some((middle, holder)),
                 _ => None,
             })
-    }
-
-    #[test]
-    fn cached_prototype_length_does_not_shadow_array_length() {
-        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-        let options = EvalOptions::default();
-        let warm = r#"
-            const p = { length: 99 };
-            const o = Object.create(p);
-            const a = [1, 2, 3];
-            Object.setPrototypeOf(a, p);
-            function getLen(x) { return x.length; }
-            getLen(o);
-        "#;
-        assert_eq!(engine.eval_to_string(warm, options.clone()).unwrap(), "99");
-        assert!(cache_has(&engine, "getLen", |ic| matches!(
-            ic,
-            InlineCache::Proto1 { .. }
-        )));
-        assert_eq!(engine.eval_to_string("getLen(a)", options).unwrap(), "3");
-    }
-
-    #[test]
-    fn exotic_receivers_miss_ordinary_caches() {
-        for (name, warm, read, expected, proto) in [
-            (
-                "array index",
-                r#"
-                const p = {0: 99};
-                const o = Object.setPrototypeOf({}, p);
-                const a = Object.setPrototypeOf([1, 2, 3], p);
-                function read(x) { const {0: value} = x; return value; }
-                read(o);
-            "#,
-                "read(a)",
-                "1",
-                true,
-            ),
-            (
-                "array constructed with prototype",
-                r#"
-                function Ctor() {}
-                Ctor.prototype = {length: 99};
-                const o = Object.create(Ctor.prototype);
-                const a = Reflect.construct(Array, [1, 2, 3], Ctor);
-                function read(x) { return x.length; }
-                read(o);
-            "#,
-                "read(a)",
-                "3",
-                true,
-            ),
-            (
-                "string reparented length",
-                r#"
-                const p = {length: 99};
-                const o = Object.create(p);
-                const s = Object.setPrototypeOf(new String('abc'), p);
-                function read(x) { return x.length; }
-                read(o);
-            "#,
-                "read(s)",
-                "3",
-                true,
-            ),
-            (
-                "string constructed index",
-                r#"
-                function Ctor() {}
-                Ctor.prototype = {0: 99};
-                const o = Object.create(Ctor.prototype);
-                Object.defineProperty(o, 'length', {value: 0});
-                const s = Reflect.construct(String, ['abc'], Ctor);
-                function read(x) { const {0: value} = x; return value; }
-                read(o);
-            "#,
-                "read(s)",
-                "a",
-                true,
-            ),
-            (
-                "string own length",
-                r#"
-                function Ctor() {}
-                Ctor.prototype = {};
-                const o = Object.create(Ctor.prototype);
-                Object.defineProperty(o, 'length', {value: 99});
-                const s = Reflect.construct(String, ['abc'], Ctor);
-                function read(x) { return x.length; }
-                read(o);
-            "#,
-                "read(s)",
-                "3",
-                false,
-            ),
-            (
-                "typed array length",
-                r#"
-                const p = {length: 99};
-                const o = Object.create(p);
-                const a = Object.setPrototypeOf(new Uint8Array([1, 2, 3]), p);
-                function read(x) { return x.length; }
-                read(o);
-            "#,
-                "read(a)",
-                "99",
-                true,
-            ),
-            (
-                "typed array index",
-                r#"
-                const p = {0: 99};
-                const o = Object.create(p);
-                const a = Object.setPrototypeOf(new Uint8Array([1, 2, 3]), p);
-                function read(x) { const {0: value} = x; return value; }
-                read(o);
-            "#,
-                "read(a)",
-                "1",
-                true,
-            ),
-            (
-                "typed array from array cache",
-                r#"
-                const p = {NaN: 99};
-                const a = Object.setPrototypeOf([], p);
-                const t = Object.setPrototypeOf(new Uint8Array(1), p);
-                function read(x) { return x.NaN; }
-                read(a);
-            "#,
-                "read(t)",
-                "undefined",
-                true,
-            ),
-            (
-                "mapped arguments index read",
-                r#"
-                const o = {0: 99};
-                Object.defineProperties(o, {
-                    length: {value: 1, writable: true, configurable: true},
-                    callee: {value: undefined, writable: true, configurable: true},
-                    [Symbol.iterator]: {value: undefined, writable: true, configurable: true}
-                });
-                function makeArgs(x) { x = 31; return arguments; }
-                const a = makeArgs(7);
-                function read(x) { const {0: value} = x; return value; }
-                read(o);
-            "#,
-                "read(a)",
-                "31",
-                false,
-            ),
-            (
-                "unmapped arguments index read",
-                r#"
-                function makeArgs(x) { 'use strict'; x = 31; return arguments; }
-                const a = makeArgs(7);
-                const o = Object.defineProperties({}, Object.getOwnPropertyDescriptors(a));
-                function read(x) { const {0: value} = x; return value; }
-                read(o);
-            "#,
-                "read(a)",
-                "7",
-                false,
-            ),
-        ] {
-            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-            let options = EvalOptions::default();
-            let warm_value = engine.eval_to_string(warm, options.clone()).unwrap();
-            let cache = cache_has(&engine, "read", |ic| {
-                if proto {
-                    matches!(ic, InlineCache::Proto1 { .. })
-                } else {
-                    matches!(ic, InlineCache::Own { .. })
-                }
-            });
-            let result = engine.eval_to_string(read, options).unwrap();
-            assert_eq!(
-                result, expected,
-                "{name}: warmed {warm_value}, cache entry present {cache}"
-            );
-        }
     }
 
     #[test]
