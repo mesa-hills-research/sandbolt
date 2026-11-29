@@ -130,6 +130,9 @@ pub(super) fn load_functions(
                         flags: function.flags,
                         kind: function.kind.unwrap_or_default(),
                         needs_arguments,
+                        forward_arguments: needs_arguments
+                            .then(|| super::forward_args::recognize(function))
+                            .flatten(),
                         needs_captures,
                         is_entry,
                         strict: function.strict,

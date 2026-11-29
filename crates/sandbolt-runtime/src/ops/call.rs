@@ -284,6 +284,59 @@ pub(crate) fn prepare_plain_at(
     })
 }
 
+pub(crate) fn enter_forwarded_arguments(
+    ctx: &mut ExecCtx<'_, '_>,
+    wrapper: &CallFrame,
+    index: usize,
+    target: ObjId,
+    receiver: ObjId,
+    call_pc: u32,
+) -> JsResult<bool> {
+    let heap = ctx.heap();
+    let ObjectData::BytecodeFunction(data) = &heap.object(target).data else {
+        return Ok(false);
+    };
+    let Some(function) = heap.bytecode.get(data.code).unwrap().compiled.as_ref() else {
+        return Ok(false);
+    };
+    if function.kind != FunctionKind::Normal {
+        return Ok(false);
+    }
+    let count = wrapper.arg_count as usize;
+    let base = wrapper.floor as usize;
+    // The original call has four operands, a callee and receiver in its
+    // expanded window, and roots for the argument list and property read.
+    let original_peak = base + 8 + count;
+    let callee_top = base + 2 + count;
+    let needed = FrameLayout::new(base, count, Some(function)).needed();
+    let peak = original_peak.max(callee_top + needed);
+    let vm = &mut ctx.runtime.vm;
+    // Allow room for the original apply frame, argument window and roots.
+    // The shortcut also needs enough room to enter the target without growth.
+    if vm.stack.len() != base
+        || vm.frames.len() == vm.frames.capacity()
+        || peak >= u32::MAX as usize
+        || vm.stack.capacity() <= peak
+        || !vm.check_budget_at(original_peak, 0, 1, 0)
+        || !vm.check_budget_at(callee_top, needed, 1, 0)
+    {
+        return Ok(false);
+    }
+
+    vm.stack.push_reserved(Value::object(target));
+    vm.stack.push_reserved(Value::object(receiver));
+    let start = wrapper.base as usize + 2;
+    for slot in start..start + count {
+        let arg = vm.stack[slot];
+        vm.stack.push_reserved(arg);
+    }
+    let caller = &mut vm.frames[index];
+    caller.last_pc = call_pc;
+    caller.pc = call_pc + u32::from(sandbolt_bytecode::Opcode::CallMethod.info().size);
+    enter(ctx, base, count, None)?;
+    Ok(true)
+}
+
 pub(crate) fn enter(
     ctx: &mut ExecCtx<'_, '_>,
     base: usize,

@@ -4,6 +4,7 @@ pub(crate) mod coroutines;
 pub(crate) mod decorators;
 pub(crate) mod eval;
 mod fast;
+mod forward_args;
 mod iterators;
 pub(crate) mod legacy;
 mod load;
@@ -38,6 +39,7 @@ use crate::vm::{CallFrame, CompiledFunc, ConstructionResult, VarRefState};
 
 pub(crate) use bindings::{read_ref, write_ref};
 pub(crate) use fast::FastProgram;
+pub(crate) use forward_args::ForwardArguments;
 pub(crate) use iterators::{async_from_sync_call, close_original, for_in_next, iterator_result};
 pub(crate) use load::Origin;
 
@@ -4583,6 +4585,12 @@ fn slow_op(
         }
         PushEmptyString | PushAtomValue | PrivateSymbol | Object | PushThis | SpecialObject
         | Rest | ArrayFrom | Fclosure | Fclosure8 => {
+            if op == SpecialObject
+                && matches!(inst.operands, Operands::Unsigned(1))
+                && forward_args::try_call(ctx, &frame, code, index)?
+            {
+                return Ok(None);
+            }
             let mut consumed = 0;
             let result = ctx.with_scope(|ctx| {
                 let result = match op {
