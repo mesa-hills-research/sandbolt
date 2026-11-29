@@ -1989,6 +1989,83 @@ fn direct_calls_restore_the_receiver_and_close_captured_slots() {
     );
 }
 
+#[test]
+fn frame_growth_charges_the_ledger_and_reserves_reusable_space() {
+    use crate::atom::Atom;
+    use crate::ledger::TrackedVec;
+    use crate::value::{Abrupt, Value};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "function target(a, b, c) { return a.value + b; }",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let realm = engine.default_realm();
+    let rt = engine.runtime_mut();
+    assert!(rt.vm.frames.is_empty());
+    rt.vm.frames = TrackedVec::new();
+    rt.with_scope(realm, |ctx| {
+        ctx.reserve_stack(32).unwrap();
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let key = ctx.intern_str("target").unwrap();
+        let target = super::property::get_property(ctx, global, key).unwrap();
+        let object = ctx.new_object().unwrap();
+        let value = ctx.root(Value::int32(9)).unwrap();
+        super::define_default(ctx, object, Atom::get("value"), value).unwrap();
+        let base = ctx.runtime.vm.stack.len();
+        for value in [target, Value::UNDEFINED, ctx.get(object), Value::int32(7)] {
+            ctx.root(value).unwrap();
+        }
+        let ledger = ctx.heap().ledger.clone();
+        ledger.fail_after(Some(0));
+        assert!(matches!(
+            super::call::enter(ctx, base, 2, None),
+            Err(Abrupt::Thrown)
+        ));
+        assert!(!ledger.failpoint_armed());
+        assert!(ctx.runtime.vm.frames.is_empty());
+        assert_eq!(ctx.runtime.vm.frames.capacity(), 0);
+        assert!(ctx.take_exception().unwrap().1);
+        ctx.runtime.vm.stack.truncate(base + 4);
+        ctx.collect();
+        let before = ledger.used_bytes();
+        super::call::enter(ctx, base, 2, None).unwrap();
+        let frames = &ctx.runtime.vm.frames;
+        assert_eq!(
+            ledger.used_bytes() - before,
+            frames.capacity() * size_of::<crate::vm::CallFrame>()
+        );
+        for attempt in 0..2 {
+            let frame = ctx.runtime.vm.frames[0];
+            assert_eq!(frame.callee, target.as_object().unwrap());
+            assert_eq!(frame.realm, realm);
+            assert_eq!(frame.caller_realm, realm);
+            assert!(frame.code.is_some());
+            assert!(frame.new_target.is_none());
+            assert_eq!(
+                (frame.pc, frame.base, frame.arg_count, frame.arg_slots),
+                (0, base as u32, 2, 3)
+            );
+            assert_eq!(ctx.runtime.vm.stack[base + 4], Value::UNDEFINED);
+            super::call::drive(ctx, 0).unwrap();
+            assert_eq!(ctx.runtime.vm.stack[base], Value::int32(16));
+            if attempt == 0 {
+                ctx.runtime.vm.stack.truncate(base);
+                for value in [target, Value::UNDEFINED, ctx.get(object), Value::int32(7)] {
+                    ctx.root(value).unwrap();
+                }
+                ledger.fail_after(Some(0));
+                super::call::enter(ctx, base, 2, None).unwrap();
+                assert!(ledger.failpoint_armed());
+                ledger.fail_after(None);
+            }
+        }
+    });
+    assert_eq!((rt.vm.stack_len(), rt.vm.frame_count()), (0, 0));
+}
+
 /// Calls and backward jumps tick toward a poll of the interrupt handler,
 /// which a loop of calls reaches within [`crate::vm::INTERRUPT_TICKS`] of
 /// them, and an interrupt skips `finally`.

@@ -625,7 +625,9 @@ pub(crate) fn run_frame(
     let mut cached_ip: Option<usize> = None;
 
     'frames: loop {
-        let frame = ctx.runtime.vm.frames[index];
+        let frame = &ctx.runtime.vm.frames[index];
+        let realm = frame.realm;
+        let floor = frame.floor;
         let arg_base = frame.base as usize + 2;
         let var_base = arg_base + frame.arg_slots as usize;
         let mut pc = frame.pc;
@@ -645,7 +647,7 @@ pub(crate) fn run_frame(
                 .compiled
                 .as_ref()
                 .unwrap();
-            frame.floor as usize + usize::from(f.stack_size)
+            floor as usize + usize::from(f.stack_size)
         };
 
         'resume: loop {
@@ -704,7 +706,8 @@ pub(crate) fn run_frame(
                 let stack_bytes_limit = vm.limits.stack_bytes;
                 let reentry_bytes = vm.reentry_depth.saturating_mul(crate::vm::REENTRY_COST);
                 let stack: &mut [Value] = &mut vm.stack[..];
-                let global_object = heap.realm(frame.realm).global_object;
+                let frame = &vm.frames[index];
+                let global_object = heap.realm(realm).global_object;
 
                 loop {
                     let cur_ip = ip;
@@ -3371,10 +3374,10 @@ pub(crate) fn run_frame(
                                         }
                                         stack[base + 2 + count..floor].fill(Value::UNDEFINED);
                                     }
-                                    vm.frames.push_reserved(CallFrame {
+                                    vm.frames.push_reserved_with(|| CallFrame {
                                         callee: callee_id,
                                         realm: callee_realm,
-                                        caller_realm: frame.realm,
+                                        caller_realm: realm,
                                         code: Some(callee_code),
                                         new_target: None,
                                         pc: 0,
@@ -3513,7 +3516,7 @@ pub(crate) fn run_frame(
                     ctx.take_exception();
                     return Err(Abrupt::Interrupted);
                 }
-                other => match handle_fast_break(ctx, frame, index, code, &mut sp, other)? {
+                other => match handle_fast_break(ctx, realm, index, code, &mut sp, other)? {
                     BreakOutcome::Resume { next_pc, next_ip } => {
                         pc = next_pc;
                         cached_ip = next_ip;
@@ -3543,7 +3546,7 @@ enum BreakOutcome {
 #[inline(always)]
 fn handle_fast_break(
     ctx: &mut ExecCtx<'_, '_>,
-    frame: CallFrame,
+    realm: RealmId,
     index: usize,
     code: BcId,
     sp: &mut usize,
@@ -3558,13 +3561,9 @@ fn handle_fast_break(
             next_ip,
         } => {
             ctx.runtime.vm.stack.truncate(*sp);
-            if let Some(plain) = call::prepare_plain(
-                &ctx.runtime.heap,
-                &ctx.runtime.vm,
-                frame.realm,
-                count,
-                method,
-            ) {
+            if let Some(plain) =
+                call::prepare_plain(&ctx.runtime.heap, &ctx.runtime.vm, realm, count, method)
+            {
                 ctx.runtime.vm.frames[index].last_pc = call_pc;
                 ctx.runtime.vm.frames[index].pc = next_pc;
                 if let Some(next_code) = plain.enter(ctx)? {
@@ -3766,7 +3765,6 @@ fn handle_fast_break(
             ctx.runtime.vm.stack.truncate(*sp);
             ctx.runtime.vm.frames[index].last_pc = at;
             ctx.runtime.vm.frames[index].pc = next_pc;
-            let realm = frame.realm;
             let id = ctx.allocate(|rt| {
                 let heap = &mut rt.heap;
                 let proto = heap.realm(realm).array_proto;
@@ -3801,9 +3799,7 @@ fn handle_fast_break(
             ctx.runtime.vm.stack.truncate(*sp);
             ctx.runtime.vm.frames[index].last_pc = at;
             ctx.runtime.vm.frames[index].pc = next_pc;
-            if let Some((iter, next_fn)) =
-                iterators::fast_for_of_start_array(ctx, arr_id, frame.realm)?
-            {
+            if let Some((iter, next_fn)) = iterators::fast_for_of_start_array(ctx, arr_id, realm)? {
                 let top = *sp - 1;
                 ctx.runtime.vm.stack[top] = iter;
                 ctx.runtime.vm.stack.push_reserved(next_fn);
@@ -3851,7 +3847,7 @@ fn handle_fast_break(
                             flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
                             data: ObjectData::RegExp(crate::object::RegExpData {
                                 program: std::sync::Arc::clone(&program),
-                                realm: frame.realm,
+                                realm,
                             }),
                         },
                     )

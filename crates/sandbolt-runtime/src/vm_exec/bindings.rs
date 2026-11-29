@@ -102,7 +102,7 @@ pub(crate) fn close_frame(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) {
     close_frame_slots(
         &mut ctx.runtime.heap.var_refs,
         &mut ctx.runtime.vm.stack,
-        frame,
+        &frame,
     );
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn close_frame(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) {
 pub(super) fn close_frame_slots(
     var_refs: &mut Arena<VarRef>,
     stack: &mut [Value],
-    frame: CallFrame,
+    frame: &CallFrame,
 ) {
     if frame.capture_base == frame.floor {
         return;
