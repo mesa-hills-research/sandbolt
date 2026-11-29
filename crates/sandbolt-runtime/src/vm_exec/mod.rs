@@ -75,19 +75,37 @@ pub(crate) fn array_from_stack<'s>(
     start: usize,
     count: usize,
 ) -> JsResult<Handle<'s>> {
-    let array = ctx.new_array()?;
-    let id = ctx.object_id(array)?;
-    ctx.allocate(|rt| {
+    let value = alloc_array_from_stack(ctx, start, count)?;
+    ctx.root(value)
+}
+
+// The caller must put the result on the stack before another allocation.
+fn alloc_array_from_stack(
+    ctx: &mut ExecCtx<'_, '_>,
+    start: usize,
+    count: usize,
+) -> JsResult<Value> {
+    let realm = ctx.realm_id();
+    let id = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
-        let ObjectData::Array(data) = &mut heap.objects.write(id).unwrap().data else {
-            unreachable!()
-        };
-        data.elements
-            .extend_from_slice(&heap.ledger, &rt.vm.stack[start..start + count])?;
-        data.length = count as u32;
-        Ok(())
+        // The stack keeps the elements rooted through collection and retry.
+        let elements = TrackedVec::from_slice(&heap.ledger, &rt.vm.stack[start..start + count])?;
+        let array = TrackedBox::new(
+            &heap.ledger,
+            crate::object::ArrayData {
+                elements,
+                length: count as u32,
+                length_writable: true,
+                realm,
+            },
+        )?;
+        heap.insert_object(
+            Some(heap.realm(realm).array_proto),
+            ObjectFlags::EXTENSIBLE | ObjectFlags::FAST_ARRAY | ObjectFlags::IS_EXOTIC,
+            ObjectData::Array(array),
+        )
     })?;
-    Ok(array)
+    Ok(Value::object(id))
 }
 
 pub(super) fn well_known(ctx: &ExecCtx<'_, '_>, symbol: crate::symbol::WellKnown) -> PropKey {
@@ -4614,7 +4632,7 @@ fn slow_op(
                             ),
                             _ => unreachable!(),
                         };
-                        array_from_stack(ctx, start, count)?
+                        return alloc_array_from_stack(ctx, start, count);
                     }
                     Fclosure | Fclosure8 => {
                         let Operands::Constant(c) = inst.operands else {

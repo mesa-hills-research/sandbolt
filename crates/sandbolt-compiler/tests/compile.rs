@@ -129,6 +129,37 @@ fn scopes_after_u16_max_keep_their_bindings_and_parent() {
 }
 
 #[test]
+fn only_small_dense_primitive_literals_use_nonempty_array_from() {
+    for (source, count) in [
+        ("[(1), 'a', true, null, 2n];", 5),
+        ("[0,1,2,3,4,5,6,7,8,9];", 10),
+        ("[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];", 16),
+        ("[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];", 0),
+        ("[1, , 3];", 0),
+        ("[1, ...values, 3];", 0),
+        ("[1, fn(), 3];", 0),
+        ("[1, variable, 3];", 0),
+        ("[1, /x/, 3];", 0),
+    ] {
+        let image = script(source);
+        let insns = instructions(&image, 0);
+        let array = insns
+            .iter()
+            .find(|i| i.opcode == Opcode::ArrayFrom)
+            .unwrap();
+        assert_eq!(array.operands, Operands::Call(count), "{source}");
+        assert_eq!(
+            has_op(&insns, Opcode::DefineArrayEl),
+            count == 0,
+            "{source}"
+        );
+        if count != 0 {
+            assert_eq!(image.functions[0].stack_size, count);
+        }
+    }
+}
+
+#[test]
 fn computed_reference_order() {
     for (js, before_value, after_value, conversions) in [
         (
