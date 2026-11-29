@@ -1,6 +1,6 @@
 use crate::{
     CompileError,
-    emit::{Draft, Result},
+    emit::{Draft, HIDDEN_LOCALS, Result},
 };
 use sandbolt_bytecode::*;
 
@@ -124,14 +124,52 @@ fn discard_unused_arguments(function: &FunctionBytecode, instructions: &mut [Opt
     instructions[init..init + 2].fill(None);
 }
 
-pub(crate) fn assemble(mut draft: Draft) -> Result<FunctionBytecode> {
-    let ir: Vec<_> = draft.prologue.into_iter().chain(draft.ir).collect();
+fn discard_unused_hidden_locals(draft: &Draft, instructions: &mut [Option<Instruction>]) {
+    use Opcode::*;
+    use Operands::{AtomU16, Local, Locals};
+    for (slot, (_, opcode, operands)) in draft.hidden_locals.into_iter().zip(HIDDEN_LOCALS) {
+        let Some(slot) = slot else { continue };
+        // Resolution marks local and enclosing bindings visible to direct eval as captured.
+        if draft.local(slot).captured {
+            continue;
+        }
+        let producer = insn(opcode, operands);
+        let Some(init) = instructions.windows(2).position(|pair| {
+            pair[0] == Some(producer)
+                && matches!(pair[1], Some(Instruction {
+                    opcode: PutLoc | PutLoc8 | PutLoc0 | PutLoc1 | PutLoc2 | PutLoc3,
+                    operands: Local(n),
+                }) if n == slot)
+        }) else {
+            continue;
+        };
+        if !instructions.iter().enumerate().any(|(i, instruction)| {
+            i != init + 1
+                && instruction.is_some_and(|insn| match (insn.opcode, insn.operands) {
+                    (_, Local(n)) | (MakeLocRef, AtomU16(_, n)) => n == slot,
+                    (_, Locals(a, b)) => a == slot || b == slot,
+                    _ => false,
+                })
+        }) {
+            instructions[init..init + 2].fill(None);
+        }
+    }
+}
+
+pub(crate) fn assemble(mut draft: Draft, preserve_hidden_locals: bool) -> Result<FunctionBytecode> {
+    let ir: Vec<_> = std::mem::take(&mut draft.prologue)
+        .into_iter()
+        .chain(std::mem::take(&mut draft.ir))
+        .collect();
     let mut instructions = ir
         .iter()
         .copied()
         .map(as_instruction)
         .collect::<Result<Vec<_>>>()?;
     discard_unused_arguments(&draft.bytecode, &mut instructions);
+    if !preserve_hidden_locals {
+        discard_unused_hidden_locals(&draft, &mut instructions);
+    }
     let mut labels = vec![None; draft.labels as usize];
     let mut positions = vec![0; ir.len()];
     let end = loop {
