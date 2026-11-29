@@ -679,6 +679,11 @@ impl<'s> ExecCtx<'_, 's> {
                 };
                 return heap.strings.insert(&heap.ledger, string);
             }
+            let memoize = len <= 64 && depth <= MAX_ROPE_DEPTH;
+            // Allocation may collect on entry or retry. A hit returns without allocating.
+            if memoize && let Some(id) = heap.recent_rope_join(a, b) {
+                return Ok(id);
+            }
             let string = if depth > MAX_ROPE_DEPTH {
                 if is_wide {
                     JsString::from_units(
@@ -704,7 +709,11 @@ impl<'s> ExecCtx<'_, 's> {
                     depth,
                 }
             };
-            heap.strings.insert(&heap.ledger, string)
+            let result = heap.strings.insert(&heap.ledger, string)?;
+            if memoize {
+                heap.remember_rope_join(a, b, result);
+            }
+            Ok(result)
         })
     }
 
@@ -983,6 +992,133 @@ mod tests {
     #[test]
     fn handles_are_four_bytes() {
         assert_eq!(size_of::<Handle<'_>>(), 4);
+    }
+
+    fn str_id(value: Value) -> StrId {
+        let ValueKind::String(id) = value.decode() else {
+            panic!("expected a string");
+        };
+        id
+    }
+
+    #[test]
+    fn rope_memo_reuses_two_joins_without_charging_or_allocating_slots() {
+        let mut runtime = Runtime::new(crate::EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        runtime.set_gc_stress_interval(usize::MAX);
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let head = ctx.new_string(&"a".repeat(62)).unwrap();
+            let wide = ctx.new_utf16(&[0xd800]).unwrap();
+            let tail = ctx.new_utf16(&[0xff]).unwrap();
+            let first = ctx.concat_strings(head, wide).unwrap();
+            let second = ctx.concat_strings(first, tail).unwrap();
+            let live = ctx.heap().strings.len();
+            let used = ctx.heap().ledger.used_bytes();
+            ctx.heap().ledger.fail_after(Some(0));
+            let repeated = ctx.concat_strings(head, wide).unwrap();
+            assert_eq!(ctx.get(repeated), ctx.get(first));
+            let repeated = ctx.concat_strings(repeated, tail).unwrap();
+            assert_eq!(ctx.get(repeated), ctx.get(second));
+            assert_eq!(ctx.heap().strings.len(), live);
+            assert_eq!(ctx.heap().ledger.used_bytes(), used);
+            assert_eq!(
+                ctx.heap().ledger.charge_bytes(1),
+                Err(AllocError::Failpoint)
+            );
+            ctx.heap().ledger.fail_after(None);
+            let id = str_id(ctx.get(repeated));
+            assert!(
+                ctx.heap()
+                    .string_units(id)
+                    .eq([b'a' as u16; 62].into_iter().chain([0xd800, 0xff]))
+            );
+
+            let more = ctx.concat_strings(second, tail).unwrap();
+            let more_again = ctx.concat_strings(second, tail).unwrap();
+            assert_ne!(ctx.get(more), ctx.get(more_again));
+            let reverse = ctx.concat_strings(wide, head).unwrap();
+            assert_eq!(
+                ctx.heap().string_units(str_id(ctx.get(reverse))).next(),
+                Some(0xd800)
+            );
+        });
+    }
+
+    #[test]
+    fn rope_memo_does_not_return_a_result_swept_on_allocation_entry() {
+        let mut runtime = Runtime::new(crate::EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        runtime.set_gc_stress_interval(usize::MAX);
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let head = ctx.new_string(&"a".repeat(31)).unwrap();
+            let tail = ctx.new_string("b").unwrap();
+            let (a, b) = (str_id(ctx.get(head)), str_id(ctx.get(tail)));
+            ctx.collect();
+            let dead = ctx.concat_string_ids(a, b).unwrap();
+            assert!(ctx.heap().strings.get_weak(dead).is_some());
+            ctx.heap().ledger.set_gc_threshold(0);
+            let before = ctx.heap().collection_count();
+            let value = ctx.concat_strings(head, tail).unwrap();
+            let fresh = str_id(ctx.get(value));
+            assert_eq!(ctx.heap().collection_count(), before + 1);
+            assert!(ctx.heap().strings.get_weak(dead).is_none());
+            assert_eq!(fresh.index(), dead.index());
+            assert_ne!(fresh.generation(), dead.generation());
+            assert!(
+                ctx.heap()
+                    .string_units(fresh)
+                    .eq([b'a' as u16; 31].into_iter().chain([b'b' as u16]))
+            );
+        });
+    }
+
+    #[test]
+    fn rope_memo_rejects_a_stale_result_in_a_reused_slot() {
+        let mut runtime = Runtime::new(crate::EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        runtime.set_gc_stress_interval(usize::MAX);
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let head = ctx.new_string(&"a".repeat(31)).unwrap();
+            let tail = ctx.new_string("b").unwrap();
+            let (a, b) = (str_id(ctx.get(head)), str_id(ctx.get(tail)));
+            let stale = ctx.concat_string_ids(a, b).unwrap();
+            // Reuse the slot without a collection so the memo needs its generation check.
+            ctx.runtime.heap.strings.remove(stale).unwrap();
+            let unrelated = ctx.new_string("replacement").unwrap();
+            let unrelated = str_id(ctx.get(unrelated));
+            assert_eq!(unrelated.index(), stale.index());
+            let joined = ctx.concat_strings(head, tail).unwrap();
+            let joined = str_id(ctx.get(joined));
+            assert_ne!(joined.index(), stale.index());
+            assert_eq!(ctx.heap().string(joined).len(), 32);
+        });
+    }
+
+    #[test]
+    fn rope_memo_clears_when_the_collector_cannot_finish_marking() {
+        struct PanicOnTrace;
+        impl crate::host::HostData for PanicOnTrace {
+            fn trace(&self, _: &crate::gc::Tracer<'_>) {
+                panic!("host trace failed");
+            }
+        }
+        let mut runtime = Runtime::new(crate::EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        runtime.set_gc_stress_interval(usize::MAX);
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let head = ctx.new_string(&"a".repeat(31)).unwrap();
+            let tail = ctx.new_string("b").unwrap();
+            let (a, b) = (str_id(ctx.get(head)), str_id(ctx.get(tail)));
+            let result = ctx.concat_string_ids(a, b).unwrap();
+            assert_eq!(ctx.runtime.heap.recent_rope_join(a, b), Some(result));
+            ctx.runtime.heap.state.set(PanicOnTrace);
+            let before = ctx.heap().collection_count();
+            ctx.collect();
+            assert!(ctx.runtime.vm.interrupts.take_panic().is_some());
+            assert_eq!(ctx.heap().collection_count(), before);
+            assert!(ctx.heap().strings.get_weak(result).is_some());
+            assert_eq!(ctx.runtime.heap.recent_rope_join(a, b), None);
+        });
     }
 
     #[test]
