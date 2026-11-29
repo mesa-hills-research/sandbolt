@@ -4,6 +4,7 @@ mod uri;
 
 pub(crate) use regexp::create as regexp_literal;
 pub(crate) use regexp::{LegacyRegExpState, fast_regexp_exec};
+pub(crate) use strings::slice_number_bound;
 
 #[cfg(test)]
 mod tests;

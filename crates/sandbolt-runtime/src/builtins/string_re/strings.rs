@@ -576,6 +576,36 @@ fn relative(pos: f64, len: usize) -> usize {
     bounded(if pos < 0.0 { pos + len as f64 } else { pos }, len)
 }
 
+#[inline]
+pub(crate) fn slice_number_bound(value: Value, len: usize, default: usize) -> Option<usize> {
+    match value.decode() {
+        ValueKind::Undefined => Some(default),
+        ValueKind::Int32(pos) => Some(if pos < 0 {
+            (len as i64 + i64::from(pos)).max(0) as usize
+        } else {
+            (pos as usize).min(len)
+        }),
+        // The final cast in `relative` maps NaN and signed zero to zero.
+        ValueKind::Float64(pos) => Some(relative(pos.trunc(), len)),
+        _ => None,
+    }
+}
+
+fn slice_bound<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    bound: Option<Handle<'s>>,
+    len: usize,
+    default: usize,
+) -> JsResult<usize> {
+    let Some(bound) = bound else {
+        return Ok(default);
+    };
+    if let Some(pos) = slice_number_bound(ctx.get(bound), len, default) {
+        return Ok(pos);
+    }
+    Ok(relative(to_integer_or_infinity(ctx, bound)?, len))
+}
+
 fn indexed<'s>(
     op: u16,
     ctx: &mut ExecCtx<'_, 's>,
@@ -625,34 +655,8 @@ fn slice<'s>(
     ctx.check_interrupt()?;
     let n = ctx.heap().string(string_id(ctx.get(s))).len() as usize;
     let (start, end) = if op == 24 {
-        let start = match a {
-            None => 0,
-            Some(a) => match ctx.get(a).decode() {
-                ValueKind::Int32(v) => {
-                    if v < 0 {
-                        (n as i64 + i64::from(v)).max(0) as usize
-                    } else {
-                        (v as usize).min(n)
-                    }
-                }
-                ValueKind::Undefined => 0,
-                _ => relative(to_integer_or_infinity(ctx, a)?, n),
-            },
-        };
-        let end = match b {
-            None => n,
-            Some(b) => match ctx.get(b).decode() {
-                ValueKind::Undefined => n,
-                ValueKind::Int32(v) => {
-                    if v < 0 {
-                        (n as i64 + i64::from(v)).max(0) as usize
-                    } else {
-                        (v as usize).min(n)
-                    }
-                }
-                _ => relative(to_integer_or_infinity(ctx, b)?, n),
-            },
-        };
+        let start = slice_bound(ctx, a, n, 0)?;
+        let end = slice_bound(ctx, b, n, n)?;
         (start, end.max(start))
     } else {
         let start = a.map_or(Ok(0.0), |a| to_integer_or_infinity(ctx, a))?;
@@ -1471,8 +1475,77 @@ fn replace_string<'s>(
 
 #[cfg(test)]
 mod tests {
-    use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
+    use crate::{EngineError, EngineLimits};
+
+    #[test]
+    fn slice_number_bounds_match_the_coercing_path() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let script = r#"
+            function slice(s, start, end) { const part = s.slice(start, end); return part; }
+            const s = 'abcdef';
+            const pairs = [[-1, undefined], [-3.75, -0.99], [-0, 1.25], [NaN, 3.81],
+                           [-Infinity, Infinity], [Infinity, undefined], [0, NaN],
+                           [undefined, -1], [-99999999.5, 99999999.5], [2.99, 4.99]];
+            const log = [];
+            const results = pairs.map(([a, b]) => {
+                const fast = slice(s, a, b);
+                const slow = slice(s, {valueOf() { log.push('a'); return a; }},
+                                      b === undefined ? b : {valueOf() { log.push('b'); return b; }});
+                if (fast !== slow) throw new Error('different slice bounds');
+                return fast;
+            });
+            results.push(slice(new String('boxed'), -2, Infinity));
+            String.prototype.slice = function () { return 'patched'; };
+            results.push(slice(s, -1, undefined));
+            [results.join('|'), log.join('')].join(':');
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(script, EvalOptions::default())
+                .unwrap(),
+            "f||a|abc|abcdef|||abcde|abcdef|cd|ed|patched:aababababaabababab"
+        );
+    }
+
+    #[test]
+    fn a_loop_of_fast_number_slices_observes_a_stop() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                r#"
+            function loopSlice(n) {
+                let s = 'abcdef';
+                for (let i = 0; i < n; i++) s = s.slice(-1);
+                return s;
+            }
+            loopSlice(100);
+        "#,
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let stop = engine.interrupt_handle();
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            if polls == 32 {
+                stop.interrupt();
+            }
+            false
+        })));
+        assert_eq!(
+            engine.eval("loopSlice(1000000);", EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+        engine.clear_interrupt();
+        engine.set_interrupt_handler(None);
+        assert_eq!(
+            engine
+                .eval_to_string("loopSlice(3);", EvalOptions::default())
+                .unwrap(),
+            "f"
+        );
+    }
 
     #[test]
     fn string_paths_keep_utf16_indices_and_coercion_order() {
