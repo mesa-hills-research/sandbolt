@@ -290,6 +290,58 @@ mod tests {
     use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
 
     #[test]
+    fn shadow_realm_indexed_stores_resolve_changed_prototypes() {
+        let mut engine = JsEngine::new(Default::default()).unwrap();
+        for prototype in ["Array.prototype", "Object.prototype"] {
+            let script = format!(
+                r#"
+                var wrapped = new ShadowRealm().evaluate(`(function () {{
+                    const pushed = [0, 1], stored = [0, 1];
+                    pushed.pop();
+                    stored.pop();
+                    let seen = 0;
+                    Object.defineProperty({prototype}, '1', {{ set(value) {{ seen = seen * 10 + value; }} }});
+                    const length = pushed.push(3);
+                    stored[1] = 4;
+                    return seen + ':' + length + ':' + Object.hasOwn(pushed, '1') + ':' + stored.length;
+                }})`);
+            "#
+            );
+            engine.eval(&script, EvalOptions::default()).unwrap();
+            engine.collect_garbage();
+            assert_eq!(
+                engine
+                    .eval_to_string("wrapped()", EvalOptions::default())
+                    .unwrap(),
+                "34:2:false:1",
+                "{prototype}"
+            );
+        }
+    }
+
+    #[test]
+    fn shadow_realm_iteration_and_regexp_resolve_changed_intrinsics() {
+        let mut engine = JsEngine::new(Default::default()).unwrap();
+        let source = r#"
+            new ShadowRealm().evaluate(`
+                Object.defineProperty(Array.prototype, Symbol.iterator, {
+                    value: function* () { yield 9; }
+                });
+                Object.defineProperty(RegExp.prototype, 'exec', { value() { return null; } });
+                let iterated;
+                for (const value of [1]) iterated = value;
+                iterated + ':' + /a/.test('a');
+            `);
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(source, EvalOptions::default())
+                .unwrap(),
+            "9:false"
+        );
+    }
+
+    #[test]
     fn wrapper_keeps_its_target_alive_after_the_realm_object_dies() {
         let mut engine = JsEngine::new(Default::default()).unwrap();
         engine.eval("var wrapped = new ShadowRealm().evaluate('(function () { return globalThis.Math.sqrt(49); })');", EvalOptions::default()).unwrap();

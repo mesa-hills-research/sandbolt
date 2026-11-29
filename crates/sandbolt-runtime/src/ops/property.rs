@@ -2614,27 +2614,27 @@ pub(crate) fn invalidate_array_prototypes(ctx: &mut ExecCtx<'_, '_>, object: Obj
     {
         return;
     }
-    let runtime = &mut ctx.runtime;
-    let heap = &mut runtime.heap;
-    for &id in runtime.realms.iter() {
-        let realm = heap.realm(id);
-        if realm.std_regexp_intact && (object == realm.regexp_proto || object == realm.regexp_ctor)
-        {
-            heap.realms.write(id).unwrap().std_regexp_intact = false;
+    let heap = &mut ctx.runtime.heap;
+    let objects = &heap.objects;
+    let shapes = &heap.shapes;
+    // A ShadowRealm can be live through a wrapper even though it is not a runtime root.
+    heap.realms.for_each_live_mut(|realm, _| {
+        if object == realm.regexp_proto || object == realm.regexp_ctor {
+            realm.std_regexp_intact = false;
         }
-        let realm = heap.realm(id);
         if !realm.std_array_prototype_intact {
-            continue;
+            return;
         }
         let mut ancestor = Some(realm.array_proto);
         while let Some(current) = ancestor {
             if current == object {
-                heap.realms.write(id).unwrap().std_array_prototype_intact = false;
+                realm.std_array_prototype_intact = false;
                 break;
             }
-            ancestor = heap.shape(heap.object(current).shape).proto;
+            let shape = objects.get(current).unwrap().shape;
+            ancestor = shapes.get(shape).unwrap().proto;
         }
-    }
+    });
 }
 
 fn is_private(heap: &Heap, key: PropKey) -> bool {
