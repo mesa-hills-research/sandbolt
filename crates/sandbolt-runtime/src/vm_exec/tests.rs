@@ -663,6 +663,73 @@ fn numeric_property_keys_preserve_proxy_key_strings() {
     );
 }
 
+thread_local! {
+    pub(super) static FUSED_NULLISH_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn fused_loose_nullish_branches_preserve_html_dda_and_coercion() {
+    use crate::{Value, object::ObjectFlags};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine.eval("var dda = {};", options.clone()).unwrap();
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let key = ctx.intern_str("dda").unwrap();
+        let value = super::property::get_property(ctx, global, key).unwrap();
+        ctx.runtime
+            .heap
+            .objects
+            .write(value.as_object().unwrap())
+            .unwrap()
+            .flags |= ObjectFlags::IS_HTML_DDA;
+    });
+    FUSED_NULLISH_HITS.set(0);
+    assert_eq!(
+        engine.eval_to_string(r#"
+            function eq(a, b) { if (a == b) return true; return false; }
+            function ne(a, b) { if (a != b) return true; return false; }
+            function strictEq(a, b) { if (a === b) return true; return false; }
+            function eqTwice(a, b) { let n = 0; do { if (++n === 2) break; } while (a == b); return n; }
+            function neTwice(a, b) { let n = 0; do { if (++n === 2) break; } while (a != b); return n; }
+            let calls = 0;
+            let object = { [Symbol.toPrimitive]() { calls++; throw 7; } };
+            let caught;
+            try { eq(object, 1); } catch (e) { caught = e; }
+            [eq(null, undefined), eq(dda, null), eq(undefined, dda), ne(object, null),
+             ne(undefined, dda), eqTwice(null, undefined), neTwice(object, undefined),
+             strictEq(dda, undefined), eq(NaN, NaN), eq(0, -0), caught, calls].join(',');
+        "#, options).unwrap(),
+        "true,true,true,true,false,2,2,false,false,true,7,1"
+    );
+    assert_eq!(FUSED_NULLISH_HITS.get(), 7);
+}
+
+#[test]
+fn a_backward_nullish_branch_keeps_interrupt_ticks() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine
+        .eval(
+            "function wait(a, b) { do {} while (a == b); }",
+            options.clone(),
+        )
+        .unwrap();
+    FUSED_NULLISH_HITS.set(0);
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 4
+    })));
+    assert_eq!(
+        engine.eval("wait(null, undefined);", options),
+        Err(EngineError::Interrupted)
+    );
+    assert!((1..=4 * crate::vm::INTERRUPT_TICKS as usize).contains(&FUSED_NULLISH_HITS.get()));
+}
+
 #[test]
 fn number_operations_preserve_signed_zero_and_unordered_comparisons() {
     assert_eq!(

@@ -52,6 +52,26 @@ fn equal(heap: &Heap, x: Value, y: Value, kind: Equality) -> bool {
     }
 }
 
+#[inline]
+pub(crate) fn loose_nullish_eq(heap: &Heap, a: Value, b: Value) -> Option<bool> {
+    let nullish = |v| v == Value::NULL || v == Value::UNDEFINED;
+    let other = if nullish(a) {
+        b
+    } else if nullish(b) {
+        a
+    } else {
+        return None;
+    };
+    Some(
+        nullish(other)
+            || other.as_object().is_some_and(|id| {
+                heap.object(id)
+                    .flags
+                    .contains(crate::object::ObjectFlags::IS_HTML_DDA)
+            }),
+    )
+}
+
 pub fn abstract_eq<'s>(ctx: &mut ExecCtx<'_, 's>, x: Handle<'s>, y: Handle<'s>) -> JsResult<bool> {
     let (x, y) = (ctx.get(x), ctx.get(y));
     if let (Some(x), Some(y)) = (x.as_number(), y.as_number()) {
@@ -65,20 +85,8 @@ pub fn abstract_eq<'s>(ctx: &mut ExecCtx<'_, 's>, x: Handle<'s>, y: Handle<'s>) 
             if equal(ctx.heap(), a, b, Equality::Strict) {
                 return Ok(true);
             }
-            let nullish = |v| v == Value::NULL || v == Value::UNDEFINED;
-            let dda = |v: Value| {
-                v.as_object().is_some_and(|id| {
-                    ctx.heap()
-                        .object(id)
-                        .flags
-                        .contains(crate::object::ObjectFlags::IS_HTML_DDA)
-                })
-            };
-            if nullish(a) {
-                return Ok(nullish(b) || dda(b));
-            }
-            if nullish(b) {
-                return Ok(dda(a));
+            if let Some(equal) = loose_nullish_eq(ctx.heap(), a, b) {
+                return Ok(equal);
             }
             match (a.decode(), b.decode()) {
                 (ValueKind::Bool(v), _) => ctx.set(&x, Value::int32(i32::from(v))),

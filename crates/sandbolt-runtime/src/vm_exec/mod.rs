@@ -1640,23 +1640,33 @@ pub(crate) fn run_frame(
                         | FastOp::StrictEqIfTrue(target)
                         | FastOp::StrictNeqIfFalse(target)
                         | FastOp::StrictNeqIfTrue(target) => {
-                            let (Some(a), Some(b)) =
-                                (stack[sp - 2].as_number(), stack[sp - 1].as_number())
-                            else {
-                                break FastBreak::Slow(orig_pcs[cur_ip]);
+                            let (a, b) = (stack[sp - 2], stack[sp - 1]);
+                            let cond = if let (Some(a), Some(b)) = (a.as_number(), b.as_number()) {
+                                match op {
+                                    FastOp::LtIfFalse(_) | FastOp::LtIfTrue(_) => a < b,
+                                    FastOp::LteIfFalse(_) | FastOp::LteIfTrue(_) => a <= b,
+                                    FastOp::GtIfFalse(_) | FastOp::GtIfTrue(_) => a > b,
+                                    FastOp::GteIfFalse(_) | FastOp::GteIfTrue(_) => a >= b,
+                                    FastOp::EqIfFalse(_)
+                                    | FastOp::EqIfTrue(_)
+                                    | FastOp::StrictEqIfFalse(_)
+                                    | FastOp::StrictEqIfTrue(_) => a == b,
+                                    _ => a != b,
+                                }
+                            } else {
+                                let negate = match op {
+                                    FastOp::EqIfFalse(_) | FastOp::EqIfTrue(_) => false,
+                                    FastOp::NeqIfFalse(_) | FastOp::NeqIfTrue(_) => true,
+                                    _ => break FastBreak::Slow(orig_pcs[cur_ip]),
+                                };
+                                let Some(equal) = compare::loose_nullish_eq(heap, a, b) else {
+                                    break FastBreak::Slow(orig_pcs[cur_ip]);
+                                };
+                                #[cfg(test)]
+                                tests::FUSED_NULLISH_HITS.set(tests::FUSED_NULLISH_HITS.get() + 1);
+                                equal ^ negate
                             };
                             sp -= 2;
-                            let cond = match op {
-                                FastOp::LtIfFalse(_) | FastOp::LtIfTrue(_) => a < b,
-                                FastOp::LteIfFalse(_) | FastOp::LteIfTrue(_) => a <= b,
-                                FastOp::GtIfFalse(_) | FastOp::GtIfTrue(_) => a > b,
-                                FastOp::GteIfFalse(_) | FastOp::GteIfTrue(_) => a >= b,
-                                FastOp::EqIfFalse(_)
-                                | FastOp::EqIfTrue(_)
-                                | FastOp::StrictEqIfFalse(_)
-                                | FastOp::StrictEqIfTrue(_) => a == b,
-                                _ => a != b,
-                            };
                             let branch_on_true = matches!(
                                 op,
                                 FastOp::LtIfTrue(_)
@@ -1671,7 +1681,8 @@ pub(crate) fn run_frame(
                             if cond == branch_on_true {
                                 let target = target as usize;
                                 if target <= cur_ip && vm.interrupts.tick(1) {
-                                    break FastBreak::Interrupted(orig_pcs[cur_ip]);
+                                    // Every comparison in this fusion is one byte.
+                                    break FastBreak::Interrupted(orig_pcs[cur_ip] + 1);
                                 }
                                 ip = target;
                             }
