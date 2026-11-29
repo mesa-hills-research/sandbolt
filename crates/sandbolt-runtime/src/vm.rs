@@ -135,11 +135,26 @@ pub(crate) enum InlineCache {
         epoch: usize,
         key: Value,
     },
+    GlobalDict {
+        realm: RealmId,
+        shape: ShapeId,
+        slot: u32,
+        prop_key: PropKey,
+        epoch: usize,
+        key: Value,
+    },
     ResolvedRef {
         realm: RealmId,
         shape: ShapeId,
         slot: u32,
         flags: PropFlags,
+        key: Value,
+    },
+    ResolvedRefDict {
+        realm: RealmId,
+        shape: ShapeId,
+        slot: u32,
+        prop_key: PropKey,
         key: Value,
     },
     /// A global `let`, `const` or `class` binding, with the name a

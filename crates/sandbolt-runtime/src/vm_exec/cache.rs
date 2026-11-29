@@ -3,7 +3,7 @@ use std::cell::Cell;
 use sandbolt_bytecode::{BuiltinAtom, UnitAtom};
 
 use crate::arena::Arena;
-use crate::atom::Atom;
+use crate::atom::{Atom, PropKey};
 use crate::heap::Heap;
 use crate::object::{JsObject, ObjectData, ObjectFlags};
 use crate::shape::{PropFlags, Shape};
@@ -464,6 +464,42 @@ pub(super) enum GlobalBinding {
     },
 }
 
+#[inline]
+fn global_data_slot(
+    object: &JsObject,
+    slot: usize,
+    flags: PropFlags,
+    writing: bool,
+    want_ref_key: bool,
+) -> bool {
+    !flags.contains(PropFlags::ACCESSOR)
+        && (!writing || flags.contains(PropFlags::WRITABLE))
+        && (writing || want_ref_key || !object.props[slot].is_auto_native())
+}
+
+#[inline]
+fn dictionary_global_data_slot(
+    heap: &Heap,
+    object: &JsObject,
+    slot: usize,
+    key: PropKey,
+    writing: bool,
+    want_ref_key: bool,
+) -> bool {
+    // Deletion and compaction can change the slot without changing the shape ID.
+    // Writes to a prototype also have to run the intrinsic invalidators.
+    (!writing || !object.flags.contains(ObjectFlags::IS_PROTOTYPE))
+        && heap
+            .shape(object.shape)
+            .props
+            .get(slot)
+            .is_some_and(|prop| {
+                prop.key == key
+                    && !prop.is_deleted()
+                    && global_data_slot(object, slot, prop.flags, writing, want_ref_key)
+            })
+}
+
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn global_slot(
@@ -492,6 +528,31 @@ pub(super) fn global_slot(
             && (!writing || flags.contains(PropFlags::WRITABLE))
             && (!want_ref_key || key != Value::EMPTY)
             && (writing || want_ref_key || !object.props[slot as usize].is_auto_native()) =>
+        {
+            return Some(GlobalBinding::Property {
+                slot: slot as usize,
+                key,
+            });
+        }
+        InlineCache::GlobalDict {
+            realm: cached_realm,
+            shape,
+            slot,
+            prop_key,
+            epoch: cached_epoch,
+            key,
+        } if cached_realm == realm
+            && cached_epoch == epoch
+            && shape == object.shape
+            && (!want_ref_key || key != Value::EMPTY)
+            && dictionary_global_data_slot(
+                heap,
+                object,
+                slot as usize,
+                prop_key,
+                writing,
+                want_ref_key,
+            ) =>
         {
             return Some(GlobalBinding::Property {
                 slot: slot as usize,
@@ -573,23 +634,31 @@ fn fill_global(
         return None;
     }
     let shape = heap.shape(object.shape);
-    if shape.is_mutable() {
+    if shape.is_building() {
         return None;
     }
     let (slot, flags) = shape.find(key)?;
-    if flags.contains(PropFlags::ACCESSOR)
-        || (writing && !flags.contains(PropFlags::WRITABLE))
-        || (!writing && !want_ref_key && object.props[slot].is_auto_native())
-    {
+    if !global_data_slot(object, slot, flags, writing, want_ref_key) {
         return None;
     }
-    cell.set(InlineCache::Global {
-        realm,
-        shape: object.shape,
-        slot: slot as u32,
-        flags,
-        epoch,
-        key: ref_value,
+    cell.set(if shape.is_dictionary() {
+        InlineCache::GlobalDict {
+            realm,
+            shape: object.shape,
+            slot: slot as u32,
+            prop_key: key,
+            epoch,
+            key: ref_value,
+        }
+    } else {
+        InlineCache::Global {
+            realm,
+            shape: object.shape,
+            slot: slot as u32,
+            flags,
+            epoch,
+            key: ref_value,
+        }
     });
     Some(GlobalBinding::Property {
         slot,
@@ -607,20 +676,42 @@ pub(super) fn resolved_ref_slot(
     realm: RealmId,
 ) -> Option<usize> {
     let target = Value::string(str_id);
-    if let InlineCache::ResolvedRef {
-        realm: cached_realm,
-        shape,
-        slot,
-        flags,
-        key,
-    } = cell.get()
-        && cached_realm == realm
-        && shape == object.shape
-        && key == target
-        && (!writing || flags.contains(PropFlags::WRITABLE))
-        && (writing || !object.props[slot as usize].is_auto_native())
-    {
-        return Some(slot as usize);
+    match cell.get() {
+        InlineCache::ResolvedRef {
+            realm: cached_realm,
+            shape,
+            slot,
+            flags,
+            key,
+        } if cached_realm == realm
+            && shape == object.shape
+            && key == target
+            && (!writing || flags.contains(PropFlags::WRITABLE))
+            && (writing || !object.props[slot as usize].is_auto_native()) =>
+        {
+            return Some(slot as usize);
+        }
+        InlineCache::ResolvedRefDict {
+            realm: cached_realm,
+            shape,
+            slot,
+            prop_key,
+            key,
+        } if cached_realm == realm
+            && shape == object.shape
+            && key == target
+            && dictionary_global_data_slot(
+                heap,
+                object,
+                slot as usize,
+                prop_key,
+                writing,
+                false,
+            ) =>
+        {
+            return Some(slot as usize);
+        }
+        _ => {}
     }
     fill_resolved_ref(heap, cell, object, writing, str_id, realm)
 }
@@ -641,30 +732,278 @@ fn fill_resolved_ref(
     }
     let key = heap.atoms.find(&heap.strings, str_id)?;
     let shape = heap.shape(object.shape);
-    if shape.is_mutable() {
+    if shape.is_building() {
         return None;
     }
     let (slot, flags) = shape.find(key)?;
-    if flags.contains(PropFlags::ACCESSOR)
-        || (writing && !flags.contains(PropFlags::WRITABLE))
-        || (!writing && object.props[slot].is_auto_native())
-    {
+    if !global_data_slot(object, slot, flags, writing, false) {
         return None;
     }
-    cell.set(InlineCache::ResolvedRef {
-        realm,
-        shape: object.shape,
-        slot: slot as u32,
-        flags,
-        key: Value::string(str_id),
+    cell.set(if shape.is_dictionary() {
+        InlineCache::ResolvedRefDict {
+            realm,
+            shape: object.shape,
+            slot: slot as u32,
+            prop_key: key,
+            key: Value::string(str_id),
+        }
+    } else {
+        InlineCache::ResolvedRef {
+            realm,
+            shape: object.shape,
+            slot: slot as u32,
+            flags,
+            key: Value::string(str_id),
+        }
     });
     Some(slot)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::EngineLimits;
+    use super::*;
     use crate::api::{EvalOptions, JsEngine};
+    use crate::atom::KeyKind;
+    use crate::object::PropSlots;
+    use crate::shape::ShapeProp;
+    use crate::{EngineError, EngineLimits};
+
+    fn cache_has(engine: &JsEngine, name: &str, predicate: impl Fn(InlineCache) -> bool) -> bool {
+        let heap = engine.runtime().heap();
+        let global = heap.object(heap.realm(engine.default_realm()).global_object);
+        let key = heap.atoms.find_str(&heap.strings, name).unwrap();
+        let (index, _) = heap.shape(global.shape).find(key).unwrap();
+        let ObjectData::BytecodeFunction(function) =
+            &heap.object(global.props[index].as_object().unwrap()).data
+        else {
+            panic!("expected a bytecode function");
+        };
+        heap.bytecode
+            .get(function.code)
+            .unwrap()
+            .compiled
+            .as_ref()
+            .unwrap()
+            .fast
+            .as_ref()
+            .unwrap()
+            .caches
+            .iter()
+            .any(|cell| predicate(cell.get()))
+    }
+
+    #[test]
+    fn dictionary_globals_follow_compaction_and_live_descriptors() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let opts = EvalOptions::default();
+        let script = r#"
+            function readCached() { return globalTarget; }
+            function setCached(value) { globalTarget = value; }
+            function addCached(rhs) { globalTarget += rhs(); }
+            function strictSet(rhs) { 'use strict'; globalTarget = rhs(); }
+            for (let i = 0; i < 512; i++) globalThis['padding' + i] = i;
+            globalThis.globalTarget = 1;
+            setCached(2);
+            addCached(() => 3);
+            strictSet(() => 9);
+            readCached();
+        "#;
+        assert_eq!(engine.eval_to_string(script, opts.clone()).unwrap(), "9");
+        for name in ["readCached", "setCached", "strictSet"] {
+            assert!(
+                cache_has(&engine, name, |ic| matches!(
+                    ic,
+                    InlineCache::GlobalDict { .. }
+                )),
+                "{name}"
+            );
+        }
+        assert!(cache_has(&engine, "strictSet", |ic| matches!(
+            ic,
+            InlineCache::ResolvedRefDict { slot, .. } if slot >= 512
+        )));
+        let compact = r#"
+            strictSet(() => {
+                for (let i = 0; i < 512; i++) delete globalThis['padding' + i];
+                return 10;
+            });
+            readCached();
+        "#;
+        assert_eq!(engine.eval_to_string(compact, opts.clone()).unwrap(), "10");
+        assert!(cache_has(&engine, "strictSet", |ic| matches!(
+            ic,
+            InlineCache::ResolvedRefDict { slot, .. } if slot < 512
+        )));
+        engine
+            .eval("setCached({marker: 'rooted'});", opts.clone())
+            .unwrap();
+        engine.collect_garbage();
+        assert_eq!(
+            engine
+                .eval_to_string("readCached().marker", opts.clone())
+                .unwrap(),
+            "rooted"
+        );
+        let redefine = r#"
+            setCached(10);
+            let caught = false;
+            try {
+                strictSet(() => {
+                    Object.defineProperty(globalThis, 'globalTarget', { writable: false });
+                    return 1;
+                });
+            } catch (error) { caught = error instanceof TypeError; }
+            addCached(() => 1);
+            let saved;
+            strictSet(() => {
+                Object.defineProperty(globalThis, 'globalTarget', {
+                    get() { return this === globalThis ? 30 : -1; },
+                    set(value) { saved = [this === globalThis, value]; }
+                });
+                return 12;
+            });
+            const accessor = readCached();
+            delete globalThis.globalTarget;
+            Object.setPrototypeOf(globalThis, { globalTarget: 40 });
+            [caught, saved, accessor, readCached()].join('|');
+        "#;
+        assert_eq!(
+            engine.eval_to_string(redefine, opts).unwrap(),
+            "true|true,12|30|40"
+        );
+    }
+
+    #[test]
+    fn global_name_cache_observes_lexical_initialization_across_scripts() {
+        for padding in [0, 160] {
+            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+            let script = format!(
+                "for (let i = 0; i < {padding}; i++) globalThis['padding' + i] = i;\
+                globalThis.lexicalTarget = 11; function readLexical() {{ return lexicalTarget; }} readLexical();"
+            );
+            assert_eq!(
+                engine
+                    .eval_to_string(&script, EvalOptions::default())
+                    .unwrap(),
+                "11"
+            );
+            let shadow = r#"
+                let tdz = false;
+                try { readLexical(); } catch (e) { tdz = e instanceof ReferenceError; }
+                let lexicalTarget = 22;
+                [tdz, readLexical(), globalThis.lexicalTarget].join('|');
+            "#;
+            assert_eq!(
+                engine
+                    .eval_to_string(shadow, EvalOptions::default())
+                    .unwrap(),
+                "true|22|11"
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_reference_hint_survives_failed_growth() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let prop_key = ctx.intern_str("dictionary target").unwrap();
+            let KeyKind::String(atom) = prop_key.decode() else {
+                unreachable!()
+            };
+            let heap = &mut ctx.runtime.heap;
+            let id = heap.realm(realm).global_object;
+            let str_id = heap.atoms.dynamic_string(atom).unwrap();
+            let props = (0..128)
+                .map(|i| PropKey::index(i).unwrap())
+                .chain([prop_key])
+                .map(|key| ShapeProp {
+                    key,
+                    flags: PropFlags::DEFAULT_DATA,
+                });
+            let shape = Shape::build(&heap.ledger, None, 129, props, 0, true).unwrap();
+            let shape_id = heap.shapes.insert(&heap.ledger, shape).unwrap();
+            let mut values = PropSlots::new();
+            values.try_reserve_exact(&heap.ledger, 129).unwrap();
+            for i in 0..129 {
+                values.push_reserved(Value::int32(i));
+            }
+            let object = heap.objects.write(id).unwrap();
+            object.shape = shape_id;
+            object.props = values;
+            let cell = Cell::new(InlineCache::Empty);
+            assert_eq!(
+                resolved_ref_slot(heap, &cell, heap.object(id), false, str_id, realm),
+                Some(128)
+            );
+            assert!(matches!(cell.get(), InlineCache::ResolvedRefDict { .. }));
+            let before = heap.ledger.used_bytes();
+            heap.ledger.fail_after(Some(0));
+            let prop = ShapeProp {
+                key: PropKey::index(129).unwrap(),
+                flags: PropFlags::DEFAULT_DATA,
+            };
+            let shape = heap.shapes.write(shape_id).unwrap();
+            let object = heap.objects.write(id).unwrap();
+            assert!(
+                shape
+                    .dict_insert(&heap.ledger, &mut object.props, prop, Value::UNDEFINED)
+                    .is_err()
+            );
+            assert!(!heap.ledger.failpoint_armed());
+            assert_eq!(heap.ledger.used_bytes(), before);
+            heap.ledger.fail_after(Some(0));
+            assert_eq!(
+                resolved_ref_slot(heap, &cell, heap.object(id), true, str_id, realm),
+                Some(128)
+            );
+            assert!(heap.ledger.failpoint_armed());
+            assert_eq!(heap.ledger.used_bytes(), before);
+            heap.ledger.fail_after(None);
+            assert_eq!(heap.object(id).props[128], Value::int32(128));
+        });
+    }
+
+    #[test]
+    fn interrupt_stops_warm_dictionary_global_loop() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                r#"
+            for (let i = 0; i < 160; i++) globalThis['padding' + i] = i;
+            globalThis.loopTarget = 0;
+            function workCached(limit) { for (let i = 0; i < limit; i++) loopTarget++; }
+            workCached(100);
+        "#,
+                EvalOptions::default(),
+            )
+            .unwrap();
+        assert!(cache_has(&engine, "workCached", |ic| matches!(
+            ic,
+            InlineCache::GlobalDict { .. }
+        )));
+        let stop = engine.interrupt_handle();
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            if polls == 32 {
+                stop.interrupt();
+            }
+            false
+        })));
+        assert_eq!(
+            engine.eval("workCached(1000000);", EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+        engine.clear_interrupt();
+        engine.set_interrupt_handler(None);
+        let count: u32 = engine
+            .eval_to_string("loopTarget", EvalOptions::default())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((101..1_000_100).contains(&count));
+    }
 
     #[test]
     fn property_caches_follow_layout_changes_across_collection() {
