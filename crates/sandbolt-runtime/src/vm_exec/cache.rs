@@ -52,6 +52,28 @@ pub(super) fn get_field(
                 }
             }
         }
+        InlineCache::Proto2 {
+            shape,
+            middle,
+            middle_shape,
+            holder,
+            holder_shape,
+            slot,
+        } => {
+            let id = receiver.as_object()?;
+            let object = heap.object(id);
+            if object.shape == shape && ordinary_cache_object(object) {
+                // Each matching live shape traces the next object in the chain.
+                let proto = heap.object(middle);
+                if proto.shape == middle_shape && ordinary_cache_object(proto) {
+                    let proto = heap.object(holder);
+                    if proto.shape == holder_shape && ordinary_cache_object(proto) {
+                        let value = proto.props[slot as usize];
+                        return (!value.is_auto_native()).then_some(value);
+                    }
+                }
+            }
+        }
         InlineCache::Primitive {
             tag,
             realm: cached_realm,
@@ -110,6 +132,12 @@ fn is_plain_for_key(heap: &Heap, object: &JsObject, key: crate::atom::PropKey) -
         ObjectData::Array(_) | ObjectData::StringObject(_)
     ) && heap.array_index(key).is_none()
         && key != crate::atom::PropKey::atom(Atom::LENGTH)
+}
+
+#[inline]
+fn ordinary_cache_object(object: &JsObject) -> bool {
+    !object.flags.contains(ObjectFlags::IS_EXOTIC)
+        && !matches!(object.data, ObjectData::MappedArguments(_))
 }
 
 #[inline]
@@ -175,7 +203,33 @@ fn fill_get_field(
         if proto_shape.is_mutable() {
             return None;
         }
-        let (slot, flags) = proto_shape.find(key)?;
+        let Some((slot, flags)) = proto_shape.find(key) else {
+            if !ordinary_cache_object(object) || !ordinary_cache_object(proto) {
+                return None;
+            }
+            let middle = holder;
+            let middle_shape = proto.shape;
+            let holder = proto_shape.proto?;
+            let proto = heap.object(holder);
+            let proto_shape = heap.shape(proto.shape);
+            if !ordinary_cache_object(proto) || proto_shape.is_mutable() {
+                return None;
+            }
+            let (slot, flags) = proto_shape.find(key)?;
+            let value = proto.props[slot];
+            if flags.contains(PropFlags::ACCESSOR) || value.is_auto_native() {
+                return None;
+            }
+            cell.set(InlineCache::Proto2 {
+                shape: object.shape,
+                middle,
+                middle_shape,
+                holder,
+                holder_shape: proto.shape,
+                slot: slot as u32,
+            });
+            return Some(value);
+        };
         if flags.contains(PropFlags::ACCESSOR) {
             return None;
         }
@@ -769,13 +823,28 @@ mod tests {
     use crate::{EngineError, EngineLimits};
 
     fn cache_has(engine: &JsEngine, name: &str, predicate: impl Fn(InlineCache) -> bool) -> bool {
-        let heap = engine.runtime().heap();
-        let global = heap.object(heap.realm(engine.default_realm()).global_object);
+        let function = fast_code(engine.runtime().heap(), engine, name);
+        function
+            .fast
+            .as_ref()
+            .unwrap()
+            .caches
+            .iter()
+            .any(|cell| predicate(cell.get()))
+    }
+
+    fn global_value(heap: &Heap, realm: crate::value::RealmId, name: &str) -> Value {
+        let global = heap.object(heap.realm(realm).global_object);
         let key = heap.atoms.find_str(&heap.strings, name).unwrap();
-        let (index, _) = heap.shape(global.shape).find(key).unwrap();
-        let ObjectData::BytecodeFunction(function) =
-            &heap.object(global.props[index].as_object().unwrap()).data
-        else {
+        let (slot, _) = heap.shape(global.shape).find(key).unwrap();
+        global.props[slot]
+    }
+
+    fn fast_code<'a>(heap: &'a Heap, engine: &JsEngine, name: &str) -> &'a crate::vm::CompiledFunc {
+        let id = global_value(heap, engine.default_realm(), name)
+            .as_object()
+            .unwrap();
+        let ObjectData::BytecodeFunction(function) = &heap.object(id).data else {
             panic!("expected a bytecode function");
         };
         heap.bytecode
@@ -784,12 +853,188 @@ mod tests {
             .compiled
             .as_ref()
             .unwrap()
+    }
+
+    fn second_prototype(engine: &JsEngine, name: &str) -> Option<(ObjId, ObjId)> {
+        let function = fast_code(engine.runtime().heap(), engine, name);
+        function
             .fast
             .as_ref()
             .unwrap()
             .caches
             .iter()
-            .any(|cell| predicate(cell.get()))
+            .find_map(|cell| match cell.get() {
+                InlineCache::Proto2 { middle, holder, .. } => Some((middle, holder)),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn two_link_read_follows_the_live_chain() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let options = EvalOptions::default();
+        let warm = r#"
+            var top = { answer: 1 }, mid = Object.create(top), bottom = Object.create(mid);
+            function readTwo(o) { return o.answer; }
+            readTwo(bottom);
+        "#;
+        assert_eq!(engine.eval_to_string(warm, options.clone()).unwrap(), "1");
+        assert!(second_prototype(&engine, "readTwo").is_some());
+        let changes = r#"
+            top.answer = 2;
+            const update = readTwo(bottom);
+            mid.answer = 3;
+            const shadow = readTwo(bottom);
+            delete mid.answer;
+            const unshadow = readTwo(bottom);
+            Object.setPrototypeOf(mid, {answer: 4});
+            const reparent = readTwo(bottom);
+            bottom.marker = 5;
+            Object.setPrototypeOf(mid, {get answer() { return this.marker; }});
+            const getter = readTwo(bottom);
+            const otherReceiver = Reflect.get(bottom, 'answer', {marker: 6});
+            const superReceiver = { __proto__: mid, marker: 7, read() { return super.answer; } }.read();
+            [update, shadow, unshadow, reparent, getter, otherReceiver, superReceiver].join('|');
+        "#;
+        assert_eq!(
+            engine.eval_to_string(changes, options).unwrap(),
+            "2|3|2|4|5|6|7"
+        );
+    }
+
+    #[test]
+    fn two_link_cache_leaves_dictionary_proxy_and_deeper_reads_to_lookup() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let script = r#"
+            function dictionaryRead(o) { return o.answer; }
+            function proxyRead(o) { return o.answer; }
+            function deepRead(o) { return o.answer; }
+            function lazyRead(o) { return o.Temporal; }
+            const top = { answer: 1 }, mid = Object.create(top), bottom = Object.create(mid);
+            for (let i = 0; i < 160; i++) mid['padding' + i] = i;
+            const fromDictionary = dictionaryRead(bottom);
+            const proxy = new Proxy(top, {get(target, key, receiver) { return receiver.marker; }});
+            const proxyChild = Object.create(Object.create(proxy));
+            Object.defineProperty(proxyChild, 'marker', { value: 2 });
+            const fromProxy = proxyRead(proxyChild);
+            const fromDeep = deepRead(Object.create(Object.create(Object.create({answer: 3}))));
+            const lazy = lazyRead(Object.create(Object.create(globalThis)));
+            [fromDictionary, fromProxy, fromDeep, typeof lazy].join('|');
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(script, EvalOptions::default())
+                .unwrap(),
+            "1|2|3|object"
+        );
+        for name in ["dictionaryRead", "proxyRead", "deepRead", "lazyRead"] {
+            assert!(second_prototype(&engine, name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn two_link_witnesses_are_weak_and_hits_do_not_allocate() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<InlineCache>(), 48);
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let options = EvalOptions::default();
+        let warm = r#"
+            var old = Object.create(Object.create({answer: 1}));
+            function readWeak(o) { return o.answer; }
+            readWeak(old);
+        "#;
+        assert_eq!(engine.eval_to_string(warm, options.clone()).unwrap(), "1");
+        let (middle, holder) = second_prototype(&engine, "readWeak").unwrap();
+        {
+            let heap = engine.runtime().heap();
+            let function = fast_code(heap, &engine, "readWeak");
+            let fast = function.fast.as_ref().unwrap();
+            let site = fast
+                .caches
+                .iter()
+                .position(|c| matches!(c.get(), InlineCache::Proto2 { .. }))
+                .unwrap();
+            let receiver = global_value(heap, engine.default_realm(), "old");
+            let bytes = heap.ledger.used_bytes();
+            heap.ledger.fail_after(Some(0));
+            assert_eq!(
+                super::get_field(
+                    heap,
+                    function,
+                    &fast.caches[site],
+                    fast.ic_atoms[site],
+                    receiver,
+                    engine.default_realm()
+                ),
+                Some(Value::int32(1))
+            );
+            assert!(heap.ledger.failpoint_armed());
+            heap.ledger.fail_after(None);
+            assert_eq!(heap.ledger.used_bytes(), bytes);
+        }
+        engine.eval("old = null;", options.clone()).unwrap();
+        engine.collect_garbage();
+        let heap = engine.runtime().heap();
+        assert!(heap.objects.get_weak(middle).is_none());
+        assert!(heap.objects.get_weak(holder).is_none());
+        assert_eq!(
+            second_prototype(&engine, "readWeak"),
+            Some((middle, holder))
+        );
+        assert_eq!(
+            engine
+                .eval_to_string(
+                    "readWeak(Object.create(Object.create({answer: 2})));",
+                    options
+                )
+                .unwrap(),
+            "2"
+        );
+        assert_ne!(
+            second_prototype(&engine, "readWeak"),
+            Some((middle, holder))
+        );
+    }
+
+    #[test]
+    fn a_warm_two_link_read_loop_polls_for_stop_requests() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                r#"
+            var bottom = Object.create(Object.create({answer: 1}));
+            function loopRead(o, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum += o.answer;
+                return sum;
+            }
+            loopRead(bottom, 100);
+        "#,
+                EvalOptions::default(),
+            )
+            .unwrap();
+        assert!(second_prototype(&engine, "loopRead").is_some());
+        let stop = engine.interrupt_handle();
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            if polls == 32 {
+                stop.interrupt();
+            }
+            false
+        })));
+        assert_eq!(
+            engine.eval("loopRead(bottom, 1000000);", EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+        engine.clear_interrupt();
+        engine.set_interrupt_handler(None);
+        assert_eq!(
+            engine
+                .eval_to_string("loopRead(bottom, 3)", EvalOptions::default())
+                .unwrap(),
+            "3"
+        );
     }
 
     #[test]
