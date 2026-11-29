@@ -597,6 +597,79 @@ fn global_cache_rechecks_new_lexical_bindings_across_scripts() {
     );
 }
 
+thread_local! {
+    pub(super) static WIDE_INDEX_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn existing_dense_elements_accept_exact_number_and_string_keys() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine
+        .eval("var kept = [null, null, null]", options.clone())
+        .unwrap();
+    engine.collect_garbage();
+    WIDE_INDEX_HITS.set(0);
+    engine
+        .eval(
+            r#"
+        function write(a, i, v) { a[i] = v; }
+        write(kept, '1', { value: 10 });
+        write(kept, -0, { value: 30 });
+        write(kept, Math.sqrt(4), { value: 2 });
+    "#,
+            options.clone(),
+        )
+        .unwrap();
+    assert_eq!(WIDE_INDEX_HITS.get(), 3);
+    engine.collect_garbage();
+    assert_eq!(
+        engine
+            .eval_to_string("kept[0].value + kept[1].value + kept[2].value", options)
+            .unwrap(),
+        "42"
+    );
+}
+
+#[test]
+fn index_key_guards_leave_holes_noncanonical_keys_and_exotics_generic() {
+    WIDE_INDEX_HITS.set(0);
+    assert_eq!(
+        run(r#"
+            function write(a, i, v) { 'use strict'; a[i] = v; }
+            const a = [5];
+            write(a, '-0', 10);
+            write(a, '00', 11);
+            write(a, 0.5, 12);
+            write(a, NaN, 13);
+            write(a, Infinity, 14);
+            write(a, 4294967295, 15);
+            const before = a.length;
+            write(a, '4294967294', 16);
+            const typed = new Uint8Array(1);
+            let conversions = 0;
+            write(typed, '-0', { valueOf() { conversions++; return 99; } });
+            const beforeTyped = typed[0];
+            write(typed, -0, 17);
+            const hole = [,];
+            let setter;
+            Object.defineProperty(Array.prototype, '0', {
+                configurable: true, set(v) { setter = v; },
+            });
+            write(hole, '0', 18);
+            delete Array.prototype[0];
+            let order = '';
+            const p = new Proxy({}, { set(_, key, value) { order += key + '=' + value; return true; } });
+            const key = { [Symbol.toPrimitive](hint) { order += hint + ':'; return 1; } };
+            p[key] = (order += 'rhs:', 19);
+            [a[0], a['-0'], a['00'], a[0.5], a.NaN, a.Infinity, a[4294967295], a[4294967294],
+             before, a.length, beforeTyped, typed[0], conversions, setter, 0 in hole, order].join(',');
+        "#),
+        "5,10,11,12,13,14,15,16,1,4294967295,0,17,1,18,false,rhs:string:1=19"
+    );
+    assert_eq!(WIDE_INDEX_HITS.get(), 0);
+}
+
 #[test]
 fn indexed_access_leaves_holes_and_invalid_typed_views_to_the_slow_path() {
     assert_eq!(

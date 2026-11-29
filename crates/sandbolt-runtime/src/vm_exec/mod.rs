@@ -2107,12 +2107,23 @@ pub(crate) fn run_frame(
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
                             if writing {
-                                let ValueKind::Int32(element_i32) = stack[object_slot + 1].decode()
-                                else {
-                                    break FastBreak::Slow(orig_pcs[cur_ip]);
-                                };
-                                let Ok(element) = usize::try_from(element_i32) else {
-                                    break FastBreak::Slow(orig_pcs[cur_ip]);
+                                let index = stack[object_slot + 1];
+                                let (element, int_key) = match index.decode() {
+                                    ValueKind::Int32(n) if n >= 0 => (n as usize, true),
+                                    ValueKind::String(id) => {
+                                        let Some(n) = parse_ascii_array_index(heap, id) else {
+                                            break FastBreak::Slow(orig_pcs[cur_ip]);
+                                        };
+                                        (n, false)
+                                    }
+                                    ValueKind::Float64(n) => {
+                                        let i = n as u32;
+                                        if n != f64::from(i) || i == u32::MAX {
+                                            break FastBreak::Slow(orig_pcs[cur_ip]);
+                                        }
+                                        (i as usize, false)
+                                    }
+                                    _ => break FastBreak::Slow(orig_pcs[cur_ip]),
                                 };
                                 let object = heap.object(id);
                                 let value = stack[sp - 1];
@@ -2134,13 +2145,20 @@ pub(crate) fn run_frame(
                                             unreachable!()
                                         };
                                         array.elements[element] = value;
+                                        #[cfg(test)]
+                                        if !int_key {
+                                            tests::WIDE_INDEX_HITS
+                                                .set(tests::WIDE_INDEX_HITS.get() + 1);
+                                        }
                                     }
                                     ObjectData::Array(array)
-                                        if object.flags.contains(
-                                            ObjectFlags::FAST_ARRAY | ObjectFlags::EXTENSIBLE,
-                                        ) && !object
-                                            .flags
-                                            .contains(ObjectFlags::IS_PROTOTYPE)
+                                        if int_key
+                                            && object.flags.contains(
+                                                ObjectFlags::FAST_ARRAY | ObjectFlags::EXTENSIBLE,
+                                            )
+                                            && !object
+                                                .flags
+                                                .contains(ObjectFlags::IS_PROTOTYPE)
                                             && array.length_writable
                                             && element == array.length as usize
                                             && element == array.elements.len()
@@ -2172,7 +2190,7 @@ pub(crate) fn run_frame(
                                             break FastBreak::Slow(orig_pcs[cur_ip]);
                                         }
                                     }
-                                    ObjectData::TypedArray(view) => {
+                                    ObjectData::TypedArray(view) if int_key => {
                                         let view = **view;
                                         if crate::builtins::typed_atomics::fast_typed_array_set(
                                             &mut heap.objects,
@@ -2186,12 +2204,14 @@ pub(crate) fn run_frame(
                                         }
                                     }
                                     ObjectData::Ordinary
-                                        if !object.flags.contains(
-                                            ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE,
-                                        ) && object.flags.contains(ObjectFlags::EXTENSIBLE)
+                                        if int_key
+                                            && !object.flags.contains(
+                                                ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE,
+                                            )
+                                            && object.flags.contains(ObjectFlags::EXTENSIBLE)
                                             && heap.shape(object.shape).is_dictionary()
                                             && let Some(prop_key) =
-                                                PropKey::index(element_i32 as u32) =>
+                                                PropKey::index(element as u32) =>
                                     {
                                         let shape_id = object.shape;
                                         let shape = heap.shape(shape_id);
