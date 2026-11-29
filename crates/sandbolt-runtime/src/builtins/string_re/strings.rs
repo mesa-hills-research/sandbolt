@@ -585,10 +585,15 @@ pub(crate) fn slice_number_bound(value: Value, len: usize, default: usize) -> Op
         } else {
             (pos as usize).min(len)
         }),
-        // The final cast in `relative` maps NaN and signed zero to zero.
-        ValueKind::Float64(pos) => Some(relative(pos.trunc(), len)),
+        ValueKind::Float64(pos) => Some(float_slice_bound(pos, len)),
         _ => None,
     }
+}
+
+#[inline(never)]
+fn float_slice_bound(pos: f64, len: usize) -> usize {
+    // The final cast in `relative` maps NaN and signed zero to zero.
+    relative(pos.trunc(), len)
 }
 
 fn slice_bound<'s>(
