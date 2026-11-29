@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
 use crate::builtins::{INSERTION_SORT_LIMIT, stable_insertion_sort};
+use crate::value::StrId;
 
 use super::*;
 
@@ -135,10 +136,14 @@ fn compare_items(
         (_, Value::UNDEFINED) => return Ok(Ordering::Less),
         _ => {}
     }
-    ctx.with_scope(|ctx| {
-        let a = ctx.root(a)?;
-        let b = ctx.root(b)?;
-        if compare == Value::UNDEFINED {
+    if compare == Value::UNDEFINED {
+        // The sort snapshot already roots both strings. Comparing them cannot allocate.
+        if let (ValueKind::String(a), ValueKind::String(b)) = (a.decode(), b.decode()) {
+            return compare_strings(ctx, a, b);
+        }
+        ctx.with_scope(|ctx| {
+            let a = ctx.root(a)?;
+            let b = ctx.root(b)?;
             let a = to_string(ctx, a)?;
             let b = to_string(ctx, b)?;
             let (ValueKind::String(a), ValueKind::String(b)) =
@@ -146,8 +151,12 @@ fn compare_items(
             else {
                 unreachable!()
             };
-            Ok(ctx.heap().string_units(a).cmp(ctx.heap().string_units(b)))
-        } else {
+            compare_strings(ctx, a, b)
+        })
+    } else {
+        ctx.with_scope(|ctx| {
+            let a = ctx.root(a)?;
+            let b = ctx.root(b)?;
             let compare = ctx.root(compare)?;
             let this = ctx.root(Value::UNDEFINED)?;
             let args = ctx.args(&[a, b])?;
@@ -156,6 +165,79 @@ fn compare_items(
             Ok(to_number(ctx, result)?
                 .partial_cmp(&0.0)
                 .unwrap_or(Ordering::Equal))
+        })
+    }
+}
+
+const PREFIX_CHUNK: usize = 1024;
+
+fn compare_strings(ctx: &mut ExecCtx<'_, '_>, a: StrId, b: StrId) -> JsResult<Ordering> {
+    if a == b {
+        return Ok(Ordering::Equal);
+    }
+    let heap = &ctx.runtime.heap;
+    let vm = &mut ctx.runtime.vm;
+    let mut poll = || {
+        if vm.interrupts.poll() {
+            vm.exception = None;
+            vm.oom_thrown = false;
+            Err(Abrupt::Interrupted)
+        } else {
+            Ok(())
         }
-    })
+    };
+    let (left, right) = (heap.string(a), heap.string(b));
+    match (left.as_latin1(), right.as_latin1()) {
+        (Some(x), Some(y)) => return compare_flat(x, y, Ord::cmp, &mut poll),
+        (Some(x), None) if let Some(y) = right.as_utf16() => {
+            return compare_flat(
+                x,
+                y,
+                |x, y| x.iter().copied().map(u16::from).cmp(y.iter().copied()),
+                &mut poll,
+            );
+        }
+        (None, Some(y)) if let Some(x) = left.as_utf16() => {
+            return compare_flat(
+                x,
+                y,
+                |x, y| x.iter().copied().cmp(y.iter().copied().map(u16::from)),
+                &mut poll,
+            );
+        }
+        (None, None) if let (Some(x), Some(y)) = (left.as_utf16(), right.as_utf16()) => {
+            return compare_flat(x, y, Ord::cmp, &mut poll);
+        }
+        _ => {}
+    }
+
+    let (mut a, mut b) = (heap.string_units(a), heap.string_units(b));
+    for i in 0..left.len().min(right.len()) as usize {
+        if i != 0 && i % PREFIX_CHUNK == 0 {
+            poll()?;
+        }
+        let order = a.next().cmp(&b.next());
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(left.len().cmp(&right.len()))
+}
+
+fn compare_flat<L, R>(
+    mut left: &[L],
+    mut right: &[R],
+    compare: impl Fn(&[L], &[R]) -> Ordering,
+    poll: &mut impl FnMut() -> JsResult<()>,
+) -> JsResult<Ordering> {
+    while left.len().min(right.len()) > PREFIX_CHUNK {
+        let order = compare(&left[..PREFIX_CHUNK], &right[..PREFIX_CHUNK]);
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+        poll()?;
+        left = &left[PREFIX_CHUNK..];
+        right = &right[PREFIX_CHUNK..];
+    }
+    Ok(compare(left, right))
 }

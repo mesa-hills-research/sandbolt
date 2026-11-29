@@ -222,6 +222,152 @@ fn sort_is_stable_and_uses_snapshot_after_comparator_changes_length() {
 }
 
 #[test]
+fn default_sort_orders_utf16_units_and_keeps_equal_strings_in_order() {
+    use crate::string::JsString;
+
+    let mut rt = setup(EngineLimits::default());
+    rt.with_scope(rt.default_realm(), |ctx| {
+        let shared = "a".repeat(1024);
+        let flat = ctx.new_string(&shared).unwrap();
+        let half = ctx.new_string(&"a".repeat(512)).unwrap();
+        let rope = ctx.concat_strings(half, half).unwrap();
+        let backing = ctx.new_string(&format!("x{shared}z")).unwrap();
+        let slice = ctx.string_slice(backing, 1, 1025).unwrap();
+        let string = |value: Value| {
+            let ValueKind::String(id) = value.decode() else {
+                unreachable!()
+            };
+            id
+        };
+        assert!(matches!(
+            ctx.heap().string(string(ctx.get(rope))),
+            JsString::Rope { .. }
+        ));
+        assert!(matches!(
+            ctx.heap().string(string(ctx.get(slice))),
+            JsString::Slice { .. }
+        ));
+        let prefix = ctx.new_string("a").unwrap();
+        let wide_prefix = ctx.new_string("a\u{0100}").unwrap();
+        let long_narrow = ctx.new_string(&format!("{shared}z")).unwrap();
+        let long_wide = ctx.new_string(&format!("{shared}\u{0100}")).unwrap();
+        let latin1 = ctx.new_string("\u{ff}").unwrap();
+        let wide_low = ctx.new_string("\u{01ff}").unwrap();
+        let wide_high = ctx.new_string("\u{0200}").unwrap();
+        let lone = ctx.new_utf16(&[0xd800]).unwrap();
+        let pair = ctx.new_utf16(&[0xd800, 0xdc00]).unwrap();
+        let items = [
+            pair,
+            wide_high,
+            slice,
+            long_wide,
+            wide_prefix,
+            long_narrow,
+            flat,
+            lone,
+            wide_low,
+            rope,
+            flat,
+            latin1,
+            prefix,
+        ];
+        let mut items = items.map(|value| ctx.get(value)).to_vec();
+        items.insert(1, Value::UNDEFINED);
+        let input = array(ctx, &items);
+        let last = PropKey::index(items.len() as u32).unwrap();
+        let length = value(ctx, items.len() as u32 + 1);
+        assert!(set_property(ctx, input, LENGTH, length).unwrap());
+
+        let sorted = method_root(ctx, input, "toSorted", &[]);
+        assert_eq!(get_property(ctx, input, ZERO).unwrap(), ctx.get(pair));
+        assert!(!has_property(ctx, input, last).unwrap());
+        assert_eq!(method(ctx, input, "sort", &[]).unwrap(), ctx.get(input));
+        let expected = [
+            prefix,
+            slice,
+            flat,
+            rope,
+            flat,
+            long_narrow,
+            long_wide,
+            wide_prefix,
+            latin1,
+            wide_low,
+            wide_high,
+            lone,
+            pair,
+        ];
+        for output in [input, sorted] {
+            for (i, item) in expected.into_iter().enumerate() {
+                let index = PropKey::index(i as u32).unwrap();
+                assert_eq!(get_property(ctx, output, index).unwrap(), ctx.get(item));
+            }
+            let before_last = PropKey::index(expected.len() as u32).unwrap();
+            assert!(has_property(ctx, output, before_last).unwrap());
+            assert_eq!(
+                get_property(ctx, output, before_last).unwrap(),
+                Value::UNDEFINED
+            );
+        }
+        assert!(has_property(ctx, sorted, last).unwrap());
+        assert_eq!(get_property(ctx, sorted, last).unwrap(), Value::UNDEFINED);
+        assert!(!has_property(ctx, input, last).unwrap());
+    });
+}
+
+#[test]
+fn default_sort_propagates_throwing_coercion_before_writeback() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine
+        .eval_to_string(
+            r#"
+            const log = [];
+            const a = { toString() { log.push('a'); return 'z'; } };
+            const b = { toString() { log.push('b'); throw 17; } };
+            for (const method of ['sort', 'toSorted']) {
+                const values = [a, b];
+                try { values[method](); }
+                catch (error) { log.push(error, values[0] === a, values[1] === b); }
+            }
+            log.join(',');
+            "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(result, "a,b,17,true,true,a,b,17,true,true");
+}
+
+#[test]
+fn default_sort_stops_during_a_long_string_comparison() {
+    for rope in [false, true] {
+        let mut rt = setup(EngineLimits::default());
+        let checks = Shared::new(0);
+        let count = checks.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            count.set(count.get() + 1);
+            count.get() >= 6
+        })));
+        rt.with_scope(rt.default_realm(), |ctx| {
+            let shared = "a".repeat(4096);
+            let b = ctx.new_string(&format!("{shared}b")).unwrap();
+            let a = if rope {
+                let head = ctx.new_string(&shared).unwrap();
+                let tail = ctx.new_string("a").unwrap();
+                ctx.concat_strings(head, tail).unwrap()
+            } else {
+                ctx.new_string(&format!("{shared}a")).unwrap()
+            };
+            let input = array(ctx, &[ctx.get(b), ctx.get(a)]);
+            assert_eq!(method(ctx, input, "sort", &[]), Err(Abrupt::Interrupted));
+            assert_eq!(get_property(ctx, input, ZERO).unwrap(), ctx.get(b));
+        });
+        assert_eq!(checks.get(), 6);
+    }
+}
+
+#[test]
 fn huge_fill_charges_dense_storage_before_writing() {
     let mut rt = setup(EngineLimits {
         heap_bytes: 4 * 1024 * 1024,
