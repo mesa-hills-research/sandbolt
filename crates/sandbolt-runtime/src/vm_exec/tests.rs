@@ -597,6 +597,79 @@ fn global_cache_rechecks_new_lexical_bindings_across_scripts() {
     );
 }
 
+thread_local! {
+    pub(super) static WIDE_INDEX_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn existing_dense_elements_accept_exact_number_and_string_keys() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine
+        .eval("var kept = [null, null, null]", options.clone())
+        .unwrap();
+    engine.collect_garbage();
+    WIDE_INDEX_HITS.set(0);
+    engine
+        .eval(
+            r#"
+        function write(a, i, v) { a[i] = v; }
+        write(kept, '1', { value: 10 });
+        write(kept, -0, { value: 30 });
+        write(kept, Math.sqrt(4), { value: 2 });
+    "#,
+            options.clone(),
+        )
+        .unwrap();
+    assert_eq!(WIDE_INDEX_HITS.get(), 3);
+    engine.collect_garbage();
+    assert_eq!(
+        engine
+            .eval_to_string("kept[0].value + kept[1].value + kept[2].value", options)
+            .unwrap(),
+        "42"
+    );
+}
+
+#[test]
+fn index_key_guards_leave_holes_noncanonical_keys_and_exotics_generic() {
+    WIDE_INDEX_HITS.set(0);
+    assert_eq!(
+        run(r#"
+            function write(a, i, v) { 'use strict'; a[i] = v; }
+            const a = [5];
+            write(a, '-0', 10);
+            write(a, '00', 11);
+            write(a, 0.5, 12);
+            write(a, NaN, 13);
+            write(a, Infinity, 14);
+            write(a, 4294967295, 15);
+            const before = a.length;
+            write(a, '4294967294', 16);
+            const typed = new Uint8Array(1);
+            let conversions = 0;
+            write(typed, '-0', { valueOf() { conversions++; return 99; } });
+            const beforeTyped = typed[0];
+            write(typed, -0, 17);
+            const hole = [,];
+            let setter;
+            Object.defineProperty(Array.prototype, '0', {
+                configurable: true, set(v) { setter = v; },
+            });
+            write(hole, '0', 18);
+            delete Array.prototype[0];
+            let order = '';
+            const p = new Proxy({}, { set(_, key, value) { order += key + '=' + value; return true; } });
+            const key = { [Symbol.toPrimitive](hint) { order += hint + ':'; return 1; } };
+            p[key] = (order += 'rhs:', 19);
+            [a[0], a['-0'], a['00'], a[0.5], a.NaN, a.Infinity, a[4294967295], a[4294967294],
+             before, a.length, beforeTyped, typed[0], conversions, setter, 0 in hole, order].join(',');
+        "#),
+        "5,10,11,12,13,14,15,16,1,4294967295,0,17,1,18,false,rhs:string:1=19"
+    );
+    assert_eq!(WIDE_INDEX_HITS.get(), 0);
+}
+
 #[test]
 fn indexed_access_leaves_holes_and_invalid_typed_views_to_the_slow_path() {
     assert_eq!(
@@ -661,6 +734,73 @@ fn numeric_property_keys_preserve_proxy_key_strings() {
         "#),
         "0|3|1073741823|1073741824|-1|1.25|NaN|string"
     );
+}
+
+thread_local! {
+    pub(super) static FUSED_NULLISH_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn fused_loose_nullish_branches_preserve_html_dda_and_coercion() {
+    use crate::{Value, object::ObjectFlags};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine.eval("var dda = {};", options.clone()).unwrap();
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let key = ctx.intern_str("dda").unwrap();
+        let value = super::property::get_property(ctx, global, key).unwrap();
+        ctx.runtime
+            .heap
+            .objects
+            .write(value.as_object().unwrap())
+            .unwrap()
+            .flags |= ObjectFlags::IS_HTML_DDA;
+    });
+    FUSED_NULLISH_HITS.set(0);
+    assert_eq!(
+        engine.eval_to_string(r#"
+            function eq(a, b) { if (a == b) return true; return false; }
+            function ne(a, b) { if (a != b) return true; return false; }
+            function strictEq(a, b) { if (a === b) return true; return false; }
+            function eqTwice(a, b) { let n = 0; do { if (++n === 2) break; } while (a == b); return n; }
+            function neTwice(a, b) { let n = 0; do { if (++n === 2) break; } while (a != b); return n; }
+            let calls = 0;
+            let object = { [Symbol.toPrimitive]() { calls++; throw 7; } };
+            let caught;
+            try { eq(object, 1); } catch (e) { caught = e; }
+            [eq(null, undefined), eq(dda, null), eq(undefined, dda), ne(object, null),
+             ne(undefined, dda), eqTwice(null, undefined), neTwice(object, undefined),
+             strictEq(dda, undefined), eq(NaN, NaN), eq(0, -0), caught, calls].join(',');
+        "#, options).unwrap(),
+        "true,true,true,true,false,2,2,false,false,true,7,1"
+    );
+    assert_eq!(FUSED_NULLISH_HITS.get(), 7);
+}
+
+#[test]
+fn a_backward_nullish_branch_keeps_interrupt_ticks() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    engine
+        .eval(
+            "function wait(a, b) { do {} while (a == b); }",
+            options.clone(),
+        )
+        .unwrap();
+    FUSED_NULLISH_HITS.set(0);
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 4
+    })));
+    assert_eq!(
+        engine.eval("wait(null, undefined);", options),
+        Err(EngineError::Interrupted)
+    );
+    assert!((1..=4 * crate::vm::INTERRUPT_TICKS as usize).contains(&FUSED_NULLISH_HITS.get()));
 }
 
 #[test]
