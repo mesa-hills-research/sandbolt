@@ -576,6 +576,41 @@ fn relative(pos: f64, len: usize) -> usize {
     bounded(if pos < 0.0 { pos + len as f64 } else { pos }, len)
 }
 
+#[inline]
+pub(crate) fn slice_number_bound(value: Value, len: usize, default: usize) -> Option<usize> {
+    match value.decode() {
+        ValueKind::Undefined => Some(default),
+        ValueKind::Int32(pos) => Some(if pos < 0 {
+            (len as i64 + i64::from(pos)).max(0) as usize
+        } else {
+            (pos as usize).min(len)
+        }),
+        ValueKind::Float64(pos) => Some(float_slice_bound(pos, len)),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn float_slice_bound(pos: f64, len: usize) -> usize {
+    // The final cast in `relative` maps NaN and signed zero to zero.
+    relative(pos.trunc(), len)
+}
+
+fn slice_bound<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    bound: Option<Handle<'s>>,
+    len: usize,
+    default: usize,
+) -> JsResult<usize> {
+    let Some(bound) = bound else {
+        return Ok(default);
+    };
+    if let Some(pos) = slice_number_bound(ctx.get(bound), len, default) {
+        return Ok(pos);
+    }
+    Ok(relative(to_integer_or_infinity(ctx, bound)?, len))
+}
+
 fn indexed<'s>(
     op: u16,
     ctx: &mut ExecCtx<'_, 's>,
@@ -625,34 +660,8 @@ fn slice<'s>(
     ctx.check_interrupt()?;
     let n = ctx.heap().string(string_id(ctx.get(s))).len() as usize;
     let (start, end) = if op == 24 {
-        let start = match a {
-            None => 0,
-            Some(a) => match ctx.get(a).decode() {
-                ValueKind::Int32(v) => {
-                    if v < 0 {
-                        (n as i64 + i64::from(v)).max(0) as usize
-                    } else {
-                        (v as usize).min(n)
-                    }
-                }
-                ValueKind::Undefined => 0,
-                _ => relative(to_integer_or_infinity(ctx, a)?, n),
-            },
-        };
-        let end = match b {
-            None => n,
-            Some(b) => match ctx.get(b).decode() {
-                ValueKind::Undefined => n,
-                ValueKind::Int32(v) => {
-                    if v < 0 {
-                        (n as i64 + i64::from(v)).max(0) as usize
-                    } else {
-                        (v as usize).min(n)
-                    }
-                }
-                _ => relative(to_integer_or_infinity(ctx, b)?, n),
-            },
-        };
+        let start = slice_bound(ctx, a, n, 0)?;
+        let end = slice_bound(ctx, b, n, n)?;
         (start, end.max(start))
     } else {
         let start = a.map_or(Ok(0.0), |a| to_integer_or_infinity(ctx, a))?;
@@ -1471,8 +1480,174 @@ fn replace_string<'s>(
 
 #[cfg(test)]
 mod tests {
-    use crate::EngineLimits;
+    use super::{Args, Value, call, get, global};
     use crate::api::{EvalOptions, JsEngine};
+    use crate::ledger::HeapLedger;
+    use crate::value::Abrupt;
+    use crate::{EngineError, EngineLimits};
+
+    #[test]
+    fn native_string_uses_the_argument_in_either_call_layout() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        let runtime = engine.runtime_mut();
+        let other = runtime.create_realm().unwrap();
+        runtime.install_builtins(other).unwrap();
+        runtime.with_scope(realm, |ctx| {
+            let id = ctx.heap().realm(other).string_ctor;
+            let constructor = ctx.root(Value::object(id)).unwrap();
+            global(ctx, "ForeignString", constructor).unwrap();
+        });
+        let script = r#"
+            function method(o, n) { const text = o.format(n); return text; }
+            function name(n) { const text = String(n); return text; }
+            function bare(n) { const text = (0, String)(n); return text; }
+            const local = { format: String };
+            const foreign = { format: ForeignString };
+            const symbol = Symbol('key');
+            const numbers = [0, 9, 37, 2147483647, (-2147483648) | 0, Infinity];
+            const keys = numbers.map(n => {
+                const named = name(n);
+                if (named !== bare(n) || named !== method(local, n) || named !== method(foreign, n))
+                    throw new Error('different string calls');
+                return named;
+            });
+            const map = new Map();
+            map.set(method(local, 37), 'hit');
+            const sameKey = map.get(bare(37));
+            const deleted = map.delete(name(37));
+            const wrapper = new String(37);
+            const symResult = method(local, symbol);
+            const shadow = (function(String) { return String(37); })(n => n + 1);
+            local.format = function(n) { return this === local ? n + 2 : 0; };
+            [keys.join(','), sameKey, deleted, typeof wrapper, wrapper.valueOf(), symResult, shadow,
+             method(local, 37)].join('|');
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(script, EvalOptions::default())
+                .unwrap(),
+            "0,9,37,2147483647,-2147483648,Infinity|hit|true|object|37|Symbol(key)|38|39"
+        );
+    }
+
+    #[test]
+    fn native_string_method_failure_keeps_the_shared_heap_charge() {
+        let limits = EngineLimits {
+            heap_bytes: 512 * 1024,
+            ..EngineLimits::default()
+        };
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        let _other = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        let options = EvalOptions::default();
+        engine
+            .eval(
+                r#"
+            function formatNumber() {
+                const text = String(1234);
+                return text;
+            }
+            formatNumber();
+        "#,
+                options.clone(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let object = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+            let key = ctx.intern_str("formatNumber").unwrap();
+            let callee = get(ctx, object, key).unwrap();
+            let this = ctx.root(Value::UNDEFINED).unwrap();
+            let capacity = ctx.heap().strings.capacity();
+            ctx.reserve_stack(capacity + 128).unwrap();
+            while ctx.heap().strings.len() < ctx.heap().strings.capacity() {
+                ctx.new_latin1(b"arena filler").unwrap();
+            }
+            let before = ledger.used_bytes();
+            ledger.fail_after(Some(0));
+            assert_eq!(call(ctx, callee, this, Args::empty()), Err(Abrupt::Thrown));
+            assert!(ctx.is_oom());
+            assert!(!ledger.failpoint_armed());
+            assert_eq!(ledger.used_bytes(), before);
+        });
+        engine.collect_garbage();
+        assert_eq!(
+            engine.eval_to_string("formatNumber();", options).unwrap(),
+            "1234"
+        );
+        assert!(ledger.peak_bytes() <= limits.heap_bytes);
+    }
+
+    #[test]
+    fn slice_number_bounds_match_the_coercing_path() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let script = r#"
+            function slice(s, start, end) { const part = s.slice(start, end); return part; }
+            const s = 'abcdef';
+            const pairs = [[-1, undefined], [-3.75, -0.99], [-0, 1.25], [NaN, 3.81],
+                           [-Infinity, Infinity], [Infinity, undefined], [0, NaN],
+                           [undefined, -1], [-99999999.5, 99999999.5], [2.99, 4.99]];
+            const log = [];
+            const results = pairs.map(([a, b]) => {
+                const fast = slice(s, a, b);
+                const slow = slice(s, {valueOf() { log.push('a'); return a; }},
+                                      b === undefined ? b : {valueOf() { log.push('b'); return b; }});
+                if (fast !== slow) throw new Error('different slice bounds');
+                return fast;
+            });
+            results.push(slice(new String('boxed'), -2, Infinity));
+            String.prototype.slice = function () { return 'patched'; };
+            results.push(slice(s, -1, undefined));
+            [results.join('|'), log.join('')].join(':');
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(script, EvalOptions::default())
+                .unwrap(),
+            "f||a|abc|abcdef|||abcde|abcdef|cd|ed|patched:aababababaabababab"
+        );
+    }
+
+    #[test]
+    fn a_loop_of_fast_number_slices_observes_a_stop() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                r#"
+            function loopSlice(n) {
+                let s = 'abcdef';
+                for (let i = 0; i < n; i++) s = s.slice(-1);
+                return s;
+            }
+            loopSlice(100);
+        "#,
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let stop = engine.interrupt_handle();
+        let mut polls = 0;
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            if polls == 32 {
+                stop.interrupt();
+            }
+            false
+        })));
+        assert_eq!(
+            engine.eval("loopSlice(1000000);", EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+        engine.clear_interrupt();
+        engine.set_interrupt_handler(None);
+        assert_eq!(
+            engine
+                .eval_to_string("loopSlice(3);", EvalOptions::default())
+                .unwrap(),
+            "f"
+        );
+    }
 
     #[test]
     fn string_paths_keep_utf16_indices_and_coercion_order() {

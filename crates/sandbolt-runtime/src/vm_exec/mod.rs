@@ -2675,8 +2675,9 @@ pub(crate) fn run_frame(
                                                 false
                                             }
                                         }
-                                        FN_STRING_CTOR if !method && count == 1 => {
-                                            if let ValueKind::Int32(n) = stack[base + 1].decode() {
+                                        FN_STRING_CTOR if count == 1 => {
+                                            let arg = stack[base + 1 + usize::from(method)];
+                                            if let ValueKind::Int32(n) = arg.decode() {
                                                 if (0..=9).contains(&n)
                                                     && let Some(str_id) = heap
                                                         .atoms
@@ -2703,26 +2704,21 @@ pub(crate) fn run_frame(
                                             if let ValueKind::String(str_id) = stack[base].decode()
                                             {
                                                 let n = heap.string(str_id).len() as usize;
-                                                let parse_pos =
-                                                    |v: Value, default: usize| -> Option<usize> {
-                                                        match v.decode() {
-                                                            ValueKind::Undefined => Some(default),
-                                                            ValueKind::Int32(k) => Some(if k < 0 {
-                                                                (n as i64 + i64::from(k)).max(0)
-                                                                    as usize
-                                                            } else {
-                                                                (k as usize).min(n)
-                                                            }),
-                                                            _ => None,
-                                                        }
-                                                    };
                                                 let start = if count >= 1 {
-                                                    parse_pos(stack[base + 2], 0)
+                                                    string_re::slice_number_bound(
+                                                        stack[base + 2],
+                                                        n,
+                                                        0,
+                                                    )
                                                 } else {
                                                     Some(0)
                                                 };
                                                 let end = if count >= 2 {
-                                                    parse_pos(stack[base + 3], n)
+                                                    string_re::slice_number_bound(
+                                                        stack[base + 3],
+                                                        n,
+                                                        n,
+                                                    )
                                                 } else {
                                                     Some(n)
                                                 };
