@@ -780,6 +780,128 @@ fn call_and_construct_choose_the_error_realm() {
 }
 
 #[test]
+fn packed_literals_are_fresh_arrays_in_the_executing_realm() {
+    assert_eq!(
+        run_with_other_realm(
+            r#"
+            const make = other.Function('return ["first", 2, true, null, 5n]');
+            let writes = 0;
+            Object.defineProperty(other.Array.prototype, '0', {
+                set() { writes++; }, configurable: true,
+            });
+            try {
+                const before = make();
+                const after = make();
+                const first = Object.getOwnPropertyDescriptor(before, '0');
+                before[0] = 'changed';
+                before.push(6);
+                Object.getPrototypeOf(after) === other.Array.prototype &&
+                    first.writable && first.enumerable && first.configurable &&
+                    first.value === 'first' && before[0] === 'changed' && before.length === 6 &&
+                    after.length === 5 && after[0] === 'first' && after[4] === 5n && writes === 0;
+            } finally {
+                delete other.Array.prototype[0];
+            }
+        "#
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn array_literals_keep_holes_and_evaluate_spreads_and_calls_in_order() {
+    assert_eq!(
+        run(r#"
+            let log = '';
+            function record() { log += 'call,'; return 1; }
+            const spread = { *[Symbol.iterator]() { log += 'spread'; yield 3; } };
+            const array = [record(), , ...spread, 4, ,];
+            [log, array.toString(), array.length, 1 in array, 4 in array].join('|');
+        "#),
+        "call,spread|1,,3,4,|5|false|false"
+    );
+}
+
+#[test]
+fn packed_literal_uses_its_verified_stack_budget() {
+    let source = SourceText::from_utf8("example.js", "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]");
+    let image = sandbolt_compiler::compile_source(&source, Default::default()).unwrap();
+    let entry = &image.functions[image.entry_function as usize];
+    assert_eq!(entry.stack_size, 16);
+    // The entry and this roots, the call's callee and this, then locals and operands.
+    let slots = 4 + usize::from(entry.var_count) + usize::from(entry.stack_size);
+    let exact = size_of::<crate::vm::CallFrame>() + slots * size_of::<crate::Value>();
+    for (stack_bytes, fits) in [(exact, true), (exact - 1, false)] {
+        let mut runtime = crate::Runtime::new(EngineLimits {
+            stack_bytes,
+            ..Default::default()
+        })
+        .unwrap();
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let result = super::execute_image(ctx, &image, None, super::Origin::Caller);
+            if fits {
+                let id = result.unwrap().as_object().unwrap();
+                let crate::object::ObjectData::Array(array) = &ctx.heap().object(id).data else {
+                    panic!("expected an array");
+                };
+                assert_eq!(array.length, 16);
+            } else {
+                assert_eq!(result, Err(crate::Abrupt::Thrown));
+                let error = ctx.pending_exception().unwrap();
+                assert_eq!(error.as_object(), Some(ctx.realm().stack_error.object));
+            }
+        });
+    }
+}
+
+#[test]
+fn array_from_stack_releases_failed_backing_and_publishes_rooted_values() {
+    use crate::{Abrupt, Value, arena::barrier_log::recording, object::ObjectData};
+
+    let mut runtime = crate::Runtime::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "gc_stress")]
+    runtime.set_gc_stress_interval(usize::MAX);
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let start = ctx.runtime.vm.stack.len();
+        for _ in 0..10 {
+            ctx.new_string("array element").unwrap();
+        }
+        let used = ctx.heap().ledger.used_bytes();
+        let live = ctx.heap().objects.len();
+        ctx.heap().ledger.fail_after(Some(1));
+        assert!(matches!(
+            super::array_from_stack(ctx, start, 10),
+            Err(Abrupt::Thrown)
+        ));
+        assert!(ctx.take_exception().unwrap().1);
+        ctx.heap().ledger.fail_after(None);
+        assert_eq!(ctx.heap().ledger.used_bytes(), used);
+        assert_eq!(ctx.heap().objects.len(), live);
+
+        ctx.heap().ledger.set_gc_threshold(0);
+        let before = ctx.heap().collection_count();
+        let (array, writes) = recording(|| super::array_from_stack(ctx, start, 10).unwrap());
+        assert!(ctx.heap().collection_count() > before);
+        let id = ctx.get(array).as_object().unwrap();
+        let ObjectData::Array(array) = &ctx.heap().object(id).data else {
+            panic!("expected an array");
+        };
+        assert_eq!(array.length, 10);
+        assert_eq!(array.elements.capacity(), 10);
+        assert_eq!(&*array.elements, &ctx.runtime.vm.stack[start..start + 10]);
+        assert!(
+            array
+                .elements
+                .iter()
+                .copied()
+                .all(|value: Value| ctx.heap().holds(value))
+        );
+        assert!(writes.saw::<crate::object::JsObject>(crate::arena::Store::Initial, id));
+        assert!(!writes.saw::<crate::object::JsObject>(crate::arena::Store::Update, id));
+    });
+}
+
+#[test]
 fn array_length_coerces_before_rejecting_descriptor_flags() {
     assert_eq!(
         run(r#"

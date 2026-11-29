@@ -189,7 +189,7 @@ impl Emitter<'_> {
                 })?;
                 self.op(PushConst, Operands::Constant(constant));
             }
-            Expr::Array { items, .. } => self.array(items.iter().copied(), true)?,
+            Expr::Array { items, .. } => self.array_literal(items)?,
             Expr::Object { properties, .. } => self.object(properties)?,
             Expr::Function(f) => {
                 let name = f
@@ -433,6 +433,30 @@ impl Emitter<'_> {
             }
         }
         Ok(())
+    }
+
+    fn array_literal(&mut self, items: &[Option<Item>]) -> Result {
+        // Keep the additional live operands bounded.
+        const MAX_PACKED_ELEMENTS: usize = 16;
+        if (1..=MAX_PACKED_ELEMENTS).contains(&items.len())
+            && items.iter().all(|item| match *item {
+                Some(Item::Value(value)) => matches!(
+                    self.ast().expr(self.unparen(value)).kind,
+                    Expr::Null | Expr::Boolean(_) | Expr::Number(_) | Expr::String(_)
+                ),
+                _ => false,
+            })
+        {
+            for item in items {
+                let Some(Item::Value(value)) = *item else {
+                    unreachable!()
+                };
+                self.expression(value)?;
+            }
+            self.op(Opcode::ArrayFrom, Operands::Call(items.len() as u16));
+            return Ok(());
+        }
+        self.array(items.iter().copied(), true)
     }
 
     pub(crate) fn array(
