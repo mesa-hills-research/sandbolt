@@ -361,6 +361,17 @@ fn check(mismatches: &mut usize, matches: bool, describe: impl FnOnce() -> Strin
     }
 }
 
+fn significant_digits(text: &str, radix: u32) -> usize {
+    let marker = match radix {
+        10 => 'e',
+        2 | 4 | 8 | 16 => 'p',
+        _ => '@',
+    };
+    let (mantissa, _) = text.split_once(marker).unwrap_or((text, ""));
+    let digits = mantissa.replace(['-', '.'], "");
+    digits.trim_matches('0').len()
+}
+
 // QJS_REF must name a QuickJS-ng v0.17.0 checkout with build/libqjs.a.
 #[test]
 #[ignore = "requires the QuickJS-ng C static library and a C compiler"]
@@ -414,6 +425,7 @@ fn matches_quickjs() -> io::Result<()> {
 
         let mut mismatches = 0;
         let mut bound_adjustments = 0;
+        let mut shorter_formats = 0;
         let mut formats = 0;
         let mut integer_count = 0;
         let mut line = String::new();
@@ -432,9 +444,18 @@ fn matches_quickjs() -> io::Result<()> {
                         && opts.format == DtoaFormat::Frac
                         && opts.exp == DtoaExp::Enabled));
             bound_adjustments += usize::from(adjusted);
+            let shorter = result != expected
+                && opts.format == DtoaFormat::Free
+                && value.is_normal()
+                && bits & FRACTION == 0
+                && significant_digits(&result, radix) < significant_digits(expected, radix)
+                && atod(&result, radix, AtodFlags::default()).0.to_bits() == bits;
+            shorter_formats += usize::from(shorter);
             check(
                 &mut mismatches,
-                result == expected && bound >= result.len() && (bound == c_bound || adjusted),
+                (result == expected || shorter)
+                    && bound >= result.len()
+                    && (bound == c_bound || adjusted),
                 || {
                     format!(
                         "dtoa({bits:016x}, {radix}, {digits}, {opts:?}): Rust ({bound}, {result}), C ({c_bound}, {expected})"
@@ -493,7 +514,7 @@ fn matches_quickjs() -> io::Result<()> {
         assert_eq!(output.read_line(&mut line)?, 0);
         assert!(child.wait()?.success());
         println!(
-            "{} float inputs, {formats} dtoa results and bounds, {} atod inputs, {integer_count} integer results, {bound_adjustments} widened bounds, {mismatches} mismatches",
+            "{} float inputs, {formats} dtoa results and bounds, {} atod inputs, {integer_count} integer results, {bound_adjustments} widened bounds, {shorter_formats} shorter round trips, {mismatches} mismatches",
             floats.len(),
             parses.len(),
         );

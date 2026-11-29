@@ -105,8 +105,7 @@ pub(super) fn shortest(mantissa: u64, binary: i32, mut point: i32) -> Option<(u1
         let (upper, rem_upper) = div_rem(unit.checked_mul(above)?, den);
         let mut lower = lower as u64 + u64::from(rem != 0 || odd);
         let mut upper = upper as u64 - u64::from(rem_upper == 0 && odd);
-        // Only the closest decimal at each precision is a candidate. Shrink
-        // the admissible interval and round from the original remainder.
+        // Shrink the admissible interval and round from the original remainder.
         let mut best_point = point;
         for digits in (1..17).rev() {
             let digit = whole % 10;
@@ -118,12 +117,13 @@ pub(super) fn shortest(mantissa: u64, binary: i32, mut point: i32) -> Option<(u1
             sticky |= digit != 0;
             lower = lower.div_ceil(10);
             upper /= 10;
-            let rounded = round(whole, cmp_half);
-            if !(lower..=upper).contains(&rounded) {
+            if lower > upper {
                 break;
             }
-            best = rounded;
-            best_point = point + i32::from(rounded == POW10[digits] as u64);
+            // A power of two has more room to round up than down. The closest
+            // decimal on the grid can miss the interval even when it is nonempty.
+            best = round(whole, cmp_half).clamp(lower, upper);
+            best_point = point + i32::from(best == POW10[digits] as u64);
         }
         while best % 10 == 0 {
             best /= 10;

@@ -66,9 +66,16 @@ const METHODS: &[(&str, u32, Operation)] = &[
 ];
 
 fn atanh(x: f64) -> f64 {
-    // Keep the argument to log1p away from -1 near the negative pole.
+    // Use the magnitude to keep log1p away from -1 near the negative pole.
     let a = x.abs();
-    (0.5 * (2.0 * a / (1.0 - a)).ln_1p()).copysign(x)
+    let twice = 2.0 * a;
+    let arg = if a < 0.5 {
+        // Dividing only the correction limits the error from rounding 1 - a.
+        twice + twice * a / (1.0 - a)
+    } else {
+        twice / (1.0 - a)
+    };
+    (0.5 * arg.ln_1p()).copysign(x)
 }
 
 pub(super) fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
@@ -531,9 +538,26 @@ impl Sum {
 
 #[cfg(test)]
 mod tests {
-    use super::RandomStream;
+    use super::{RandomStream, atanh};
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
+
+    #[test]
+    fn atanh_keeps_the_small_input_correction() {
+        for (input, expected) in [
+            (0x3fcc_afa2_b031_9856, 0x3fcd_2e6c_97e1_85d8),
+            (0x3fbd_98fb_dae3_824b, 0x3fbd_bb04_826e_6220),
+            (0x3f7f_e841_a47b_9fbe, 0x3f7f_e86b_f0d8_30fb),
+        ] {
+            let x = f64::from_bits(input);
+            let actual = atanh(x).to_bits();
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "{actual:016x} vs {expected:016x}"
+            );
+            assert_eq!(atanh(-x).to_bits(), actual | (1 << 63));
+        }
+    }
 
     #[test]
     fn engines_on_one_thread_draw_from_streams_of_their_own() {

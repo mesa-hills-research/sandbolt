@@ -360,30 +360,27 @@ pub(crate) fn format_f64_fast(
         let mut buf = [0u8; 128];
         let len = sandbolt_dtoa::dtoa_into(&mut buf, n, radix, digits, options);
         let slice = &buf[..len];
-        if len == 1
-            && let Some(id) = ctx.heap().atoms.ascii_string(usize::from(slice[0]))
-        {
-            ctx.allocate(|rt| {
-                rt.heap.ledger.charge_bytes(bytes)?;
-                rt.heap.ledger.release_bytes(bytes);
-                Ok(())
-            })?;
-            return Ok(Value::string(id));
-        }
         let id = ctx.allocate(|rt| {
             let heap = &mut rt.heap;
             heap.ledger.charge_bytes(bytes)?;
-            let res = JsString::from_latin1(&heap.ledger, slice)
-                .and_then(|s| heap.strings.insert(&heap.ledger, s));
+            // Look up the weak ASCII cache after any collection in `allocate`.
+            let res = if len == 1
+                && slice[0].is_ascii()
+                && let Some(id) = heap.atoms.ascii_string(usize::from(slice[0]))
+            {
+                Ok(id)
+            } else {
+                JsString::from_latin1(&heap.ledger, slice)
+                    .and_then(|s| heap.strings.insert(&heap.ledger, s))
+                    .inspect(|&id| {
+                        if len == 1 && slice[0].is_ascii() {
+                            heap.atoms.cache_ascii_string(usize::from(slice[0]), id);
+                        }
+                    })
+            };
             heap.ledger.release_bytes(bytes);
             res
         })?;
-        if len == 1 {
-            ctx.runtime
-                .heap
-                .atoms
-                .cache_ascii_string(usize::from(slice[0]), id);
-        }
         return Ok(Value::string(id));
     }
     format_f64_result(ctx, n, radix, digits, options, number_latin1)
@@ -632,8 +629,12 @@ fn wrapper_to_string<'s>(
 
 #[cfg(test)]
 mod tests {
+    use super::format_f64_fast;
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
+    use crate::realm::Runtime;
+    use crate::value::ValueKind;
+    use sandbolt_dtoa::{DtoaExp, DtoaOptions};
 
     #[test]
     fn string_to_number_keeps_whitespace_and_prefix_rules() {
@@ -652,5 +653,52 @@ mod tests {
             result,
             "-0.023668639053254437|0.023668639053254437|-Infinity|Infinity|0.015873015873015872|NaN|8|NaN|NaN|NaN"
         );
+    }
+
+    #[test]
+    fn format_f64_fast_survives_collection_on_weak_ascii_cache_hit() {
+        let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+        let realm = runtime.default_realm();
+        runtime.with_scope(realm, |ctx| {
+            // Seed the weak ASCII cache with a single-character string that has no other root.
+            ctx.with_scope(|ctx| {
+                ctx.new_string("b").unwrap();
+            });
+            assert!(ctx.heap().atoms.ascii_string(usize::from(b'b')).is_some());
+            ctx.runtime.heap.ledger.set_gc_threshold(0);
+            let before = ctx.heap().collection_count();
+            let options = DtoaOptions {
+                exp: DtoaExp::Disabled,
+                ..DtoaOptions::default()
+            };
+            let value = format_f64_fast(ctx, 11.0, 36, 0, options).unwrap();
+            assert!(ctx.heap().collection_count() > before);
+            assert!(ctx.heap().holds(value));
+            let ValueKind::String(id) = value.decode() else {
+                panic!("expected string");
+            };
+            assert_eq!(ctx.heap().string(id).as_latin1(), Some(b"b".as_slice()));
+        });
+
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let result = engine
+            .eval_to_string(
+                r#"
+            function single(n, r) {
+                const s = n.toString(r);
+                return s.length + ':' + s;
+            }
+            let out = '';
+            for (let i = 0; i < 64; i++) {
+                const c = String.fromCharCode(97 + (i % 26));
+                if (c.length !== 1) throw new Error('unexpected');
+                out = single(10 + (i % 26), 36);
+            }
+            out;
+        "#,
+                EvalOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(result, "1:l");
     }
 }
