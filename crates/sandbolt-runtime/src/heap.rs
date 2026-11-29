@@ -126,6 +126,12 @@ struct EmptyShapeCache {
     seed: RandomState,
 }
 
+#[derive(Clone, Copy)]
+struct RopeJoin {
+    operands: (StrId, StrId),
+    result: StrId,
+}
+
 /// Tells heaps apart, even heaps that share a ledger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HeapId(u64);
@@ -229,6 +235,8 @@ pub struct Heap {
     pub(crate) kept_objects: TrackedVec<WeakKey>,
     pub(crate) collections: usize,
     empty_shapes: EmptyShapeCache,
+    // Weak IDs, newest first. The collector does not trace these.
+    rope_joins: [Option<RopeJoin>; 2],
     pub(crate) building_shapes: bool,
     /// The host's state, set through `JsEngine::set_state`.
     pub(crate) state: crate::host::EngineState,
@@ -287,6 +295,7 @@ impl Heap {
             kept_objects: TrackedVec::new(),
             collections: 0,
             empty_shapes: EmptyShapeCache::default(),
+            rope_joins: [None; 2],
             building_shapes: false,
             state: Default::default(),
         };
@@ -368,6 +377,30 @@ impl Heap {
     pub fn string(&self, id: StrId) -> &JsString {
         self.strings.get(id).expect("missing string")
     }
+    pub(crate) fn recent_rope_join(&mut self, left: StrId, right: StrId) -> Option<StrId> {
+        let operands = (left, right);
+        let index = self
+            .rope_joins
+            .iter()
+            .position(|entry| entry.is_some_and(|join| join.operands == operands))?;
+        let result = self.rope_joins[index].unwrap().result;
+        self.strings.get_weak(result)?;
+        self.rope_joins.swap(0, index);
+        Some(result)
+    }
+
+    pub(crate) fn remember_rope_join(&mut self, left: StrId, right: StrId, result: StrId) {
+        self.rope_joins[1] = self.rope_joins[0];
+        self.rope_joins[0] = Some(RopeJoin {
+            operands: (left, right),
+            result,
+        });
+    }
+
+    pub(crate) fn clear_rope_joins(&mut self) {
+        self.rope_joins = [None; 2];
+    }
+
     pub fn shape(&self, id: ShapeId) -> &Shape {
         self.shapes.get(id).expect("missing shape")
     }
