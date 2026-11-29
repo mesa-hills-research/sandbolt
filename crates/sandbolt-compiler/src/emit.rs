@@ -44,12 +44,28 @@ pub(crate) struct Control {
     pub(crate) anonymous: bool,
 }
 
+pub(crate) const HIDDEN_LOCALS: [(&str, Opcode, Operands); 4] = [
+    ("<this>", Opcode::PushThis, Operands::None),
+    ("<new.target>", Opcode::SpecialObject, Operands::Unsigned(3)),
+    (
+        "<active_function>",
+        Opcode::SpecialObject,
+        Operands::Unsigned(2),
+    ),
+    (
+        "<home_object>",
+        Opcode::SpecialObject,
+        Operands::Unsigned(4),
+    ),
+];
+
 #[derive(Default)]
 pub(crate) struct Draft {
     pub(crate) bytecode: FunctionBytecode,
     pub(crate) parent: Option<(usize, u32)>,
     pub(crate) ir: Vec<IrOp>,
     pub(crate) prologue: Vec<IrOp>,
+    pub(crate) hidden_locals: [Option<u16>; HIDDEN_LOCALS.len()],
     pub(crate) globals: Vec<(UnitAtom, VarKind, Option<u32>)>,
     pub(crate) scopes: Vec<Scope>,
     pub(crate) scope: u32,
@@ -136,6 +152,12 @@ pub(crate) fn compile(
         ..ProgramImage::default()
     };
     let atom_count = u32::try_from(image.atoms.len()).map_err(|_| CompileError::OutOfMemory)?;
+    // A debugger can inspect enclosing activations as well as its own.
+    let preserve_hidden_locals = program
+        .arena
+        .statements()
+        .iter()
+        .any(|stmt| matches!(stmt.kind, Stmt::Debugger));
     for mut draft in std::mem::take(&mut emitter.functions) {
         draft.bytecode.atom_count = atom_count;
         if let Some(mut module) = draft.module.take() {
@@ -143,7 +165,9 @@ pub(crate) fn compile(
             image.modules.push(module);
         }
         emitter.charge(draft.ir.len().saturating_mul(40))?;
-        image.functions.push(crate::assemble::assemble(draft)?);
+        image
+            .functions
+            .push(crate::assemble::assemble(draft, preserve_hidden_locals)?);
     }
     // (Assembling checked each function as it computed its stack size.)
     sandbolt_bytecode::verify_image_references(&image)
@@ -553,7 +577,7 @@ impl<'a> Emitter<'a> {
         opcode: Opcode,
         operand: Operands,
         tdz: bool,
-    ) -> Result {
+    ) -> Result<u16> {
         let atom = self.atom(name)?;
         let scope = self.f().scope;
         let local = self.local(atom, VarKind::Var, scope, tdz)?;
@@ -564,7 +588,7 @@ impl<'a> Emitter<'a> {
             self.op(opcode, operand);
             self.put(local);
         }
-        Ok(())
+        Ok(local)
     }
 
     pub(crate) fn function_environment(
@@ -573,26 +597,12 @@ impl<'a> Emitter<'a> {
         derived: bool,
         self_name: Option<UnitAtom>,
     ) -> Result {
-        self.special_local("<this>", Opcode::PushThis, Operands::None, derived)?;
-        self.special_local(
-            "<new.target>",
-            Opcode::SpecialObject,
-            Operands::Unsigned(3),
-            false,
-        )?;
-        self.special_local(
-            "<active_function>",
-            Opcode::SpecialObject,
-            Operands::Unsigned(2),
-            false,
-        )?;
-        if method {
-            self.special_local(
-                "<home_object>",
-                Opcode::SpecialObject,
-                Operands::Unsigned(4),
-                false,
-            )?;
+        let n = if method { 4 } else { 3 };
+        for (i, &(name, opcode, operand)) in HIDDEN_LOCALS[..n].iter().enumerate() {
+            let slot = self.special_local(name, opcode, operand, derived && i == 0)?;
+            if !derived {
+                self.fm().hidden_locals[i] = Some(slot);
+            }
         }
         if let Some(name) = self_name {
             let slot = self.local(name, VarKind::FunctionName, 0, false)?;

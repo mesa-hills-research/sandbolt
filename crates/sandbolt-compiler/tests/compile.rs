@@ -28,6 +28,77 @@ fn has_op(insns: &[Instruction], expected: Opcode) -> bool {
     insns.iter().any(|insn| insn.opcode == expected)
 }
 
+fn hidden_prologue(image: &ProgramImage, function: usize) -> Vec<Opcode> {
+    instructions(image, function)
+        .into_iter()
+        .filter_map(|i| match (i.opcode, i.operands) {
+            (Opcode::PushThis, _) | (Opcode::SpecialObject, Operands::Unsigned(2..=4)) => {
+                Some(i.opcode)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn dead_hidden_initializers_leave_local_slots_in_place() {
+    let image = script("function f() { return 1; } ({ method() { return 2; } });");
+    assert_eq!(image.functions[1].var_count, 4);
+    assert_eq!(image.functions[2].var_count, 5);
+    for (function, result) in [(1, Opcode::Push1), (2, Opcode::Push2)] {
+        let ops: Vec<_> = instructions(&image, function)
+            .into_iter()
+            .map(|i| i.opcode)
+            .collect();
+        assert_eq!(
+            ops,
+            [result, Opcode::Return, Opcode::Undefined, Opcode::Return]
+        );
+    }
+}
+
+#[test]
+fn hidden_initializers_stay_for_eval_and_debugger() {
+    use Opcode::{PushThis, SpecialObject};
+    for text in [
+        "({ method() { return eval('this'); } });",
+        "({ method() { return eval(...['this']); } });",
+        "({ method() { return () => eval('this'); } });",
+        "({ method() { debugger; } });",
+        "({ method() { return () => { debugger; }; } });",
+    ] {
+        assert_eq!(
+            hidden_prologue(&script(text), 1),
+            [PushThis, SpecialObject, SpecialObject, SpecialObject],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn hidden_initializers_stay_for_captures_names_and_derived_constructors() {
+    use Opcode::{PushThis, SpecialObject};
+    for (text, expected) in [
+        ("function f() { return () => this; }", vec![PushThis]),
+        (
+            "function f() { return () => new.target; }",
+            vec![SpecialObject],
+        ),
+        ("(function f() { return f; });", vec![SpecialObject]),
+        ("(function f() {});", vec![SpecialObject]),
+        (
+            "({ method() { return () => super.field; } });",
+            vec![PushThis, SpecialObject],
+        ),
+        (
+            "class C extends Object { constructor() { return {}; } }",
+            vec![SpecialObject, SpecialObject, SpecialObject],
+        ),
+    ] {
+        assert_eq!(hidden_prologue(&script(text), 1), expected, "{text}");
+    }
+}
+
 #[test]
 fn scopes_after_u16_max_keep_their_bindings_and_parent() {
     let text = format!(

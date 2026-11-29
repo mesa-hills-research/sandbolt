@@ -1262,6 +1262,29 @@ fn deferred_imports_share_a_namespace_without_running_its_body() {
 }
 
 #[test]
+fn function_entry_preserves_hidden_values_that_escape() {
+    assert_eq!(
+        run(r#"
+        function newTarget() { return () => new.target; }
+        const receiver = { x: 5 };
+        const boundThis = function () { return () => this; }.call(receiver);
+        const named = (function self() { return self; });
+        class Base { read() { return this.x; } }
+        class Derived extends Base {
+            constructor(x) { super(); this.x = x; }
+            #read() { return () => super.read(); }
+            read() { return this.#read(); }
+            evalRead() { return eval('() => super.read() + arguments[0]'); }
+        }
+        const derived = new Derived(7);
+        [boundThis() === receiver, new newTarget()() === newTarget, named() === named,
+         derived.read()(), derived.evalRead(4)()].join(',');
+        "#),
+        "true,true,true,7,11"
+    );
+}
+
+#[test]
 fn direct_eval_shares_lexical_bindings_and_sloppy_variables() {
     assert_eq!(
         run(r#"
