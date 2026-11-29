@@ -152,7 +152,7 @@ impl FrameLayout {
         self.storage() + self.operands
     }
 
-    #[inline]
+    #[inline(always)]
     fn frame(
         self,
         callee: ObjId,
@@ -184,7 +184,11 @@ impl FrameLayout {
 }
 
 pub(crate) struct PlainCall {
-    frame: CallFrame,
+    layout: FrameLayout,
+    callee: ObjId,
+    realm: RealmId,
+    caller: RealmId,
+    code: Option<BcId>,
     builtin: Option<NativeFnId>,
     method: bool,
 }
@@ -193,7 +197,7 @@ impl PlainCall {
     #[inline]
     pub(crate) fn enter(self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<Option<BcId>> {
         let vm = &mut ctx.runtime.vm;
-        let base = self.frame.base as usize;
+        let base = self.layout.base;
         if self.method {
             vm.stack.swap(base, base + 1);
         } else {
@@ -202,15 +206,18 @@ impl PlainCall {
         }
         ctx.tick_interrupt(1)?;
         let vm = &mut ctx.runtime.vm;
-        while vm.stack.len() < self.frame.floor as usize {
+        while vm.stack.len() < self.layout.floor {
             vm.stack.push_reserved(Value::UNDEFINED);
         }
-        vm.frames.push_reserved(self.frame);
-        ctx.realm = self.frame.realm;
+        vm.frames.push_reserved_with(|| {
+            self.layout
+                .frame(self.callee, self.realm, self.caller, self.code, None, false)
+        });
+        ctx.realm = self.realm;
         if let Some(id) = self.builtin {
-            finish_builtin(ctx, id, self.frame)?;
+            finish_builtin(ctx, id, self.realm, self.caller, base, self.layout.count)?;
         }
-        Ok(self.frame.code)
+        Ok(self.code)
     }
 }
 
@@ -267,7 +274,11 @@ pub(crate) fn prepare_plain_at(
         return None;
     }
     Some(PlainCall {
-        frame: layout.frame(callee, realm, caller, code, None, false),
+        layout,
+        callee,
+        realm,
+        caller,
+        code,
         builtin,
         method,
     })
@@ -437,15 +448,15 @@ fn enter_call(
     for _ in 0..layout.storage() {
         ctx.runtime.vm.stack.push_reserved(Value::UNDEFINED);
     }
-    let frame = layout.frame(callee, realm, ctx.realm, code, new_target, require_object);
     // The original call operands still contain new.target until the frame is live.
-    if ctx.runtime.vm.frames.len() < ctx.runtime.vm.frames.capacity() {
-        ctx.runtime.vm.frames.push_reserved(frame);
-    } else {
+    if ctx.runtime.vm.frames.len() == ctx.runtime.vm.frames.capacity() {
         ctx.root(this)?;
-        ctx.allocate(|runtime| runtime.vm.frames.push(&runtime.heap.ledger, frame))?;
+        ctx.allocate(|runtime| runtime.vm.frames.try_reserve(&runtime.heap.ledger, 1))?;
         ctx.runtime.vm.stack.pop();
     }
+    ctx.runtime.vm.frames.push_reserved_with(|| {
+        layout.frame(callee, realm, ctx.realm, code, new_target, require_object)
+    });
     ctx.runtime.vm.stack[base + 1] = this;
     let kind = code
         .and_then(|code| ctx.heap().bytecode.get(code).unwrap().compiled.as_ref())
@@ -462,7 +473,10 @@ fn push_forwarding_frame(
     realm: RealmId,
     base: usize,
 ) -> JsResult<()> {
-    let frame = CallFrame {
+    if ctx.runtime.vm.frames.len() == ctx.runtime.vm.frames.capacity() {
+        ctx.allocate(|runtime| runtime.vm.frames.try_reserve(&runtime.heap.ledger, 1))?;
+    }
+    ctx.runtime.vm.frames.push_reserved_with(|| CallFrame {
         callee,
         realm,
         caller_realm: ctx.realm,
@@ -479,13 +493,8 @@ fn push_forwarding_frame(
         return_call: true,
         require_object: false,
         coroutine: None,
-    };
-    if ctx.runtime.vm.frames.len() < ctx.runtime.vm.frames.capacity() {
-        ctx.runtime.vm.frames.push_reserved(frame);
-        Ok(())
-    } else {
-        ctx.allocate(|runtime| runtime.vm.frames.push(&runtime.heap.ledger, frame))
-    }
+    });
+    Ok(())
 }
 
 pub(crate) fn not_a_constructor(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> Abrupt {
@@ -664,7 +673,13 @@ fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
         _ => unreachable!(),
     };
     if crate::builtins::is_builtin(id) {
-        return builtin(ctx, id, frame);
+        return builtin(
+            ctx,
+            id,
+            frame.realm,
+            frame.base as usize,
+            frame.arg_count as usize,
+        );
     }
     let base = frame.base as usize;
     let function = super::convert::builtin_native(id).or_else(|| {
@@ -684,27 +699,34 @@ fn native(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
     })
 }
 
-fn builtin(ctx: &mut ExecCtx<'_, '_>, id: NativeFnId, frame: CallFrame) -> JsResult<Value> {
-    let base = frame.base as usize;
-    RootScope::new(ctx.runtime, frame.realm).run(|ctx| {
-        crate::builtins::dispatch(
-            id,
-            ctx,
-            Handle::at(base + 1),
-            Args::new(base + 2, frame.arg_count as usize),
-        )
-        .unwrap()
+fn builtin(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: NativeFnId,
+    realm: RealmId,
+    base: usize,
+    count: usize,
+) -> JsResult<Value> {
+    RootScope::new(ctx.runtime, realm).run(|ctx| {
+        crate::builtins::dispatch(id, ctx, Handle::at(base + 1), Args::new(base + 2, count))
+            .unwrap()
     })
 }
 
 #[inline(never)]
-fn finish_builtin(ctx: &mut ExecCtx<'_, '_>, id: NativeFnId, frame: CallFrame) -> JsResult<()> {
-    let value = builtin(ctx, id, frame)?;
+fn finish_builtin(
+    ctx: &mut ExecCtx<'_, '_>,
+    id: NativeFnId,
+    realm: RealmId,
+    caller: RealmId,
+    base: usize,
+    count: usize,
+) -> JsResult<()> {
+    let value = builtin(ctx, id, realm, base, count)?;
     let value = exec::native_stack(ctx, value)?;
-    ctx.realm = frame.caller_realm;
+    ctx.realm = caller;
     let vm = &mut ctx.runtime.vm;
     vm.frames.pop();
-    vm.stack.truncate(frame.base as usize);
+    vm.stack.truncate(base);
     vm.stack.push_reserved(value);
     Ok(())
 }

@@ -722,6 +722,14 @@ impl<T> TrackedVec<T> {
         self.data.push(value);
     }
 
+    // Keep construction and the destination store in the same function when a large item
+    // would otherwise travel through a stack slot. Use this only at sites that build the item.
+    #[inline(always)]
+    pub(crate) fn push_reserved_with(&mut self, make: impl FnOnce() -> T) {
+        assert!(self.len() < self.capacity());
+        self.data.push(make());
+    }
+
     pub(crate) fn extend_from_slice_reserved(&mut self, items: &[T])
     where
         T: Copy,
