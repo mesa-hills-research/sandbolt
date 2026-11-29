@@ -67,6 +67,7 @@ pub(crate) struct CompiledFunc {
     pub flags: FunctionFlags,
     pub kind: FunctionKind,
     pub(crate) needs_arguments: bool,
+    pub(crate) forward_arguments: Option<exec::ForwardArguments>,
     pub(crate) needs_captures: bool,
     pub(crate) is_entry: bool,
     pub strict: bool,

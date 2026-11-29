@@ -101,6 +101,188 @@ fn prepares_stack_with_native_and_constructor_sites() {
 }
 
 #[test]
+fn a_wrapper_forwards_actual_arguments_and_discards_the_target_result() {
+    use super::forward_args::HITS;
+
+    HITS.set(0);
+    assert_eq!(
+        run(r#"
+        void Array.prototype[Symbol.iterator];
+        void Function.prototype.apply;
+        function Wrapper() { this.initialize.apply(this, arguments); }
+        Wrapper.prototype.initialize = function initialize(a, b) {
+            const args = Wrapper.arguments;
+            if (initialize.caller !== Wrapper || args[0] !== a || args[1] !== b)
+                throw 'wrong activation';
+            this.value = a.value + b;
+            return { value: -1 };
+        };
+        const arg = { value: 40 };
+        let result;
+        for (let i = 0; i < 30; i++) result = new Wrapper(arg, 2);
+        result.value;
+        "#),
+        "42"
+    );
+    assert!(HITS.get() > 0);
+}
+
+#[test]
+fn forwarding_falls_back_before_iterator_and_method_getters() {
+    use super::forward_args::HITS;
+
+    HITS.set(0);
+    assert_eq!(
+        run(r#"
+        const iterator = Array.prototype[Symbol.iterator];
+        const apply = Function.prototype.apply;
+        let log = '';
+        function Wrapper() { this.initialize.apply(this, arguments); }
+        function initialize(a) { log += 'body ' + a; }
+        Object.defineProperty(Array.prototype, Symbol.iterator, {
+            get() { log += 'iterator, '; return iterator; }, configurable: true,
+        });
+        Object.defineProperty(Wrapper.prototype, 'initialize', {
+            get() { log += 'method, '; return initialize; },
+        });
+        Object.defineProperty(initialize, 'apply', {
+            get() { log += 'apply, '; return apply; },
+        });
+        new Wrapper(42);
+        log;
+        "#),
+        "iterator, method, apply, body 42"
+    );
+    assert_eq!(HITS.get(), 0);
+}
+
+#[test]
+fn forwarding_uses_the_live_intrinsic_apply() {
+    use super::forward_args::HITS;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    HITS.set(0);
+    engine
+        .eval(
+            r#"
+        void Array.prototype[Symbol.iterator];
+        void Function.prototype.apply;
+        function Wrapper() { this.initialize.apply(this, arguments); }
+        Wrapper.prototype.initialize = function (a) { this.value = a; };
+        for (let i = 0; i < 30; i++) new Wrapper(0);
+        "#,
+            options.clone(),
+        )
+        .unwrap();
+    let warm = HITS.get();
+    assert!(warm > 0);
+    assert_eq!(
+        engine
+            .eval_to_string(
+                r#"
+            Function.prototype.apply = function (receiver, args) {
+                receiver.value = args[0] + (args.callee === Wrapper ? 1 : 0);
+            };
+            new Wrapper(41).value;
+            "#,
+                options,
+            )
+            .unwrap(),
+        "42"
+    );
+    assert_eq!(HITS.get(), warm);
+}
+
+#[test]
+fn forwarding_cross_realm_apply_stays_generic() {
+    use super::forward_args::HITS;
+
+    HITS.set(0);
+    assert_eq!(
+        run_with_other_realm(
+            r#"
+            void Array.prototype[Symbol.iterator];
+            void Function.prototype.apply;
+            function Wrapper() { this.initialize.apply(this, arguments); }
+            Wrapper.prototype.initialize = other.Function('v', 'this.value = v');
+            var result;
+            for (let i = 0; i < 30; i++) result = new Wrapper(42);
+            result.value;
+        "#
+        ),
+        "42"
+    );
+    assert_eq!(HITS.get(), 0);
+}
+
+#[test]
+fn forwarding_keeps_allocation_failpoints_and_interrupt_checks() {
+    use super::forward_args::HITS;
+    use crate::value::{Abrupt, Value};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    HITS.set(0);
+    engine
+        .eval(
+            r#"
+        void Array.prototype[Symbol.iterator];
+        void Function.prototype.apply;
+        function wrapper() { this.initialize.apply(this, arguments); }
+        var receiver = { initialize: function () {} };
+        for (let i = 0; i < 30; i++) wrapper.call(receiver);
+        "#,
+            options.clone(),
+        )
+        .unwrap();
+    let warm = HITS.get();
+    assert!(warm > 0);
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        ctx.reserve_stack(64).unwrap();
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let wrapper_key = ctx.intern_str("wrapper").unwrap();
+        let receiver_key = ctx.intern_str("receiver").unwrap();
+        let wrapper = super::property::get_property(ctx, global, wrapper_key).unwrap();
+        let receiver = super::property::get_property(ctx, global, receiver_key).unwrap();
+        let wrapper = ctx.root(wrapper).unwrap();
+        let receiver = ctx.root(receiver).unwrap();
+        let ledger = ctx.heap().ledger.clone();
+        ledger.fail_after(Some(0));
+        assert_eq!(
+            super::call::call(ctx, wrapper, receiver, crate::Args::empty()),
+            Err(Abrupt::Thrown)
+        );
+        assert!(ctx.take_exception().unwrap().1);
+        assert!(ctx.runtime.vm.frames.is_empty());
+        assert!(!ledger.failpoint_armed());
+
+        let old_limit = ctx.runtime.vm.limits.stack_bytes;
+        ctx.runtime.vm.limits.stack_bytes = size_of::<crate::vm::CallFrame>()
+            + (ctx.runtime.vm.stack.len() + 18) * size_of::<Value>();
+        assert_eq!(
+            super::call::call(ctx, wrapper, receiver, crate::Args::empty()),
+            Err(Abrupt::Thrown)
+        );
+        assert!(!ctx.take_exception().unwrap().1);
+        assert!(ctx.runtime.vm.frames.is_empty());
+        ctx.runtime.vm.limits.stack_bytes = old_limit;
+    });
+    assert_eq!(HITS.get(), warm);
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 3
+    })));
+    assert_eq!(
+        engine.eval("for (;;) wrapper.call(receiver);", options),
+        Err(EngineError::Interrupted)
+    );
+    assert_eq!(HITS.get(), warm);
+}
+
+#[test]
 fn forwarding_frames_disappear_after_argument_reads() {
     assert_eq!(
         run(r#"
