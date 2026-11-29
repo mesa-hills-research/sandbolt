@@ -2675,8 +2675,9 @@ pub(crate) fn run_frame(
                                                 false
                                             }
                                         }
-                                        FN_STRING_CTOR if !method && count == 1 => {
-                                            if let ValueKind::Int32(n) = stack[base + 1].decode() {
+                                        FN_STRING_CTOR if count == 1 => {
+                                            let arg = stack[base + 1 + usize::from(method)];
+                                            if let ValueKind::Int32(n) = arg.decode() {
                                                 if (0..=9).contains(&n)
                                                     && let Some(str_id) = heap
                                                         .atoms

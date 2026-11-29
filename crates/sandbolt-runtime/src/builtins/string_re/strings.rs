@@ -1475,8 +1475,105 @@ fn replace_string<'s>(
 
 #[cfg(test)]
 mod tests {
+    use super::{Args, Value, call, get, global};
     use crate::api::{EvalOptions, JsEngine};
+    use crate::ledger::HeapLedger;
+    use crate::value::Abrupt;
     use crate::{EngineError, EngineLimits};
+
+    #[test]
+    fn native_string_uses_the_argument_in_either_call_layout() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let realm = engine.default_realm();
+        let runtime = engine.runtime_mut();
+        let other = runtime.create_realm().unwrap();
+        runtime.install_builtins(other).unwrap();
+        runtime.with_scope(realm, |ctx| {
+            let id = ctx.heap().realm(other).string_ctor;
+            let constructor = ctx.root(Value::object(id)).unwrap();
+            global(ctx, "ForeignString", constructor).unwrap();
+        });
+        let script = r#"
+            function method(o, n) { const text = o.format(n); return text; }
+            function name(n) { const text = String(n); return text; }
+            function bare(n) { const text = (0, String)(n); return text; }
+            const local = { format: String };
+            const foreign = { format: ForeignString };
+            const symbol = Symbol('key');
+            const numbers = [0, 9, 37, 2147483647, (-2147483648) | 0, Infinity];
+            const keys = numbers.map(n => {
+                const named = name(n);
+                if (named !== bare(n) || named !== method(local, n) || named !== method(foreign, n))
+                    throw new Error('different string calls');
+                return named;
+            });
+            const map = new Map();
+            map.set(method(local, 37), 'hit');
+            const sameKey = map.get(bare(37));
+            const deleted = map.delete(name(37));
+            const wrapper = new String(37);
+            const symResult = method(local, symbol);
+            const shadow = (function(String) { return String(37); })(n => n + 1);
+            local.format = function(n) { return this === local ? n + 2 : 0; };
+            [keys.join(','), sameKey, deleted, typeof wrapper, wrapper.valueOf(), symResult, shadow,
+             method(local, 37)].join('|');
+        "#;
+        assert_eq!(
+            engine
+                .eval_to_string(script, EvalOptions::default())
+                .unwrap(),
+            "0,9,37,2147483647,-2147483648,Infinity|hit|true|object|37|Symbol(key)|38|39"
+        );
+    }
+
+    #[test]
+    fn native_string_method_failure_keeps_the_shared_heap_charge() {
+        let limits = EngineLimits {
+            heap_bytes: 512 * 1024,
+            ..EngineLimits::default()
+        };
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        let _other = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        let options = EvalOptions::default();
+        engine
+            .eval(
+                r#"
+            function formatNumber() {
+                const text = String(1234);
+                return text;
+            }
+            formatNumber();
+        "#,
+                options.clone(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let object = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+            let key = ctx.intern_str("formatNumber").unwrap();
+            let callee = get(ctx, object, key).unwrap();
+            let this = ctx.root(Value::UNDEFINED).unwrap();
+            let capacity = ctx.heap().strings.capacity();
+            ctx.reserve_stack(capacity + 128).unwrap();
+            while ctx.heap().strings.len() < ctx.heap().strings.capacity() {
+                ctx.new_latin1(b"arena filler").unwrap();
+            }
+            let before = ledger.used_bytes();
+            ledger.fail_after(Some(0));
+            assert_eq!(call(ctx, callee, this, Args::empty()), Err(Abrupt::Thrown));
+            assert!(ctx.is_oom());
+            assert!(!ledger.failpoint_armed());
+            assert_eq!(ledger.used_bytes(), before);
+        });
+        engine.collect_garbage();
+        assert_eq!(
+            engine.eval_to_string("formatNumber();", options).unwrap(),
+            "1234"
+        );
+        assert!(ledger.peak_bytes() <= limits.heap_bytes);
+    }
 
     #[test]
     fn slice_number_bounds_match_the_coercing_path() {
