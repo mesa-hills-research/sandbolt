@@ -156,6 +156,9 @@ class NumberData:
         return (*output, *grouping)
 
     def locale_names(self):
+        if self.cldr.exposed is not None:
+            return {tag(name): (name.replace("_", "-"), locale)
+                    for name, locale in self.cldr.exposed_locales()}
         names = {tag(locale): (locale.replace("_", "-"), locale) for locale in self.cldr.locales}
         for locale in sorted(self.cldr.locales):
             match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
@@ -170,6 +173,8 @@ class NumberData:
 
     def data_locales(self, names):
         locales = {data for _, data in names.values()}
+        if self.cldr.exposed is not None:
+            locales.update(self.cldr.locales)
         for locale in tuple(locales):
             while locale != "root":
                 locale = self.parent(locale)
@@ -291,8 +296,19 @@ class NumberData:
             packed.rows.append(exp)
         return packed.finish()
 
+    def plural_locales(self):
+        if self.cldr.exposed is None:
+            return None
+        names = set()
+        for locale in self.cldr.locales:
+            while locale:
+                names.add(tag(locale))
+                locale = locale.rpartition("_")[0]
+        return names
+
     def generate_plural(self):
         packed = PackedStrings()
+        included = self.plural_locales()
         for filename, prefix in (("plurals", "c"), ("ordinals", "o")):
             rules = {}
             for group in self.cldr.xml(f"supplemental/{filename}.xml").iter("pluralRules"):
@@ -301,7 +317,8 @@ class NumberData:
                 for locale in group.get("locales").split():
                     rules[tag(locale)] = (labels, rule)
             for key, (labels, rule) in sorted(rules.items()):
-                packed.add(prefix + key, labels, *rule, *([""] * (6 - len(rule))))
+                if included is None or key in included:
+                    packed.add(prefix + key, labels, *rule, *([""] * (6 - len(rule))))
         return packed.finish()
 
     def generate_plural_ranges(self):
@@ -316,8 +333,10 @@ class NumberData:
                 table[start * 6 + end] = str(result)
             for locale in group.get("locales").split():
                 locales[tag(locale)] = "".join(table)
+        included = self.plural_locales()
         for name, record in sorted(locales.items()):
-            packed.add(name, record)
+            if included is None or name in included:
+                packed.add(name, record)
         return packed.finish()
 
     def generate(self):

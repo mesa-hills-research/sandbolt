@@ -86,10 +86,48 @@ class Cldr:
                   if fields[1] == "modern"}
         self.locales = {locale for locale in self.main if any(
             locale == base or locale.startswith(base + "_") for base in modern)}
-        defaults = self.metadata.find("metadata/defaultContent").attrib["locales"].split()
-        self.locales.update(locale for locale in defaults if any(
+        self.defaults = self.metadata.find("metadata/defaultContent").attrib["locales"].split()
+        self.locales.update(locale for locale in self.defaults if any(
             locale == base or locale.startswith(base + "_") for base in modern))
         self.locales.update({"nb", "nb_NO"})  # CLDR puts Norwegian Bokmål under modern `no`.
+        self.coverage = self.locales.copy()
+        self.exposed = None
+
+    def subset(self, requested):
+        if not isinstance(requested, list) or any(not isinstance(locale, str) for locale in requested):
+            raise ValueError("Expected a JSON array of locale tags")
+        known = {tag(locale): (locale, locale) for locale in self.coverage}
+        for locale in sorted(self.coverage):
+            match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
+            if match:
+                short = f"{match[1]}_{match[3]}"
+                if self.likely.get(tag(short)) == locale.replace("_", "-"):
+                    known.setdefault(tag(short), (short, locale))
+        self.exposed = {"en_US": "en_US"}
+        for locale in requested:
+            if locale.lower() not in known:
+                raise ValueError(f"Unsupported locale {locale!r}")
+            name, source = known[locale.lower()]
+            self.exposed[name] = source
+
+        defaults = defaultdict(list)
+        for locale in self.defaults:
+            if locale in self.coverage:
+                defaults[self.parent(locale)].append(locale)
+        pending = list(self.exposed.values())
+        self.locales = set()
+        while pending:
+            locale = pending.pop()
+            if locale in self.locales:
+                continue
+            self.locales.add(locale)
+            if locale != "root":
+                pending.extend((self.parent(locale), *defaults[locale]))
+
+    def exposed_locales(self):
+        if self.exposed is not None:
+            return sorted(self.exposed.items())
+        return [(locale, locale) for locale in sorted(self.locales)]
 
     @cache
     def xml(self, path):
@@ -188,12 +226,18 @@ class Cldr:
         output.append(pairs("TYPE_ALIASES", type_aliases))
         combinations = {}
         index = {}
-        for locale in sorted(self.locales):
+        for name, locale in self.exposed_locales():
             data = tuple(self.list_pattern(locale, kind, part, locale)
                          for kind in LIST_TYPES for part in LIST_SLOTS)
-            index[tag(locale)] = combinations.setdefault(data, len(combinations))
+            index[tag(name)] = combinations.setdefault(data, len(combinations))
         output.append(rows("LIST_LOCALES", "(&str, u16)", (
             f"({literal(k)}, {v})" for k, v in sorted(index.items()))))
+        subset = "None" if self.exposed is None else "Some(&[\n" + "".join(
+            f"    ({literal(tag(name))}, {literal(name.replace('_', '-'))}),\n"
+            for name in sorted(self.exposed, key=tag)) + "])"
+        output.append('#[cfg(any(feature = "intl-number", feature = "intl-segmenter"))]\n'
+                      '#[rustfmt::skip]\n'
+                      f'pub(crate) const SUBSET_LOCALES: Option<&[(&str, &str)]> = {subset};\n')
         lists = PackedStrings()
         for record in combinations:
             for pattern in record:

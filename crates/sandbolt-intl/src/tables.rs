@@ -1906,6 +1906,10 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("zu-za", 103),
 ];
 
+#[cfg(any(feature = "intl-number", feature = "intl-segmenter"))]
+#[rustfmt::skip]
+pub(crate) const SUBSET_LOCALES: Option<&[(&str, &str)]> = None;
+
 #[rustfmt::skip]
 pub(crate) static NUMBERING: &[(&str, &str)] = &[
     ("af", "latn"),

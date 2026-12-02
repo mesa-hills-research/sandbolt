@@ -134,6 +134,9 @@ impl PluralLocale {
         if let Some(locale) = NumberLocale::lookup(locale) {
             return Some(Self::Number(locale));
         }
+        if crate::tables::SUBSET_LOCALES.is_some() {
+            return None;
+        }
         let (rows, pool) = table::<32>(RULES);
         loop_lookup(&locale.base_name().to_ascii_lowercase(), |key| {
             if key == "root" {

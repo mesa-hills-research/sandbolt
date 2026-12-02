@@ -67,6 +67,16 @@ fn lookup_prefix<T: Copy>(table: &[(&'static str, T)], mut key: &str) -> Option<
     }
 }
 
+#[cfg(feature = "intl-segmenter")]
+pub fn segmenter_locale(locale: &Locale) -> Option<&'static str> {
+    match tables::SUBSET_LOCALES {
+        Some(locales) => {
+            lookup_prefix(locales, &locale.base_name().to_ascii_lowercase()).map(|(_, name)| name)
+        }
+        None => segment::lookup_locale(locale),
+    }
+}
+
 /// Converts the locale names used in Unix environment variables to locale tags.
 /// `None` selects the engine's English fallback.
 pub fn posix_locale(name: &str) -> Option<Locale> {
@@ -101,6 +111,17 @@ impl ListLocale {
 
     pub fn fallback() -> Self {
         Self::lookup(&Locale::parse("en-US").unwrap()).expect("en-US list patterns")
+    }
+
+    #[cfg(feature = "intl-number")]
+    pub fn for_number(locale: NumberLocale) -> Self {
+        // In a subset, the resolved tag carries the data locale's list patterns.
+        let name = if tables::SUBSET_LOCALES.is_some() {
+            locale.name()
+        } else {
+            locale.data_name()
+        };
+        Self::lookup(&Locale::parse(name).unwrap()).unwrap_or_else(Self::fallback)
     }
 
     pub fn name(self) -> &'static str {
