@@ -30,6 +30,8 @@ thread_local! {
     pub(crate) static TEMPLATE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Of those, objects whose field was itself built from a template.
     pub(crate) static NESTED_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Template fills tried.
+    pub(crate) static FILLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Template objects built after a collection.
     pub(crate) static COLD_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

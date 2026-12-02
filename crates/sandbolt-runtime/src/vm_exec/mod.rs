@@ -2573,7 +2573,7 @@ pub(crate) fn run_frame(
                             let argc = usize::from(count);
                             let base = sp - argc - 2;
                             let site = &fast.sites[usize::from(site_index)];
-                            if site.live() {
+                            if site.live() && stack[base] == stack[base + 1] {
                                 let budget = templates::Budget {
                                     frames: vm.frames.len(),
                                     frame_capacity: vm.frames.capacity(),

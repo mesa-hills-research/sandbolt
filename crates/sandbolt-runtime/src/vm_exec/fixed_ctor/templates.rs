@@ -314,7 +314,12 @@ fn plan(
     interrupts: &Interrupts,
 ) -> Result<Plan, Outcome> {
     let core = &template.core;
-    if stack[base + 1] != stack[base] || !holds(parts, core, stack[base]) {
+    // `super(...)` constructs with another new.target, which a template
+    // doesn't build.
+    if stack[base + 1] != stack[base] {
+        return Err(Outcome::Decline);
+    }
+    if !holds(parts, core, stack[base]) {
         return Err(Outcome::Stale);
     }
     let args = &stack[base + 2..base + 2 + argc];
@@ -508,6 +513,12 @@ pub(crate) fn refill(
     argc: usize,
     lexical_epoch: usize,
 ) {
+    // An armed failpoint counts allocations, so an optional one mustn't run.
+    if heap.ledger.failpoint_armed() {
+        return;
+    }
+    #[cfg(test)]
+    super::bump(&super::FILLS);
     // The old template's final shapes can stand in for transitions the
     // collector pruned, which template-built objects never recreate. A
     // failed fill keeps the old template for this, though it no longer hits.

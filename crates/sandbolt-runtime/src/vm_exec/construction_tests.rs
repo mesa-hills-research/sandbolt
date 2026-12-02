@@ -533,3 +533,55 @@ fn constructions_build_after_a_collection() {
     #[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
     assert!(super::fixed_ctor::COLD_HITS.get() > 0);
 }
+
+/// A `super(...)` call constructs its parent with the child's new.target.
+#[test]
+fn super_calls_construct_their_parent_in_frames() {
+    #[cfg(feature = "ctor-templates")]
+    super::fixed_ctor::FILLS.set(0);
+    let result = run(r#"
+        function Base(a, b) { this.a = a; this.b = b; }
+        class Sub extends Base { constructor(a, b) { super(a, b); } }
+        for (var i = 0; i < WARM; i++) new Base(i, 1);
+        var s = 0, x;
+        for (var i = 0; i < 200; i++) { x = new Sub(i, 1); s += x.b; }
+        [s, Object.getPrototypeOf(x) === Sub.prototype, Object.keys(x).join()].join('|')
+    "#);
+    assert_eq!(result, "200|true|a,b");
+    // The base's own site fills, but no site refills for each super call.
+    #[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
+    assert!(super::fixed_ctor::FILLS.get() < 20);
+}
+
+/// An armed failpoint fails the construction's own allocation, as it would
+/// without templates: filling a template allocates nothing while it's armed.
+#[test]
+fn an_armed_failpoint_reaches_the_construction() {
+    use crate::ops::{call::call, property::get_property};
+    use crate::value::Value;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "function P(a, b) { this.a = a; this.b = b; }\n\
+             new P(1, 2); new P(1, 2);\n\
+             var cold = false;\n\
+             function make() { if (cold) new P(3, 4); return [1, 2, 3, 4]; }\n\
+             make(); cold = true;",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let runtime = engine.runtime_mut();
+    let realm = runtime.default_realm();
+    runtime.with_scope(realm, |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let key = ctx.intern_str("make").unwrap();
+        let make = get_property(ctx, global, key).unwrap();
+        let make = ctx.root(make).unwrap();
+        let this = ctx.root(Value::UNDEFINED).unwrap();
+        let args = ctx.args(&[]).unwrap();
+        ctx.heap().ledger.fail_after(Some(0));
+        let result = call(ctx, make, this, args);
+        assert!(result.is_err());
+        assert!(!ctx.heap().ledger.failpoint_armed());
+    });
+}
