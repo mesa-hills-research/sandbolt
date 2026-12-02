@@ -14,7 +14,7 @@ use crate::root::Handle;
 
 /// Settings for evaluating a script or module.
 #[derive(Clone, Debug, Default)]
-pub struct EvalOptions(api::EvalOptions);
+pub struct EvalOptions(pub(crate) api::EvalOptions);
 
 impl EvalOptions {
     /// Names the source for diagnostics and as a referrer for imports.
