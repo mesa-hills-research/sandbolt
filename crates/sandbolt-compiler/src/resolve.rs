@@ -355,6 +355,17 @@ impl Emitter<'_> {
             Access::Read | Access::ReadUndef => {
                 out.push(self.read_slot(slot, matches!(action, Access::ReadUndef)))
             }
+            // Inside a `with` statement, a name the eval code doesn't declare can resolve to
+            // a property of the statement's object, which becomes the call's `this`.
+            Access::Call
+                if matches!(slot, Slot::Global(_))
+                    && matches!(
+                        self.options.goal,
+                        sandbolt_syntax::ParseGoal::DirectEval { in_with: true, .. }
+                    ) =>
+            {
+                out.push(resolved(GetRef, Operands::Atom(name.name)))
+            }
             Access::Call => out.extend([plain(Undefined), self.read_slot(slot, false)]),
             Access::Write | Access::Init => {
                 self.write_slot(slot, name, matches!(action, Access::Init), out)

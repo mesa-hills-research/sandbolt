@@ -2,7 +2,10 @@
 //!
 //! Several language features share instructions. `special_object` loads
 //! `import.meta` with selector 6. `import` performs dynamic import, and
-//! `phased_import` does so in the source (1) or defer (2) phase. `apply`
+//! `phased_import` does so in the source (1) or defer (2) phase. `get_ref`
+//! reads a name that direct eval code resolves at run time as a call
+//! reference, pushing the `with` object that holds it, or `undefined`, and
+//! the value. `apply`
 //! and `apply_eval` consume argument arrays, including spread calls. Class
 //! field initializers and static blocks are closures created by ordinary
 //! function and class instructions. Temporary scope and label operations
@@ -361,6 +364,7 @@ opcodes! {
     PhasedImport, "phased_import", 2, 2, 1, U8;
     DecoratorStep, "decorator_step", 2, 8, 1, U8;
     DecoratorOperation, "decorator_operation", 2, 3, 1, U8;
+    GetRef, "get_ref", 5, 0, 2, Atom;
 }
 
 /// Number of executable opcodes, excluding [`Opcode::Invalid`].

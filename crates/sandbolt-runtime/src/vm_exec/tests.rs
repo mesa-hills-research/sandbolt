@@ -1929,6 +1929,29 @@ fn direct_eval_respects_catch_and_with_scopes() {
 }
 
 #[test]
+fn eval_code_calls_with_object_properties_with_the_object_as_this() {
+    assert_eq!(
+        run(r#"
+        const o = { f() { return this === o ? 'o' : String(this); } };
+        const t = fn => { try { return fn(); } catch (error) { return error.name; } };
+        [t(() => { with (o) return eval('f()'); }),
+         t(() => { const f = () => 'local'; with (o) return eval('f()'); }),
+         t(() => { with (o) { let f = function () { 'use strict'; return String(this); };
+                               return eval('f()'); } }),
+         t(() => { eval("var h = function () { 'use strict'; return String(this); }");
+                   with ({}) return eval('h()'); }),
+         t(() => { with (o) return eval('nosuch()'); }),
+         t(() => { with ({ f() { return 'p'; }, [Symbol.unscopables]: { f: true } })
+                       return eval('typeof f'); }),
+         t(() => { let k; with (o) k = eval('() => f()'); return k(); }),
+         t(() => { with (o) return eval('eval("f()")'); }),
+         t(() => { with (o) return eval('[f``, f?.(), f(...[])].join()'); })].join(',')
+        "#),
+        "o,o,undefined,undefined,ReferenceError,undefined,o,o,o,o,o"
+    );
+}
+
+#[test]
 fn direct_eval_sees_private_names_in_fields_methods_and_nested_eval() {
     assert_eq!(
         run(r#"

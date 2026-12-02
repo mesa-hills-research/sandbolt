@@ -4938,10 +4938,10 @@ fn slow_op(
         | PutVarRefCheckInit | SetVarRef | SetVarRef0 | SetVarRef1 | SetVarRef2 | SetVarRef3 => {
             bindings::var_op(ctx, frame, inst)?;
         }
-        GetVar | GetVarUndef | PutVar | PutVarInit | DefineVar | CheckDefineVar | DefineFunc
-        | DeleteVar | MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef | GetRefValue
-        | PutRefValue | WithGetVar | WithPutVar | WithDeleteVar | WithMakeRef | WithGetRef
-        | WithGetRefUndef => {
+        GetVar | GetVarUndef | GetRef | PutVar | PutVarInit | DefineVar | CheckDefineVar
+        | DefineFunc | DeleteVar | MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef
+        | GetRefValue | PutRefValue | WithGetVar | WithPutVar | WithDeleteVar | WithMakeRef
+        | WithGetRef | WithGetRefUndef => {
             bindings::binding_op(ctx, frame, code, index, inst, strict)?;
         }
         Neg | Plus | Dec | Inc | PostDec | PostInc | Not | DecLoc | IncLoc | AddLoc => {

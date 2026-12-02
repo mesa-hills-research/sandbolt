@@ -72,6 +72,7 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         Opcode::PhasedImport,
         Opcode::DecoratorStep,
         Opcode::DecoratorOperation,
+        Opcode::GetRef,
     ];
     assert_eq!(&Opcode::ALL[table.len()..], extensions);
     assert_eq!(Opcode::ALL.len(), OPCODE_INFO.len());

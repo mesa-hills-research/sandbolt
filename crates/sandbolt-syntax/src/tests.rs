@@ -658,6 +658,7 @@ fn eval_and_function_body_goals() {
         allow_super_property: true,
         allow_super_call: true,
         in_class_field_init: false,
+        in_with: false,
     };
     let source = SourceText::from_utf8("<eval>", "super(); super.x; new.target;");
     assert!(parse(&source, ParseOptions { goal, ..common }).is_ok());
@@ -666,6 +667,7 @@ fn eval_and_function_body_goals() {
         allow_super_property: true,
         allow_super_call: false,
         in_class_field_init: true,
+        in_with: false,
     };
     let source = SourceText::from_utf8("<eval>", "arguments;");
     assert!(parse(&source, ParseOptions { goal, ..common }).is_err());
