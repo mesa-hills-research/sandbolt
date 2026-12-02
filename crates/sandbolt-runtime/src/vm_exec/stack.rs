@@ -425,11 +425,11 @@ fn frame_location(heap: &Heap, source: FrameSource) -> Option<(FrameFile<'_>, u3
             let byte = f.pc_map[..end]
                 .last()
                 .map_or(f.source_start, |p| p.byte_offset);
-            let line = f
-                .line_starts
+            let lines = &f.metadata.line_starts;
+            let line = lines
                 .partition_point(|&start| start <= byte)
                 .saturating_sub(1);
-            let column = byte.saturating_sub(f.line_starts[line]) + 1;
+            let column = byte.saturating_sub(lines[line]) + 1;
             let file = std::str::from_utf8(&f.filename).expect("UTF-8 filename");
             Some((FrameFile::Utf8(file), line as u32 + 1, column))
         }

@@ -38,6 +38,10 @@ pub struct Tracer<'h> {
 }
 
 impl Tracer<'_> {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.heap.trace_epoch
+    }
+
     pub(crate) fn heap_id(&self) -> HeapId {
         self.heap.id
     }
@@ -148,6 +152,8 @@ impl Runtime {
     pub fn collect(&mut self) {
         let collecting = Collecting(());
         let heap = &mut self.heap;
+        // A collection abandoned after a host trace panic cannot reuse its marks.
+        heap.trace_epoch += 1;
         heap.clear_rope_joins();
         heap.ledger.fold_releases();
         heap.drain_persistent_releases();

@@ -234,6 +234,7 @@ pub struct Heap {
     persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
     pub(crate) kept_objects: TrackedVec<WeakKey>,
     pub(crate) collections: usize,
+    pub(crate) trace_epoch: u64,
     empty_shapes: EmptyShapeCache,
     // Weak IDs, newest first. The collector does not trace these.
     rope_joins: [Option<RopeJoin>; 2],
@@ -294,6 +295,7 @@ impl Heap {
             persistent_releases: None,
             kept_objects: TrackedVec::new(),
             collections: 0,
+            trace_epoch: 0,
             empty_shapes: EmptyShapeCache::default(),
             rope_joins: [None; 2],
             building_shapes: false,
