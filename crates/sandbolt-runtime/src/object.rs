@@ -245,6 +245,7 @@ fn fits(len: usize, additional: usize, capacity: usize) -> bool {
 
 /// Copies `values` into a new buffer of `target` slots, charged to `ledger`. The caller's old
 /// buffer stays charged until it releases it, so both count while the copy is made.
+#[inline]
 fn heap_buffer(
     ledger: &HeapLedger,
     values: &[Value],
@@ -271,6 +272,7 @@ fn heap_buffer(
 /// A larger buffer for `values`, which sit in room for `capacity`, when `additional` more don't
 /// fit. It holds at least `grow_to`, or exactly as many as needed without one, and what the heap
 /// has left when `grow_to` would pass its limit.
+#[inline]
 fn grown_buffer(
     ledger: &HeapLedger,
     values: &[Value],
@@ -751,7 +753,7 @@ macro_rules! object_data {
 
 impl ObjectData {
     /// Ordinary storage for `props`, in the object when they and any room reserved for more fit.
-    #[inline]
+    #[inline(always)]
     fn ordinary(props: PropSlots) -> (Self, u8) {
         if props.capacity() > ORDINARY_INLINE_PROPS {
             (Self::OrdinarySpilled(props), 0)
@@ -760,7 +762,7 @@ impl ObjectData {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn inline(values: &[Value]) -> (Self, u8) {
         let mut slots = [Value::EMPTY; ORDINARY_INLINE_PROPS];
         slots[..values.len()].copy_from_slice(values);
