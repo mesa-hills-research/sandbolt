@@ -18,6 +18,7 @@
 ### Conformance
 
 - A regular expression with a group name rejects `\k` in a character class too, as Annex B requires, so `/[\k](?<a>)/` throws a SyntaxError.
+- `Date.parse` reads the formats outside the standard one as V8 does in two more ways. A comment in parentheses that isn't closed runs to the end of the text. Whole minutes or seconds must be followed by a space, a zone letter `Z` or an offset sign, so strings such as `"Dec 25 1995 1:30PM"` and `"1:30GMT"`, which used to parse, now give `NaN`, as in Node.
 
 ### Embedding
 

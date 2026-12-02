@@ -524,6 +524,34 @@ fn date_parses_relaxed_fields_named_months_and_two_digit_years() {
 }
 
 #[test]
+fn date_comments_run_to_the_end_and_a_time_ends_at_a_zone_or_space() {
+    runtime(|ctx, global| {
+        let date = get(ctx, global, "Date");
+        for (input, expected) in [
+            ("Dec 25 1995 1:30 PM UTC (", 819898200000.0),
+            ("Dec 25 1995 1:30 PM UTC ((a)", 819898200000.0),
+            ("Dec ((27) 26 (24)) 25 1995 1:30 PM UTC", 819898200000.0),
+            ("Dec 25 1995 1:30 PM (AM) (UTC) PST", 819927000000.0),
+            ("Dec 25 1995 1:30:15.5(x) GMT", 819855015500.0),
+            ("Dec 25 1995 1:30Z", 819855000000.0),
+            ("Dec 25 1995 1:30+0100", 819851400000.0),
+            ("Dec 25 1995 1:30 (PM)) UTC", f64::NAN),
+            ("Dec 25 1995 1:30(AM)PM UTC", f64::NAN),
+            ("Dec 25 1995 1:30:15(x) GMT", f64::NAN),
+            ("Dec 25 1995 1:30PM GMT", f64::NAN),
+            ("Dec 25 1995 1:30GMT", f64::NAN),
+        ] {
+            let arg = ctx.new_string(input).unwrap();
+            assert_eq!(
+                invoke(ctx, date, "parse", &[arg]),
+                Ok(Value::number(expected)),
+                "{input}"
+            );
+        }
+    });
+}
+
+#[test]
 fn date_utc_uses_calendar_normalization_and_ieee_arithmetic_order() {
     runtime(|ctx, global| {
         let date = get(ctx, global, "Date");
