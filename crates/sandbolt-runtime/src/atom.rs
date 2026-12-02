@@ -341,6 +341,67 @@ impl AtomTable {
             KeyKind::Symbol(_) => None,
         }
     }
+
+    /// Whether `key` is a canonical numeric string, and if so the integer
+    /// index it names. Typed arrays answer these keys themselves. The outer
+    /// `None` is any other key. The inner `None` is a numeric key that names
+    /// no integer index, such as `"-0"`, `"NaN"` or `"1.5"`.
+    pub fn canonical_numeric(
+        &self,
+        strings: &Arena<JsString>,
+        key: PropKey,
+    ) -> Option<Option<usize>> {
+        let atom = match key.decode() {
+            KeyKind::Index(index) => return Some(Some(index as usize)),
+            KeyKind::Symbol(_) => return None,
+            KeyKind::String(atom) => atom,
+        };
+        // Every canonical numeric string starts with a digit, `-`, `I` or `N`,
+        // so the first unit settles most names.
+        let numeric_start = |unit: u16| matches!(unit, 0x2d | 0x30..=0x39 | 0x49 | 0x4e);
+        let mut buffer = [0; 32];
+        let text = if let Some(text) = Self::builtin(atom) {
+            if !text
+                .as_bytes()
+                .first()
+                .is_some_and(|&byte| numeric_start(byte.into()))
+            {
+                return None;
+            }
+            text
+        } else {
+            let id = self.dynamic_string(atom)?;
+            if !JsString::unit_at(strings, id, 0).is_some_and(numeric_start) {
+                return None;
+            }
+            let len = strings.get(id)?.len() as usize;
+            if len > buffer.len() {
+                return None;
+            }
+            for (out, unit) in buffer.iter_mut().zip(StringUnits::new(strings, id)) {
+                *out = u8::try_from(unit).ok()?;
+            }
+            std::str::from_utf8(&buffer[..len]).ok()?
+        };
+        if matches!(text, "-0" | "NaN" | "Infinity" | "-Infinity") {
+            return Some(None);
+        }
+        if !text
+            .as_bytes()
+            .first()
+            .is_some_and(|ch| matches!(ch, b'-' | b'0'..=b'9'))
+        {
+            return None;
+        }
+        let (number, end) = sandbolt_dtoa::atod(text, 10, Default::default());
+        if end != text.len() || sandbolt_dtoa::dtoa(number, 10, 0, Default::default()) != text {
+            return None;
+        }
+        Some(
+            (number >= 0.0 && number.fract() == 0.0 && number < usize::MAX as f64)
+                .then_some(number as usize),
+        )
+    }
 }
 
 pub fn parse_index(mut units: impl Iterator<Item = u16>) -> Option<u32> {
