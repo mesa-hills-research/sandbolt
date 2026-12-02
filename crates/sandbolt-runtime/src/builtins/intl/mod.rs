@@ -184,6 +184,27 @@ pub(super) fn legacy_symbol(ctx: &mut ExecCtx<'_, '_>) -> JsResult<PropKey> {
     Ok(ctx.heap().symbols.get(id).unwrap().key())
 }
 
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+fn define_legacy_fallback<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    receiver: Handle<'s>,
+    fallback: Handle<'s>,
+    error: &str,
+) -> JsResult<Value> {
+    let key = legacy_symbol(ctx)?;
+    let descriptor = property::PropertyDescriptor {
+        value: Some(fallback),
+        writable: Some(false),
+        enumerable: Some(false),
+        configurable: Some(false),
+        ..Default::default()
+    };
+    if !property::define_own_property(ctx, receiver, key, descriptor)? {
+        return Err(ctx.throw_type_error(error));
+    }
+    Ok(ctx.get(receiver))
+}
+
 fn set_tag<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, name: &str) -> JsResult<()> {
     let heap = ctx.heap();
     let tag = heap.symbol_registry.well_known(WellKnown::ToStringTag);

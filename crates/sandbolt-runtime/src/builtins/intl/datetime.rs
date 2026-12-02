@@ -7,7 +7,6 @@ use sandbolt_intl::{NumberLocale, NumberingSystem};
 
 use crate::builtins::{core, make_native_fn, num_date::date, set_fn_metadata, temporal, time_zone};
 use crate::gc::{Trace, Tracer};
-use crate::ops::property::PropertyDescriptor;
 use temporal::{LocaleInput, LocaleKind};
 
 use super::*;
@@ -89,18 +88,12 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) ->
         Ok(())
     })?;
     if target.is_none() && legacy_instance(ctx, this)? {
-        let key = legacy_symbol(ctx)?;
-        let descriptor = PropertyDescriptor {
-            value: Some(object),
-            writable: Some(false),
-            enumerable: Some(false),
-            configurable: Some(false),
-            ..PropertyDescriptor::default()
-        };
-        if !property::define_own_property(ctx, this, key, descriptor)? {
-            return Err(ctx.throw_type_error("Cannot initialize legacy Intl.DateTimeFormat"));
-        }
-        return Ok(ctx.get(this));
+        return define_legacy_fallback(
+            ctx,
+            this,
+            object,
+            "Cannot initialize legacy Intl.DateTimeFormat",
+        );
     }
     Ok(ctx.get(object))
 }

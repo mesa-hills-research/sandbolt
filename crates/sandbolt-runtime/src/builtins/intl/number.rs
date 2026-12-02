@@ -45,9 +45,12 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) ->
         let constructor = ctx.intrinsic(family::NUMBER_FORMAT_CTOR)?;
         let constructor = ctx.root(Value::object(constructor))?;
         if super::super::core::ordinary_has_instance(ctx, constructor, this)? == Value::bool(true) {
-            let key = legacy_symbol(ctx)?;
-            super::super::define_data(ctx, this, key, object, PropFlags::default())?;
-            return Ok(ctx.get(this));
+            return define_legacy_fallback(
+                ctx,
+                this,
+                object,
+                "Cannot initialize legacy Intl.NumberFormat",
+            );
         }
     }
     Ok(value)
