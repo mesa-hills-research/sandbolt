@@ -1135,7 +1135,8 @@ fn scan_captures(
                 if let Some((target, refs)) = &mut lookup {
                     pos += 3;
                     if let Some((end, len)) = group_name(pattern, pos, &mut name) {
-                        pos = end;
+                        // The loop steps past the `>`.
+                        pos = end - 1;
                         if *target == &name[..len] {
                             budget.push(refs, capture)?;
                         }

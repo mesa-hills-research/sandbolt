@@ -324,6 +324,14 @@ fn backreferences_and_group_names() {
         ascii(r"(?<\u0078>a)\k<x>", "aa"),
         Some(vec![Some((0, 2)), Some((0, 1))])
     );
+    // Forward references find and number groups that start right after a name.
+    assert_eq!(
+        ascii(r"\k<b>(?<a>(?<b>x))", "x"),
+        Some(vec![Some((0, 1)), Some((0, 1)), Some((0, 1))])
+    );
+    let pattern = r"(?<=\k<c>(?<a>(b))(?<c>x))y";
+    assert_eq!(ascii(pattern, "xbxy").unwrap()[0], Some((3, 4)));
+    assert_eq!(ascii(pattern, "bbxy"), None);
     let re = compiled(br"(a)(?<x>b)|(?<$c2>c)(?<x>d)", F::INDICES);
     assert_eq!(re.capture_count, 5);
     assert_eq!(
