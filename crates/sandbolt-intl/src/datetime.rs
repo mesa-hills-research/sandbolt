@@ -101,6 +101,29 @@ impl DateLocale {
         DATES.name(self.entry())
     }
 
+    fn zone_label(self, kind: &str, id: &str, long: bool, variant: &str) -> Option<&'static str> {
+        let size = if long { "long" } else { "short" };
+        let mut key = Text::<160>::default();
+        write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
+        self.value(key.as_str()).filter(|name| !name.is_empty())
+    }
+
+    /// Looks up a standard or daylight name for a named zone at an instant.
+    pub fn specific_zone_name(
+        self,
+        id: &str,
+        epoch_seconds: i64,
+        offset: i32,
+        daylight: bool,
+        long: bool,
+    ) -> Option<&'static str> {
+        let meta = metazone(id, epoch_seconds);
+        let daylight = zone_daylight(meta, offset, daylight);
+        let variant = if daylight { "daylight" } else { "standard" };
+        self.zone_label("z", id, long, variant)
+            .or_else(|| self.zone_label("m", meta?.name, long, variant))
+    }
+
     fn entry(self) -> &'static [u8; 14] {
         &DATES.index[usize::from(self.0)]
     }
@@ -469,9 +492,9 @@ impl Field {
         Some(match letter {
             b'E' | b'e' | b'c' => Self::Weekday,
             b'G' => Self::Era,
-            b'y' | b'f' | b'r' | b'U' => Self::Year,
+            b'y' | b'Y' | b'f' | b'r' | b'U' => Self::Year,
             b'M' | b'L' => Self::Month,
-            b'd' => Self::Day,
+            b'd' | b'n' => Self::Day,
             b'a' | b'b' | b'B' => Self::DayPeriod,
             b'H' | b'k' | b'h' | b'K' => Self::Hour,
             b'm' => Self::Minute,
@@ -670,12 +693,14 @@ fn score(
     ))
 }
 
+const WEEK_YEAR_SLOT: u16 = 1 << (Field::ALL.len() + 2);
+
 fn interval_slot(letter: u8) -> Option<u16> {
-    // All three year fields rank as years when choosing the greatest
-    // difference, but they occupy different slots in the emitted parts.
+    // Year fields have the same rank but occupy different slots.
     match letter {
         b'r' => Some(1 << Field::ALL.len()),
         b'U' => Some(1 << (Field::ALL.len() + 1)),
+        b'Y' => Some(WEEK_YEAR_SLOT),
         _ => Field::of(letter).map(Field::bit),
     }
 }
@@ -810,6 +835,7 @@ pub struct Format {
     date: Layout,
     time: Layout,
     join: Pattern,
+    week_rules: (u8, u8),
 }
 
 impl Format {
@@ -908,6 +934,19 @@ impl Format {
             }
             _ => Style::Medium,
         });
+        let week_rules = if calendar == Calendar::Iso {
+            (1, 4)
+        } else if date
+            .pattern
+            .ops()
+            .any(|op| matches!(op, Op::Field(b'Y', _)))
+        {
+            Locale::parse(locale.name())
+                .expect("CLDR locale")
+                .week_rules()
+        } else {
+            (1, 1)
+        };
         Ok(Self {
             locale,
             calendar,
@@ -918,6 +957,7 @@ impl Format {
             date,
             time,
             join: locale.style(Calendar::Gregorian, "join", join_style),
+            week_rules,
         })
     }
 
@@ -936,7 +976,7 @@ impl Format {
             match field {
                 Field::Weekday => width = length,
                 Field::Era if letter == b'G' => width = length,
-                Field::Year if matches!(letter, b'y' | b'f') => width = length,
+                Field::Year if matches!(letter, b'y' | b'Y' | b'f') => width = length,
                 Field::Month if width >= 3 && length >= 3 => width = length,
                 Field::Month | Field::Day | Field::Hour | Field::Minute | Field::Second
                     if length == 2 =>
@@ -984,12 +1024,15 @@ impl Format {
     ) -> Option<&'static str> {
         let long = self.generic_zone_length()?;
         let meta = metazone(zone.id, zone.epoch_seconds)?;
-        if self.zone_label("z", zone.id, long, "generic").is_some()
+        if self
+            .locale
+            .zone_label("z", zone.id, long, "generic")
+            .is_some()
             || self.stable_zone_name(zone, zone.id, meta, long).is_some()
         {
             return None;
         }
-        self.zone_label("m", meta.name, long, "generic")?;
+        self.locale.zone_label("m", meta.name, long, "generic")?;
         metazone_reference(meta.name, region)
             .filter(|reference| *reference != canonical_zone(zone.id))
     }
@@ -1153,6 +1196,7 @@ impl Format {
                 }
                 let differs = match field {
                     Field::Era => start.era != end.era,
+                    Field::Year if letter == b'Y' => self.week_year(start) != self.week_year(end),
                     Field::Year => start.year != end.year,
                     Field::Month => (start.month, start.month_leap) != (end.month, end.month_leap),
                     Field::Day => start.day != end.day,
@@ -1187,7 +1231,9 @@ impl Format {
         // field can repeat after an unreported hour, minute or second changes.
         let clock_changed =
             smallest_clock.is_some_and(|field| start.clock_at(field) != end.clock_at(field));
-        let date_changed = if used & (Field::Day.bit() | Field::Weekday.bit()) != 0 {
+        let date_changed = if changed_slots & WEEK_YEAR_SLOT != 0 {
+            true
+        } else if used & (Field::Day.bit() | Field::Weekday.bit()) != 0 {
             !start.same_day(end)
         } else if used & Field::Month.bit() != 0 {
             (start.era, start.year, start.month, start.month_leap)
@@ -1483,6 +1529,15 @@ impl Format {
                 )
                 .unwrap_or(""),
             b'M' | b'L' => self.month_name(date, letter, width, &mut buf),
+            b'n' => {
+                // CLDR hanidays names the days of a lunar month.
+                const DAYS: [&str; 30] = [
+                    "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+                    "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+                    "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十",
+                ];
+                DAYS[date.day as usize - 1]
+            }
             // In CLDR's jpanyear notation, the first era year has a name,
             // and later years use Latin digits independently of other fields.
             b'f' => {
@@ -1524,6 +1579,8 @@ impl Format {
                 let value = match letter {
                     b'y' if width == 2 => date.year.unsigned_abs() as i64 % 100,
                     b'y' | b'r' => date.year,
+                    b'Y' if width == 2 => self.week_year(date) % 100,
+                    b'Y' => self.week_year(date),
                     b'd' => i64::from(date.day),
                     b'H' | b'h' | b'K' | b'k' => i64::from(self.cycle.hour(date.hour)),
                     b'm' => i64::from(date.minute),
@@ -1597,6 +1654,18 @@ impl Format {
         buf.as_str()
     }
 
+    fn week_year(self, date: DateFields) -> i64 {
+        let (first, minimum) = self.week_rules;
+        let days_since_start = (i64::from(date.weekday) - i64::from(first)).rem_euclid(7);
+        // Use the day that gives the first week enough days in its new year.
+        let day = date.epoch_day + 7 - i64::from(minimum) - days_since_start;
+        let calendar = match self.calendar {
+            Calendar::Buddhist | Calendar::Roc => Calendar::Gregorian,
+            calendar => calendar,
+        };
+        i64::from(calendar.fields(day).year)
+    }
+
     fn write_month(self, number: u32, name: Option<&str>, width: u8, buf: &mut impl Write) {
         if let Some(name) = name {
             buf.write_str(name).unwrap();
@@ -1605,15 +1674,6 @@ impl Format {
                 .write_unsigned(u64::from(number), if width == 2 { 2 } else { 1 }, buf)
                 .unwrap();
         }
-    }
-
-    fn zone_label(self, kind: &str, id: &str, long: bool, variant: &str) -> Option<&'static str> {
-        let size = if long { "long" } else { "short" };
-        let mut key = Text::<160>::default();
-        write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
-        self.locale
-            .value(key.as_str())
-            .filter(|name| !name.is_empty())
     }
 
     fn stable_zone_name(
@@ -1627,10 +1687,12 @@ impl Format {
             return None;
         }
         let standard = self
+            .locale
             .zone_label("z", id, long, "standard")
-            .or_else(|| self.zone_label("m", meta.name, long, "standard"))?;
+            .or_else(|| self.locale.zone_label("m", meta.name, long, "standard"))?;
         // A shared label still needs the metazone's regional reference check.
         let shared = self
+            .locale
             .zone_label("m", meta.name, long, "generic")
             .is_some_and(|generic| {
                 standard
@@ -1695,33 +1757,33 @@ impl Format {
             } else {
                 date.zone.id
             };
-            let meta = metazone(id, date.zone.epoch_seconds);
-            let daylight = zone_daylight(meta, date.zone.offset, date.zone.daylight);
-            let generic = matches!(letter, b'v' | b'V');
-            let variant = if generic {
-                "generic"
-            } else if daylight {
-                "daylight"
-            } else {
-                "standard"
-            };
-            if let Some(name) = self.zone_label("z", id, long, variant) {
-                return name;
-            }
-            if let Some(meta) = meta {
-                if generic && let Some(name) = self.stable_zone_name(date.zone, id, meta, long) {
+            if matches!(letter, b'v' | b'V') {
+                if let Some(name) = self.locale.zone_label("z", id, long, "generic") {
                     return name;
                 }
-                if let Some(name) = self.zone_label("m", meta.name, long, variant) {
-                    return if generic && date.zone.partial_location {
-                        self.partial_location(id, meta, name, buf)
-                    } else {
-                        name
-                    };
+                if let Some(meta) = metazone(id, date.zone.epoch_seconds) {
+                    if let Some(name) = self.stable_zone_name(date.zone, id, meta, long) {
+                        return name;
+                    }
+                    if let Some(name) = self.locale.zone_label("m", meta.name, long, "generic") {
+                        return if date.zone.partial_location {
+                            self.partial_location(id, meta, name, buf)
+                        } else {
+                            name
+                        };
+                    }
                 }
-            }
-            if generic && self.write_generic_location(id, buf) {
-                return buf.as_str();
+                if self.write_generic_location(id, buf) {
+                    return buf.as_str();
+                }
+            } else if let Some(name) = self.locale.specific_zone_name(
+                id,
+                date.zone.epoch_seconds,
+                date.zone.offset,
+                date.zone.daylight,
+                long,
+            ) {
+                return name;
             }
         }
         let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");
@@ -1772,6 +1834,7 @@ pub struct FormatOptions {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DateFields<'a> {
+    pub epoch_day: i64,
     pub era: Option<&'static str>,
     pub year: i64,
     pub month: u32,
@@ -1981,6 +2044,7 @@ mod tests {
 
     fn example() -> DateFields<'static> {
         DateFields {
+            epoch_day: Calendar::Iso.date(2024, 3, 17, false).unwrap(),
             year: 2024,
             era: Some("ce"),
             month: 3,

@@ -221,6 +221,11 @@ class Cldr:
                        for region in e.attrib["territories"].split()}
             output.append(rows(item.upper(), "(&str, u8)", (
                 f"({literal(tag(k))}, {v})" for k, v in sorted(regions.items()))))
+        minimum_days = {tag(region): int(e.attrib["count"])
+                        for e in self.supplemental.findall("weekData/minDays")
+                        for region in e.attrib["territories"].split()}
+        output.append('#[cfg(feature = "intl-datetime")]\n' + rows("MINDAYS", "(&str, u8)", (
+            f"({literal(region)}, {value})" for region, value in sorted(minimum_days.items()))))
         output.append(pairs("SCRIPT_DIRECTIONS", {k.lower(): v.lower()
                       for k, _, _, _, _, _, v, *_ in self.properties("scriptMetadata.txt") if v in ("YES", "NO")}))
         zones = defaultdict(set)

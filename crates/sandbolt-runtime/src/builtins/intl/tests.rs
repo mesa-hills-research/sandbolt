@@ -294,6 +294,22 @@ fn eastern_armenian_uppercases_ech_yiwn_with_vew() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn greek_uppercase_keeps_accents_that_distinguish_words_and_vowels() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        ['άλφα ή βήτα', 'άι α\u0301ι', 'α\u0313\u0345', 'η\u0301', 'άυ é'].map(
+            text => text.toLocaleUpperCase('el-GR')).join('|')
+    "#
+        ),
+        "ΑΛΦΑ Ή ΒΗΤΑ|ΑΪ ΑΙ\u{0308}|ΑΙ|Η\u{0301}|ΑΫ É"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn greek_sentence_segmentation_recognizes_both_question_marks() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(
@@ -819,6 +835,30 @@ fn date_option_storage_obeys_the_heap_limit() {
             "new Intl.DateTimeFormat('en', {timeZone: 'UTC'}).format(0)"
         ),
         "1/1/1970"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
+fn date_strings_localize_named_zones_and_still_parse() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("de").unwrap();
+    engine.set_time_zone("Europe/Madrid").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const d = new Date(1990, 0, 0), s = d.toString();
+        [s, Date.parse(s) === +d, d.toTimeString(), d.toDateString()].join('|')
+    "#
+        ),
+        "Sun Dec 31 1989 00:00:00 GMT+0100 (Mitteleuropäische Normalzeit)|true|00:00:00 GMT+0100 (Mitteleuropäische Normalzeit)|Sun Dec 31 1989"
+    );
+    engine.set_locale("uk").unwrap();
+    engine.set_time_zone("Indian/Kerguelen").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(2019, 1, 1).toTimeString()"),
+        "00:00:00 GMT+0500 (за часом на Французьких Південних і Антарктичних територіях)"
     );
 }
 

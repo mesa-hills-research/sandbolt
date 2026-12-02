@@ -37,7 +37,7 @@ FIELD = re.compile(r"[a-zA-Z]")
 PATH_STEP = re.compile(r"([\w-]+)(?:\[@(\w+)='([^']+)'\])?")
 
 
-def compile_pattern(pattern, japanese_year=False):
+def compile_pattern(pattern, japanese_year=False, lunar_day=False):
     """Encode a field as NUL, field letter and width. Other bytes are literal."""
     # Japanese year notation uses jpanyear only in a textual era date.
     japanese_year = japanese_year and "年" in pattern
@@ -59,7 +59,11 @@ def compile_pattern(pattern, japanese_year=False):
             start = i
             while i < len(pattern) and pattern[i] == c:
                 i += 1
-            output.append("\0" + ("f" if c == "y" and japanese_year else c) + chr(33 + i - start))
+            if c == "y" and japanese_year:
+                c = "f"
+            if c == "d" and lunar_day:
+                c = "n"
+            output.append("\0" + c + chr(33 + i - start))
         else:
             output.append(c)
     if quoted:
@@ -137,21 +141,29 @@ class Dates:
             return (locale,)
         return (locale, *self.ancestors(self.cldr.parent(locale)))
 
-    @cache
     def find(self, locale, key, prefer_ascii=False):
+        return self.find_numbered(locale, key, prefer_ascii)[0]
+
+    @cache
+    def find_numbered(self, locale, key, prefer_ascii=False, numbers=None):
+        name, attrs = key[-1]
+        candidates = [(key, False)]
+        if numbers is not None:
+            candidates.insert(0, (key[:-1] + (step(name, **dict(attrs), numbers=numbers),), True))
         for ancestor in self.ancestors(locale):
             values, aliases = self.local(ancestor)
-            if prefer_ascii:
-                name, attrs = key[-1]
-                alternate = key[:-1] + (step(name, **dict(attrs), alt="ascii"),)
-                if alternate in values:
-                    return values[alternate]
-            if key in values:
-                return values[key]
+            for candidate, numbered in candidates:
+                if prefer_ascii:
+                    name, attrs = candidate[-1]
+                    alternate = candidate[:-1] + (step(name, **dict(attrs), alt="ascii"),)
+                    if alternate in values:
+                        return values[alternate], numbered
+                if candidate in values:
+                    return values[candidate], numbered
             for i in range(len(key), 0, -1):
                 if key[:i] in aliases:
-                    return self.find(locale, aliases[key[:i]] + key[i:], prefer_ascii)
-        return None
+                    return self.find_numbered(locale, aliases[key[:i]] + key[i:], prefer_ascii, numbers)
+        return None, False
 
     def under(self, locale, prefix):
         return {key for parent in self.ancestors(locale) for key in self.local(parent)[0]
@@ -176,10 +188,13 @@ class Dates:
         for style in STYLES:
             stem = calendar + path(f"dateFormats/dateFormatLength[@type='{style}']/dateFormat")
             source = self.find(locale, stem + (step("pattern", numbers="y=jpanyear"),)) if japanese_year else None
+            lunar_day = False
             if source is None:
-                source = self.find(locale, stem + path("pattern"), prefer_ascii=True)
+                source, lunar_day = self.find_numbered(
+                    locale, stem + path("pattern"), prefer_ascii=True,
+                    numbers="d=hanidays" if kind in ("chinese", "dangi") else None)
             if source is not None:
-                result[f"#date/{style}"] = compile_pattern(source, japanese_year)
+                result[f"#date/{style}"] = compile_pattern(source, japanese_year, lunar_day)
         candidates = time + path("availableFormats")
         for key in self.alias_keys(locale, candidates):
             attrs = dict(key[-1][1])
@@ -300,7 +315,7 @@ class Dates:
                     out[f"{group}/{name}/{key[2][0]}/{key[3][0]}"] = value
         for name, (kind, eras) in CALENDARS.items():
             out.update((f"c/{name}/{key}", value) for key, value in self.calendar(locale, kind, eras).items())
-        self.find.cache_clear()
+        self.find_numbered.cache_clear()
         return {key: value for key, value in out.items() if value is not None}
 
     def zones(self):

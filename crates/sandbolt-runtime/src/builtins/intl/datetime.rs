@@ -974,6 +974,30 @@ fn generic_metazone_names_use_the_requested_region_to_disambiguate() {
 
 #[cfg(test)]
 #[test]
+fn chinese_date_styles_keep_the_local_day_numbering() {
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const make = locale => new Intl.DateTimeFormat(locale, {
+            calendar:'chinese', dateStyle:'full', timeZone:'UTC'
+        });
+        const format = make('zh'), date = Date.UTC(2020, 4, 23);
+        const day = (f, date) => f.formatToParts(date).find(p => p.type === 'day').value;
+        [format.format(date), day(format, Date.UTC(2020, 5, 12)),
+         day(make('zh-Hant-HK'), date)].join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "2020庚子年闰四月初一星期六|廿一|1");
+}
+
+#[cfg(test)]
+#[test]
 fn a_standard_name_shared_with_the_metazone_can_need_a_location() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
@@ -987,6 +1011,30 @@ fn a_standard_name_shared_with_the_metazone_can_need_a_location() {
         actual,
         "CET (Algiers)|MEZ (Algier)|EET (Kaliningrad)|CET (Túnez)"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn buddhist_week_year_follows_the_local_week() {
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('te-u-ca-buddhist', {
+            year:'numeric', month:'long', timeZone:'UTC', numberingSystem:'latn'
+        });
+        const a = Date.UTC(2026, 11, 26), b = Date.UTC(2026, 11, 27);
+        const years = parts => parts.filter(p => p.type === 'year').map(p => p.value).join(',');
+        [f.resolvedOptions().year, years(f.formatToParts(a)), years(f.formatToParts(b)),
+         years(f.formatRangeToParts(a, b))].join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "numeric|2026|2027|2026,2027");
 }
 
 #[cfg(test)]
@@ -1313,6 +1361,28 @@ fn temporal_fields<'a>(
     }
 }
 
+pub(in crate::builtins) fn local_zone_name(
+    ctx: &mut ExecCtx<'_, '_>,
+    zone: &time_zone::TimeZone,
+    epoch_seconds: i64,
+    offset: i32,
+) -> JsResult<Option<&'static str>> {
+    let id = match zone {
+        time_zone::TimeZone::Fixed(_) => return Ok(None),
+        time_zone::TimeZone::Utc(_) => None,
+        time_zone::TimeZone::Named(_) => Some(zone.id()),
+    };
+    let locale = resolve_locale(ctx, &[], DateLocale::lookup, DateLocale::fallback)?;
+    let id = id.as_ref().map_or("Etc/UTC", |id| id.as_str());
+    Ok(locale.specific_zone_name(
+        id,
+        epoch_seconds,
+        offset,
+        zone.is_daylight(epoch_seconds),
+        true,
+    ))
+}
+
 fn fields<'a>(
     ctx: &mut ExecCtx<'_, '_>,
     format: Format,
@@ -1351,6 +1421,7 @@ fn local_fields(calendar: Calendar, timestamp: i128, zone: ZoneFields<'_>) -> Da
     let sec = (time / 1_000_000_000) as u32;
     let date = calendar.fields(day);
     DateFields {
+        epoch_day: day,
         era: date.era,
         year: i64::from(date.era_year.unwrap_or(date.year)),
         month: u32::from(date.month_code.number),
