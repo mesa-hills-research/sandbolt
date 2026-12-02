@@ -64,6 +64,10 @@ struct Slot<T> {
     value: Option<T>,
 }
 
+// An object's slot keeps its size when ordinary objects hold their values in place of a payload.
+const _: () =
+    assert!(size_of::<Slot<crate::object::JsObject>>() == crate::object::OBJECT_BYTES + 8);
+
 pub struct Arena<T: ArenaItem> {
     slots: TrackedVec<Slot<T>>,
     free: SlotLink,

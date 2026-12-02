@@ -377,7 +377,7 @@ mod tests {
         let key = heap.atoms.find_str(&heap.strings, "f").unwrap();
         let (slot, _) = heap.shape(global.shape).find(key).unwrap();
         let ObjectData::BytecodeFunction(function) =
-            &heap.object(global.props[slot].as_object()?).data
+            &heap.object(global.props()[slot].as_object()?).data
         else {
             return None;
         };

@@ -131,7 +131,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             locale,
             granularity,
         },
-        ObjectData::Segmenter,
+        ObjectKind::Segmenter,
     )
 }
 
@@ -147,7 +147,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Segment
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::Segmenter(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.Segmenter receiver"))
 }
@@ -185,7 +185,7 @@ fn segment<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> J
             granularity: data.granularity,
             sentence_tailoring: SentenceTailoring::for_locale(data.locale),
         },
-        ObjectData::Segments,
+        ObjectKind::Segments,
     )
 }
 
@@ -193,7 +193,7 @@ fn segments_receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResul
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::Segments(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Segments receiver"))
 }
@@ -369,7 +369,7 @@ fn iterator<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsR
                 used: 0,
             },
         )?;
-        Ok(ObjectData::SegmentIterator(data))
+        Ok(ObjectKind::SegmentIterator(data))
     })?;
     Ok(ctx.get(iterator))
 }

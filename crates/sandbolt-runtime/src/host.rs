@@ -79,7 +79,7 @@ use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::gc::{Trace, Tracer};
 use crate::heap::HeapId;
 use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
-use crate::object::{JsObject, ObjectData, ObjectFlags, PropSlots};
+use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value, ValueKind};
@@ -678,13 +678,10 @@ impl<'s> ExecCtx<'_, 's> {
             if pending.is_some() {
                 function.data = Some(HostBox::place(&heap.ledger, &mut pending)?);
             }
-            let data = ObjectData::HostFunction(function);
-            Ok(heap.objects.insert_reserved(JsObject {
-                shape,
-                props,
-                flags,
-                data,
-            }))
+            let data = ObjectKind::HostFunction(function);
+            Ok(heap
+                .objects
+                .insert_reserved(JsObject::new(shape, props, flags, data)))
         })?;
         self.root(Value::object(id))
     }
@@ -737,12 +734,12 @@ impl<'s> ExecCtx<'_, 's> {
             heap.objects.try_reserve_slot(&heap.ledger)?;
             // The data goes in last, so nothing after it can fail and drop it.
             let data = HostBox::place(&heap.ledger, &mut pending)?;
-            Ok(heap.objects.insert_reserved(JsObject {
+            Ok(heap.objects.insert_reserved(JsObject::new(
                 shape,
-                props: PropSlots::new(),
-                flags: ObjectFlags::EXTENSIBLE,
-                data: ObjectData::Embedder(data),
-            }))
+                PropSlots::new(),
+                ObjectFlags::EXTENSIBLE,
+                ObjectKind::Embedder(data),
+            )))
         })?;
         self.root(Value::object(id))
     }

@@ -192,7 +192,7 @@ pub(super) fn dispatch<'s>(
                 target,
                 |realm| realm.iterator_proto,
                 ObjectFlags::EXTENSIBLE,
-                |_| Ok(ObjectData::Ordinary),
+                |_| Ok(ObjectKind::Ordinary),
             )?;
             Ok(ctx.get(object))
         }
@@ -290,7 +290,7 @@ fn new_iterator<'s>(
     data: impl Fn() -> IteratorKind,
 ) -> JsResult<Handle<'s>> {
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::Iterator(TrackedBox::new(
+        Ok(ObjectKind::Iterator(TrackedBox::new(
             ledger,
             IteratorData { kind: data() },
         )?))

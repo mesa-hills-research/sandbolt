@@ -135,7 +135,7 @@ pub(crate) fn new_promise_capability<'s>(
     {
         let proto = ctx.intrinsic_in(ctor_realm, family::PROMISE_PROTO)?;
         let promise = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-            Ok(ObjectData::Promise(TrackedBox::new(
+            Ok(ObjectKind::Promise(TrackedBox::new(
                 ledger,
                 PromiseData::default(),
             )?))
@@ -181,7 +181,7 @@ fn state_data(ctx: &ExecCtx<'_, '_>, state: Handle<'_>) -> InternalData {
     let ObjectData::Internal(data) = &ctx.heap().object(id).data else {
         unreachable!()
     };
-    **data
+    ***data
 }
 
 fn update_state<'a>(ctx: &'a mut ExecCtx<'_, '_>, state: Handle<'_>) -> &'a mut InternalData {
@@ -245,7 +245,7 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value>
         family::PROMISE_PROTO,
         ObjectFlags::EXTENSIBLE,
         |heap| {
-            Ok(ObjectData::Promise(TrackedBox::new(
+            Ok(ObjectKind::Promise(TrackedBox::new(
                 &heap.ledger,
                 PromiseData::default(),
             )?))
@@ -1019,7 +1019,7 @@ fn finish_element<'s>(
 fn aggregate_error<'s>(ctx: &mut ExecCtx<'_, 's>, errors: Handle<'s>) -> JsResult<Handle<'s>> {
     let proto = ctx.realm().aggregate_error_proto;
     let error = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::Error(TrackedBox::new(
+        Ok(ObjectKind::Error(TrackedBox::new(
             ledger,
             ErrorData {
                 kind: ErrorKind::Aggregate,

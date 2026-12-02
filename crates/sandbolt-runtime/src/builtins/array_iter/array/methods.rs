@@ -458,7 +458,7 @@ fn plain_index_prototypes(heap: &Heap, object: &JsObject, index: Option<u32>) ->
                     return false;
                 }
             }
-            ObjectData::Ordinary => (),
+            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => (),
             _ => return false,
         }
         let shape = heap.shape(proto.shape);

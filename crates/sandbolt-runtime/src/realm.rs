@@ -9,7 +9,7 @@ use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::{
     ArrayData, AsyncWait, ErrorData, ErrorKind, NativeFunctionData, ObjectData, ObjectFlags,
-    PropSlots,
+    ObjectKind, PropSlots,
 };
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::{PropFlags, Shape, ShapeProp};
@@ -71,12 +71,12 @@ impl EmergencyError {
         let props = PropSlots::one(message);
         let object = heap.objects.insert(
             &heap.ledger,
-            crate::object::JsObject {
+            crate::object::JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE,
-                data: ObjectData::Error(data),
-            },
+                ObjectFlags::EXTENSIBLE,
+                ObjectKind::Error(data),
+            ),
         )?;
         Ok(Self { object, shape })
     }
@@ -90,8 +90,8 @@ impl EmergencyError {
         error.stack = Value::UNDEFINED;
         error.frames = TrackedVec::new();
         // Each realm retains one emergency object with its original shape and message.
-        object.props.clear();
-        object.props.push_reserved(message);
+        object.props_mut().clear();
+        object.props_mut().push_reserved(message);
         object.shape = self.shape;
         object.flags = ObjectFlags::EXTENSIBLE;
         Value::object(self.object)
@@ -200,8 +200,8 @@ macro_rules! intrinsics {
             heap.realms.try_reserve_slot(&heap.ledger)?;
             let ordinary = ObjectFlags::EXTENSIBLE;
             let proto = ordinary | ObjectFlags::IS_PROTOTYPE;
-            let $object = heap.insert_object(None, proto | ObjectFlags::IMMUTABLE_PROTO, ObjectData::Ordinary)?;
-            let function_proto = heap.insert_object(Some($object), proto, ObjectData::Ordinary)?;
+            let $object = heap.insert_object(None, proto | ObjectFlags::IMMUTABLE_PROTO, ObjectKind::Ordinary)?;
+            let function_proto = heap.insert_object(Some($object), proto, ObjectKind::Ordinary)?;
             let native_fn_shape = heap.shapes.insert(
                 &heap.ledger,
                 Shape::build(
@@ -246,17 +246,17 @@ macro_rules! intrinsics {
                     false,
                 )?,
             )?;
-            let throw_type_error = heap.insert_object(Some(function_proto), ObjectFlags::default(), ObjectData::Ordinary)?;
-            let global_object = heap.insert_object(Some($object), ordinary, ObjectData::Ordinary)?;
-            $( let $proto = heap.insert_object(Some($parent), proto, ObjectData::Ordinary)?; )+
-            let array_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let regexp_string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let iterator_helper_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let iterator_wrap_proto = heap.insert_object(Some($iterator), proto, ObjectData::Ordinary)?;
-            let async_from_sync_iterator_proto = heap.insert_object(Some($async_iterator), proto, ObjectData::Ordinary)?;
-            let for_in_iterator_proto = heap.insert_object(Some($object), proto, ObjectData::Ordinary)?;
-            let callsite_proto = heap.insert_object(Some($object), proto, ObjectData::Ordinary)?;
+            let throw_type_error = heap.insert_object(Some(function_proto), ObjectFlags::default(), ObjectKind::Ordinary)?;
+            let global_object = heap.insert_object(Some($object), ordinary, ObjectKind::Ordinary)?;
+            $( let $proto = heap.insert_object(Some($parent), proto, ObjectKind::Ordinary)?; )+
+            let array_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectKind::Ordinary)?;
+            let string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectKind::Ordinary)?;
+            let regexp_string_iterator_proto = heap.insert_object(Some($iterator), proto, ObjectKind::Ordinary)?;
+            let iterator_helper_proto = heap.insert_object(Some($iterator), proto, ObjectKind::Ordinary)?;
+            let iterator_wrap_proto = heap.insert_object(Some($iterator), proto, ObjectKind::Ordinary)?;
+            let async_from_sync_iterator_proto = heap.insert_object(Some($async_iterator), proto, ObjectKind::Ordinary)?;
+            let for_in_iterator_proto = heap.insert_object(Some($object), proto, ObjectKind::Ordinary)?;
+            let callsite_proto = heap.insert_object(Some($object), proto, ObjectKind::Ordinary)?;
             let oom_error = EmergencyError::new(heap, $internal_error, ErrorKind::Internal, "out of memory")?;
             let stack_error = EmergencyError::new(heap, $range_error, ErrorKind::Range, "Maximum call stack size exceeded")?;
             let time_origin_instant = Instant::now();
@@ -299,9 +299,9 @@ macro_rules! intrinsics {
             heap.building_shapes = true;
             let constructors = (|| {
                 let data = native_payload(realm, NativeFnId::EMPTY);
-                heap.objects.write(function_proto).unwrap().data = data;
+                heap.objects.write(function_proto).unwrap().set_kind(&heap.ledger, data)?;
                 let data = native_payload(realm, crate::builtins::core::THROW_TYPE_ERROR);
-                heap.objects.write(throw_type_error).unwrap().data = data;
+                heap.objects.write(throw_type_error).unwrap().set_kind(&heap.ledger, data)?;
                 let empty = JsString::from_str(&heap.ledger, "")?;
                 let empty = Value::string(heap.strings.insert(&heap.ledger, empty)?);
                 install_property(heap, throw_type_error, PropKey::atom(Atom::LENGTH), PropFlags::default(), Value::int32(0))?;
@@ -309,7 +309,7 @@ macro_rules! intrinsics {
                 let data = TrackedBox::new(&heap.ledger, ArrayData { elements: TrackedVec::new(), length: 0, length_writable: true, realm })?;
                 let array = heap.objects.write($array).unwrap();
                 array.flags |= ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY;
-                array.data = ObjectData::Array(data);
+                array.set_kind(&heap.ledger, ObjectKind::Array(data))?;
                 let ctor_init_shape = ctor_proto_shape.unwrap_or(ctor_shape);
                 let init_empty = ctor_proto_shape.is_none().then_some(empty);
                 let object_ctor = bootstrap_ctor(heap, realm, ctor_init_shape, init_empty, $object)?;
@@ -481,12 +481,12 @@ fn bootstrap_ctor(
     }
     let ctor = heap.objects.insert(
         &heap.ledger,
-        crate::object::JsObject {
-            shape: ctor_init_shape,
+        crate::object::JsObject::new(
+            ctor_init_shape,
             props,
-            flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_CONSTRUCTOR,
-            data: payload,
-        },
+            ObjectFlags::EXTENSIBLE | ObjectFlags::IS_CONSTRUCTOR,
+            payload,
+        ),
     )?;
     install_property(
         heap,
@@ -498,8 +498,8 @@ fn bootstrap_ctor(
     Ok(ctor)
 }
 
-fn native_payload(realm: RealmId, function: NativeFnId) -> ObjectData {
-    ObjectData::NativeFunction(NativeFunctionData { function, realm })
+fn native_payload(realm: RealmId, function: NativeFnId) -> ObjectKind {
+    ObjectKind::NativeFunction(NativeFunctionData { function, realm })
 }
 
 fn bootstrap_methods(heap: &mut Heap, realm: RealmId) -> AllocResult<()> {
@@ -619,7 +619,7 @@ fn install_property(
         let ledger = heap.ledger.clone();
         let shape = heap.shapes.write(id).unwrap();
         let obj = heap.objects.write(object).unwrap();
-        return shape.push_building_prop(&ledger, &mut obj.props, change, value);
+        return shape.push_building_prop(&ledger, &mut obj.props_mut(), change, value);
     }
     if heap.building_shapes {
         // Room for the value first, so a failure leaves no shape that no
@@ -627,7 +627,7 @@ fn install_property(
         heap.objects
             .write(object)
             .unwrap()
-            .props
+            .props_mut()
             .try_reserve(&heap.ledger, 1)?;
         let shape = heap.shape(id);
         let next = Shape::build_building(
@@ -639,7 +639,7 @@ fn install_property(
         )?;
         let new_id = heap.shapes.insert(&heap.ledger, next)?;
         let obj = heap.objects.write(object).unwrap();
-        obj.props.push_reserved(value);
+        obj.props_mut().push_reserved(value);
         obj.shape = new_id;
         return Ok(());
     }
@@ -671,7 +671,7 @@ fn install_property(
         new_id
     };
     let obj = heap.objects.write(object).unwrap();
-    obj.props.push(&heap.ledger, value)?;
+    obj.props_mut().push(&heap.ledger, value)?;
     obj.shape = new_id;
     Ok(())
 }
@@ -712,12 +712,12 @@ pub(crate) fn new_uri_error(heap: &mut Heap, realm: RealmId) -> AllocResult<ObjI
     )?;
     heap.objects.insert(
         &heap.ledger,
-        crate::object::JsObject {
+        crate::object::JsObject::new(
             shape,
-            props: PropSlots::one(message),
-            flags: ObjectFlags::EXTENSIBLE,
-            data: ObjectData::Error(data),
-        },
+            PropSlots::one(message),
+            ObjectFlags::EXTENSIBLE,
+            ObjectKind::Error(data),
+        ),
     )
 }
 
@@ -740,7 +740,7 @@ pub(crate) fn bootstrap_error_message(
     let object = heap.insert_object(
         Some(proto),
         ObjectFlags::EXTENSIBLE,
-        ObjectData::Error(data),
+        ObjectKind::Error(data),
     )?;
     let flags = PropFlags::WRITABLE | PropFlags::CONFIGURABLE;
     install_property(heap, object, PropKey::atom(Atom::MESSAGE), flags, message)?;

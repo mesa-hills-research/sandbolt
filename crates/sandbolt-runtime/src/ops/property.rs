@@ -2,8 +2,8 @@ use crate::atom::{Atom, AtomTable, KeyKind, PropKey};
 use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    Accessor, ErrorKind, JsObject, NativeFunctionData, ObjectData, ObjectFlags, PropSlots,
-    ProxyData,
+    Accessor, ErrorKind, JsObject, NativeFunctionData, ObjectData, ObjectFlags, ObjectKind,
+    PropSlots, ProxyData,
 };
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
@@ -89,7 +89,7 @@ fn own(heap: &Heap, id: ObjId, key: PropKey) -> Option<(Value, PropFlags)> {
         }
     }
     let (index, flags) = heap.shape(object.shape).find(key)?;
-    Some((object.props[index], flags))
+    Some((object.props()[index], flags))
 }
 
 fn alloc_auto_native_name(
@@ -216,20 +216,20 @@ fn materialize_auto_native(
             let props = PropSlots::two(Value::int32(i32::from(length)), Value::string(name_id));
             let fn_obj = heap.objects.insert(
                 &heap.ledger,
-                JsObject {
+                JsObject::new(
                     shape,
                     props,
-                    flags: ObjectFlags::EXTENSIBLE,
-                    data: ObjectData::NativeFunction(NativeFunctionData {
+                    ObjectFlags::EXTENSIBLE,
+                    ObjectKind::NativeFunction(NativeFunctionData {
                         function: NativeFnId(fn_id_raw),
                         realm: realm_id,
                     }),
-                },
+                ),
             )?;
             let value = Value::object(fn_obj);
             let owner_shape = heap.object(obj_id).shape;
             if let Some((slot, _)) = heap.shape(owner_shape).find(key) {
-                let slot_ref = &mut heap.objects.write(obj_id).unwrap().props[slot];
+                let slot_ref = &mut heap.objects.write(obj_id).unwrap().props_mut()[slot];
                 if *slot_ref == raw {
                     *slot_ref = value;
                 }
@@ -260,7 +260,7 @@ fn materialize_intrinsic(
         let heap = &mut ctx.runtime.heap;
         let owner_shape = heap.object(obj_id).shape;
         if let Some((slot, _)) = heap.shape(owner_shape).find(key) {
-            let slot_ref = &mut heap.objects.write(obj_id).unwrap().props[slot];
+            let slot_ref = &mut heap.objects.write(obj_id).unwrap().props_mut()[slot];
             if *slot_ref == raw {
                 *slot_ref = value;
             }
@@ -295,15 +295,15 @@ fn materialize_accessor_fn(
             let props = PropSlots::two(Value::int32(i32::from(length)), Value::string(name_id));
             let fn_obj = heap.objects.insert(
                 &heap.ledger,
-                JsObject {
+                JsObject::new(
                     shape,
                     props,
-                    flags: ObjectFlags::EXTENSIBLE,
-                    data: ObjectData::NativeFunction(NativeFunctionData {
+                    ObjectFlags::EXTENSIBLE,
+                    ObjectKind::NativeFunction(NativeFunctionData {
                         function: NativeFnId(fn_id_raw),
                         realm: realm_id,
                     }),
-                },
+                ),
             )?;
             let value = Value::object(fn_obj);
             let acc = heap.accessors.write(acc_id).unwrap();
@@ -614,7 +614,7 @@ pub fn new_proxy<'s>(
     );
     let callable = super::call::is_callable(ctx.heap(), target);
     ctx.make_object(None, flags, |ledger| {
-        Ok(ObjectData::Proxy(TrackedBox::new(
+        Ok(ObjectKind::Proxy(TrackedBox::new(
             ledger,
             ProxyData {
                 target: Some(target),
@@ -1143,7 +1143,7 @@ fn set_property_with_receiver_outcome<'s>(
                 if !flags.contains(PropFlags::ACCESSOR) && flags.contains(PropFlags::WRITABLE) {
                     let raw = ctx.get(value);
                     let is_proto = obj.flags.contains(ObjectFlags::IS_PROTOTYPE);
-                    ctx.runtime.heap.objects.write(id).unwrap().props[index] = raw;
+                    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[index] = raw;
                     if is_proto {
                         invalidate_array_prototypes(ctx, id);
                     }
@@ -1885,18 +1885,18 @@ fn define_new_slot(
     let old_shape = object.shape;
     let shape = heap.shape(old_shape);
     if shape.is_dictionary() {
-        if shape.dict_has_spare_capacity(&object.props) {
+        if shape.dict_has_spare_capacity(object.props_capacity()) {
             let heap = &mut ctx.runtime.heap;
             let shape = heap.shapes.write(old_shape).unwrap();
             let object = heap.objects.write(id).unwrap();
-            shape.dict_insert_reserved(&mut object.props, change, value);
+            shape.dict_insert_reserved(&mut object.props_mut(), change, value);
             return Ok(());
         }
         return ctx.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let shape = heap.shapes.write(old_shape).unwrap();
             let object = heap.objects.write(id).unwrap();
-            shape.dict_insert(&heap.ledger, &mut object.props, change, value)
+            shape.dict_insert(&heap.ledger, &mut object.props_mut(), change, value)
         });
     }
     if shape.is_building() {
@@ -1905,7 +1905,7 @@ fn define_new_slot(
             let ledger = heap.ledger.clone();
             let shape = heap.shapes.write(old_shape).unwrap();
             let object = heap.objects.write(id).unwrap();
-            shape.push_building_prop(&ledger, &mut object.props, change, value)
+            shape.push_building_prop(&ledger, &mut object.props_mut(), change, value)
         });
     }
     if ctx.heap().building_shapes {
@@ -1914,7 +1914,7 @@ fn define_new_slot(
             // Room for the value first, so a failure leaves no shape that no
             // object holds.
             let object = heap.objects.write(id).unwrap();
-            object.props.try_reserve(&heap.ledger, 1)?;
+            object.props_mut().try_reserve(&heap.ledger, 1)?;
             let shape = heap.shape(old_shape);
             let next = Shape::build_building(
                 &heap.ledger,
@@ -1925,18 +1925,18 @@ fn define_new_slot(
             )?;
             let next = heap.shapes.insert(&heap.ledger, next)?;
             let object = heap.objects.write(id).unwrap();
-            object.props.push_reserved(value);
+            object.props_mut().push_reserved(value);
             object.shape = next;
             Ok(())
         });
     }
-    if object.props.len() < object.props.capacity()
+    if object.props().len() < object.props_capacity()
         && shape.props.len() < MAX_SHARED_SHAPE_PROPS
         && let Some(next) =
             shape.find_transition(change, |target| heap.shapes.get_weak(target).is_some())
     {
         let object = ctx.runtime.heap.objects.write(id).unwrap();
-        object.props.push_reserved(value);
+        object.props_mut().push_reserved(value);
         object.shape = next;
         return Ok(());
     }
@@ -1970,7 +1970,7 @@ fn define_new_slot(
             next
         };
         let object = heap.objects.write(id).unwrap();
-        object.props.push(&heap.ledger, value)?;
+        object.props_mut().push(&heap.ledger, value)?;
         object.shape = next;
         Ok(())
     })
@@ -2005,12 +2005,12 @@ fn define_slot(
         return define_new_slot(ctx, id, change, value);
     };
     if flags == change.flags {
-        ctx.runtime.heap.objects.write(id).unwrap().props[index] = value;
+        ctx.runtime.heap.objects.write(id).unwrap().props_mut()[index] = value;
         return Ok(());
     }
     if ctx.heap().shape(old_shape).is_mutable() {
         ctx.runtime.heap.shapes.write(old_shape).unwrap().props[index].flags = change.flags;
-        ctx.runtime.heap.objects.write(id).unwrap().props[index] = value;
+        ctx.runtime.heap.objects.write(id).unwrap().props_mut()[index] = value;
         return Ok(());
     }
     if ctx.heap().building_shapes {
@@ -2022,7 +2022,7 @@ fn define_slot(
             next.props[index] = change;
             let next = heap.shapes.insert(&heap.ledger, next)?;
             let object = heap.objects.write(id).unwrap();
-            object.props[index] = value;
+            object.props_mut()[index] = value;
             object.shape = next;
             Ok(())
         });
@@ -2044,7 +2044,7 @@ fn define_slot(
         )?;
         let next = heap.shapes.insert(&heap.ledger, next)?;
         let object = heap.objects.write(id).unwrap();
-        object.props[index] = value;
+        object.props_mut()[index] = value;
         object.shape = next;
         Ok(())
     })
@@ -2085,7 +2085,7 @@ fn downgrade(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<()> {
         props.try_reserve_exact(&heap.ledger, count)?;
         for value in shape
             .live_props()
-            .map(|(i, _)| object.props[i])
+            .map(|(i, _)| object.props()[i])
             .chain(indices().map(|(_, val)| val))
         {
             props.push_reserved(value);
@@ -2093,7 +2093,7 @@ fn downgrade(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<()> {
         let new_shape = heap.shapes.insert(&heap.ledger, new_shape)?;
         let object = heap.objects.write(id).unwrap();
         object.shape = new_shape;
-        object.props = props;
+        object.set_props(props);
         object.flags.set(ObjectFlags::FAST_ARRAY, false);
         let ObjectData::Array(array) = &mut object.data else {
             unreachable!()
@@ -2168,13 +2168,13 @@ fn set_length(ctx: &mut ExecCtx<'_, '_>, id: ObjId, desc: PropertyDescriptor) ->
             props.try_reserve_exact(&heap.ledger, count)?;
             for (i, prop) in shape.live_props() {
                 if keep(&prop) {
-                    props.push_reserved(heap.object(id).props[i]);
+                    props.push_reserved(heap.object(id).props()[i]);
                 }
             }
             let next = heap.shapes.insert(&heap.ledger, next)?;
             let object = heap.objects.write(id).unwrap();
             object.shape = next;
-            object.props = props;
+            object.set_props(props);
             Ok(())
         })?;
     }
@@ -2208,8 +2208,11 @@ pub fn delete_property<'s>(
                 let heap = &mut ctx.runtime.heap;
                 let shape = heap.shapes.write(shape_id).unwrap();
                 let object = heap.objects.write(id).unwrap();
-                return match shape.dict_delete_if_configurable(&heap.ledger, &mut object.props, key)
-                {
+                return match shape.dict_delete_if_configurable(
+                    &heap.ledger,
+                    &mut object.props_mut(),
+                    key,
+                ) {
                     Some(true) => {
                         if is_proto {
                             invalidate_array_prototypes(ctx, id);
@@ -2274,12 +2277,12 @@ pub fn delete_property<'s>(
             let ledger = heap.ledger.clone();
             let shape = heap.shapes.write(old_shape).unwrap();
             let object = heap.objects.write(id).unwrap();
-            shape.dict_delete(&ledger, &mut object.props, key);
+            shape.dict_delete(&ledger, &mut object.props_mut(), key);
         } else if ctx.heap().shape(old_shape).is_building() {
             let (index, _) = ctx.heap().shape(old_shape).find(key).unwrap();
             let heap = &mut ctx.runtime.heap;
             heap.shapes.write(old_shape).unwrap().props.remove(index);
-            heap.objects.write(id).unwrap().props.remove(index);
+            heap.objects.write(id).unwrap().props_mut().remove(index);
         } else {
             let (index, _) = ctx.heap().shape(old_shape).find(key).unwrap();
             ctx.allocate(|runtime| {
@@ -2301,7 +2304,7 @@ pub fn delete_property<'s>(
                 )?;
                 let next = heap.shapes.insert(&heap.ledger, next)?;
                 let object = heap.objects.write(id).unwrap();
-                object.props.remove(index);
+                object.props_mut().remove(index);
                 object.shape = next;
                 Ok(())
             })?;
@@ -2640,7 +2643,7 @@ pub(crate) fn private_own(ctx: &ExecCtx<'_, '_>, object: ObjId, key: PropKey) ->
 pub(crate) fn private_write(ctx: &mut ExecCtx<'_, '_>, object: ObjId, key: PropKey, value: Value) {
     let id = ctx.heap().object(object).shape;
     let (index, _) = ctx.heap().shape(id).find(key).unwrap();
-    ctx.runtime.heap.objects.write(object).unwrap().props[index] = value;
+    ctx.runtime.heap.objects.write(object).unwrap().props_mut()[index] = value;
 }
 
 pub(crate) fn private_define(

@@ -92,7 +92,7 @@ impl Probe {
         let key = self.key(name);
         let object = self.heap().object(id);
         let (slot, _) = self.heap().shape(object.shape).find(key).unwrap();
-        object.props[slot]
+        object.props()[slot]
     }
 
     /// The var ref of a closure's first captured variable.

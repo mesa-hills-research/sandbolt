@@ -63,7 +63,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             kind,
             style,
         },
-        ObjectData::ListFormat,
+        ObjectKind::ListFormat,
     )
 }
 
@@ -79,7 +79,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<ListFor
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::ListFormat(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.ListFormat receiver"))
 }

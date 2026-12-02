@@ -347,7 +347,7 @@ fn array_create<'s>(ctx: &mut ExecCtx<'_, 's>, len: u64, proto: ObjId) -> JsResu
         Some(proto),
         ObjectFlags::EXTENSIBLE | ObjectFlags::FAST_ARRAY | ObjectFlags::IS_EXOTIC,
         |ledger| {
-            Ok(ObjectData::Array(TrackedBox::new(
+            Ok(ObjectKind::Array(TrackedBox::new(
                 ledger,
                 ArrayData {
                     elements: TrackedVec::new(),
@@ -470,9 +470,7 @@ fn index_free_source_shapes(
     Option<(ObjId, crate::value::ShapeId)>,
 )> {
     let src_obj = heap.object(src_id);
-    if !matches!(src_obj.data, ObjectData::Ordinary)
-        || src_obj.flags.contains(ObjectFlags::IS_EXOTIC)
-    {
+    if !src_obj.data.is_ordinary() || src_obj.flags.contains(ObjectFlags::IS_EXOTIC) {
         return None;
     }
     let src_shape_id = src_obj.shape;
@@ -484,9 +482,7 @@ fn index_free_source_shapes(
         return Some((src_shape_id, None));
     };
     let proto_obj = heap.object(proto_id);
-    if !matches!(proto_obj.data, ObjectData::Ordinary)
-        || proto_obj.flags.contains(ObjectFlags::IS_EXOTIC)
-    {
+    if !proto_obj.data.is_ordinary() || proto_obj.flags.contains(ObjectFlags::IS_EXOTIC) {
         return None;
     }
     let proto_shape_id = proto_obj.shape;

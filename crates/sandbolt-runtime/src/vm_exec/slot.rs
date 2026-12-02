@@ -958,7 +958,7 @@ fn read_global(
     match super::cache::global_slot(
         heap, function, cell, atom, object, false, false, epoch, modules, realm,
     )? {
-        super::cache::GlobalBinding::Property { slot, .. } => Some(object.props[slot]),
+        super::cache::GlobalBinding::Property { slot, .. } => Some(object.props()[slot]),
         super::cache::GlobalBinding::Lexical { binding, .. } => {
             match heap.var_refs.get(binding)?.state {
                 VarRefState::Closed(v) if v != Value::UNINITIALIZED => Some(v),
@@ -981,7 +981,7 @@ fn get_element(heap: &crate::heap::Heap, object: Value, index: Value) -> Option<
             .filter(|&v| v != Value::EMPTY),
         ObjectData::TypedArray(view) => {
             let i = usize::try_from(int(index)?).ok()?;
-            crate::builtins::typed_atomics::fast_typed_array_get(heap, **view, i)
+            crate::builtins::typed_atomics::fast_typed_array_get(heap, ***view, i)
         }
         _ => None,
     }
@@ -1022,7 +1022,7 @@ fn put_element(
             true
         }
         ObjectData::TypedArray(view) => {
-            let view = **view;
+            let view = ***view;
             let Some(i) = int(index).and_then(|i| usize::try_from(i).ok()) else {
                 return false;
             };

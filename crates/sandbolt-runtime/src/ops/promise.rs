@@ -1,7 +1,7 @@
 use crate::ledger::TrackedBox;
 #[cfg(any(test, feature = "internal"))]
-use crate::object::Reaction;
-use crate::object::{ObjectData, ObjectFlags, PromiseData};
+use crate::object::{ObjectData, Reaction};
+use crate::object::{ObjectFlags, ObjectKind, PromiseData};
 use crate::root::{ExecCtx, Handle};
 use crate::value::JsResult;
 #[cfg(any(test, feature = "internal"))]
@@ -10,7 +10,7 @@ use crate::vm::Job;
 pub fn new_promise<'s>(ctx: &mut ExecCtx<'_, 's>) -> JsResult<Handle<'s>> {
     let proto = ctx.intrinsic(crate::builtins::family::PROMISE_PROTO)?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::Promise(TrackedBox::new(
+        Ok(ObjectKind::Promise(TrackedBox::new(
             ledger,
             PromiseData::default(),
         )?))

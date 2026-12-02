@@ -3,7 +3,7 @@ use crate::builtins::{make_native_fn, set_fn_metadata};
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{Accessor, BoundFunctionData, ObjectData, ObjectFlags};
+use crate::object::{Accessor, BoundFunctionData, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::property::PropertyDescriptor;
 use crate::shape::{Shape, ShapeProp};
 use crate::value::{ObjId, ShapeId, StrId, ValueKind};
@@ -230,7 +230,7 @@ fn bind<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, args: Args<'s>) -> Js
                 args,
             },
         )?;
-        heap.insert_object(proto, flags, ObjectData::BoundFunction(payload))
+        heap.insert_object(proto, flags, ObjectKind::BoundFunction(payload))
     })?;
     let bound = ctx.root(Value::object(bound_id))?;
     let length_key = PropKey::atom(Atom::LENGTH);

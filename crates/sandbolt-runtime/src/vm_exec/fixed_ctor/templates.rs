@@ -21,7 +21,7 @@ use crate::arena::Arena;
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::heap::{BigIntData, Heap, HeapBudget};
 use crate::ledger::{AllocResult, TrackedBox};
-use crate::object::{JsObject, ObjectData, ObjectFlags, PropSlots};
+use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::shape::{PropFlags, Shape, ShapeProp};
 use crate::string::JsString;
 use crate::value::{BcId, ModId, ObjId, ShapeId, Value, ValueKind};
@@ -288,7 +288,7 @@ fn holds(parts: &Parts<'_>, core: &Core, callee: Value) -> bool {
     callee == Value::object(core.ctor)
         && objects.get_weak(core.ctor).is_some_and(|ctor| {
             ctor.shape == core.ctor_shape
-                && ctor.props[core.proto_slot as usize] == Value::object(core.proto)
+                && ctor.props()[core.proto_slot as usize] == Value::object(core.proto)
         })
         && core.witnesses[..usize::from(core.witness_count)]
             .iter()
@@ -298,7 +298,7 @@ fn holds(parts: &Parts<'_>, core: &Core, callee: Value) -> bool {
             .all(|&(id, slot, value)| {
                 objects
                     .get_weak(id)
-                    .is_some_and(|o| o.props[slot as usize] == value)
+                    .is_some_and(|o| o.props()[slot as usize] == value)
             })
         && parts.shapes.get_weak(core.finish).is_some()
         && parts.bytecode.get_weak(core.body).is_some()
@@ -332,7 +332,7 @@ fn plan(
         let read = path.iter().all(|&(id, shape, slot, value)| {
             objects
                 .get_weak(id)
-                .is_some_and(|o| o.shape == shape && o.props[slot as usize] == value)
+                .is_some_and(|o| o.shape == shape && o.props()[slot as usize] == value)
         });
         let callee = Value::object(inner.core.ctor);
         if inner.lexical_epoch != parts.lexical_epoch || !read || !holds(parts, &inner.core, callee)
@@ -405,14 +405,10 @@ fn insert(
             props
         }
     };
+    let kind = ObjectKind::Ordinary;
     objects.insert(
         ledger,
-        JsObject {
-            shape: finish,
-            props,
-            flags: ObjectFlags::EXTENSIBLE,
-            data: ObjectData::Ordinary,
-        },
+        JsObject::new(finish, props, ObjectFlags::EXTENSIBLE, kind),
     )
 }
 
@@ -601,7 +597,7 @@ fn prove(
                     return Err(true);
                 }
                 let (slot, flags) = shape.find(key).ok_or(true)?;
-                value = object.props[slot];
+                value = object.props()[slot];
                 if flags.contains(PropFlags::ACCESSOR) || value.is_auto_native() {
                     return Err(true);
                 }
@@ -678,7 +674,8 @@ fn data_property(
         let ordinary = !object.flags.contains(ObjectFlags::IS_EXOTIC)
             && matches!(
                 object.data,
-                ObjectData::Ordinary
+                ObjectData::Ordinary { .. }
+                    | ObjectData::OrdinarySpilled(_)
                     | ObjectData::BytecodeFunction(_)
                     | ObjectData::NativeFunction(_)
             );
@@ -688,7 +685,7 @@ fn data_property(
         }
         witnesses.add(current, object.shape)?;
         if let Some((slot, flags)) = shape.find(key) {
-            let value = object.props[slot];
+            let value = object.props()[slot];
             return (!flags.contains(PropFlags::ACCESSOR) && !value.is_auto_native())
                 .then_some((current, slot, value));
         }
@@ -801,7 +798,7 @@ fn prove_core(
     if ctor_shape.is_mutable() || flags.contains(PropFlags::ACCESSOR) {
         return Err(true);
     }
-    let proto = ctor.props[proto_slot].as_object().ok_or(true)?;
+    let proto = ctor.props()[proto_slot].as_object().ok_or(true)?;
     let mut witnesses = Witnesses {
         list: [(ObjId::from_parts(0, 0), ShapeId::from_parts(0, 0)); MAX_WITNESSES],
         count: 0,
@@ -945,7 +942,7 @@ mod tests {
         let global = heap.object(heap.realm(engine.default_realm()).global_object);
         let key = heap.atoms.find_str(&heap.strings, "values").unwrap();
         let (slot, _) = heap.shape(global.shape).find(key).unwrap();
-        let ObjectData::Array(array) = &heap.object(global.props[slot].as_object().unwrap()).data
+        let ObjectData::Array(array) = &heap.object(global.props()[slot].as_object().unwrap()).data
         else {
             panic!("expected an array");
         };

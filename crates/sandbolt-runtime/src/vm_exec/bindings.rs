@@ -4,7 +4,9 @@ use crate::arena::Arena;
 use crate::atom::{Atom, PropKey};
 use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{ArgumentsData, ErrorKind, MappedArgumentsData, ObjectData, ObjectFlags};
+use crate::object::{
+    ArgumentsData, ErrorKind, MappedArgumentsData, ObjectData, ObjectFlags, ObjectKind,
+};
 use crate::ops::{convert, property};
 use crate::root::{ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -395,7 +397,7 @@ fn global_data_slot(
     let id = ctx.realm().global_object;
     let object = ctx.heap().object(id);
     let (index, flags) = ctx.heap().shape(object.shape).find(key)?;
-    let value = object.props[index];
+    let value = object.props()[index];
     (!matches!(value.decode(), ValueKind::Accessor(_)) && !value.is_auto_native())
         .then_some((id, index, value, flags))
 }
@@ -500,7 +502,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.runtime.vm.stack[tail - 1];
-                    ctx.runtime.heap.objects.write(id).unwrap().props[slot_index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[slot_index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     ctx.runtime.vm.stack.truncate(tail - 1);
                     return Ok(());
@@ -537,7 +539,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.runtime.vm.stack[tail - 1];
-                    ctx.runtime.heap.objects.write(id).unwrap().props[slot_index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[slot_index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     ctx.runtime.vm.stack.truncate(tail - 3);
                     return Ok(());
@@ -580,7 +582,7 @@ pub(super) fn binding_op(
                     && flags.contains(PropFlags::WRITABLE)
                 {
                     let value = ctx.get(h(1));
-                    ctx.runtime.heap.objects.write(id).unwrap().props[index] = value;
+                    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[index] = value;
                     property::invalidate_array_prototypes(ctx, id);
                     return Ok((1, [Value::EMPTY; 2], None));
                 }
@@ -917,14 +919,14 @@ pub(super) fn arguments(
     let proto = ctx.realm().object_proto;
     let object = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(if mapped {
-            ObjectData::MappedArguments(TrackedBox::new(
+            ObjectKind::MappedArguments(TrackedBox::new(
                 ledger,
                 MappedArgumentsData {
                     parameters: TrackedVec::from_slice(ledger, &parameters)?,
                 },
             )?)
         } else {
-            ObjectData::Arguments(TrackedBox::new(
+            ObjectKind::Arguments(TrackedBox::new(
                 ledger,
                 ArgumentsData {
                     elements: TrackedVec::new(),

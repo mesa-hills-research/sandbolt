@@ -180,7 +180,7 @@ pub(super) fn make_zoned(
         target,
         family::ZONED_DATE_TIME_PROTO,
         data,
-        ObjectData::ZonedDateTime,
+        ObjectKind::ZonedDateTime,
     )
 }
 

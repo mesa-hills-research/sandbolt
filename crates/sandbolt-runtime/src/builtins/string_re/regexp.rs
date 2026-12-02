@@ -260,7 +260,7 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value>
         target,
         |r| r.regexp_proto,
         object_flags,
-        |_| Ok(ObjectData::Ordinary),
+        |_| Ok(ObjectKind::Ordinary),
     )?;
     initialize(ctx, obj, pattern, flags, program)?;
     Ok(ctx.get(obj))
@@ -284,15 +284,15 @@ pub(crate) fn create<'s>(
         let props = PropSlots::one(Value::int32(0));
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
-                data: ObjectData::RegExp(RegExpData {
+                ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
+                ObjectKind::RegExp(RegExpData {
                     program: Arc::clone(&program),
                     realm,
                 }),
-            },
+            ),
         )
     })?;
     Ok(Value::object(obj))
@@ -316,9 +316,18 @@ fn initialize<'s>(
     };
     let id = ctx.object_id(obj)?;
     let realm = ctx.realm_id();
-    let object = ctx.runtime.heap.objects.write(id).unwrap();
-    let existing = matches!(object.data, ObjectData::RegExp(_));
-    object.data = ObjectData::RegExp(RegExpData { program, realm });
+    let existing = matches!(ctx.heap().object(id).data, ObjectData::RegExp(_));
+    ctx.allocate(|rt| {
+        let kind = ObjectKind::RegExp(RegExpData {
+            program: program.clone(),
+            realm,
+        });
+        rt.heap
+            .objects
+            .write(id)
+            .unwrap()
+            .set_kind(&rt.heap.ledger, kind)
+    })?;
     if existing {
         set_last_index(ctx, obj, 0.0)
     } else {
@@ -635,7 +644,7 @@ fn set_last_index<'s>(ctx: &mut ExecCtx<'_, 's>, obj: Handle<'s>, index: f64) ->
             } else {
                 Value::number(index)
             };
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = value;
+        ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] = value;
         return Ok(());
     }
     let val = ctx.root(Value::number(index))?;
@@ -777,7 +786,7 @@ fn fast_exec<const LITERAL: bool>(
     let index = if LITERAL {
         0
     } else {
-        match object.props[0].decode() {
+        match object.props()[0].decode() {
             ValueKind::Int32(index) if index >= 0 => index as usize,
             _ => return Ok(None),
         }
@@ -796,14 +805,14 @@ fn fast_exec<const LITERAL: bool>(
     let update = !LITERAL && program.compiled.flags.contains(F::GLOBAL | F::STICKY);
     let start = if update { index } else { 0 };
     if start > subject.len() as usize {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = Value::int32(0);
+        ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] = Value::int32(0);
         return Ok(Some(Value::NULL));
     }
     ctx.check_interrupt()?;
     if capture_count == 1 {
         let result = exec_match::<Single>(ctx, Program::Receiver(id), input, start, usize::MAX)?;
         if update {
-            ctx.runtime.heap.objects.write(id).unwrap().props[0] =
+            ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] =
                 index_value(result.map_or(0, |(_, end)| end));
         }
         let Some((start, end)) = result else {
@@ -826,7 +835,7 @@ fn fast_exec<const LITERAL: bool>(
     let result = exec_match::<Spans>(ctx, Program::Receiver(id), input, start, usize::MAX)?
         .filter(|spans| spans.as_slice()[0].is_some());
     if update {
-        ctx.runtime.heap.objects.write(id).unwrap().props[0] = index_value(
+        ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] = index_value(
             result
                 .as_ref()
                 .and_then(|spans| spans.as_slice()[0])
@@ -990,7 +999,7 @@ fn builtin_exec<'s>(
         return Ok(result);
     }
     let index = if Some(ctx.heap().object(id).shape) == ctx.realm().regexp_shape {
-        let raw = ctx.heap().object(id).props[0];
+        let raw = ctx.heap().object(id).props()[0];
         match raw.decode() {
             ValueKind::Int32(n) if n >= 0 => n as u64,
             _ => {
@@ -1097,12 +1106,12 @@ fn alloc_literal_result(
         props.push_reserved(capture);
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
-                data: ObjectData::Array(array),
-            },
+                ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
+                ObjectKind::Array(array),
+            ),
         )
     })
 }
@@ -1147,12 +1156,12 @@ fn alloc_result_array<'s>(
         props.push_reserved(groups_val);
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY,
-                data: ObjectData::Array(array),
-            },
+                ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY,
+                ObjectKind::Array(array),
+            ),
         )
     })
 }
@@ -1271,12 +1280,12 @@ fn build_spans_result(
         props.push_reserved(Value::UNDEFINED);
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY,
-                data: ObjectData::Array(array),
-            },
+                ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY,
+                ObjectKind::Array(array),
+            ),
         )
     })?;
     Ok(Value::object(obj))
@@ -1534,7 +1543,7 @@ fn match_all<'s>(ctx: &mut ExecCtx<'_, 's>, re: Handle<'s>, s: Handle<'s>) -> Js
     };
     let proto = ctx.realm().regexp_string_iterator_proto;
     let iterator = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::RegExpStringIterator(TrackedBox::new(
+        Ok(ObjectKind::RegExpStringIterator(TrackedBox::new(
             ledger,
             RegExpStringIteratorData { ..data },
         )?))

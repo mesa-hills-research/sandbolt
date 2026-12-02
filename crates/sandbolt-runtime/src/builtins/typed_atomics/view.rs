@@ -91,7 +91,7 @@ pub(super) fn construct<'s>(
         byte_length,
     };
     let result = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::DataView(TrackedBox::new(ledger, data)?))
+        Ok(ObjectKind::DataView(TrackedBox::new(ledger, data)?))
     })?;
     Ok(ctx.get(result))
 }
@@ -119,7 +119,7 @@ pub(super) fn dispatch<'s>(
     let ObjectData::DataView(view) = &ctx.heap().object(obj).data else {
         return Err(ctx.throw_type_error("Expected a DataView"));
     };
-    let view = **view;
+    let view = ***view;
     if op == 0 {
         return Ok(Value::object(view.buffer));
     }

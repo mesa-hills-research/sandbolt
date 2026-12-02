@@ -247,7 +247,7 @@ impl<'s> ExecCtx<'_, 's> {
         new_target: ObjId,
         default_proto: impl FnOnce(&Realm) -> ObjId,
         flags: ObjectFlags,
-        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
+        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectKind>,
     ) -> JsResult<Handle<'s>> {
         self.ordinary_create_with(
             new_target,
@@ -264,7 +264,7 @@ impl<'s> ExecCtx<'_, 's> {
         new_target: ObjId,
         default_proto: crate::builtins::family::Intrinsic,
         flags: ObjectFlags,
-        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
+        make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectKind>,
     ) -> JsResult<Handle<'s>> {
         self.ordinary_create_with(
             new_target,
@@ -279,7 +279,7 @@ impl<'s> ExecCtx<'_, 's> {
         new_target: ObjId,
         default_proto: impl FnOnce(&mut Self, RealmId) -> JsResult<ObjId>,
         flags: ObjectFlags,
-        mut make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectData>,
+        mut make_data: impl FnMut(&Heap) -> crate::ledger::AllocResult<ObjectKind>,
     ) -> JsResult<Handle<'s>> {
         let rooted_nt = self.root(Value::object(new_target))?;
         let proto = crate::ops::property::get_property(
@@ -815,7 +815,7 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn new_object(&mut self) -> JsResult<Handle<'s>> {
         let proto = self.realm().object_proto;
         self.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |_| {
-            Ok(ObjectData::Ordinary)
+            Ok(ObjectKind::Ordinary)
         })
     }
 
@@ -824,14 +824,14 @@ impl<'s> ExecCtx<'_, 's> {
             Some(handle) => Some(self.object_id(handle)?),
             None => None,
         };
-        self.make_object(proto, ObjectFlags::EXTENSIBLE, |_| Ok(ObjectData::Ordinary))
+        self.make_object(proto, ObjectFlags::EXTENSIBLE, |_| Ok(ObjectKind::Ordinary))
     }
 
     pub(crate) fn make_object(
         &mut self,
         proto: Option<ObjId>,
         flags: ObjectFlags,
-        f: impl Fn(&HeapLedger) -> AllocResult<ObjectData>,
+        f: impl Fn(&HeapLedger) -> AllocResult<ObjectKind>,
     ) -> JsResult<Handle<'s>> {
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
@@ -854,7 +854,7 @@ impl<'s> ExecCtx<'_, 's> {
             Some(proto),
             ObjectFlags::EXTENSIBLE | ObjectFlags::FAST_ARRAY | ObjectFlags::IS_EXOTIC,
             |ledger| {
-                Ok(ObjectData::Array(TrackedBox::new(
+                Ok(ObjectKind::Array(TrackedBox::new(
                     ledger,
                     ArrayData {
                         elements: TrackedVec::new(),
@@ -873,7 +873,7 @@ impl<'s> ExecCtx<'_, 's> {
         let mut flags = ObjectFlags::EXTENSIBLE;
         flags.set(ObjectFlags::IS_CONSTRUCTOR, constructor);
         self.make_object(Some(proto), flags, |_| {
-            Ok(ObjectData::NativeFunction(NativeFunctionData {
+            Ok(ObjectKind::NativeFunction(NativeFunctionData {
                 function,
                 realm,
             }))
@@ -924,7 +924,7 @@ impl<'s> ExecCtx<'_, 's> {
                     is_derived_constructor: false,
                 },
             )?;
-            heap.insert_object(Some(proto), flags, ObjectData::BytecodeFunction(data))
+            heap.insert_object(Some(proto), flags, ObjectKind::BytecodeFunction(data))
         })?;
         self.root(Value::object(id))
     }
@@ -963,7 +963,7 @@ impl<'s> ExecCtx<'_, 's> {
                     args,
                 },
             )?;
-            heap.insert_object(proto, flags, ObjectData::BoundFunction(bound))
+            heap.insert_object(proto, flags, ObjectKind::BoundFunction(bound))
         })?;
         self.root(Value::object(id))
     }

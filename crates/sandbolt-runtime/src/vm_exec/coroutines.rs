@@ -7,7 +7,7 @@ use crate::builtins::promise_json_extras::{
 use crate::builtins::vm_internal::{AWAIT_FULFILLED, AWAIT_REJECTED};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    AsyncFunctionData, AsyncGeneratorData, GeneratorData, ObjectData, ObjectFlags,
+    AsyncFunctionData, AsyncGeneratorData, GeneratorData, ObjectData, ObjectFlags, ObjectKind,
 };
 use crate::ops::{call, property};
 use crate::realm::NativeFnId;
@@ -68,15 +68,15 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
         ctx.root(Value::object(prototype))?;
         let owner = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
             Ok(match kind {
-                FunctionKind::Generator => ObjectData::Generator(TrackedBox::new(
+                FunctionKind::Generator => ObjectKind::Generator(TrackedBox::new(
                     ledger,
                     GeneratorData { state: Some(id) },
                 )?),
-                FunctionKind::Async => ObjectData::AsyncFunction(TrackedBox::new(
+                FunctionKind::Async => ObjectKind::AsyncFunction(TrackedBox::new(
                     ledger,
                     AsyncFunctionData { state: Some(id) },
                 )?),
-                FunctionKind::AsyncGenerator => ObjectData::AsyncGenerator(TrackedBox::new(
+                FunctionKind::AsyncGenerator => ObjectKind::AsyncGenerator(TrackedBox::new(
                     ledger,
                     AsyncGeneratorData { state: Some(id) },
                 )?),

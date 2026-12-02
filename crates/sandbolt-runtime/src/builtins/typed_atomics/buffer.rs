@@ -226,13 +226,13 @@ fn allocate<'s>(
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         if shared {
             let backing = SharedArrayBufferData::new(ledger, len, max)?;
-            Ok(ObjectData::SharedArrayBuffer(TrackedBox::new(
+            Ok(ObjectKind::SharedArrayBuffer(TrackedBox::new(
                 ledger, backing,
             )?))
         } else {
             let mut bytes = TrackedVec::new();
             resize_data(&mut bytes, len, ledger)?;
-            Ok(ObjectData::ArrayBuffer(TrackedBox::new(
+            Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
                 ledger,
                 ArrayBufferData {
                     bytes,
@@ -259,7 +259,7 @@ pub(super) fn wrap_shared<'s>(
     let proto = default_proto(ctx, true)?;
     ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         let data = SharedArrayBufferData::from_arc(ledger, backing.clone())?;
-        Ok(ObjectData::SharedArrayBuffer(TrackedBox::new(
+        Ok(ObjectKind::SharedArrayBuffer(TrackedBox::new(
             ledger, data,
         )?))
     })

@@ -289,7 +289,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
         family::DATE_PROTO,
         ObjectFlags::EXTENSIBLE,
         |heap| {
-            Ok(ObjectData::Date(TrackedBox::new(
+            Ok(ObjectKind::Date(TrackedBox::new(
                 &heap.ledger,
                 DateData { time },
             )?))

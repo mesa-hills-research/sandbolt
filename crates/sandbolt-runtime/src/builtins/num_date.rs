@@ -10,7 +10,7 @@ use crate::atom::PropKey;
 use crate::builtins::family;
 use crate::builtins::{NUM_DATE_BASE, configure_ctor, define_data, install_method, make_native_fn};
 use crate::ledger::{HeapLedger, TrackedBox, TrackedVec};
-use crate::object::{BooleanObjectData, NumberObjectData, ObjectData, ObjectFlags};
+use crate::object::{BooleanObjectData, NumberObjectData, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::convert::{
     PreferredType, format_f64_fast, to_boolean, to_int32, to_integer_or_infinity, to_number,
     to_primitive, to_string,
@@ -126,11 +126,16 @@ fn constructor<'s>(
 fn set_payload(
     ctx: &mut ExecCtx<'_, '_>,
     id: ObjId,
-    make: impl Fn(&HeapLedger) -> crate::ledger::AllocResult<ObjectData>,
+    make: impl Fn(&HeapLedger) -> crate::ledger::AllocResult<ObjectKind>,
 ) -> JsResult<()> {
-    let payload = ctx.allocate(|rt| make(&rt.heap.ledger))?;
-    ctx.runtime.heap.objects.write(id).unwrap().data = payload;
-    Ok(())
+    ctx.allocate(|rt| {
+        let kind = make(&rt.heap.ledger)?;
+        rt.heap
+            .objects
+            .write(id)
+            .unwrap()
+            .set_kind(&rt.heap.ledger, kind)
+    })
 }
 
 pub fn install(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
@@ -448,15 +453,15 @@ fn boolean_payload(ctx: &mut ExecCtx<'_, '_>, id: ObjId, value: Value) -> JsResu
     set_payload(ctx, id, |ledger| boolean_data(ledger, value))
 }
 
-fn number_data(ledger: &HeapLedger, value: Value) -> crate::ledger::AllocResult<ObjectData> {
-    Ok(ObjectData::NumberObject(TrackedBox::new(
+fn number_data(ledger: &HeapLedger, value: Value) -> crate::ledger::AllocResult<ObjectKind> {
+    Ok(ObjectKind::NumberObject(TrackedBox::new(
         ledger,
         NumberObjectData { value },
     )?))
 }
 
-fn boolean_data(ledger: &HeapLedger, value: Value) -> crate::ledger::AllocResult<ObjectData> {
-    Ok(ObjectData::BooleanObject(TrackedBox::new(
+fn boolean_data(ledger: &HeapLedger, value: Value) -> crate::ledger::AllocResult<ObjectKind> {
+    Ok(ObjectKind::BooleanObject(TrackedBox::new(
         ledger,
         BooleanObjectData { value },
     )?))

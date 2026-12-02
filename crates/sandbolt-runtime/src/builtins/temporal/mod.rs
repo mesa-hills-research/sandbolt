@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use crate::builtins::family::{self, Intrinsic, Native};
 use crate::ledger::{AllocResult, TrackedBox};
-use crate::object::{ObjectData, ObjectFlags};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{convert, property};
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -216,7 +216,7 @@ fn make<'s, T: Clone>(
     new_target: Option<ObjId>,
     proto: Intrinsic,
     data: T,
-    wrap: impl Fn(TrackedBox<T>) -> ObjectData,
+    wrap: impl Fn(TrackedBox<T>) -> ObjectKind,
 ) -> JsResult<Value> {
     let payload = |ledger: &crate::ledger::HeapLedger| -> AllocResult<_> {
         Ok(wrap(TrackedBox::new(ledger, data.clone())?))

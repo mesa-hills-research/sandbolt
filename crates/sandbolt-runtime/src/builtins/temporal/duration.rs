@@ -128,7 +128,7 @@ pub(super) fn make_duration(
         target,
         family::DURATION_PROTO,
         DurationData(duration),
-        ObjectData::Duration,
+        ObjectKind::Duration,
     )
 }
 

@@ -139,7 +139,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     let mut obj_props_nonempty = 0usize;
     for (_, obj) in heap.objects.iter() {
         let tag = match &obj.data {
-            ObjectData::Ordinary => "Ordinary",
+            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => "Ordinary",
             ObjectData::NativeFunction(_) => "NativeFunction",
             ObjectData::BytecodeFunction(_) => "BytecodeFunction",
             ObjectData::Array(_) => "Array",
@@ -153,9 +153,9 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
         };
         *variant_counts.entry(tag).or_default() += 1;
         obj_props_cap_bytes +=
-            obj.props.heap_capacity() * size_of::<sandbolt_runtime::internal::value::Value>();
-        obj_props_len_total += obj.props.len();
-        if !obj.props.is_empty() {
+            obj.props_heap_capacity() * size_of::<sandbolt_runtime::internal::value::Value>();
+        obj_props_len_total += obj.props().len();
+        if !obj.props().is_empty() {
             obj_props_nonempty += 1;
         }
     }

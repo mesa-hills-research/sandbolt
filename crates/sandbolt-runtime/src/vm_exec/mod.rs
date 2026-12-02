@@ -37,7 +37,7 @@ use crate::builtins::{
     string_re,
 };
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{ErrorKind, JsObject, ObjectData, ObjectFlags};
+use crate::object::{ErrorKind, JsObject, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{call, compare, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -112,7 +112,7 @@ fn alloc_array_from_stack(
         heap.insert_object(
             Some(heap.realm(realm).array_proto),
             ObjectFlags::EXTENSIBLE | ObjectFlags::FAST_ARRAY | ObjectFlags::IS_EXOTIC,
-            ObjectData::Array(array),
+            ObjectKind::Array(array),
         )
     })?;
     Ok(Value::object(id))
@@ -471,7 +471,7 @@ fn fast_array_get_value(heap: &crate::heap::Heap, id: ObjId, element: usize) -> 
             .copied()
             .filter(|&v| v != Value::EMPTY),
         ObjectData::TypedArray(view) => {
-            crate::builtins::typed_atomics::fast_typed_array_get(heap, **view, element)
+            crate::builtins::typed_atomics::fast_typed_array_get(heap, ***view, element)
         }
         _ => None,
     }
@@ -2013,7 +2013,7 @@ pub(crate) fn run_frame(
                                 frame.realm,
                             ) {
                                 Some(cache::GlobalBinding::Property { slot, .. }) => {
-                                    object.props[slot]
+                                    object.props()[slot]
                                 }
                                 Some(cache::GlobalBinding::Lexical { binding, .. }) => {
                                     let value = var_ref_value(heap, stack, binding);
@@ -2061,7 +2061,7 @@ pub(crate) fn run_frame(
                                     cache::GlobalBinding::Property { slot, .. },
                                 ) => {
                                     sp -= 1;
-                                    heap.objects.write(id).unwrap().props[slot] = stack[sp];
+                                    heap.objects.write(id).unwrap().props_mut()[slot] = stack[sp];
                                 }
                                 (
                                     FastOp::MakeVarRef(_),
@@ -2072,7 +2072,7 @@ pub(crate) fn run_frame(
                                     sp += 2;
                                 }
                                 (_, cache::GlobalBinding::Property { slot, .. }) => {
-                                    stack[sp] = object.props[slot];
+                                    stack[sp] = object.props()[slot];
                                     sp += 1;
                                 }
                                 (
@@ -2141,10 +2141,11 @@ pub(crate) fn run_frame(
                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                             };
                             if writing {
-                                heap.objects.write(global).unwrap().props[slot] = stack[sp - 1];
+                                heap.objects.write(global).unwrap().props_mut()[slot] =
+                                    stack[sp - 1];
                                 sp = source;
                             } else {
-                                stack[sp] = object.props[slot];
+                                stack[sp] = object.props()[slot];
                                 sp += 1;
                             }
                         }
@@ -2251,7 +2252,7 @@ pub(crate) fn run_frame(
                                         }
                                     }
                                     ObjectData::TypedArray(view) if int_key => {
-                                        let view = **view;
+                                        let view = ***view;
                                         if crate::builtins::typed_atomics::fast_typed_array_set(
                                             &mut heap.objects,
                                             view,
@@ -2263,7 +2264,8 @@ pub(crate) fn run_frame(
                                             break FastBreak::Slow(orig_pcs[cur_ip]);
                                         }
                                     }
-                                    ObjectData::Ordinary
+                                    ObjectData::Ordinary { .. }
+                                    | ObjectData::OrdinarySpilled(_)
                                         if int_key
                                             && !object.flags.contains(
                                                 ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE,
@@ -2281,7 +2283,8 @@ pub(crate) fn run_frame(
                                             {
                                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                                             }
-                                            heap.objects.write(id).unwrap().props[slot] = value;
+                                            heap.objects.write(id).unwrap().props_mut()[slot] =
+                                                value;
                                         } else {
                                             let proto_ok = shape.proto.is_none_or(|p_id| {
                                                 let p = heap.object(p_id);
@@ -2295,11 +2298,13 @@ pub(crate) fn run_frame(
                                             if !proto_ok {
                                                 break FastBreak::Slow(orig_pcs[cur_ip]);
                                             }
-                                            if shape.dict_has_spare_capacity(&object.props) {
+                                            if shape
+                                                .dict_has_spare_capacity(object.props_capacity())
+                                            {
                                                 let shape = heap.shapes.write(shape_id).unwrap();
                                                 let object = heap.objects.write(id).unwrap();
                                                 shape.dict_insert_reserved(
-                                                    &mut object.props,
+                                                    &mut object.props_mut(),
                                                     crate::shape::ShapeProp {
                                                         key: prop_key,
                                                         flags: PropFlags::DEFAULT_DATA,
@@ -2394,7 +2399,7 @@ pub(crate) fn run_frame(
                                     array.elements[element] = value;
                                 }
                                 ObjectData::TypedArray(view) => {
-                                    let view = **view;
+                                    let view = ***view;
                                     if crate::builtins::typed_atomics::fast_typed_array_set(
                                         &mut heap.objects,
                                         view,
@@ -2474,7 +2479,7 @@ pub(crate) fn run_frame(
                             let object = heap.objects.write(id).unwrap();
                             match shape.dict_delete_if_configurable(
                                 &heap.ledger,
-                                &mut object.props,
+                                &mut object.props_mut(),
                                 prop_key,
                             ) {
                                 Some(true) | None => {
@@ -3820,7 +3825,7 @@ fn handle_fast_break(
                 let object = heap.objects.write(id).unwrap();
                 shape.dict_insert(
                     &heap.ledger,
-                    &mut object.props,
+                    &mut object.props_mut(),
                     crate::shape::ShapeProp {
                         key,
                         flags: PropFlags::DEFAULT_DATA,
@@ -3917,7 +3922,7 @@ fn handle_fast_break(
                     return Ok(());
                 }
                 let obj = heap.objects.write(id).unwrap();
-                obj.props.push(&heap.ledger, value)?;
+                obj.props_mut().push(&heap.ledger, value)?;
                 obj.shape = to_shape;
                 Ok(())
             })?;
@@ -3981,7 +3986,7 @@ fn handle_fast_break(
             let proto = ctx.heap().realm(realm).object_proto;
             let id = ctx.allocate(|rt| {
                 rt.heap
-                    .insert_object(Some(proto), ObjectFlags::EXTENSIBLE, ObjectData::Ordinary)
+                    .insert_object(Some(proto), ObjectFlags::EXTENSIBLE, ObjectKind::Ordinary)
             })?;
             if dest == *sp {
                 ctx.runtime.vm.stack.push_reserved(Value::object(id));
@@ -4007,12 +4012,12 @@ fn handle_fast_break(
             let id = ctx.allocate(|rt| {
                 rt.heap.objects.insert(
                     &rt.heap.ledger,
-                    JsObject {
+                    JsObject::new(
                         shape,
-                        props: crate::object::PropSlots::new(),
-                        flags: ObjectFlags::EXTENSIBLE,
-                        data: ObjectData::Ordinary,
-                    },
+                        crate::object::PropSlots::new(),
+                        ObjectFlags::EXTENSIBLE,
+                        ObjectKind::Ordinary,
+                    ),
                 )
             })?;
             ctx.runtime.vm.stack.push_reserved(Value::object(id));
@@ -4045,7 +4050,7 @@ fn handle_fast_break(
                 heap.insert_object(
                     Some(proto),
                     ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC | ObjectFlags::FAST_ARRAY,
-                    ObjectData::Array(array),
+                    ObjectKind::Array(array),
                 )
             })?;
             ctx.runtime.vm.stack.push_reserved(Value::object(id));
@@ -4106,15 +4111,15 @@ fn handle_fast_break(
                     let heap = &mut rt.heap;
                     heap.objects.insert(
                         &heap.ledger,
-                        JsObject {
+                        JsObject::new(
                             shape,
-                            props: crate::object::PropSlots::one(Value::int32(0)),
-                            flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
-                            data: ObjectData::RegExp(crate::object::RegExpData {
+                            crate::object::PropSlots::one(Value::int32(0)),
+                            ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
+                            ObjectKind::RegExp(crate::object::RegExpData {
                                 program: std::sync::Arc::clone(&program),
                                 realm,
                             }),
-                        },
+                        ),
                     )
                 })?;
                 Value::object(obj)

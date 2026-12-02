@@ -11,7 +11,7 @@ use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocResult, HeapCharge, HeapLedger, TrackedVec};
-use crate::object::{Accessor, HashIndex, JsObject, ObjectData, ObjectFlags, PropSlots, WeakKey};
+use crate::object::{Accessor, HashIndex, JsObject, ObjectFlags, ObjectKind, PropSlots, WeakKey};
 use crate::realm::Realm;
 use crate::shape::Shape;
 use crate::string::{JsString, StringUnits};
@@ -491,17 +491,12 @@ impl Heap {
         &mut self,
         proto: Option<ObjId>,
         flags: ObjectFlags,
-        data: ObjectData,
+        kind: ObjectKind,
     ) -> AllocResult<ObjId> {
         let shape = self.empty_shape(proto)?;
         self.objects.insert(
             &self.ledger,
-            JsObject {
-                shape,
-                props: PropSlots::new(),
-                flags,
-                data,
-            },
+            JsObject::new(shape, PropSlots::new(), flags, kind),
         )
     }
 
@@ -511,7 +506,8 @@ impl Heap {
         self.shapes
             .for_each_live_mut(|shape, _| shape.clear_building(&ledger));
         self.objects.for_each_live_mut(|object, _| {
-            object.props.shrink_to(&ledger, object.props.len());
+            let len = object.props().len();
+            object.props_mut().shrink_to(&ledger, len);
         });
     }
 
@@ -551,7 +547,7 @@ mod tests {
         let ordinary = ObjectFlags::EXTENSIBLE;
         let proto = runtime
             .heap
-            .insert_object(None, ordinary, ObjectData::Ordinary)
+            .insert_object(None, ordinary, ObjectKind::Ordinary)
             .unwrap();
         runtime.vm.stack.push_reserved(Value::object(proto));
         let first = runtime.heap.empty_shape(Some(proto)).unwrap();
@@ -562,7 +558,7 @@ mod tests {
 
         let child = runtime
             .heap
-            .insert_object(Some(proto), ordinary, ObjectData::Ordinary)
+            .insert_object(Some(proto), ordinary, ObjectKind::Ordinary)
             .unwrap();
         let next = runtime.heap.object(child).shape;
         assert_ne!(first, next);

@@ -9,7 +9,7 @@ use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     ARRAY_ITERATOR_NEXT, ArrayIteratorKind, DenseForIn, ForInIteratorData, IteratorData,
-    IteratorKind, IteratorRecordData, ObjectData, ObjectFlags,
+    IteratorKind, IteratorRecordData, ObjectData, ObjectFlags, ObjectKind,
 };
 use crate::ops::{call, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
@@ -264,7 +264,7 @@ fn async_from_sync<'s>(
         next: ctx.get(next),
     };
     let wrapper = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::Iterator(TrackedBox::new(
+        Ok(ObjectKind::Iterator(TrackedBox::new(
             ledger,
             IteratorData {
                 kind: IteratorKind::Wrap(record),
@@ -465,7 +465,7 @@ pub(super) fn fast_for_of_start_array(
         if flags.contains(PropFlags::ACCESSOR) {
             return Ok(None);
         }
-        let next_val = iter_proto.props[slot];
+        let next_val = iter_proto.props()[slot];
         let Some(next_id) = next_val.as_object() else {
             return Ok(None);
         };
@@ -493,7 +493,7 @@ pub(super) fn fast_for_of_start_array(
         heap.insert_object(
             Some(iter_proto_id),
             ObjectFlags::EXTENSIBLE,
-            ObjectData::Iterator(data),
+            ObjectKind::Iterator(data),
         )
     })?;
     Ok(Some((Value::object(iter_id), next_fn)))
@@ -660,7 +660,7 @@ fn for_in_start<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Va
     let iterator = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         let mut state = ForInIteratorData::default();
         state.target = target;
-        Ok(ObjectData::ForInIterator(TrackedBox::new(ledger, state)?))
+        Ok(ObjectKind::ForInIterator(TrackedBox::new(ledger, state)?))
     })?;
     Ok(ctx.get(iterator))
 }
@@ -704,7 +704,7 @@ fn might_enumerate(heap: &Heap, mut target: Option<ObjId>) -> bool {
     while let Some(id) = target {
         let object = heap.object(id);
         match &object.data {
-            ObjectData::Ordinary => (),
+            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => (),
             ObjectData::Array(array) if array.elements.is_empty() => (),
             _ => return true,
         }

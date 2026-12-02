@@ -29,7 +29,7 @@ use super::family::{self, Intrinsic, Native};
 use crate::Runtime;
 use crate::atom::PropKey;
 use crate::ledger::{AllocResult, HeapLedger, TrackedBox, TrackedVec};
-use crate::object::{ObjectData, ObjectFlags};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{convert, property};
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -261,12 +261,12 @@ fn new_object<'s>(
 ) -> JsResult<Handle<'s>> {
     if let Some(target) = target {
         ctx.ordinary_create_from_intrinsic(target, proto, ObjectFlags::EXTENSIBLE, |_| {
-            Ok(ObjectData::Ordinary)
+            Ok(ObjectKind::Ordinary)
         })
     } else {
         let prototype = ctx.intrinsic(proto)?;
         ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |_| {
-            Ok(ObjectData::Ordinary)
+            Ok(ObjectKind::Ordinary)
         })
     }
 }
@@ -275,13 +275,17 @@ fn initialize<'s, T: Copy>(
     ctx: &mut ExecCtx<'_, 's>,
     object: Handle<'s>,
     data: T,
-    wrap: impl Fn(TrackedBox<T>) -> ObjectData,
+    wrap: impl Fn(TrackedBox<T>) -> ObjectKind,
 ) -> JsResult<Value> {
     let id = ctx.object_id(object)?;
     ctx.allocate(|runtime| {
         let payload = wrap(TrackedBox::new(&runtime.heap.ledger, data)?);
-        runtime.heap.objects.write(id).unwrap().data = payload;
-        Ok(())
+        runtime
+            .heap
+            .objects
+            .write(id)
+            .unwrap()
+            .set_kind(&runtime.heap.ledger, payload)
     })?;
     Ok(ctx.get(object))
 }

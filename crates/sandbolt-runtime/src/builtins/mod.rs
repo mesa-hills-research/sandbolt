@@ -31,7 +31,7 @@ pub mod typed_atomics;
 pub mod vm_internal;
 
 use crate::atom::{Atom, AtomTable, KeyKind, PropKey};
-use crate::object::{JsObject, NativeFunctionData, ObjectData, ObjectFlags, PropSlots};
+use crate::object::{JsObject, NativeFunctionData, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{
     PropertyDescriptor, define_auto_accessor, define_auto_native, define_own_property,
 };
@@ -219,15 +219,15 @@ pub fn make_native_fn<'s>(
         let props = PropSlots::two(Value::int32(length as i32), Value::string(name_id));
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
                 flags,
-                data: ObjectData::NativeFunction(NativeFunctionData {
+                ObjectKind::NativeFunction(NativeFunctionData {
                     function: id,
                     realm,
                 }),
-            },
+            ),
         )
     })?;
     ctx.root(Value::object(obj))
@@ -257,8 +257,8 @@ pub fn configure_ctor<'s>(
             let heap = &mut runtime.heap;
             let name_id = alloc_fn_name(heap, name, true)?;
             let obj = heap.objects.write(ctor_id).unwrap();
-            obj.props[1] = Value::int32(length as i32);
-            obj.props[2] = Value::string(name_id);
+            obj.props_mut()[1] = Value::int32(length as i32);
+            obj.props_mut()[2] = Value::string(name_id);
             Ok(())
         })?;
         return Ok(ctor);
@@ -268,9 +268,9 @@ pub fn configure_ctor<'s>(
             let heap = &mut runtime.heap;
             let name_id = alloc_fn_name(heap, name, true)?;
             let obj = heap.objects.write(ctor_id).unwrap();
-            obj.props.try_reserve_exact(&heap.ledger, 2)?;
-            obj.props.push_reserved(Value::int32(length as i32));
-            obj.props.push_reserved(Value::string(name_id));
+            obj.props_mut().try_reserve_exact(&heap.ledger, 2)?;
+            obj.props_mut().push_reserved(Value::int32(length as i32));
+            obj.props_mut().push_reserved(Value::string(name_id));
             obj.shape = ctor_shape;
             Ok(())
         })?;

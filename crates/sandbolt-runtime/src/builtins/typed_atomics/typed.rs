@@ -146,7 +146,7 @@ fn create_kind(ctx: &mut ExecCtx<'_, '_>, kind: TypedArrayKind) -> JsResult<()> 
 
 pub(super) fn data(heap: &Heap, obj: ObjId) -> Option<TypedArrayData> {
     if let ObjectData::TypedArray(data) = &heap.object(obj).data {
-        Some(**data)
+        Some(***data)
     } else {
         None
     }
@@ -229,7 +229,7 @@ fn allocate_view<'s>(
     ctx.make_object(
         Some(proto),
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
-        |ledger| Ok(ObjectData::TypedArray(TrackedBox::new(ledger, view)?)),
+        |ledger| Ok(ObjectKind::TypedArray(TrackedBox::new(ledger, view)?)),
     )
 }
 

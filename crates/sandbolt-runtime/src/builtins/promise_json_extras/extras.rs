@@ -101,7 +101,7 @@ pub(crate) fn create_performance(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let parent = ctx.realm().object_proto;
     let start = ctx.realm().time_origin_instant;
     let performance = ctx.make_object(Some(parent), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::Performance(TrackedBox::new(
+        Ok(ObjectKind::Performance(TrackedBox::new(
             ledger,
             PerformanceData { start },
         )?))
@@ -181,7 +181,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
                 message: Value::UNDEFINED,
                 code: 0,
             };
-            Ok(ObjectData::DomException(TrackedBox::new(
+            Ok(ObjectKind::DomException(TrackedBox::new(
                 &heap.ledger,
                 slots,
             )?))
@@ -229,7 +229,7 @@ fn initialize_dom_exception<'s>(
     else {
         unreachable!()
     };
-    **slots = DomExceptionData {
+    ***slots = DomExceptionData {
         name,
         message,
         code,
@@ -263,7 +263,7 @@ fn invalid_character<T>(ctx: &mut ExecCtx<'_, '_>, encode: bool) -> JsResult<T> 
     let name = ctx.new_string("InvalidCharacterError")?;
     let proto = ctx.intrinsic(family::DOM_EXCEPTION_PROTO)?;
     let error = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::DomException(TrackedBox::new(
+        Ok(ObjectKind::DomException(TrackedBox::new(
             ledger,
             DomExceptionData::default(),
         )?))

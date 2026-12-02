@@ -1,7 +1,7 @@
 use crate::atom::{Atom, PropKey};
 use crate::builtins::family;
 use crate::ledger::TrackedVec;
-use crate::object::{InternalData, ObjectData, ObjectFlags};
+use crate::object::{InternalData, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::call::{call, is_callable};
 use crate::ops::convert::to_object;
 use crate::ops::property::{get_property, get_property_with_receiver};
@@ -128,7 +128,7 @@ fn call_with<'s>(
 
 fn host<'s>(ctx: &mut ExecCtx<'_, 's>, data: InternalData) -> JsResult<Handle<'s>> {
     ctx.make_object(None, ObjectFlags::default(), |ledger| {
-        Ok(ObjectData::Internal(crate::ledger::TrackedBox::new(
+        Ok(ObjectKind::Internal(crate::ledger::TrackedBox::new(
             ledger, data,
         )?))
     })

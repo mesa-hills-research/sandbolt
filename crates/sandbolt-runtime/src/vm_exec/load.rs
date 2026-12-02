@@ -6,7 +6,7 @@ use sandbolt_syntax::{SourceText, Span};
 use crate::atom::{Atom, PropKey};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
-    BytecodeFunctionData, ErrorKind, JsObject, ObjectData, ObjectFlags, PropSlots,
+    BytecodeFunctionData, ErrorKind, JsObject, ObjectFlags, ObjectKind, PropSlots,
 };
 use crate::ops::{convert, property};
 use crate::root::{ExecCtx, Handle};
@@ -351,7 +351,7 @@ pub(super) fn make_function<'s>(
     let function = ctx.allocate(|rt| {
         let heap = &mut rt.heap;
         let ledger = &heap.ledger;
-        let data = ObjectData::BytecodeFunction(TrackedBox::new(
+        let data = ObjectKind::BytecodeFunction(TrackedBox::new(
             ledger,
             BytecodeFunctionData {
                 code,
@@ -369,15 +369,8 @@ pub(super) fn make_function<'s>(
             props.push_reserved(legacy.arguments);
             props.push_reserved(legacy.caller);
             props.push_reserved(Value::UNDEFINED);
-            heap.objects.insert(
-                ledger,
-                JsObject {
-                    shape: legacy.shape,
-                    props,
-                    flags,
-                    data,
-                },
-            )
+            heap.objects
+                .insert(ledger, JsObject::new(legacy.shape, props, flags, data))
         } else {
             heap.insert_object(Some(proto), flags, data)
         }
