@@ -537,6 +537,15 @@ impl JsEngine {
         self.run_jobs_detailed().map_err(|e| e.error)
     }
 
+    /// Whether an `Atomics.waitAsync` can finish on its own without another agent.
+    #[cfg(feature = "internal")]
+    pub fn has_pending_async_deadlines(&self) -> bool {
+        self.runtime
+            .async_waits
+            .iter()
+            .any(|pending| pending.wait.has_deadline())
+    }
+
     /// Whether a module started by the host is still evaluating.
     #[cfg(feature = "internal")]
     pub fn has_pending_module_evaluations(&self) -> bool {

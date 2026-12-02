@@ -385,6 +385,53 @@ fn shell_results_follow_v8() {
     "#,
     );
     assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    fs::write(temp.join("test/mjsunit/bytes.bin"), [0_u8, 128, 255]).unwrap();
+    write(
+        js,
+        r#"
+        // Flags: --expose-gc
+        const bytes = new Uint8Array(readbuffer('test/mjsunit/bytes.bin'));
+        if (bytes.join() !== '0,128,255') throw Error('fixture bytes');
+        const peer = Realm.create();
+        const div = Realm.eval(peer, 'new d8.dom.Div()');
+        const own = new d8.dom.Div();
+        let getter;
+        for (let proto = Object.getPrototypeOf(own); proto && !getter; proto = Object.getPrototypeOf(proto)) {
+            getter = Object.getOwnPropertyDescriptor(proto, 'nodeType')?.get;
+        }
+        if (getter.call(div) !== 1) throw Error('foreign DOM brand');
+        const start = Realm.eval(peer, `performance.mark('from-peer')`);
+        if (performance.measure('since-peer', 'from-peer').startTime !== start.startTime) throw Error('shared mark');
+        let optsRead = false;
+        try { gc({get execution() { optsRead = true; throw 42; }}); }
+        catch (error) { if (error !== 42) throw error; }
+        if (!optsRead) throw Error('GC options');
+        Realm.eval(peer, `onerror = message => { Realm.shared = message; };
+            setTimeout(() => {throw Error('peer timer');});`);
+        setTimeout(() => {
+            if (Realm.shared !== 'Uncaught Error: peer timer') throw Error('exception reporting');
+            quit(0);
+        });
+    "#,
+    );
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    write(
+        js,
+        r#"
+        const buffer = new Int32Array(new SharedArrayBuffer(4));
+        Atomics.waitAsync(buffer, 0, 0);
+        Atomics.waitAsync(buffer, 0, 0, 5).value.then(result => {
+            if (result !== 'timed-out') throw Error(result);
+            setTimeout(() => quit(1));
+        });
+    "#,
+    );
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Fail("quit(1)".into()));
+    write(
+        js,
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
+    );
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
     let module = "test/mjsunit/entry.mjs";
     write(module, "await new Promise(resolve => setTimeout(resolve));");
     assert_eq!(run(Suite::Mjsunit, module), Outcome::Pass);

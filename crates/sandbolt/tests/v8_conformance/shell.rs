@@ -138,6 +138,9 @@ impl ModuleLoader for Loader {
         let specifier = request.specifier().split('\0').next().unwrap();
         let kind = request.module_type();
         let (name, bytes) = if let Some(src) = specifier.strip_prefix("data:text/javascript,") {
+            if kind.is_none() && specifier.ends_with(".wasm") {
+                return Err("d8 loads WebAssembly modules only in source phase imports".into());
+            }
             (specifier.to_owned(), src.as_bytes().to_vec())
         } else {
             let referrer = request.referrer();
@@ -195,6 +198,7 @@ impl Host {
         let stop = interrupt.clone();
         let read = self.root.clone();
         let exists = self.root.clone();
+        let readbuffer = self.root.clone();
         let os_name = match std::env::consts::OS {
             name @ ("linux" | "macos" | "windows" | "android") => name,
             _ => "unknown",
@@ -233,6 +237,18 @@ impl Host {
             let found = !name.is_empty() && exists.path(name).is_ok_and(|p| p.exists());
             ctx.root(Value::bool(found))
         })?;
+        let read_bytes = ctx.new_function("readBytes", 1, move |ctx, call| {
+            let name = string(
+                ctx,
+                call.args.get(0).expect("readbuffer passes a file name"),
+            )?;
+            let name = name.split('\0').next().unwrap();
+            let bytes = readbuffer.read(name).map_err(|_| {
+                ctx.throw_error(ErrorKind::Error, &format!("Error reading file: {name}"))
+            })?;
+            let units: Vec<_> = bytes.into_iter().map(u16::from).collect();
+            ctx.new_utf16(&units)
+        })?;
         let quit = ctx.new_function("exit", 1, move |ctx, call| {
             let code = ctx.get(call.args.get(0).unwrap()).as_number().unwrap() as i32;
             state(ctx).exit = Some(Exit::Quit(code));
@@ -252,6 +268,7 @@ impl Host {
             ("__v8_write", write),
             ("__v8_execute", execute),
             ("__v8_exists", exists),
+            ("__v8_read_bytes", read_bytes),
             ("__v8_exit", quit),
             ("__v8_full_shell", full),
             ("__v8_os", os_name),
@@ -262,7 +279,23 @@ impl Host {
         }
         if self.gc {
             let gc = ctx.new_function("gc", 0, move |ctx, call| {
-                if !call.args.is_empty() {
+                if let Some(options) = call.args.get(0) {
+                    // d8 reads these options before deciding which collection to run.
+                    if ctx.get(options).as_object().is_some() {
+                        let key = ctx.intern_str("type")?;
+                        let kind = property::get_property(ctx, options, key)?;
+                        let kind = ctx.root(kind)?;
+                        for name in ["execution", "flavor"] {
+                            let key = ctx.intern_str(name)?;
+                            property::get_property(ctx, options, key)?;
+                        }
+                        if matches!(ctx.get(kind).decode(), ValueKind::String(_))
+                            && string(ctx, kind)? == "major-snapshot"
+                        {
+                            let key = ctx.intern_str("filename")?;
+                            property::get_property(ctx, options, key)?;
+                        }
+                    }
                     state(ctx).exit = Some(Exit::GcArguments);
                     interrupt.interrupt();
                     ctx.check_interrupt()?;
@@ -279,7 +312,7 @@ impl Host {
         }
         eval_script(
             ctx,
-            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
+            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_read_bytes; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
             options("v8-shell.js", false),
         )?;
         Ok(())
@@ -392,12 +425,20 @@ impl Shell {
     }
 
     fn pump_tasks(&mut self) -> Result<(), EngineError> {
+        let mut failure = None;
         loop {
-            let ran_task = self.next_task()?;
             self.engine.run_jobs()?;
+            let ran_task = match self.next_task() {
+                Ok(ran) => ran,
+                Err(error @ EngineError::Thrown { .. }) => {
+                    failure.get_or_insert(error);
+                    true
+                }
+                Err(error) => return Err(error),
+            };
             if !ran_task {
-                if !self.engine.runtime().has_pending_async_waits() {
-                    return Ok(());
+                if !self.engine.has_pending_async_deadlines() {
+                    return failure.map_or(Ok(()), Err);
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }

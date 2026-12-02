@@ -31,6 +31,7 @@ pub(super) struct Realms {
     entries: Vec<Option<Entry>>,
     denied_views: Vec<DeniedView>,
     next_domain: usize,
+    active_callers: Vec<RealmId>,
     shared: Option<Stored>,
 }
 
@@ -228,9 +229,13 @@ fn install(ctx: &mut ExecCtx<'_, '_>, host: &Arc<Host>) -> JsResult<()> {
             .filter(|&source| matches!(ctx.get(source).decode(), ValueKind::String(_)))
             .ok_or_else(|| error(ctx, "Invalid argument"))?;
         let source = string(ctx, source)?;
+        let caller = ctx.host_caller_realm();
+        state(ctx).realms.active_callers.push(caller);
         let result = ctx.with_realm(entry.realm, |ctx| {
             eval_script(ctx, &source, options("(d8)", false))
-        })?;
+        });
+        state(ctx).realms.active_callers.pop();
+        let result = result?;
         if result == raw_global(ctx, entry) {
             global(ctx, entry)
         } else {
@@ -317,7 +322,11 @@ fn install(ctx: &mut ExecCtx<'_, '_>, host: &Arc<Host>) -> JsResult<()> {
         let h = host.clone();
         let method = ctx.new_function(command, 1, move |ctx, call| {
             let (i, entry) = select(ctx, call.args.get(0))?;
-            if i == 0 || Some(i) == caller(ctx) || entry.realm == ctx.realm_id() {
+            if i == 0
+                || Some(i) == caller(ctx)
+                || entry.realm == ctx.realm_id()
+                || state(ctx).realms.active_callers.contains(&entry.realm)
+            {
                 return Err(error(ctx, "Invalid realm index"));
             }
             if command == "detachGlobal" {

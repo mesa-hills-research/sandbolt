@@ -59,8 +59,6 @@ test/mjsunit/contextual-calls.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/cross-realm-callsite.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/d8/d8-fuzzable-worker.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/d8/d8-realm-microtask-queue.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/d8/d8-realm-onerror.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/d8/d8-realm-shared-templates.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/d8/d8-test-access-check.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
 test/mjsunit/d8/d8-test-access-checked-interceptor-object.js	fail	d8.test.createAccessCheckedInterceptorObject intercepts named reads when access is denied. setAccessPolicy changes the policy on existing instances.
 test/mjsunit/d8/d8-test-interceptor.js	fail	d8.test.createInterceptorObject installs a native named-property getter.
@@ -69,10 +67,8 @@ test/mjsunit/d8/d8-worker-onerror-exception.js	fail	Requires the d8 Worker shell
 test/mjsunit/d8/d8-worker-onerror-settimeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/d8/d8-worker-onerror.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/d8/d8-worker-onmessage-ping-pong.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/d8/performance-mark.js	fail	TypeError: not a function (line 6)
 test/mjsunit/d8/regress-389573438.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/d8/regress-511626668.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/d8/regress-516209551.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/d8/regress-517967108.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/d8/regress-564550564.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/date-parse.js	fail	Date.parse uses implementation-defined fallback formats for these inputs. V8 accepts legacy dates with UT or GMT, padded fields, unsigned six-digit years, and offsets without a colon.
@@ -250,7 +246,6 @@ test/mjsunit/lower_limits_mode/regress/regress-580241084.js	skip	requires V8's l
 test/mjsunit/lower_limits_mode/regress/regress-585919665.js	skip	requires V8's lower_limits_mode build
 test/mjsunit/lower_limits_mode/regress/regress-crbug-405910175-map.js	skip	requires V8's lower_limits_mode build
 test/mjsunit/lower_limits_mode/regress/regress-crbug-405910175-set.js	skip	requires V8's lower_limits_mode build
-test/mjsunit/math-sum-precise/uncaught-error-message.js	fail	TypeError: Math.sumPrecise requires numbers (line 15)
 test/mjsunit/measure-memory-multiple-realms.js	skip	the performance.measureMemory guard bypasses all assertions
 test/mjsunit/measure-memory.js	skip	the performance.measureMemory guard bypasses all assertions
 test/mjsunit/mjsunit-assertion-error.js	fail	These tests require V8's stack trace API.
@@ -307,7 +302,6 @@ test/mjsunit/regexp-static.js	skip	compares V8-specific exception message wordin
 test/mjsunit/regexp-unicode-sets.js	skip	compares V8-specific exception message wording
 test/mjsunit/regexp/drain.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress-432143539.js	skip	requires an asynchronous V8 GC task
-test/mjsunit/regress/d8-readbuffer.js	fail	Requires the d8 readbuffer shell API.
 test/mjsunit/regress/modules-skip-regress-797581-1.js	skip	fixture excluded by mjsunit.status
 test/mjsunit/regress/modules-skip-regress-797581-2.js	skip	fixture excluded by mjsunit.status
 test/mjsunit/regress/modules-skip-regress-797581-3.js	skip	fixture excluded by mjsunit.status
@@ -351,7 +345,6 @@ test/mjsunit/regress/regress-371237560.js	fail	These tests require performance.m
 test/mjsunit/regress/regress-3718.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-375748220.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-380416869.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-381390367.js	fail	TypeError: not a function (line 17)
 test/mjsunit/regress/regress-390568195.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-40060821.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/regress/regress-4214.js	fail	Failure: (line 6)
@@ -362,7 +355,6 @@ test/mjsunit/regress/regress-450328966.js	fail	These tests require V8's stack tr
 test/mjsunit/regress/regress-4595.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mjsunit/regress/regress-4815.js	fail	Failure (at Object.toString): expected <true> found <false> (line 31)
 test/mjsunit/regress/regress-484904778.js	fail	Sandbolt rejects the deeply nested pattern in the RegExp constructor. V8 can reach its regexp compiler's size limit in RegExp.prototype.test.
-test/mjsunit/regress/regress-489941769.js	skip	Leaves indefinite Atomics.waitAsync waits pending when the script ends.
 test/mjsunit/regress/regress-490446682.js	fail	d8.profiler.setOnProfileEndListener registers a callback for the CPU profile produced by console.profileEnd.
 test/mjsunit/regress/regress-493591676.mjs	fail	TypeError: not a function
 test/mjsunit/regress/regress-495503057.mjs	fail	TypeError: not a function
@@ -393,8 +385,6 @@ test/mjsunit/regress/regress-564880275-5.js	fail	TypeError: not a function
 test/mjsunit/regress/regress-564880275.js	fail	TypeError: not a function
 test/mjsunit/regress/regress-566974863.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-567827593.js	fail	V8 expects TypeError above its ICU formatting input limit. ECMA-402 ToIntlMathematicalValue accepts these BigInt and decimal string inputs. It also rounds the string "1e-400" to zero. V8 expects "1E-400".
-test/mjsunit/regress/regress-571565364.js	fail	Requires the d8 readbuffer shell API.
-test/mjsunit/regress/regress-572815316.js	fail	TypeError: cannot convert object to primitive
 test/mjsunit/regress/regress-573263262.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-574438306.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-575524702.js	fail	Requires the d8 Realm shell API.
@@ -439,7 +429,6 @@ test/mjsunit/regress/regress-crbug-1235182.js	skip	requires a large allocation o
 test/mjsunit/regress/regress-crbug-1237153.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-crbug-1259950.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-crbug-1278086.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1308360.js	fail	TypeError: cannot read property 'Div' of undefined (line 13)
 test/mjsunit/regress/regress-crbug-1321899-1.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-crbug-1321899-3.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-crbug-1321899-5.js	fail	Requires the d8 Realm shell API.
@@ -456,7 +445,6 @@ test/mjsunit/regress/regress-crbug-1442801.js	skip	requires d8.debugger.enable()
 test/mjsunit/regress/regress-crbug-1459172.js	fail	TypedArray.prototype.map writes the callback result with TypedArraySetElement. Shrinking the result buffer makes that index invalid and the write has no effect. V8 expects an exception when the species returns the source array.
 test/mjsunit/regress/regress-crbug-1467028.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-crbug-1500898.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1509910.js	fail	TypeError: cannot read property 'Div' of undefined (line 5)
 test/mjsunit/regress/regress-crbug-357052.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-crbug-357137.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-crbug-364374.js	fail	CreateDateTimeFormat as amended by Temporal preserves the supplied IANA identifier. V8 expects aliases for the same zone to resolve to one spelling.
