@@ -11,7 +11,7 @@ keywords = ["javascript", "ecmascript", "quickjs", "sandbox", "interpreter"]
 categories = ["compilers", "development-tools"]
 
 [features]
-default = ["slot-tier"]
+default = ["slot-tier", "inherited-adds", "ctor-templates"]
 gc_stress = []
 internal = []
 # Runs numeric loops in a tier of three-operand instructions over the
