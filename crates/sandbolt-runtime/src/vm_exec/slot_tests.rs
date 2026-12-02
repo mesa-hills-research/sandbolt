@@ -780,3 +780,19 @@ fn a_loop_that_misses_at_once_is_given_back_quickly() {
         "{runs} runs"
     );
 }
+
+#[test]
+fn a_loop_first_run_short_keeps_its_entry() {
+    // Calls that go round only once leave by the loop's end, which doesn't
+    // count against the entry.
+    let (out, runs) = both(
+        r#"
+        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s; }
+        var t = 0;
+        for (var k = 0; k < 50; k++) t += f(1);
+        t + f(1000)
+        "#,
+    );
+    assert_eq!(out, "499500");
+    assert!(runs >= 51, "{runs} runs");
+}

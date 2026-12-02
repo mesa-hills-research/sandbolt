@@ -41,12 +41,11 @@ const MAX_CODE: usize = 4096;
 /// The most regions in one function.
 const MAX_REGIONS: usize = 64;
 const NO_EXIT: u16 = u16::MAX;
-/// A run of fewer slot instructions than this costs more to enter and leave
-/// than it saves.
-const SHORT_RUN: u32 = 16;
-/// Short runs in a row after which an entry is given back.
+/// Runs in a row that miss before going round the loop, after which an
+/// entry is given back.
 const SHORT_STREAK: u32 = 16;
-/// Runs in each window in which at most half may be short.
+/// Runs in each window in which at most half may end before going round the
+/// loop, which costs more to enter and leave than it saves.
 const WINDOW: u32 = 256;
 /// Refusals after which an entry is given back.
 const MAX_REFUSALS: u32 = 16;
@@ -512,7 +511,7 @@ pub(super) fn run(
     let lits = &prog.lits[..];
     let interrupts = &mut vm.interrupts;
     let mut ip = usize::from(reg.entry);
-    let mut steps = 0u32;
+    let mut loops = 0u32;
 
     macro_rules! miss {
         ($cur:expr) => {
@@ -534,6 +533,7 @@ pub(super) fn run(
                 if interrupts.tick(1) {
                     break Stop::Tick($cur);
                 }
+                loops += 1;
             }
             ip = t;
         }};
@@ -555,7 +555,6 @@ pub(super) fn run(
         let cur = ip;
         let op = ops[cur];
         ip = cur + 1;
-        steps += 1;
         #[cfg(feature = "dispatch-count")]
         super::dispatch_count::slot();
         match op {
@@ -570,6 +569,7 @@ pub(super) fn run(
                 if interrupts.tick(1) {
                     break Stop::Tick(cur);
                 }
+                loops += 1;
                 ip = usize::from(t);
             }
             SlotOp::Exit { e } => break Stop::Exit(e),
@@ -891,11 +891,17 @@ pub(super) fn run(
 
     // A region that rarely goes round its loop, as when it misses early,
     // costs more to enter than it saves.
-    // A run too short to pay for entering and leaving, as when it misses
-    // or reaches a call early, counts against the entry. A streak of them,
-    // or half of a window, gives the entry back.
-    let short = steps < SHORT_RUN;
-    let streak = if short { reg.streak.get() + 1 } else { 0 };
+    // A run that ends before going round the loop costs more to enter and
+    // leave than it saves. A streak of them that miss, as on a type the
+    // loop never handles, or half of a window, gives the entry back. Runs
+    // that leave by an edge, as at a call or a short loop's end, count only
+    // in the window.
+    let short = loops == 0;
+    let streak = if short && missed {
+        reg.streak.get() + 1
+    } else {
+        0
+    };
     reg.streak.set(streak);
     let runs = reg.runs.get() + 1;
     let short_runs = reg.short_runs.get() + u32::from(short);
