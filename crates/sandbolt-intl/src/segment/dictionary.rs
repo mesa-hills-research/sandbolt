@@ -3,7 +3,7 @@
 use sandbolt_unicode::{UnicodeNormalization, canonical_combining_class, normalize};
 
 use super::data::{Compatibility, Dictionary, Word};
-use super::{Boundary, Text, word};
+use super::{Boundary, Text, WordPoint, class, word};
 
 /// One code point in a dictionary run, with its source UTF-16 offset.
 #[derive(Clone, Copy, Debug)]
@@ -41,41 +41,62 @@ pub fn word_boundaries<S: WordSource>(
     let rule = word(&mut text, start, first, next, true)?;
     if let Some(mut i) = rule.dictionary_start {
         while i < rule.boundary.end {
-            let (first, mut end) = at(source, i)?;
-            let script = Dictionary::of(first).engine();
-            let mut normalize_run =
-                script == Dictionary::Cj && Compatibility::of(first) == Compatibility::No;
+            let (first, next) = at(source, i)?;
+            let point = WordPoint::of(first, true);
+            if !point.starts_dictionary() {
+                i = next;
+                continue;
+            }
+            let engine = point.dictionary.engine();
+            if !engine.has_trie() {
+                // ICU's fallback consumes the script of the character that
+                // needed a dictionary, including any continuation characters.
+                let script = script_of(first);
+                i = next;
+                while i < rule.boundary.end {
+                    let (cp, next) = at(source, i)?;
+                    if script_of(cp) != script {
+                        break;
+                    }
+                    i = next;
+                }
+                continue;
+            }
+            let mut end = next;
+            let is_cj = engine == Dictionary::Cj;
+            let mut normalize_run = is_cj && Compatibility::of(first) == Compatibility::No;
             while end < rule.boundary.end {
                 let (cp, next) = at(source, end)?;
-                if Dictionary::of(cp).engine() != script {
+                if Dictionary::of(cp).engine() != engine {
                     break;
                 }
-                normalize_run |=
-                    script == Dictionary::Cj && Compatibility::of(cp) == Compatibility::No;
+                normalize_run |= is_cj && Compatibility::of(cp) == Compatibility::No;
                 end = next;
             }
-            if script.has_trie() {
-                source.clear_points();
-                if normalize_run {
-                    normalized_points(source, i, end)?;
-                } else {
-                    let mut j = i;
-                    while j < end {
-                        let (cp, next) = at(source, j)?;
-                        push_point(source, cp, j)?;
-                        j = next;
-                    }
+            source.clear_points();
+            if normalize_run {
+                normalized_points(source, i, end)?;
+            } else {
+                let mut j = i;
+                while j < end {
+                    let (cp, next) = at(source, j)?;
+                    push_point(source, cp, j)?;
+                    j = next;
                 }
-                if script == Dictionary::Cj {
-                    cj_breaks(source, i)?;
-                } else {
-                    southeast_asian_breaks(source, script)?;
-                }
+            }
+            if is_cj {
+                cj_breaks(source, i)?;
+            } else {
+                southeast_asian_breaks(source, engine)?;
             }
             i = end;
         }
     }
     Ok(Some(rule.boundary))
+}
+
+fn script_of(cp: u32) -> usize {
+    class(include_bytes!("../../data/segment-script.bin"), cp)
 }
 
 fn at<S: WordSource>(source: &mut S, i: u32) -> Result<(u32, u32), S::Error> {

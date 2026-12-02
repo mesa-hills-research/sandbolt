@@ -194,10 +194,12 @@ impl Word {
     }
 }
 
+#[derive(Clone, Copy)]
 struct WordPoint {
     kind: Word,
     dictionary: Dictionary,
     kana_kanji: bool,
+    hangul: bool,
 }
 
 impl WordPoint {
@@ -212,7 +214,9 @@ impl WordPoint {
             && (original == Word::Katakana
                 || dictionary == Dictionary::Han
                 || dictionary == Dictionary::Cj && original != Word::Extend);
+        let hangul = tailored && (0xac00..=0xd7a3).contains(&cp);
         let kind = match dictionary {
+            _ if hangul => Word::Other,
             Dictionary::Han if matches!(original, Word::ALetter | Word::Extend) => Word::Other,
             Dictionary::Cj if original == Word::ALetter => Word::Other,
             script
@@ -228,7 +232,12 @@ impl WordPoint {
             kind,
             dictionary,
             kana_kanji,
+            hangul,
         }
+    }
+
+    fn starts_dictionary(self) -> bool {
+        self.kana_kanji || self.hangul || self.dictionary.complex()
     }
 }
 
@@ -262,15 +271,14 @@ fn word<E>(
     use Word::*;
     let first_point = WordPoint::of(first, tailored);
     let mut left = first_point.kind;
-    let mut raw_left = left;
-    let mut kana_kanji = first_point.kana_kanji;
-    let mut dictionary_start = first_point.dictionary.has_trie().then_some(start);
+    let mut previous = first_point;
+    let mut dictionary_start = first_point.starts_dictionary().then_some(start);
     let mut before = Other;
     let mut ri_odd = left == RegionalIndicator;
     let mut word_like = left.word_like(first);
     while let Some((cp, next)) = text.at(i)? {
         let point = WordPoint::of(cp, tailored);
-        let right = point.kind;
+        let (raw_left, right) = (previous.kind, point.kind);
         // WB3–WB4 use adjacent code points. WB5 onward ignore Extend,
         // Format and Zwj except at the start of a segment.
         let join = if (raw_left, right) == (Cr, Lf) {
@@ -280,7 +288,8 @@ fn word<E>(
         } else if raw_left == Zwj && Pictographic::of(cp) == Pictographic::Yes
             || (raw_left, right) == (WSegSpace, WSegSpace)
             || right.ignored()
-            || kana_kanji && point.kana_kanji
+            || previous.kana_kanji && point.kana_kanji
+            || previous.hangul && point.hangul
         {
             true
         } else {
@@ -315,8 +324,12 @@ fn word<E>(
         if !join {
             break;
         }
-        if point.dictionary.has_trie() {
+        if point.starts_dictionary() {
             dictionary_start.get_or_insert(i);
+        }
+        if first_point.hangul && right.ignored() {
+            // Hangul syllables have word status only without a trailing mark.
+            word_like = false;
         }
         word_like |= right.word_like(cp);
         if !right.ignored() {
@@ -324,8 +337,7 @@ fn word<E>(
             before = left;
             left = right;
         }
-        raw_left = right;
-        kana_kanji = point.kana_kanji;
+        previous = point;
         i = next;
     }
     Ok(RuleWord {
