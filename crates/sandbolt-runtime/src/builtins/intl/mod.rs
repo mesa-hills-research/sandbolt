@@ -644,6 +644,7 @@ pub(super) enum CaseLocale {
     Turkic,
     Lithuanian,
     EasternArmenian,
+    Greek,
 }
 
 #[cfg(feature = "intl-segmenter")]
@@ -656,6 +657,7 @@ pub(super) fn case_locale<'s>(
             "tr" | "az" => CaseLocale::Turkic,
             "lt" => CaseLocale::Lithuanian,
             "hy" => CaseLocale::EasternArmenian,
+            "el" => CaseLocale::Greek,
             _ => CaseLocale::Default,
         }
     }

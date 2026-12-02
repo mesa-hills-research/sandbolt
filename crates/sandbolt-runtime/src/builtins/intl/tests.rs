@@ -294,6 +294,22 @@ fn eastern_armenian_uppercases_ech_yiwn_with_vew() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn greek_uppercase_keeps_accents_that_distinguish_words_and_vowels() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        ['άλφα ή βήτα', 'άι α\u0301ι', 'α\u0313\u0345', 'η\u0301', 'άυ é'].map(
+            text => text.toLocaleUpperCase('el-GR')).join('|')
+    "#
+        ),
+        "ΑΛΦΑ Ή ΒΗΤΑ|ΑΪ ΑΙ\u{0308}|ΑΙ|Η\u{0301}|ΑΫ É"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn greek_sentence_segmentation_recognizes_both_question_marks() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

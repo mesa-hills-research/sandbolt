@@ -22,6 +22,8 @@ pub mod display_names;
 mod display_names_locales;
 #[cfg(feature = "intl-number")]
 pub mod duration;
+#[cfg(feature = "intl-segmenter")]
+pub mod greek_case;
 mod locale;
 #[cfg(feature = "intl-number")]
 pub mod number;

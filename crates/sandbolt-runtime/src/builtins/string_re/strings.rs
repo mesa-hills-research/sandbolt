@@ -17,6 +17,9 @@ use crate::value::ValueKind;
 
 use super::*;
 
+#[cfg(feature = "intl-segmenter")]
+mod greek;
+
 const PROTO_METHODS: &[(u16, &str, u32)] = &[
     (4, "at", 1),
     (5, "charAt", 1),
@@ -1007,6 +1010,10 @@ fn case<'s>(
     let input = units(ctx, ctx.get(s))?;
     let mut out = Builder::new();
     out.reserve(ctx, input.len(), true)?;
+    #[cfg(feature = "intl-segmenter")]
+    if !lower && locale == CaseLocale::Greek {
+        return greek::uppercase(ctx, &input, out);
+    }
     let conv = if lower {
         CaseConv::Lower
     } else {
@@ -1035,20 +1042,12 @@ fn case<'s>(
                 out.code_point(ctx, cp)?;
             }
         } else if lower && cp == 0x03a3 && prev_cased {
-            let mut j = i;
-            let mut followed = false;
-            while j < input.len() {
-                if (j - i) & 2047 < 2 {
-                    ctx.check_interrupt()?;
-                }
-                let (cp, next) = code_point(&input, j);
-                if !is_case_ignorable(cp) {
-                    followed = is_cased(cp);
-                    break;
-                }
-                j = next;
-            }
-            out.unit(ctx, if followed { 0x03c3 } else { 0x03c2 })?;
+            let sigma = if followed_by_cased(ctx, &input, i)? {
+                0x03c3
+            } else {
+                0x03c2
+            };
+            out.unit(ctx, sigma)?;
         } else {
             let (case, n) = case_conv(cp, conv);
             for &cp in &case[..n] {
@@ -1060,6 +1059,21 @@ fn case<'s>(
         }
     }
     out.value(ctx)
+}
+
+fn followed_by_cased(ctx: &mut ExecCtx<'_, '_>, input: &[u16], i: usize) -> JsResult<bool> {
+    let mut j = i;
+    while j < input.len() {
+        if (j - i) & 2047 < 2 {
+            ctx.check_interrupt()?;
+        }
+        let (cp, next) = code_point(input, j);
+        if !is_case_ignorable(cp) {
+            return Ok(is_cased(cp));
+        }
+        j = next;
+    }
+    Ok(false)
 }
 
 #[cfg(feature = "intl-segmenter")]

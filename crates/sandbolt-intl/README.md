@@ -31,6 +31,8 @@ Segmentation follows Unicode grapheme, word and sentence rules. Greek uses CLDR 
 
 Run `python3 -I tools/generate_word_dictionaries.py <ICU-79.1-checkout>` to pack the word dictionaries from the checkout made by `tools/fetch-icu.sh`. The generator verifies the SHA-256 of each input. Use `--check` to compare the dictionaries and `LICENSE-ICU-DICTIONARIES` with the checked-in files. Cargo uses the packed data when `intl-segmenter` is enabled.
 
+Run `python3 -I tools/generate_greek_case.py <ICU-79.1-checkout>` to regenerate the Greek uppercase letter data from the same checkout. It accepts `--check`.
+
 Generate the `Intl.DisplayNames` tables and the currency names shared with `Intl.NumberFormat` with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. The tables store local names and follow CLDR parent locales for inherited names.
 
 Run `python3 -I tools/generate_datetime.py cldr-common-49.zip` for date patterns, names and time-zone locations. `--check` compares them with `data/datetime.bin` and `data/zone-locations.bin`.
