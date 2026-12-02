@@ -21,6 +21,8 @@
 - An engine can move between threads, but it is not `Sync`. A thread can stop it via `InterruptHandle` until `JsEngine::clear_interrupt` disarms older handles. A stop cannot be swallowed by JavaScript or a host callback. A panic in a host callback or finalizer stops the script and resumes in Rust after engine cleanup. Each engine has its own `Math.random` stream.
 - `JsEngine::set_time_zone` overrides the default zone for Date and Temporal.Now with an IANA identifier or fixed offset. Clear it with `clear_time_zone`. An invalid or unavailable zone leaves the current choice in place.
 - Call `JsEngine::run_jobs` to deliver `Atomics.waitAsync` notifications and timeouts. It returns without waiting. Keep polling while `JsEngine::has_pending_async_waits` is true if your program needs those results.
+- `Scope::to_js` and `Scope::from_js` convert between Rust and JavaScript values through the `IntoJs` and `FromJs` traits, which cover `bool`, numbers, strings, `Option`, `()` and `Handle`, and which hosts can implement for their own types. Reading is strict, and integers must be exact. `Scope::arg` reads a host function's argument the same way. `Scope::type_of` gives a value's `ValueType`.
+- `Scope::get`, `set`, `has`, `has_own`, `delete`, `define_property`, `own_property_descriptor`, `own_keys` and `keys` work with properties from Rust, with a string, an index or a handle as the key. A failed `set`, `delete` or `define_property` throws a TypeError, as in strict-mode code. `Scope::construct` calls a constructor with `new`, and `Scope::throw_range_error` throws a RangeError.
 
 ## 0.1.1 (2026-11-25)
 

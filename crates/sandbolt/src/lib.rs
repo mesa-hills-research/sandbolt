@@ -61,6 +61,29 @@
 //!
 //! A [`Handle`] is a rooted JavaScript value. To return a value to Rust, read
 //! it in the scope or keep it in a [`Persistent`] until you need it again.
+//! [`Scope::to_js`] and [`Scope::from_js`] convert Rust values through
+//! [`IntoJs`] and [`FromJs`], which hosts can implement for their own types.
+//! Reading is strict, so a number never reads as a string or the reverse.
+//! [`Scope::get`], [`Scope::set`], [`Scope::define_property`] and the other
+//! property methods take a string, an index or a handle as the key:
+//!
+//! ```
+//! use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+//!
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let total = engine.eval_with("({ prices: [3, 4.5] })", EvalOptions::default(), |scope, cart| {
+//!     let prices = scope.get(cart, "prices")?;
+//!     let count: u32 = scope.get(prices, "length")?;
+//!     let mut total = 0.0;
+//!     for i in 0..count {
+//!         total += scope.get::<f64>(prices, i)?;
+//!     }
+//!     scope.set(cart, "total", total)?;
+//!     Ok(total)
+//! });
+//! assert_eq!(total, Ok(7.5));
+//! ```
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -159,8 +182,8 @@
 pub use sandbolt_runtime::embed::LocaleError;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, EngineError, EngineLimits, EvalOptions, Frame, Handle, HeapCharge, HeapChargeError,
-    HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, JsEngine, JsError,
-    JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback, ResolvedModule, Scope,
-    Stored, TimeZoneError, Tracer,
+    Args, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle, HeapCharge,
+    HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, IntoJs,
+    IntoKey, JsEngine, JsError, JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback,
+    PropertyDescriptor, ResolvedModule, Scope, Stored, TimeZoneError, Tracer, ValueType,
 };

@@ -1,10 +1,16 @@
 //! Types for embedding Sandbolt without using the runtime directly.
 
 mod engine;
+mod property;
 mod scope;
+#[cfg(test)]
+mod tests;
+mod value;
 
 pub use engine::{EvalOptions, JsEngine};
+pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
+pub use value::{FromJs, IntoJs, ValueType};
 
 #[cfg(feature = "_intl")]
 pub use crate::LocaleError;
