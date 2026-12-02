@@ -4,16 +4,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sandbolt::{ModuleLoader, ModuleRequest, ResolvedModule};
+use sandbolt::{InterruptHandle, ModuleLoader, ModuleRequest, ResolvedModule, Stored, Tracer};
 use sandbolt_runtime::internal::api::{EvalOptions, JsEngine, eval_script};
 use sandbolt_runtime::internal::host::HostData;
 use sandbolt_runtime::internal::object::ErrorKind;
-use sandbolt_runtime::internal::ops::{call, convert};
+use sandbolt_runtime::internal::ops::{call, convert, property};
 use sandbolt_runtime::internal::{
-    EngineError, EngineLimits, ExecCtx, Handle, JsResult, Persistent, Value, ValueKind,
+    EngineError, EngineLimits, ExecCtx, Handle, JsResult, Value, ValueKind,
 };
 
-use super::suite::{Checkout, Directives, Suite};
+use super::{
+    realm,
+    suite::{Checkout, Directives, Suite},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -36,20 +39,29 @@ enum Exit {
     GcArguments,
 }
 
-struct State {
+pub(super) struct State {
     output: String,
     output_limit: usize,
     suppressed: bool,
     exit: Option<Exit>,
+    scheduler: Option<Stored>,
+    pub(super) realms: realm::Realms,
 }
 
-impl HostData for State {}
+impl HostData for State {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        if let Some(scheduler) = self.scheduler {
+            scheduler.trace(tracer);
+        }
+        self.realms.trace(tracer);
+    }
+}
 
-fn state<'a>(ctx: &'a mut ExecCtx<'_, '_>) -> &'a mut State {
+pub(super) fn state<'a>(ctx: &'a mut ExecCtx<'_, '_>) -> &'a mut State {
     ctx.state_mut().expect("V8 shell state")
 }
 
-fn string<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<String> {
+pub(super) fn string<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<String> {
     let string = convert::to_string(ctx, value)?;
     let ValueKind::String(id) = ctx.get(string).decode() else {
         unreachable!()
@@ -170,9 +182,112 @@ impl ModuleLoader for Loader {
     }
 }
 
+pub(super) struct Host {
+    root: Arc<Checkout>,
+    interrupt: InterruptHandle,
+    full: bool,
+    gc: bool,
+}
+
+impl Host {
+    pub(super) fn install_shell(&self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+        let interrupt = self.interrupt.clone();
+        let stop = interrupt.clone();
+        let read = self.root.clone();
+        let exists = self.root.clone();
+        let os_name = match std::env::consts::OS {
+            name @ ("linux" | "macos" | "windows" | "android") => name,
+            _ => "unknown",
+        };
+        let path = std::env::args_os().next().unwrap_or_default();
+        let write = ctx.new_function("write", 1, |ctx, args| {
+            let value = string(ctx, args.args.get(0).unwrap())?;
+            let state = state(ctx);
+            let remaining = state.output_limit - state.output.len();
+            let mut end = remaining.min(value.len());
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            state.output.push_str(&value[..end]);
+            state.suppressed |= value.len() > remaining;
+            ctx.root(Value::UNDEFINED)
+        })?;
+        let execute = ctx.new_function("load", 1, move |ctx, call| {
+            for arg in call.args.iter() {
+                let name = string(ctx, arg)?;
+                let source = read.source(&name).map_err(|_| {
+                    ctx.throw_error(ErrorKind::Error, &format!("Error loading file: {name}"))
+                })?;
+                // d8.load always uses the classic script parse goal.
+                eval_script(ctx, &source, options(&name, false))?;
+            }
+            ctx.root(Value::UNDEFINED)
+        })?;
+        let exists = ctx.new_function("exists", 1, move |ctx, call| {
+            let arg = call
+                .args
+                .get(0)
+                .ok_or_else(|| ctx.throw_error(ErrorKind::Error, "exists() takes one argument"))?;
+            let name = string(ctx, arg)?;
+            let name = name.split('\0').next().unwrap();
+            let found = !name.is_empty() && exists.path(name).is_ok_and(|p| p.exists());
+            ctx.root(Value::bool(found))
+        })?;
+        let quit = ctx.new_function("exit", 1, move |ctx, call| {
+            let code = ctx.get(call.args.get(0).unwrap()).as_number().unwrap() as i32;
+            state(ctx).exit = Some(Exit::Quit(code));
+            stop.interrupt();
+            ctx.check_interrupt()?;
+            unreachable!()
+        })?;
+        let full = ctx.root(Value::bool(self.full))?;
+        let os_name = ctx.new_string(os_name)?;
+        let path = ctx.new_string(&path.to_string_lossy())?;
+        let scheduler = if let Some(scheduler) = state(ctx).scheduler {
+            ctx.load(scheduler)?
+        } else {
+            ctx.root(Value::UNDEFINED)?
+        };
+        for (name, value) in [
+            ("__v8_write", write),
+            ("__v8_execute", execute),
+            ("__v8_exists", exists),
+            ("__v8_exit", quit),
+            ("__v8_full_shell", full),
+            ("__v8_os", os_name),
+            ("__v8_path", path),
+            ("__v8_scheduler", scheduler),
+        ] {
+            ctx.define_global(name, value)?;
+        }
+        if self.gc {
+            let gc = ctx.new_function("gc", 0, move |ctx, call| {
+                if !call.args.is_empty() {
+                    state(ctx).exit = Some(Exit::GcArguments);
+                    interrupt.interrupt();
+                    ctx.check_interrupt()?;
+                }
+                ctx.collect();
+                ctx.root(Value::UNDEFINED)
+            })?;
+            ctx.define_global("gc", gc)?;
+        }
+        let scheduler = eval_script(ctx, include_str!("shell.js"), options("v8-shell.js", false))?;
+        if self.full && state(ctx).scheduler.is_none() {
+            let scheduler = ctx.root(scheduler)?;
+            state(ctx).scheduler = Some(ctx.store(scheduler));
+        }
+        eval_script(
+            ctx,
+            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
+            options("v8-shell.js", false),
+        )?;
+        Ok(())
+    }
+}
+
 struct Shell {
     engine: JsEngine,
-    tick: Persistent,
 }
 
 impl Shell {
@@ -215,88 +330,23 @@ impl Shell {
             },
             suppressed: false,
             exit: None,
+            scheduler: None,
+            realms: realm::Realms::default(),
         });
-        let interrupt = engine.interrupt_handle();
-        let stop = interrupt.clone();
-        let read = root.clone();
-        let exists = root.clone();
-        let os_name = match std::env::consts::OS {
-            name @ ("linux" | "macos" | "windows" | "android") => name,
-            _ => "unknown",
-        };
-        let path = std::env::args_os().next().unwrap_or_default();
-        let tick = engine.scope(|ctx| {
-            let write = ctx.new_function("write", 1, |ctx, args| {
-                let value = string(ctx, args.args.get(0).unwrap())?;
-                let state = state(ctx);
-                let remaining = state.output_limit - state.output.len();
-                let mut end = remaining.min(value.len());
-                while !value.is_char_boundary(end) {
-                    end -= 1;
-                }
-                state.output.push_str(&value[..end]);
-                state.suppressed |= value.len() > remaining;
-                ctx.root(Value::UNDEFINED)
-            })?;
-            let execute = ctx.new_function("load", 1, move |ctx, call| {
-                for arg in call.args.iter() {
-                    let name = string(ctx, arg)?;
-                    let source = read.source(&name).map_err(|_| {
-                        ctx.throw_error(ErrorKind::Error, &format!("Error loading file: {name}"))
-                    })?;
-                    // d8.load always uses the classic script parse goal.
-                    eval_script(ctx, &source, options(&name, false))?;
-                }
-                ctx.root(Value::UNDEFINED)
-            })?;
-            let exists = ctx.new_function("exists", 1, move |ctx, call| {
-                let arg = call.args.get(0).ok_or_else(|| {
-                    ctx.throw_error(ErrorKind::Error, "exists() takes one argument")
-                })?;
-                let name = string(ctx, arg)?;
-                let name = name.split('\0').next().unwrap();
-                let found = !name.is_empty() && exists.path(name).is_ok_and(|p| p.exists());
-                ctx.root(Value::bool(found))
-            })?;
-            let quit = ctx.new_function("exit", 1, move |ctx, call| {
-                let code = ctx.get(call.args.get(0).unwrap()).as_number().unwrap() as i32;
-                state(ctx).exit = Some(Exit::Quit(code));
-                stop.interrupt();
-                ctx.check_interrupt()?;
-                unreachable!()
-            })?;
-            let full = ctx.root(Value::bool(suite != Suite::Intl))?;
-            let os_name = ctx.new_string(os_name)?;
-            let path = ctx.new_string(&path.to_string_lossy())?;
-            for (name, value) in [
-                ("__v8_write", write),
-                ("__v8_execute", execute),
-                ("__v8_exists", exists),
-                ("__v8_exit", quit),
-                ("__v8_full_shell", full),
-                ("__v8_os", os_name),
-                ("__v8_path", path),
-            ] {
-                ctx.define_global(name, value)?;
+        let host = Arc::new(Host {
+            root: root.clone(),
+            interrupt: engine.interrupt_handle(),
+            full: suite != Suite::Intl,
+            gc: directives.gc,
+        });
+        engine.scope(|ctx| {
+            if host.full {
+                realm::install_initial(ctx, &host)
+            } else {
+                host.install_shell(ctx)
             }
-            if directives.gc {
-                let gc = ctx.new_function("gc", 0, move |ctx, call| {
-                    if !call.args.is_empty() {
-                        state(ctx).exit = Some(Exit::GcArguments);
-                        interrupt.interrupt();
-                        ctx.check_interrupt()?;
-                    }
-                    ctx.collect();
-                    ctx.root(Value::UNDEFINED)
-                })?;
-                ctx.define_global("gc", gc)?;
-            }
-            let tick = eval_script(ctx, include_str!("shell.js"), options("v8-shell.js", false))?;
-            let tick = ctx.root(tick)?;
-            ctx.persist(tick)
         })?;
-        let mut shell = Self { engine, tick };
-        shell.script("v8-shell.js", "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path;", false)?;
+        let mut shell = Self { engine };
         if let Some(clock) = clock {
             shell.script("v8-clock.js", &format!(
                 "globalThis.Date = (() => {{ const Date = globalThis.Date; const fixed = {clock}; \
@@ -323,10 +373,15 @@ impl Shell {
 
     fn next_task(&mut self) -> Result<bool, EngineError> {
         self.engine.scope(|ctx| {
-            let tick = ctx.get_persistent(&self.tick)?.expect("V8 timer queue");
-            let this = ctx.root(Value::UNDEFINED)?;
+            let Some(scheduler) = state(ctx).scheduler else {
+                return Ok(false);
+            };
+            let scheduler = ctx.load(scheduler)?;
+            let key = ctx.intern_str("nextTask")?;
+            let tick = property::get_property(ctx, scheduler, key)?;
+            let tick = ctx.root(tick)?;
             let args = ctx.args(&[])?;
-            let result = call::call(ctx, tick, this, args)?;
+            let result = call::call(ctx, tick, scheduler, args)?;
             Ok(result == Value::bool(true))
         })
     }
@@ -366,7 +421,7 @@ impl Shell {
     }
 }
 
-fn options(name: &str, module: bool) -> EvalOptions {
+pub(super) fn options(name: &str, module: bool) -> EvalOptions {
     EvalOptions {
         filename: name.into(),
         module,

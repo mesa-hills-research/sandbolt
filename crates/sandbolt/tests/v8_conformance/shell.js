@@ -1,5 +1,5 @@
 // The print and timer conventions follow Ekuma's d8 shell (0BSD).
-(function (write, execute, exists, exit, fullShell, osName, shellPath) {
+(function (write, execute, exists, exit, fullShell, osName, shellPath, scheduler) {
   'use strict';
   const global = globalThis;
   const {apply} = Reflect;
@@ -24,20 +24,34 @@
   function printErr(...args) { line(discard, args); }
   defineProperty(global, 'print', {configurable: true, writable: true, value: print});
 
-  if (!fullShell) return () => false;
+  if (!fullShell) return undefined;
 
-  const tasks = [];
-  let removed = 0;
-  global.setTimeout = function setTimeout(callback) {
-    if (typeof callback !== 'function') return 0;
-    push(tasks, callback);
-    return removed + tasks.length;
-  };
-  global.clearTimeout = function clearTimeout(id) {
-    if (typeof id !== 'number') return;
-    const index = (id | 0) - removed - 1;
-    if (index >= 0 && index < tasks.length) tasks[index] = null;
-  };
+  function timerQueue() {
+    const tasks = [];
+    let removed = 0;
+    return {
+      add(callback) {
+        if (typeof callback !== 'function') return 0;
+        push(tasks, callback);
+        return removed + tasks.length;
+      },
+      clear(id) {
+        if (typeof id !== 'number') return;
+        const index = (id | 0) - removed - 1;
+        if (index >= 0 && index < tasks.length) tasks[index] = null;
+      },
+      nextTask() {
+        if (tasks.length === 0) return false;
+        const callback = shift(tasks);
+        removed++;
+        if (callback) apply(callback, undefined, []);
+        return true;
+      },
+    };
+  }
+  const queue = scheduler || timerQueue();
+  global.setTimeout = function setTimeout(callback) { return queue.add(callback); };
+  global.clearTimeout = function clearTimeout(id) { queue.clear(id); };
   global.quit = function quit(code = 0) {
     try { code |= 0; } catch { code = 0; }
     exit(code);
@@ -80,11 +94,5 @@
   global[Symbol.toStringTag] = 'global';
   global.onerror = null;
 
-  return function nextTask() {
-    if (tasks.length === 0) return false;
-    const callback = shift(tasks);
-    removed++;
-    if (callback) apply(callback, undefined, []);
-    return true;
-  };
-})(__v8_write, __v8_execute, __v8_exists, __v8_exit, __v8_full_shell, __v8_os, __v8_path)
+  return queue;
+})(__v8_write, __v8_execute, __v8_exists, __v8_exit, __v8_full_shell, __v8_os, __v8_path, __v8_scheduler)

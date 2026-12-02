@@ -1,6 +1,7 @@
 #![cfg(feature = "intl")]
 #![deny(unsafe_code)]
 
+mod realm;
 mod shell;
 mod suite;
 
@@ -359,6 +360,25 @@ fn shell_results_follow_v8() {
     write(
         js,
         "try { quit(0); } catch (_) { throw Error('quit was caught'); }",
+    );
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    write(
+        js,
+        r#"
+        const isolated = Realm.create();
+        const same = Realm.createAllowCrossRealmAccess();
+        if (Realm.eval(isolated, 'Realm.current()') !== isolated) throw Error('current realm');
+        Realm.shared = { counter: 0 };
+        Realm.eval(isolated, 'var local = 7; setTimeout(() => Realm.shared.counter++);');
+        if (Realm.eval(isolated, 'local') !== 7 || typeof local !== 'undefined') throw Error('bindings');
+        if (Realm.eval(isolated, 'Object') === Object) throw Error('intrinsics');
+        if (Realm.eval(isolated, 'globalThis') !== Realm.global(isolated)) throw Error('global view');
+        try { Realm.global(isolated).local; throw Error('access granted'); }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        Realm.global(same).sameOrigin = 42;
+        if (Realm.eval(same, 'sameOrigin') !== 42) throw Error('same-origin access');
+        setTimeout(() => { if (Realm.shared.counter !== 1) throw Error('timer order'); });
+    "#,
     );
     assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
     let module = "test/mjsunit/entry.mjs";

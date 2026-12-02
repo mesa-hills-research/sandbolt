@@ -869,6 +869,22 @@ impl<'s> ExecCtx<'_, 's> {
         Ok(realm)
     }
 
+    /// The realm of the caller of the current host function.
+    #[cfg(feature = "internal")]
+    pub fn host_caller_realm(&self) -> RealmId {
+        self.runtime
+            .vm
+            .frames
+            .last()
+            .map_or(self.realm, |frame| frame.caller_realm)
+    }
+
+    /// Stops rooting a realm that the host created. Live values still keep it alive.
+    #[cfg(feature = "internal")]
+    pub fn unroot_host_realm(&mut self, realm: RealmId) {
+        self.runtime.unroot_realm(realm);
+    }
+
     pub fn with_realm<R>(
         &mut self,
         realm: RealmId,
