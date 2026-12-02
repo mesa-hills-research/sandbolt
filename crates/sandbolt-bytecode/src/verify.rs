@@ -192,17 +192,19 @@ fn check_image(image: &ProgramImage, functions: bool) -> Result<(), ImageVerifyE
     Ok(())
 }
 
+// The analysis keeps these per instruction, so indices into the code are u32,
+// which holds any instruction count since the code length is a u32.
 #[derive(Debug)]
 struct Decoded {
     pc: u32,
     instruction: Instruction,
-    target: Option<usize>,
+    target: Option<u32>,
     handler: Option<HandlerEdge>,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct HandlerEdge {
-    target: usize,
+    target: u32,
     depth: u16,
 }
 
@@ -309,7 +311,16 @@ fn decode(func: &FunctionBytecode) -> Result<Vec<Decoded>, VerifyError> {
     if len == 0 {
         return Err(error(0, "empty bytecode"));
     }
+    let mut count = 0;
+    let mut pc = 0;
+    while pc < len {
+        let size = Opcode::from_u8(func.code[pc as usize]).map_or(1, |op| op.info().size);
+        pc += u32::from(size);
+        count += 1;
+    }
     let mut code = Vec::new();
+    code.try_reserve_exact(count)
+        .map_err(|_| error(0, "cannot allocate verifier state"))?;
     let mut pc = 0;
     while pc < len {
         let instruction = Instruction::decode(&func.code, pc as usize)
@@ -333,6 +344,7 @@ fn decode(func: &FunctionBytecode) -> Result<Vec<Decoded>, VerifyError> {
                 u32::try_from(target)
                     .ok()
                     .and_then(|pc| boundary(&code, pc))
+                    .map(|index| index as u32)
                     .ok_or_else(|| {
                         error(
                             pc,
@@ -498,7 +510,7 @@ fn attach_handlers(
                 start,
                 end,
                 HandlerEdge {
-                    target,
+                    target: target as u32,
                     depth: handler.stack_depth,
                 },
             ),
@@ -529,36 +541,36 @@ fn attach_handlers(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct State {
     height: u32,
-    top_marker: Option<usize>,
+    top_marker: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MarkerKind {
     Catch,
     Iterator,
-    Return(usize),
+    Return(u32),
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Marker {
     slot: u32,
     kind: MarkerKind,
-    previous: Option<usize>,
+    previous: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Visit {
     entry: Option<State>,
-    return_marker: Option<usize>,
-    first_caller: Option<usize>,
-    next_caller: Option<usize>,
+    return_marker: Option<u32>,
+    first_caller: Option<u32>,
+    next_caller: Option<u32>,
     returns: bool,
 }
 
 struct Analysis<'a> {
     code: &'a [Decoded],
     visits: Vec<Visit>,
-    pending: Vec<usize>,
+    pending: Vec<u32>,
     markers: Vec<Marker>,
     peak: u32,
     limit: u32,
@@ -585,7 +597,7 @@ impl Analysis<'_> {
             Some(_) => Ok(()),
             None => {
                 self.visits[to].entry = Some(state);
-                push(&mut self.pending, to)
+                push(&mut self.pending, to as u32)
             }
         }
     }
@@ -605,7 +617,7 @@ impl Analysis<'_> {
     }
 
     fn add_marker(&mut self, state: State, kind: MarkerKind) -> Result<State, VerifyError> {
-        let index = self.markers.len();
+        let index = self.markers.len() as u32;
         push(
             &mut self.markers,
             Marker {
@@ -621,7 +633,7 @@ impl Analysis<'_> {
     }
 
     fn truncate(&self, mut state: State, height: u32) -> State {
-        while let Some(marker) = state.top_marker.map(|idx| self.markers[idx]) {
+        while let Some(marker) = state.top_marker.map(|idx| self.markers[idx as usize]) {
             if marker.slot < height {
                 break;
             }
@@ -632,7 +644,7 @@ impl Analysis<'_> {
     }
 
     fn top(&self, state: State) -> Option<Marker> {
-        state.top_marker.map(|idx| self.markers[idx])
+        state.top_marker.map(|idx| self.markers[idx as usize])
     }
 
     fn plain_slots(&self, pc: u32, state: State, depth: u32) -> Result<(), VerifyError> {
@@ -650,7 +662,7 @@ impl Analysis<'_> {
 
     fn gosub(&mut self, pc: u32, from: usize, to: usize, state: State) -> Result<(), VerifyError> {
         let entry = if let Some(id) = self.visits[to].return_marker {
-            let marker = self.markers[id];
+            let marker = self.markers[id as usize];
             if marker.slot != state.height || marker.previous != state.top_marker {
                 return Err(error(pc, "inconsistent stack at finally entry"));
             }
@@ -659,13 +671,13 @@ impl Analysis<'_> {
                 top_marker: Some(id),
             }
         } else {
-            let entry = self.add_marker(state, MarkerKind::Return(to))?;
+            let entry = self.add_marker(state, MarkerKind::Return(to as u32))?;
             self.visits[to].return_marker = entry.top_marker;
             entry
         };
         self.enqueue(pc, to, entry)?;
         self.visits[from].next_caller = self.visits[to].first_caller;
-        self.visits[to].first_caller = Some(from);
+        self.visits[to].first_caller = Some(from as u32);
         if self.visits[to].returns {
             self.enqueue(pc, from + 1, state)?;
         }
@@ -679,6 +691,7 @@ impl Analysis<'_> {
                 slot,
                 previous,
             }) if slot + 1 == state.height => {
+                let entry = entry as usize;
                 if !self.visits[entry].returns {
                     self.visits[entry].returns = true;
                     let result = State {
@@ -687,6 +700,7 @@ impl Analysis<'_> {
                     };
                     let mut caller = self.visits[entry].first_caller;
                     while let Some(from) = caller {
+                        let from = from as usize;
                         self.enqueue(pc, from + 1, result)?;
                         caller = self.visits[from].next_caller;
                     }
@@ -705,6 +719,7 @@ impl Analysis<'_> {
             target,
             handler,
         } = self.code[i];
+        let target = target.map(|index| index as usize);
         let info = instruction.opcode.info();
         let (op, operands) = (instruction.opcode, instruction.operands);
         let immediate = match operands {
@@ -751,7 +766,7 @@ impl Analysis<'_> {
                 height: depth + 1,
                 ..self.truncate(state, depth)
             };
-            self.enqueue(pc, handler.target, exception)?;
+            self.enqueue(pc, handler.target as usize, exception)?;
         }
         let height = state.height - pop + u32::from(info.n_push);
         let after = match op {
@@ -780,7 +795,7 @@ impl Analysis<'_> {
                 while marker.is_some_and(|marker| matches!(marker.kind, MarkerKind::Return(_))) {
                     marker = marker
                         .and_then(|marker| marker.previous)
-                        .map(|id| self.markers[id]);
+                        .map(|id| self.markers[id as usize]);
                 }
                 let marker =
                     marker.ok_or_else(|| error(pc, "nip_catch has no active catch marker"))?;
@@ -889,6 +904,7 @@ fn stack_size(func: &FunctionBytecode, limit: u16) -> Result<u16, VerifyError> {
     };
     analysis.enqueue(0, 0, State::default())?;
     while let Some(i) = analysis.pending.pop() {
+        let i = i as usize;
         let state = analysis.visits[i].entry.expect("queued entry state");
         analysis.step(i, state)?;
     }
