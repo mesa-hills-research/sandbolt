@@ -73,7 +73,19 @@ pub fn segmenter_locale(locale: &Locale) -> Option<&'static str> {
         Some(locales) => {
             lookup_prefix(locales, &locale.base_name().to_ascii_lowercase()).map(|(_, name)| name)
         }
-        None => segment::lookup_locale(locale),
+        None => {
+            let alias = if locale.region().is_some() {
+                lookup_prefix(
+                    tables::SEGMENTER_REGION_ALIASES,
+                    &locale.base_name().to_ascii_lowercase(),
+                )
+            } else {
+                None
+            };
+            alias
+                .map(|(_, name)| name)
+                .or_else(|| segment::lookup_locale(locale))
+        }
     }
 }
 

@@ -1403,6 +1403,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("az-arab-ir", 6),
     ("az-cyrl", 6),
     ("az-cyrl-az", 6),
+    ("az-ir", 6),
     ("az-latn", 5),
     ("az-latn-az", 5),
     ("be", 7),
@@ -1713,6 +1714,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("kk", 50),
     ("kk-arab", 51),
     ("kk-arab-cn", 51),
+    ("kk-cn", 51),
     ("kk-cyrl", 50),
     ("kk-cyrl-kz", 50),
     ("kk-kz", 50),
@@ -1742,6 +1744,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("ml", 62),
     ("ml-in", 62),
     ("mn", 63),
+    ("mn-cn", 6),
     ("mn-mn", 63),
     ("mn-mong-cn", 6),
     ("mr", 64),
@@ -1777,6 +1780,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("pa-arab-pk", 6),
     ("pa-guru", 72),
     ("pa-guru-in", 72),
+    ("pa-pk", 6),
     ("pcm", 73),
     ("pcm-ng", 73),
     ("pl", 74),
@@ -1816,6 +1820,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("sd-arab-pk", 81),
     ("sd-deva", 6),
     ("sd-deva-in", 6),
+    ("sd-in", 6),
     ("si", 82),
     ("si-lk", 82),
     ("sk", 83),
@@ -1842,6 +1847,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("sr-latn-me", 10),
     ("sr-latn-rs", 10),
     ("sr-latn-xk", 10),
+    ("sr-me", 10),
     ("sv", 87),
     ("sv-ax", 87),
     ("sv-fi", 87),
@@ -1871,6 +1877,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("ur-in", 95),
     ("ur-pk", 95),
     ("uz", 96),
+    ("uz-af", 6),
     ("uz-arab", 6),
     ("uz-arab-af", 6),
     ("uz-cyrl", 6),
@@ -1883,6 +1890,7 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("yo-bj", 98),
     ("yo-ng", 98),
     ("yue", 99),
+    ("yue-cn", 99),
     ("yue-hans", 99),
     ("yue-hans-cn", 99),
     ("yue-hant", 99),
@@ -1901,7 +1909,10 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
     ("zh-hant-mo", 102),
     ("zh-hant-my", 101),
     ("zh-hant-tw", 101),
+    ("zh-hk", 102),
     ("zh-latn-cn", 100),
+    ("zh-mo", 102),
+    ("zh-tw", 101),
     ("zu", 103),
     ("zu-za", 103),
 ];
@@ -1909,6 +1920,22 @@ pub(crate) static LIST_LOCALES: &[(&str, u16)] = &[
 #[cfg(any(feature = "intl-number", feature = "intl-segmenter"))]
 #[rustfmt::skip]
 pub(crate) const SUBSET_LOCALES: Option<&[(&str, &str)]> = None;
+
+#[cfg(feature = "intl-segmenter")]
+#[rustfmt::skip]
+pub(crate) static SEGMENTER_REGION_ALIASES: &[(&str, &str)] = &[
+    ("az-ir", "az-IR"),
+    ("kk-cn", "kk-CN"),
+    ("mn-cn", "mn-CN"),
+    ("pa-pk", "pa-PK"),
+    ("sd-in", "sd-IN"),
+    ("sr-me", "sr-ME"),
+    ("uz-af", "uz-AF"),
+    ("yue-cn", "yue-CN"),
+    ("zh-hk", "zh-HK"),
+    ("zh-mo", "zh-MO"),
+    ("zh-tw", "zh-TW"),
+];
 
 #[rustfmt::skip]
 pub(crate) static NUMBERING: &[(&str, &str)] = &[

@@ -93,16 +93,21 @@ class Cldr:
         self.coverage = self.locales.copy()
         self.exposed = None
 
-    def subset(self, requested):
-        if not isinstance(requested, list) or any(not isinstance(locale, str) for locale in requested):
-            raise ValueError("Expected a JSON array of locale tags")
-        known = {tag(locale): (locale, locale) for locale in self.coverage}
+    def regional_aliases(self):
+        aliases = {}
         for locale in sorted(self.coverage):
             match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
             if match:
                 short = f"{match[1]}_{match[3]}"
-                if self.likely.get(tag(short)) == locale.replace("_", "-"):
-                    known.setdefault(tag(short), (short, locale))
+                if short not in self.coverage and self.likely.get(tag(short)) == locale.replace("_", "-"):
+                    aliases[short] = locale
+        return aliases
+
+    def subset(self, requested):
+        if not isinstance(requested, list) or any(not isinstance(locale, str) for locale in requested):
+            raise ValueError("Expected a JSON array of locale tags")
+        known = {tag(locale): (locale, locale) for locale in self.coverage}
+        known.update((tag(alias), (alias, source)) for alias, source in self.regional_aliases().items())
         self.exposed = {"en_US": "en_US"}
         for locale in requested:
             if locale.lower() not in known:
@@ -230,6 +235,9 @@ class Cldr:
             data = tuple(self.list_pattern(locale, kind, part, locale)
                          for kind in LIST_TYPES for part in LIST_SLOTS)
             index[tag(name)] = combinations.setdefault(data, len(combinations))
+        aliases = self.regional_aliases() if self.exposed is None else {}
+        for alias, source in aliases.items():
+            index[tag(alias)] = index[tag(source)]
         output.append(rows("LIST_LOCALES", "(&str, u16)", (
             f"({literal(k)}, {v})" for k, v in sorted(index.items()))))
         subset = "None" if self.exposed is None else "Some(&[\n" + "".join(
@@ -238,6 +246,8 @@ class Cldr:
         output.append('#[cfg(any(feature = "intl-number", feature = "intl-segmenter"))]\n'
                       '#[rustfmt::skip]\n'
                       f'pub(crate) const SUBSET_LOCALES: Option<&[(&str, &str)]> = {subset};\n')
+        output.append('#[cfg(feature = "intl-segmenter")]\n' + pairs("SEGMENTER_REGION_ALIASES", {
+            tag(name): name.replace("_", "-") for name in aliases}))
         lists = PackedStrings()
         for record in combinations:
             for pattern in record:

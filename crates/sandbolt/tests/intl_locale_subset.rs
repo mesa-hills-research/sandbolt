@@ -11,6 +11,24 @@ fn eval(source: &str) -> String {
 }
 
 #[test]
+fn region_only_tags_use_their_likely_scripts() {
+    assert_eq!(
+        eval(
+            r#"
+        ['zh-TW', 'sr-ME'].map(locale => [
+            new Intl.DisplayNames(locale, {type:'region'}).of('US'),
+            new Intl.DisplayNames(locale, {type:'region'}).resolvedOptions().locale,
+            new Intl.ListFormat(locale, {type:'unit'}).format(['a', 'b', 'c']),
+            new Intl.ListFormat(locale).resolvedOptions().locale,
+            new Intl.Segmenter(locale).resolvedOptions().locale,
+        ].join('|')).join(' / ');
+    "#
+        ),
+        "美國|zh-TW|a b c|zh-TW|zh-TW / Sjedinjene Države|sr-ME|a, b i c|sr-ME|sr-ME"
+    );
+}
+
+#[test]
 #[ignore = "generate Intl data with tools/example-locales.json first"]
 fn requested_locales_are_exposed_without_fallback_parents() {
     assert_eq!(

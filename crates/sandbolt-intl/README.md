@@ -50,7 +50,7 @@ python3 -I tools/generate_locale_data.py cldr-common-49.zip UnicodeData.txt \
     --manifest tools/example-locales.json
 ```
 
-The manifest is a JSON array of tags from Sandbolt's locale coverage, such as `fr-CA` and `zh-TW`. The generator always keeps `en-US`. Formatters use inherited data and collation imports without exposing their locales through `supportedLocalesOf`. Locale matching still strips subtags, so keeping `fr` also supports a request for `fr-CA`.
+The manifest is a JSON array of tags from Sandbolt's locale coverage, such as `fr-CA` and `zh-TW`. The generator always keeps `en-US`. Formatters use inherited data and collation imports without exposing their locales through `supportedLocalesOf`. Locale matching still strips subtags, so keeping `fr` also supports a request for `fr-CA`. To expose both `zh-TW` and `zh-Hant-TW`, list both tags.
 
 The manifest changes locale-specific tables. Canonicalization, time-zone rules, calendars and Unicode segmentation data stay available. Cargo still controls which services are built. Run the generator without `--manifest` to restore all locale data, or add `--check` to compare an existing set of tables with the generated output.
 
