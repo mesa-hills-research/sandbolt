@@ -154,15 +154,22 @@ pub struct HeapBudget {
 }
 
 impl HeapBudget {
+    const DEDICATED_GROWTH: usize = 1024 * 1024;
+
     pub(crate) fn new(ledger: HeapLedger) -> Self {
         let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
         let dedicated = !ledger.is_shared();
-        let used = if dedicated { ledger.used_bytes() } else { 0 };
+        let (used, initial_budget) = if dedicated {
+            // Limit arena growth before the first full trace, too.
+            (ledger.used_bytes(), Self::DEDICATED_GROWTH)
+        } else {
+            (0, 2 * 1024 * 1024)
+        };
         Self {
             ledger,
             ceiling,
             dedicated,
-            gc_threshold: Cell::new(ceiling.min(2 * 1024 * 1024)),
+            gc_threshold: Cell::new(ceiling.min(initial_budget)),
             gc_allocated: Cell::new(used),
         }
     }
@@ -196,7 +203,7 @@ impl HeapBudget {
         // from its arena churn; a failed charge still requests collection.
         let (used, min_growth) = if self.dedicated {
             // A small live heap still needs enough work to amortize a full trace.
-            (self.ledger.used_bytes(), 1024 * 1024)
+            (self.ledger.used_bytes(), Self::DEDICATED_GROWTH)
         } else {
             (0, 512 * 1024)
         };
@@ -543,6 +550,17 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::{EngineLimits, Runtime};
+
+    #[test]
+    fn dedicated_heaps_start_with_one_mib_before_collection() {
+        const MIB: usize = 1024 * 1024;
+        let dedicated = HeapBudget::new(HeapLedger::new_local(8 * MIB, 4096).unwrap());
+        let shared = HeapBudget::new(HeapLedger::new(8 * MIB, 4096).unwrap());
+        let limited = HeapBudget::new(HeapLedger::new_local(MIB / 2, 4096).unwrap());
+        assert_eq!(dedicated.gc_threshold.get(), MIB);
+        assert_eq!(shared.gc_threshold.get(), 2 * MIB);
+        assert_eq!(limited.gc_threshold.get(), MIB / 2 - 4096);
+    }
 
     #[test]
     fn dedicated_heaps_allow_one_mib_of_small_heap_growth_between_collections() {
