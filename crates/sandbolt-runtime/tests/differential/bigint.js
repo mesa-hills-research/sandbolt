@@ -66,3 +66,38 @@ for (const source of ['+1n', 'new BigInt(1)', 'BigInt()', 'BigInt(null)', 'BigIn
     '1n >> (1n << 96n)', '-1n >> (1n << 96n)', '0n << (1n << 96n)']) {
     check('bigint.exception', source, () => eval(source));
 }
+
+// Products and squares past the Karatsuba thresholds (32 limbs of 64 bits for
+// products, 56 for squares, 16 for the square base case) and up to a few
+// thousand limbs, with unbalanced pairs. Results are compared by native
+// linear-time reductions, since decimal strings of such values are slow.
+const limbCounts = [1, 2, 15, 16, 17, 31, 32, 33, 34, 35, 47, 55, 56, 57, 63, 64, 65, 66, 96, 111, 112, 113,
+    127, 128, 129, 200, 255, 256, 257, 511, 512, 513, 1000, 1023, 1024, 1025, 2047, 2048, 2049, 3000, 3500];
+function limbWidth(i) {
+    const n = i % 50 === 0 ? pick(limbCounts.slice(-9)) : pick(limbCounts.slice(0, -9));
+    return Math.max(1, n * 64 + int(129) - 64);
+}
+function limbPattern(width) {
+    switch (int(6)) {
+    case 0: return (1n << BigInt(width)) - 1n;
+    case 1: return (1n << BigInt(width - 1)) | 1n;
+    case 2: return (1n << BigInt(width)) - (1n << BigInt(width >> 1));
+    default: return magnitude(width);
+    }
+}
+function fingerprint(x) {
+    const m = x < 0n ? -x : x;
+    const digits = m.toString(16).length;
+    return [x < 0n, digits, m % 18446744073709551557n, m % 4294967291n, BigInt.asUintN(64, m),
+        m >> BigInt(Math.max(0, digits * 4 - 64))];
+}
+for (let i = 0; i < count; i++) {
+    const wa = limbWidth(i);
+    const wb = i % 3 === 0 ? wa : limbWidth(i + 1);
+    const a = signed(limbPattern(wa));
+    const b = i % 5 === 0 ? a : signed(limbPattern(wb));
+    check('bigint.product', [wa, wb], () => fingerprint(a * b));
+    check('bigint.square', wa, () => [fingerprint(a * a), fingerprint(a ** 2n), fingerprint(a ** 3n)]);
+    check('bigint.product-identity', [wa, wb], () => [a * b === b * a, (a + b) * (a - b) === a * a - b * b,
+        b === 0n || (a * b) / b === a, fingerprint((a * b) % ((a < 0n ? -a : a) | 1n))]);
+}
