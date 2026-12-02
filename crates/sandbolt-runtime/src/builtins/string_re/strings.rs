@@ -428,7 +428,7 @@ fn concat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, args: Args<'s>) -> JsRes
         let s_len = ctx.heap().string(string_id(ctx.get(s))).len() as usize;
         let a_len = ctx.heap().string(string_id(ctx.get(a0))).len() as usize;
         if s_len.saturating_add(a_len) > MAX_STRING_LEN {
-            return Err(string_error(ctx));
+            return Err(ctx.throw_string_length());
         }
         let result = ctx.concat_strings(s, a0)?;
         return Ok(ctx.get(result));
@@ -460,7 +460,7 @@ fn concat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, args: Args<'s>) -> JsRes
     }
     if all_strings {
         if total_len > MAX_STRING_LEN {
-            return Err(string_error(ctx));
+            return Err(ctx.throw_string_length());
         }
         if total_len == 0 {
             return ctx.new_latin1(&[]).map(|h| ctx.get(h));
@@ -830,7 +830,7 @@ fn repeat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, n: Handle<'s>) -> JsResu
     }
     let len = n * f64::from(input_len);
     if len > MAX_STRING_LEN as f64 {
-        return Err(string_error(ctx));
+        return Err(ctx.throw_string_length());
     }
     let len = len as usize;
     if !ctx.runtime.vm.interrupts.active() && !ctx.heap().string(id).is_wide() {
@@ -894,7 +894,7 @@ fn pad<'s>(
         return Ok(ctx.get(s));
     }
     if n > MAX_STRING_LEN as u64 {
-        return Err(string_error(ctx));
+        return Err(ctx.throw_string_length());
     }
     let n = n as usize;
     let mut out = Builder::new();

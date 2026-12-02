@@ -4474,7 +4474,6 @@ fn fast_string_concat(
     base: usize,
     argc: usize,
 ) -> JsResult<Option<Value>> {
-    const MAX_STRING_LEN: usize = (1 << 30) - 1;
     const STACK_BUF: usize = 512;
     let stack = &ctx.runtime.vm.stack;
     let ValueKind::String(s_id) = stack[base].decode() else {
@@ -4576,7 +4575,7 @@ fn fast_string_concat(
         let Some(next) = total_len.checked_add(s.len() as usize) else {
             return Ok(None);
         };
-        if next > MAX_STRING_LEN {
+        if next > crate::string::MAX_STRING_LEN {
             return Ok(None);
         }
         total_len = next;

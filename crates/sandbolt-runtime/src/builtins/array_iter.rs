@@ -7,6 +7,7 @@ use crate::ops::convert::{to_boolean, to_length};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
+use crate::string::MAX_STRING_LEN;
 use crate::symbol::WellKnown;
 use crate::value::{Abrupt, JsResult, Value, ValueKind};
 
@@ -114,6 +115,9 @@ fn append_string(
         unreachable!()
     };
     let len = ctx.heap().string(id).len() as usize;
+    if len > MAX_STRING_LEN - text.len() {
+        return Err(ctx.throw_string_length());
+    }
     if text.capacity() - text.len() < len {
         ctx.allocate(|runtime| text.try_reserve(&runtime.heap.ledger, len))?;
     }

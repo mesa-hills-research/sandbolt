@@ -3,8 +3,8 @@ use crate::string::JsString;
 use crate::value::{JsResult, StrId, Value};
 
 use super::{
-    Builder, MAX_STRING_LEN, STRING_RE_BASE, arg, code_point, global, make_native_fn, string_error,
-    string_id, units,
+    Builder, MAX_STRING_LEN, STRING_RE_BASE, arg, code_point, global, make_native_fn, string_id,
+    units,
 };
 use crate::ops::convert::to_string;
 use crate::realm::NativeFnId;
@@ -172,7 +172,7 @@ fn encode_latin1<'s>(ctx: &mut ExecCtx<'_, 's>, source: Handle<'s>, full: bool) 
         })
     });
     let Some(len) = len.filter(|&len| len <= MAX_STRING_LEN) else {
-        return Err(string_error(ctx));
+        return Err(ctx.throw_string_length());
     };
     let result = ctx.make_string(|heap| {
         let bytes = heap.string(id).as_latin1().unwrap();

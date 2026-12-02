@@ -8,7 +8,7 @@ use crate::heap::{Heap, HeapId, PersistentReleases};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
-use crate::string::{INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, UnitBuffer};
+use crate::string::{INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer};
 use crate::symbol::SymbolDescription;
 use crate::value::*;
 use crate::vm::Job;
@@ -445,8 +445,29 @@ impl<'s> ExecCtx<'_, 's> {
             bootstrap_error_message(&mut runtime.heap, proto, kind, message)
         }) {
             Ok(id) => self.throw_value(Value::object(id), false),
-            Err(_) => self.throw_oom(),
+            Err(error) => self.throw_alloc_error(error),
         }
+    }
+
+    /// Throws what a failed allocation means to scripts: a RangeError for a
+    /// string past [`crate::string::MAX_STRING_LEN`], and the realm's
+    /// out-of-memory error for the rest. It stays out of line, so every
+    /// inlined [`Self::allocate`] keeps a single call on its error path.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn throw_alloc_error(&mut self, error: AllocError) -> Abrupt {
+        match error {
+            AllocError::StringLength => self.throw_string_length(),
+            AllocError::Limit | AllocError::Failpoint | AllocError::Allocator => self.throw_oom(),
+        }
+    }
+
+    /// Throws the RangeError for a string past
+    /// [`crate::string::MAX_STRING_LEN`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn throw_string_length(&mut self) -> Abrupt {
+        self.throw_range_error("invalid string length")
     }
 
     pub(crate) fn throw_value(&mut self, value: Value, oom: bool) -> Abrupt {
@@ -482,7 +503,9 @@ impl<'s> ExecCtx<'_, 's> {
         &mut self,
         f: impl FnMut(&mut Runtime) -> AllocResult<T>,
     ) -> JsResult<T> {
-        self.runtime.allocate(f).map_err(|_| self.throw_oom())
+        self.runtime
+            .allocate(f)
+            .map_err(|error| self.throw_alloc_error(error))
     }
 
     pub fn persist(&mut self, root: Handle<'s>) -> JsResult<Persistent> {
@@ -624,10 +647,7 @@ impl<'s> ExecCtx<'_, 's> {
             if let Some(bytes) = s.as_latin1() {
                 let bytes = &bytes[range.clone()];
                 if bytes.len() > INLINE_LATIN1_CAPACITY && s.is_ascii() {
-                    Ok(JsString::Latin1 {
-                        data: TrackedVec::from_slice(&heap.ledger, bytes)?,
-                        is_ascii: true,
-                    })
+                    JsString::from_latin1_vec(TrackedVec::from_slice(&heap.ledger, bytes)?, true)
                 } else {
                     JsString::from_latin1(&heap.ledger, bytes)
                 }
@@ -662,13 +682,14 @@ impl<'s> ExecCtx<'_, 's> {
         if right.is_empty() {
             return Ok(a);
         }
+        if left.len() as usize + right.len() as usize > MAX_STRING_LEN {
+            return Err(self.throw_string_length());
+        }
         self.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let (left, right) = (heap.string(a), heap.string(b));
-            let len = left
-                .len()
-                .checked_add(right.len())
-                .ok_or(AllocError::Limit)?;
+            // Under the limit, as checked above.
+            let len = left.len() + right.len();
             let is_wide = left.is_wide() || right.is_wide();
             let depth = left.depth().max(right.depth()) + 1;
             if !is_wide
@@ -704,7 +725,7 @@ impl<'s> ExecCtx<'_, 's> {
                     append_latin1_bytes(heap, a, &mut data);
                     append_latin1_bytes(heap, b, &mut data);
                     let is_ascii = data.is_ascii();
-                    JsString::Latin1 { data, is_ascii }
+                    JsString::from_latin1_vec(data, is_ascii)?
                 }
             } else {
                 JsString::Rope {
@@ -741,7 +762,7 @@ impl<'s> ExecCtx<'_, 's> {
                 data.try_reserve_exact(&heap.ledger, len)?;
                 append_latin1_bytes(heap, id, &mut data);
                 let is_ascii = data.is_ascii();
-                JsString::Latin1 { data, is_ascii }
+                JsString::from_latin1_vec(data, is_ascii)?
             };
             *heap.strings.write(id).unwrap() = flat;
             Ok(())

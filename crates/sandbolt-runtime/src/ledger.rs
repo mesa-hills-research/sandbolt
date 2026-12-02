@@ -10,6 +10,9 @@ pub enum AllocError {
     Limit,
     Failpoint,
     Allocator,
+    /// The string would be longer than [`crate::string::MAX_STRING_LEN`].
+    /// A collection can't help, and scripts see a RangeError.
+    StringLength,
 }
 
 pub type AllocResult<T> = Result<T, AllocError>;

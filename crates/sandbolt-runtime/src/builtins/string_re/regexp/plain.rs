@@ -297,7 +297,7 @@ fn push_units(
             ctx.check_interrupt()?;
         }
         if end - at > MAX_STRING_LEN - out.len() {
-            return Err(string_error(ctx));
+            return Err(ctx.throw_string_length());
         }
         let wide = matches!(
             flat_regexp_input(&ctx.heap().strings, input),
@@ -315,7 +315,7 @@ fn push_units(
 
 fn push_unit(ctx: &mut ExecCtx<'_, '_>, out: &mut UnitBuffer, unit: u16) -> JsResult<()> {
     if out.len() >= MAX_STRING_LEN {
-        return Err(string_error(ctx));
+        return Err(ctx.throw_string_length());
     }
     ctx.allocate(|rt| out.reserve(&rt.heap.ledger, 1, unit > 0xff))?;
     out.push_reserved(unit);
@@ -328,7 +328,7 @@ fn push_template(
     template: &[u16],
 ) -> JsResult<()> {
     if template.len() > MAX_STRING_LEN - out.len() {
-        return Err(string_error(ctx));
+        return Err(ctx.throw_string_length());
     }
     let wide = template.iter().any(|&u| u > 0xff);
     ctx.allocate(|rt| out.reserve(&rt.heap.ledger, template.len(), wide))?;

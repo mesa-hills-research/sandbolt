@@ -22,6 +22,11 @@ pub trait ArenaItem {
     /// Whether the arena is a table of roots, which every collection scans whole, so that its
     /// cells need no write barrier. Heap cells, found by tracing from roots, leave it false.
     const ROOTS: bool = false;
+
+    /// Asserts, in builds with debug assertions, what every value of this
+    /// kind keeps when it enters the arena.
+    #[inline]
+    fn debug_check(&self) {}
 }
 
 /// What the write barrier is told about a store.
@@ -116,6 +121,7 @@ impl<T: ArenaItem> Arena<T> {
     }
 
     pub(crate) fn insert_reserved(&mut self, value: T) -> T::Id {
+        value.debug_check();
         self.live += 1;
         let id = if let Some(free) = self.free {
             let i = index(free);

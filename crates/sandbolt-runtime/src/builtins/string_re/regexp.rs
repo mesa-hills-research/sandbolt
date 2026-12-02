@@ -1230,10 +1230,7 @@ fn substring(
                 data,
             }
         } else {
-            JsString::Latin1 {
-                data: TrackedVec::from_slice(&heap.ledger, slice)?,
-                is_ascii,
-            }
+            JsString::from_latin1_vec(TrackedVec::from_slice(&heap.ledger, slice)?, is_ascii)?
         }
     } else {
         JsString::from_utf16(&heap.ledger, &backing.as_utf16().unwrap()[range])?

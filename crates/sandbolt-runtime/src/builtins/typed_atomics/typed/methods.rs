@@ -5,6 +5,7 @@ use crate::builtins::array_iter::new_array_iterator;
 use crate::ledger::TrackedVec;
 use crate::object::ArrayIteratorKind;
 use crate::ops::compare;
+use crate::string::MAX_STRING_LEN;
 
 const AT: u16 = 0;
 pub(super) const COPY_WITHIN: u16 = 1;
@@ -419,7 +420,8 @@ fn join<'s>(
             if let Some(id) = separator {
                 append_units(ctx, &mut units, id)?;
             } else {
-                ctx.allocate(|rt| units.extend_from_slice(&rt.heap.ledger, &default()))?;
+                reserve_units(ctx, &mut units, 1)?;
+                units.extend_from_slice_reserved(&default());
             }
         }
         ctx.with_scope(|ctx| {
@@ -457,11 +459,24 @@ fn append_units(
     str: crate::value::StrId,
 ) -> JsResult<()> {
     let len = ctx.heap().string(str).len() as usize;
-    ctx.allocate(|rt| to.try_reserve(&rt.heap.ledger, len))?;
+    reserve_units(ctx, to, len)?;
     for c in ctx.heap().string_units(str) {
         to.push_reserved(c);
     }
     Ok(())
+}
+
+/// Makes room for `additional` more units of a string that can't pass
+/// [`MAX_STRING_LEN`].
+fn reserve_units(
+    ctx: &mut ExecCtx<'_, '_>,
+    to: &mut TrackedVec<u16>,
+    additional: usize,
+) -> JsResult<()> {
+    if additional > MAX_STRING_LEN - to.len() {
+        return Err(ctx.throw_string_length());
+    }
+    ctx.allocate(|rt| to.try_reserve(&rt.heap.ledger, additional))
 }
 
 fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> JsResult<Value> {
