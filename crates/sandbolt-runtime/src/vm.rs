@@ -812,6 +812,12 @@ impl Interrupts {
 pub struct VmState {
     pub(crate) stack: TrackedVec<Value>,
     pub(crate) frames: TrackedVec<CallFrame>,
+    /// The values behind the dynamic property keys in lists that native code
+    /// holds, so a collection keeps those keys. A list can be as long as an
+    /// object has properties, so these roots count against the heap, where
+    /// the stack's would count against its budget for calls. A
+    /// [`crate::root::RootScope`] drops the ones made inside it.
+    pub(crate) key_roots: TrackedVec<Value>,
     /// A call in tail position that has replaced the frame that made it, for
     /// [`crate::ops::call::drive`] to enter.
     pub(crate) tail_call: Option<TailCall>,
@@ -841,6 +847,7 @@ impl VmState {
         Self {
             stack: TrackedVec::new(),
             frames: TrackedVec::new(),
+            key_roots: TrackedVec::new(),
             tail_call: None,
             construction_results: TrackedVec::new(),
             reentry_depth: 0,

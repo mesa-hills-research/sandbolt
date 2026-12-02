@@ -1576,24 +1576,6 @@ fn proxy_define(
     })
 }
 
-fn pin_keys(ctx: &mut ExecCtx<'_, '_>, keys: &[PropKey]) -> JsResult<()> {
-    let count = keys
-        .iter()
-        .filter(|&&key| ctx.heap().dynamic_key_value(key).is_some())
-        .count();
-    ctx.reserve_stack(count)?;
-    push_keys(ctx, keys);
-    Ok(())
-}
-
-fn push_keys(ctx: &mut ExecCtx<'_, '_>, keys: &[PropKey]) {
-    for &key in keys {
-        if let Some(value) = ctx.heap().dynamic_key_value(key) {
-            ctx.runtime.vm.stack.push_reserved(value);
-        }
-    }
-}
-
 fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<PropKey>> {
     let keys = proxy_operation(ctx, id, "ownKeys", |ctx, target, handler, trap| {
         let keys = if let Some(trap) = trap {
@@ -1607,24 +1589,30 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
             let size = usize::try_from(length).map_err(|_| ctx.throw_oom())?;
             let mut keys = TrackedVec::new();
             ctx.allocate(|rt| keys.try_reserve_exact(&rt.heap.ledger, size))?;
+            // Room to keep each key's value, outside the stack's budget.
+            ctx.allocate(|rt| rt.vm.key_roots.try_reserve(&rt.heap.ledger, size))?;
+            let list = ctx.get(result);
             for i in 0..length {
                 ctx.check_interrupt()?;
-                let index = if let Some(key) = u32::try_from(i).ok().and_then(PropKey::index) {
-                    key
-                } else {
-                    ctx.intern_str(&i.to_string())?
-                };
-                let value = get_property(ctx, result, index)?;
-                let value = ctx.root(value)?;
-                let key = match ctx.get(value).decode() {
-                    ValueKind::String(_) => ctx.intern(value)?,
-                    ValueKind::Symbol(id) => ctx.heap().symbols.get(id).unwrap().key(),
-                    _ => {
-                        return Err(ctx.throw_type_error(
+                let key = ctx.with_scope(|ctx| {
+                    let result = ctx.root(list)?;
+                    let index = if let Some(key) = u32::try_from(i).ok().and_then(PropKey::index) {
+                        key
+                    } else {
+                        ctx.intern_str(&i.to_string())?
+                    };
+                    let value = get_property(ctx, result, index)?;
+                    let value = ctx.root(value)?;
+                    match ctx.get(value).decode() {
+                        ValueKind::String(_) => ctx.intern(value),
+                        ValueKind::Symbol(id) => Ok(ctx.heap().symbols.get(id).unwrap().key()),
+                        _ => Err(ctx.throw_type_error(
                             "proxy ownKeys trap must return only strings and symbols",
-                        ));
+                        )),
                     }
-                };
+                })?;
+                // Nothing allocates between the scope's end and this push.
+                ctx.push_key_roots(&[key]);
                 if keys.contains(&key) {
                     return Err(ctx.throw_type_error("proxy ownKeys trap returned duplicate keys"));
                 }
@@ -1649,11 +1637,12 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
         } else {
             own_property_keys(ctx, target)?
         };
-        ctx.reserve_stack(keys.len())?;
+        // The trap's keys may not exist on the target, so make room to keep
+        // them while this scope still holds the values they came from.
+        ctx.reserve_key_roots(&keys)?;
         Ok(keys)
     })?;
-    // The trap's keys may not exist on the target. Keep their backing values alive.
-    push_keys(ctx, &keys);
+    ctx.push_key_roots(&keys);
     Ok(keys)
 }
 
@@ -2408,7 +2397,7 @@ pub fn own_property_keys<'s>(
         }
         Ok(keys)
     })?;
-    pin_keys(ctx, &keys)?;
+    ctx.root_keys(&keys)?;
     Ok(keys)
 }
 

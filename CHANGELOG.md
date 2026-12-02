@@ -70,6 +70,7 @@
 - `delete` of an index on an array, typed array or String object that has had named properties added and removed gives the right result. It used to return true and leave an array's element in place, and strict code got no TypeError for a typed array's or String object's index.
 - `for-in` lists each key once when a prototype in the chain is an array. It used to list an array prototype's indexes again after the same keys of the object itself.
 - Compiling a script, module, `eval` or `new Function` collects garbage before it gives up for lack of room. Right after a large allocation died, a compile could throw "out of memory" and then succeed when run again.
+- `Object.keys`, `Reflect.ownKeys` and the other functions that list an object's keys work on objects with many properties. With the default limits, an object with 100,000 properties used to throw a RangeError for the call stack.
 - A regular expression with a named group rejects `\k` in a character class, as Annex B requires. For example, `/[\k](?<a>)/` throws a SyntaxError. Named backreferences can see later groups in lookbehind.
 - Property caches respect own `length` and index properties on arrays, string objects, typed arrays and `arguments` even when their prototypes change. Indexed setters also work across live ShadowRealms.
 - Assignments keep the binding they resolved before a direct `eval` on the right-hand side. Computed class names and heritage run in strict mode, and a constructor's `this` can be initialized by `super()` in a direct `eval`.
