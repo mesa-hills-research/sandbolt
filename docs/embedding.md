@@ -1,0 +1,55 @@
+# Embedding Sandbolt
+
+## Exceptions
+
+An uncaught JavaScript exception returns `EngineError::Thrown` to Rust.
+
+```rust
+use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 4 * 1024 * 1024,
+        stack_bytes: 256 * 1024,
+    })?;
+
+    let err = engine.eval_to_string(
+        "throw new TypeError('bad input')",
+        EvalOptions::default(),
+    );
+    assert!(matches!(
+        err,
+        Err(EngineError::Thrown { ref message, .. }) if message == "TypeError: bad input"
+    ));
+
+    Ok(())
+}
+```
+
+## Calling Rust from JavaScript
+
+This script calls the Rust function `add` twice. The host reads the result as a `Vec<f64>` before the scope closes.
+
+```rust
+use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = JsEngine::new(EngineLimits::default())?;
+    engine.scope(|scope| {
+        let add = scope.new_function("add", 2, |scope, call| {
+            let a: f64 = scope.arg(call.args, 0)?;
+            let b: f64 = scope.arg(call.args, 1)?;
+            scope.to_js(a + b)
+        })?;
+        scope.define_global("add", add)
+    })?;
+
+    let sums = engine.eval_with("[add(1, 2), add(3, 4)]", EvalOptions::default(), |scope, list| {
+        scope.from_js::<Vec<f64>>(list)
+    })?;
+    assert_eq!(sums, [3.0, 7.0]);
+    Ok(())
+}
+```
+
+See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.
