@@ -707,7 +707,15 @@ fn date_to_primitive_validates_hints_and_can_be_borrowed() {
         let result = call(ctx, method, obj, args);
         expect_error(ctx, result, Type);
         let result = call(ctx, date, obj, args).unwrap();
-        assert!(text(ctx, result).ends_with(|ch: char| ch.is_ascii_digit()));
+        assert!(matches!(result.decode(), ValueKind::String(_)));
+        let result = ctx.root(result).unwrap();
+        assert!(
+            invoke(ctx, date, "parse", &[result])
+                .unwrap()
+                .as_number()
+                .unwrap()
+                .is_finite()
+        );
     });
 }
 
