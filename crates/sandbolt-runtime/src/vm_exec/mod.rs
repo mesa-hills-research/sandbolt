@@ -2264,8 +2264,7 @@ pub(crate) fn run_frame(
                                             break FastBreak::Slow(orig_pcs[cur_ip]);
                                         }
                                     }
-                                    ObjectData::Ordinary { .. }
-                                    | ObjectData::OrdinarySpilled(_)
+                                    ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_)
                                         if int_key
                                             && !object.flags.contains(
                                                 ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE,

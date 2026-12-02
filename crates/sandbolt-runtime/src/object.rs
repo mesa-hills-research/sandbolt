@@ -321,7 +321,18 @@ impl DerefMut for PropSlots {
 }
 
 impl Drop for PropSlots {
+    #[inline]
     fn drop(&mut self) {
+        if let SlotStorage::Heap(..) = self.0 {
+            self.release();
+        }
+    }
+}
+
+impl PropSlots {
+    // Every special kind's drop holds a copy of `drop`, so the release stays out of line.
+    #[inline(never)]
+    fn release(&mut self) {
         if let SlotStorage::Heap(data, ledger) = &mut self.0 {
             let bytes = data.capacity() * SLOT_BYTES;
             drop(std::mem::take(data));
@@ -353,28 +364,37 @@ const _: () = assert!(size_of::<ObjectData>() == (1 + ORDINARY_INLINE_PROPS) * S
 pub struct JsObject {
     pub shape: ShapeId,
     pub flags: ObjectFlags,
+    /// How many of an ordinary object's inline slots hold values. It sits in padding beside the
+    /// flags, so that every variant of `data` starts its fields at the same aligned offset.
+    inline_len: u8,
     /// The own property values, in the order of the shape's properties, and the payload.
     pub data: ObjectData,
 }
 
 impl JsObject {
+    #[inline(always)]
     pub fn new(shape: ShapeId, props: PropSlots, flags: ObjectFlags, kind: ObjectKind) -> Self {
+        let (data, inline_len) = ObjectData::new(props, kind);
         Self {
             shape,
             flags,
-            data: ObjectData::new(props, kind),
+            inline_len,
+            data,
         }
     }
 
     /// The own property values, in the order of the shape's properties.
     #[inline]
     pub fn props(&self) -> &[Value] {
-        self.data.props()
+        self.data.props_with(self.inline_len)
     }
 
     #[inline]
     pub fn props_mut(&mut self) -> PropsMut<'_> {
-        PropsMut(&mut self.data)
+        PropsMut {
+            data: &mut self.data,
+            len: &mut self.inline_len,
+        }
     }
 
     /// How many values fit before the next one needs a larger buffer.
@@ -394,7 +414,7 @@ impl JsObject {
     /// Replaces the own property values.
     pub(crate) fn set_props(&mut self, props: PropSlots) {
         if self.data.is_ordinary() {
-            self.data = ObjectData::ordinary(props);
+            (self.data, self.inline_len) = ObjectData::ordinary(props);
         } else if let Some(slots) = self.data.slots_mut() {
             *slots = props;
         }
@@ -405,8 +425,8 @@ impl JsObject {
     /// object is left as it was.
     pub(crate) fn set_kind(&mut self, ledger: &HeapLedger, kind: ObjectKind) -> AllocResult<()> {
         let props = match &mut self.data {
-            ObjectData::Ordinary { len, slots } => {
-                let values = &slots[..usize::from(*len)];
+            ObjectData::Ordinary(slots) => {
+                let values = &slots[..usize::from(self.inline_len)];
                 if values.len() <= INLINE_PROPS {
                     let mut props = PropSlots::new();
                     values.iter().for_each(|&value| props.push_reserved(value));
@@ -418,7 +438,7 @@ impl JsObject {
             }
             data => std::mem::replace(data.slots_mut().unwrap(), PropSlots::new()),
         };
-        self.data = ObjectData::new(props, kind);
+        (self.data, self.inline_len) = ObjectData::new(props, kind);
         Ok(())
     }
 }
@@ -430,7 +450,9 @@ impl ArenaItem for JsObject {
 impl Trace for JsObject {
     fn trace(&self, tracer: &Tracer<'_>) {
         self.shape.trace(tracer);
-        self.data.trace(tracer);
+        // One loop over the values for every kind, then the payload.
+        self.props().trace(tracer);
+        self.data.trace_payload(tracer);
     }
 }
 
@@ -465,11 +487,14 @@ enum Backing<'a> {
 }
 
 /// Changes to an object's own property values, wherever the object keeps them.
-pub struct PropsMut<'a>(&'a mut ObjectData);
+pub struct PropsMut<'a> {
+    data: &'a mut ObjectData,
+    len: &'a mut u8,
+}
 
 impl PropsMut<'_> {
     pub fn capacity(&self) -> usize {
-        self.0
+        self.data
             .slots()
             .map_or(ORDINARY_INLINE_PROPS, PropSlots::capacity)
     }
@@ -479,14 +504,14 @@ impl PropsMut<'_> {
     }
 
     pub(crate) fn truncate(&mut self, new_len: usize) {
-        match self.0.backing() {
+        match self.data.backing(self.len) {
             Backing::Inline(len, _) => *len = new_len.min(usize::from(*len)) as u8,
             Backing::Slots(slots) => slots.truncate(new_len),
         }
     }
 
     pub(crate) fn remove(&mut self, index: usize) -> Value {
-        match self.0.backing() {
+        match self.data.backing(self.len) {
             Backing::Inline(len, slots) => {
                 let live = &mut slots[..usize::from(*len)];
                 let value = live[index];
@@ -500,7 +525,7 @@ impl PropsMut<'_> {
 
     #[inline]
     pub(crate) fn push_reserved(&mut self, value: Value) {
-        match self.0.backing() {
+        match self.data.backing(self.len) {
             Backing::Inline(len, slots) => {
                 slots[usize::from(*len)] = value;
                 *len += 1;
@@ -535,7 +560,7 @@ impl PropsMut<'_> {
 
     #[inline]
     fn reserve(&mut self, ledger: &HeapLedger, additional: usize, exact: bool) -> AllocResult<()> {
-        let next = match self.0.backing() {
+        let next = match self.data.backing(self.len) {
             Backing::Inline(len, _)
                 if fits(usize::from(*len), additional, ORDINARY_INLINE_PROPS) =>
             {
@@ -552,7 +577,8 @@ impl PropsMut<'_> {
             Backing::Slots(slots) => return slots.try_reserve(ledger, additional),
         };
         if let Some(next) = next {
-            *self.0 = ObjectData::OrdinarySpilled(PropSlots::from_buffer(ledger, next));
+            *self.data = ObjectData::OrdinarySpilled(PropSlots::from_buffer(ledger, next));
+            *self.len = 0;
         }
         Ok(())
     }
@@ -560,15 +586,15 @@ impl PropsMut<'_> {
     /// Shrinks the heap buffer toward `capacity`, moving an ordinary object's values back into
     /// the object once they fit.
     pub(crate) fn shrink_to(&mut self, ledger: &HeapLedger, capacity: usize) {
-        if let ObjectData::OrdinarySpilled(slots) = &*self.0
+        if let ObjectData::OrdinarySpilled(slots) = &*self.data
             && capacity.max(slots.len()) <= ORDINARY_INLINE_PROPS
         {
             slots.check_account(ledger);
             // Dropping the slots releases their buffer.
-            *self.0 = ObjectData::inline(slots);
+            (*self.data, *self.len) = ObjectData::inline(slots);
             return;
         }
-        if let Some(slots) = self.0.slots_mut() {
+        if let Some(slots) = self.data.slots_mut() {
             slots.shrink_to(ledger, capacity);
         }
     }
@@ -579,14 +605,14 @@ impl Deref for PropsMut<'_> {
 
     #[inline]
     fn deref(&self) -> &[Value] {
-        self.0.props()
+        self.data.props_with(*self.len)
     }
 }
 
 impl DerefMut for PropsMut<'_> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [Value] {
-        self.0.props_slice_mut()
+        self.data.props_slice_mut_with(*self.len)
     }
 }
 
@@ -627,22 +653,23 @@ macro_rules! object_data {
         /// keep their values in the room the payload takes in other objects.
         #[derive(Debug)]
         pub enum ObjectData {
-            /// An ordinary object whose values fit in the object.
-            Ordinary {
-                len: u8,
-                slots: [Value; ORDINARY_INLINE_PROPS],
-            },
+            /// An ordinary object whose values fit in the object. The object's `inline_len` says
+            /// how many of the slots they fill.
+            Ordinary([Value; ORDINARY_INLINE_PROPS]),
             /// An ordinary object whose values moved to the heap.
             OrdinarySpilled(PropSlots),
             $( $(#[$attr])* $variant(Special<$payload>), )+
         }
 
         impl ObjectData {
-            fn new(props: PropSlots, kind: ObjectKind) -> Self {
+            // Inlined so that a caller with a known kind writes that variant directly.
+            /// The data for an object of `kind` with `props`, and how many inline slots they fill.
+            #[inline(always)]
+            fn new(props: PropSlots, kind: ObjectKind) -> (Self, u8) {
                 match kind {
                     ObjectKind::Ordinary => Self::ordinary(props),
                     $( $(#[$attr])* ObjectKind::$variant(payload) => {
-                        Self::$variant(Special { props, payload })
+                        (Self::$variant(Special { props, payload }), 0)
                     } )+
                 }
             }
@@ -651,11 +678,11 @@ macro_rules! object_data {
             // Arms that do the same thing compile to one, so the match is a single test of the
             // tag and not a jump table.
 
-            /// The own property values, in the order of the shape's properties.
+            /// The own property values, given how many inline slots an ordinary object fills.
             #[inline]
-            pub fn props(&self) -> &[Value] {
+            fn props_with(&self, len: u8) -> &[Value] {
                 let props: &PropSlots = match self {
-                    Self::Ordinary { len, slots } => return &slots[..usize::from(*len)],
+                    Self::Ordinary(slots) => return &slots[..usize::from(len)],
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &special.props, )+
                 };
@@ -663,9 +690,9 @@ macro_rules! object_data {
             }
 
             #[inline]
-            fn props_slice_mut(&mut self) -> &mut [Value] {
+            fn props_slice_mut_with(&mut self, len: u8) -> &mut [Value] {
                 let props: &mut PropSlots = match self {
-                    Self::Ordinary { len, slots } => return &mut slots[..usize::from(*len)],
+                    Self::Ordinary(slots) => return &mut slots[..usize::from(len)],
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
                 };
@@ -676,7 +703,7 @@ macro_rules! object_data {
             #[inline]
             fn slots(&self) -> Option<&PropSlots> {
                 let props: &PropSlots = match self {
-                    Self::Ordinary { .. } => return None,
+                    Self::Ordinary(_) => return None,
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &special.props, )+
                 };
@@ -686,7 +713,7 @@ macro_rules! object_data {
             #[inline]
             fn slots_mut(&mut self) -> Option<&mut PropSlots> {
                 let props: &mut PropSlots = match self {
-                    Self::Ordinary { .. } => return None,
+                    Self::Ordinary(_) => return None,
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
                 };
@@ -694,9 +721,9 @@ macro_rules! object_data {
             }
 
             #[inline]
-            fn backing(&mut self) -> Backing<'_> {
+            fn backing<'a>(&'a mut self, len: &'a mut u8) -> Backing<'a> {
                 let props: &mut PropSlots = match self {
-                    Self::Ordinary { len, slots } => return Backing::Inline(len, slots),
+                    Self::Ordinary(slots) => return Backing::Inline(len, slots),
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
                 };
@@ -710,15 +737,12 @@ macro_rules! object_data {
             }
         }
 
-        impl Trace for ObjectData {
-            fn trace(&self, tracer: &Tracer<'_>) {
+        impl ObjectData {
+            /// Traces the payload. The object traces the values.
+            fn trace_payload(&self, tracer: &Tracer<'_>) {
                 match self {
-                    Self::Ordinary { len, slots } => slots[..usize::from(*len)].trace(tracer),
-                    Self::OrdinarySpilled(props) => props.trace(tracer),
-                    $( $(#[$attr])* Self::$variant(special) => {
-                        special.props.trace(tracer);
-                        special.payload.trace(tracer);
-                    } )+
+                    Self::Ordinary(_) | Self::OrdinarySpilled(_) => {}
+                    $( $(#[$attr])* Self::$variant(special) => special.payload.trace(tracer), )+
                 }
             }
         }
@@ -727,27 +751,26 @@ macro_rules! object_data {
 
 impl ObjectData {
     /// Ordinary storage for `props`, in the object when they and any room reserved for more fit.
-    fn ordinary(props: PropSlots) -> Self {
+    #[inline]
+    fn ordinary(props: PropSlots) -> (Self, u8) {
         if props.capacity() > ORDINARY_INLINE_PROPS {
-            Self::OrdinarySpilled(props)
+            (Self::OrdinarySpilled(props), 0)
         } else {
             Self::inline(&props)
         }
     }
 
-    fn inline(values: &[Value]) -> Self {
+    #[inline]
+    fn inline(values: &[Value]) -> (Self, u8) {
         let mut slots = [Value::EMPTY; ORDINARY_INLINE_PROPS];
         slots[..values.len()].copy_from_slice(values);
-        Self::Ordinary {
-            len: values.len() as u8,
-            slots,
-        }
+        (Self::Ordinary(slots), values.len() as u8)
     }
 
     /// Whether the object is ordinary, with no payload.
     #[inline]
     pub fn is_ordinary(&self) -> bool {
-        matches!(self, Self::Ordinary { .. } | Self::OrdinarySpilled(_))
+        matches!(self, Self::Ordinary(_) | Self::OrdinarySpilled(_))
     }
 }
 
@@ -836,7 +859,7 @@ mod tests {
             object.props_mut().push(&ledger, next),
             Err(AllocError::Failpoint)
         );
-        assert!(matches!(object.data, ObjectData::Ordinary { .. }));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
         assert_eq!(object.props(), ints(0..n as i32));
         assert_eq!(ledger.used_bytes(), base);
 
@@ -850,7 +873,7 @@ mod tests {
         // Once they fit again, shrinking moves them back and releases the buffer.
         assert_eq!(object.props_mut().remove(0), Value::int32(0));
         object.props_mut().shrink_to(&ledger, 0);
-        assert!(matches!(object.data, ObjectData::Ordinary { .. }));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
         assert_eq!(object.props(), ints(1..n as i32 + 1));
         assert_eq!(ledger.used_bytes(), base);
 
@@ -887,7 +910,7 @@ mod tests {
         props.push_reserved(Value::int32(7));
         assert_eq!(ledger.used_bytes(), base + 3 * SLOT_BYTES);
         let mut object = ordinary(props);
-        assert!(matches!(object.data, ObjectData::Ordinary { .. }));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
         assert_eq!(object.props(), ints(7..8));
         assert_eq!(ledger.used_bytes(), base);
 
@@ -897,7 +920,7 @@ mod tests {
         assert!(matches!(object.data, ObjectData::OrdinarySpilled(_)));
         assert!(object.props().is_empty());
         object.set_props(PropSlots::two(Value::int32(1), Value::int32(2)));
-        assert!(matches!(object.data, ObjectData::Ordinary { .. }));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
         assert_eq!(object.props(), ints(1..3));
         assert_eq!(ledger.used_bytes(), base);
     }
@@ -917,7 +940,7 @@ mod tests {
         ledger.fail_after(Some(0));
         let kind = ObjectKind::NativeFunction(function());
         assert_eq!(object.set_kind(&ledger, kind), Err(AllocError::Failpoint));
-        assert!(matches!(object.data, ObjectData::Ordinary { len: 3, .. }));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
         assert_eq!(ledger.used_bytes(), base);
 
         let kind = ObjectKind::NativeFunction(function());

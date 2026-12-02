@@ -107,7 +107,7 @@ fn data_property(
         let ordinary = !obj.flags.contains(ObjectFlags::IS_EXOTIC)
             && matches!(
                 obj.data,
-                ObjectData::Ordinary { .. }
+                ObjectData::Ordinary(_)
                     | ObjectData::OrdinarySpilled(_)
                     | ObjectData::BytecodeFunction(_)
                     | ObjectData::NativeFunction(_)

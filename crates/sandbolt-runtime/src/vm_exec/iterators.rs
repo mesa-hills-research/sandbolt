@@ -704,7 +704,7 @@ fn might_enumerate(heap: &Heap, mut target: Option<ObjId>) -> bool {
     while let Some(id) = target {
         let object = heap.object(id);
         match &object.data {
-            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => (),
+            ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) => (),
             ObjectData::Array(array) if array.elements.is_empty() => (),
             _ => return true,
         }

@@ -1800,7 +1800,7 @@ fn is_json_plain_primitive(value: Value) -> bool {
 fn is_plain_object_or_array(heap: &Heap, id: ObjId) -> bool {
     matches!(
         heap.object(id).data,
-        ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) | ObjectData::Array(_)
+        ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) | ObjectData::Array(_)
     )
 }
 
@@ -2374,7 +2374,7 @@ impl<'a> Writer<'a> {
     ) -> JsResult<()> {
         let is_array = match &ctx.heap().object(id).data {
             ObjectData::Array(_) => true,
-            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => false,
+            ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) => false,
             ObjectData::Proxy(_) => is_array(ctx, Value::object(id))?,
             _ => false,
         };

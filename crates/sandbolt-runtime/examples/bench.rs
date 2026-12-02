@@ -139,7 +139,7 @@ fn print_memory_breakdown(label: &str, engine: &JsEngine) {
     let mut obj_props_nonempty = 0usize;
     for (_, obj) in heap.objects.iter() {
         let tag = match &obj.data {
-            ObjectData::Ordinary { .. } | ObjectData::OrdinarySpilled(_) => "Ordinary",
+            ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) => "Ordinary",
             ObjectData::NativeFunction(_) => "NativeFunction",
             ObjectData::BytecodeFunction(_) => "BytecodeFunction",
             ObjectData::Array(_) => "Array",
