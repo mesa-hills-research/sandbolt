@@ -154,15 +154,22 @@ pub struct HeapBudget {
 }
 
 impl HeapBudget {
+    const DEDICATED_GROWTH: usize = 1024 * 1024;
+
     pub(crate) fn new(ledger: HeapLedger) -> Self {
         let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
         let dedicated = !ledger.is_shared();
-        let used = if dedicated { ledger.used_bytes() } else { 0 };
+        let (used, initial_budget) = if dedicated {
+            // Limit arena growth before the first full trace, too.
+            (ledger.used_bytes(), Self::DEDICATED_GROWTH)
+        } else {
+            (0, 2 * 1024 * 1024)
+        };
         Self {
             ledger,
             ceiling,
             dedicated,
-            gc_threshold: Cell::new(ceiling.min(2 * 1024 * 1024)),
+            gc_threshold: Cell::new(ceiling.min(initial_budget)),
             gc_allocated: Cell::new(used),
         }
     }
@@ -194,14 +201,15 @@ impl HeapBudget {
     pub(crate) fn after_collection(&self, slack: usize) {
         // A shared account's byte count includes other heaps. Pace this heap
         // from its arena churn; a failed charge still requests collection.
-        let used = if self.dedicated {
-            self.ledger.used_bytes()
+        let (used, min_growth) = if self.dedicated {
+            // A small live heap still needs enough work to amortize a full trace.
+            (self.ledger.used_bytes(), Self::DEDICATED_GROWTH)
         } else {
-            0
+            (0, 512 * 1024)
         };
         let live = used.saturating_sub(slack);
         self.gc_threshold
-            .set(used.saturating_add(live.max(512 * 1024)).min(self.ceiling));
+            .set(used.saturating_add(live.max(min_growth)).min(self.ceiling));
         self.gc_allocated.set(used);
     }
 }
@@ -234,6 +242,7 @@ pub struct Heap {
     persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
     pub(crate) kept_objects: TrackedVec<WeakKey>,
     pub(crate) collections: usize,
+    pub(crate) trace_epoch: u64,
     empty_shapes: EmptyShapeCache,
     // Weak IDs, newest first. The collector does not trace these.
     rope_joins: [Option<RopeJoin>; 2],
@@ -294,6 +303,7 @@ impl Heap {
             persistent_releases: None,
             kept_objects: TrackedVec::new(),
             collections: 0,
+            trace_epoch: 0,
             empty_shapes: EmptyShapeCache::default(),
             rope_joins: [None; 2],
             building_shapes: false,
@@ -540,6 +550,36 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::{EngineLimits, Runtime};
+
+    #[test]
+    fn dedicated_heaps_start_with_one_mib_before_collection() {
+        const MIB: usize = 1024 * 1024;
+        let dedicated = HeapBudget::new(HeapLedger::new_local(8 * MIB, 4096).unwrap());
+        let shared = HeapBudget::new(HeapLedger::new(8 * MIB, 4096).unwrap());
+        let limited = HeapBudget::new(HeapLedger::new_local(MIB / 2, 4096).unwrap());
+        assert_eq!(dedicated.gc_threshold.get(), MIB);
+        assert_eq!(shared.gc_threshold.get(), 2 * MIB);
+        assert_eq!(limited.gc_threshold.get(), MIB / 2 - 4096);
+    }
+
+    #[test]
+    fn dedicated_heaps_allow_one_mib_of_small_heap_growth_between_collections() {
+        const MIB: usize = 1024 * 1024;
+        let dedicated = HeapLedger::new_local(8 * MIB, 4096).unwrap();
+        let shared = HeapLedger::new(8 * MIB, 4096).unwrap();
+        for (ledger, min_growth) in [(dedicated, MIB), (shared, MIB / 2)] {
+            let budget = HeapBudget::new(ledger);
+            budget.after_collection(0);
+            budget.note_slot_allocation(min_growth - 1);
+            assert!(!budget.should_collect());
+            budget.note_slot_allocation(1);
+            assert!(budget.should_collect());
+        }
+
+        let budget = HeapBudget::new(HeapLedger::new_local(MIB / 2, 4096).unwrap());
+        budget.after_collection(0);
+        assert_eq!(budget.gc_threshold.get(), MIB / 2 - 4096);
+    }
 
     #[test]
     fn empty_shape_cache_shares_live_shapes_without_rooting_them() {

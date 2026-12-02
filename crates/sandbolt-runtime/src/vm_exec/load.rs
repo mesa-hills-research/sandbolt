@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use sandbolt_bytecode::{
     ConstEntry, ConstString, FunctionKind, Opcode, ProgramImage, TemplateObject,
 };
 use sandbolt_syntax::{SourceText, Span};
 
 use crate::atom::{Atom, PropKey};
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{HeapCharge, TrackedBox, TrackedVec};
 use crate::object::{
     BytecodeFunctionData, ErrorKind, JsObject, ObjectFlags, ObjectKind, PropSlots,
 };
@@ -12,7 +14,7 @@ use crate::ops::{convert, property};
 use crate::root::{ExecCtx, Handle};
 use crate::shape::PropFlags;
 use crate::value::*;
-use crate::vm::{BytecodeFunc, CompiledFunc};
+use crate::vm::{BytecodeFunc, CompiledFunc, ProgramMetadata};
 
 /// Where an image came from.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,22 @@ pub(super) fn load_functions(
         let string = constant_string(ctx, text)?;
         atoms.push_reserved(ctx.intern(string)?);
     }
+    let lines = source.map_or(&[0][..], |source| &source.line_starts);
+    let (line_starts, charge) = ctx.allocate(|rt| {
+        let ledger = &rt.heap.ledger;
+        let lines = TrackedVec::from_slice(ledger, lines)?;
+        let charge = HeapCharge::new(
+            ledger,
+            size_of::<ProgramMetadata>() + 2 * size_of::<usize>(),
+        )?;
+        Ok((lines, charge))
+    })?;
+    let metadata = Arc::new(ProgramMetadata {
+        atoms,
+        line_starts,
+        last_trace: Default::default(),
+        _charge: charge,
+    });
     let mut functions = TrackedVec::new();
     ctx.allocate(|rt| functions.try_reserve_exact(&rt.heap.ledger, image.functions.len()))?;
     for (index, function) in image.functions.iter().enumerate() {
@@ -61,7 +79,7 @@ pub(super) fn load_functions(
         let name = if atom.is_none() {
             None
         } else if let Some(index) = atom.dynamic_index() {
-            Some(atoms[index as usize])
+            Some(metadata.atoms[index as usize])
         } else {
             Some(PropKey::atom(Atom(atom.raw())))
         };
@@ -125,7 +143,7 @@ pub(super) fn load_functions(
                     compiled: Some(CompiledFunc {
                         code: TrackedVec::from_slice(ledger, &function.code)?,
                         fast: None,
-                        atoms: TrackedVec::from_slice(ledger, &atoms)?,
+                        metadata: metadata.clone(),
                         name,
                         flags: function.flags,
                         kind: function.kind.unwrap_or_default(),
@@ -145,10 +163,6 @@ pub(super) fn load_functions(
                         closures: clone_items(ledger, &function.closure_vars)?,
                         handlers: TrackedVec::from_slice(ledger, &function.exception_handlers)?,
                         filename: TrackedVec::from_slice(ledger, filename.as_bytes())?,
-                        line_starts: TrackedVec::from_slice(
-                            ledger,
-                            source.map_or(&[0][..], |source| &source.line_starts),
-                        )?,
                         pc_map: TrackedVec::from_slice(ledger, &debug.pc_map)?,
                         regex_constants,
                         module: None,

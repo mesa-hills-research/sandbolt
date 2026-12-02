@@ -1423,6 +1423,8 @@ mod tests {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         let script = "var o = {0: 1}; function w(x) { x.zz = 2; } w({zz: 0});";
         engine.eval(script, EvalOptions::default()).unwrap();
+        // Once the script entry is collected, w alone owns this atom table.
+        engine.collect_garbage();
         let realm = engine.default_realm();
         let heap = &mut engine.runtime_mut().heap;
         let receiver = global_value(heap, realm, "o");
@@ -1440,8 +1442,9 @@ mod tests {
             .compiled
             .as_mut()
             .unwrap();
-        let named = compiled.atoms.iter().position(|&key| key == zz).unwrap();
-        compiled.atoms[named] = zero;
+        let metadata = std::sync::Arc::get_mut(&mut compiled.metadata).unwrap();
+        let named = metadata.atoms.iter().position(|&key| key == zz).unwrap();
+        metadata.atoms[named] = zero;
         let function = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
         let fast = function.fast.as_ref().unwrap();
         let site = (0..fast.caches.len())

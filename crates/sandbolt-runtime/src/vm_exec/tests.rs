@@ -13,6 +13,63 @@ fn run(script: &str) -> String {
         .unwrap()
 }
 
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn large_function_table_fits_the_default_heap() {
+    use std::fmt::Write;
+
+    let mut script = String::from("globalThis.saved = ({\n");
+    for i in 0..3000 {
+        writeln!(script, "entry_{i}: () => {i},").unwrap();
+    }
+    script.push_str("}).entry_2999; saved();");
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        engine.eval_to_string(&script, EvalOptions::default()),
+        Ok("2999".into())
+    );
+}
+
+#[test]
+fn functions_keep_their_shared_metadata_after_collection() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions {
+        filename: "shared.js".into(),
+        ..Default::default()
+    };
+    engine
+        .eval(
+            "globalThis.first = () => ({rareFirstKey: 4}).rareFirstKey;\n\
+             globalThis.second = () => {\n\
+                 throw ({rareSecondKey: 5}).rareSecondKey;\n\
+             };",
+            options,
+        )
+        .unwrap();
+    engine.collect_garbage();
+    assert_eq!(
+        engine.eval_to_string("first()", EvalOptions::default()),
+        Ok("4".into())
+    );
+    engine.eval("first = null", EvalOptions::default()).unwrap();
+    engine.collect_garbage();
+    let Err(EngineError::Thrown { message, frames }) =
+        engine.eval("second()", EvalOptions::default())
+    else {
+        panic!("expected a throw");
+    };
+    assert_eq!(message, "5");
+    assert_eq!((frames[0].file.as_str(), frames[0].line), ("shared.js", 3));
+    engine
+        .eval("second = null", EvalOptions::default())
+        .unwrap();
+    engine.collect_garbage();
+    let heap = engine.runtime().heap();
+    for key in ["rareFirstKey", "rareSecondKey"] {
+        assert!(heap.atoms.find_str(&heap.strings, key).is_none());
+    }
+}
+
 #[test]
 fn bytecode_uses_utf8_columns() {
     let code = [

@@ -341,7 +341,6 @@ test/mjsunit/regress/regress-437956096.js	fail	These tests require the Worker gl
 test/mjsunit/regress/regress-438523582.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-439522866.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-450328966.js	fail	Expects V8’s Error.stack getter to accept a primitive receiver. Sandbolt’s stack getter requires an object.
-test/mjsunit/regress/regress-4595.js	fail	Giving each of 10,001 functions its own copy of the script’s atom table and line offsets exceeds the heap limit.
 test/mjsunit/regress/regress-4815.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-484904778.js	fail	Sandbolt rejects the deeply nested pattern in the RegExp constructor. V8 can reach its regexp compiler's size limit in RegExp.prototype.test.
 test/mjsunit/regress/regress-490446682.js	fail	d8.profiler.setOnProfileEndListener registers a callback for the CPU profile produced by console.profileEnd.

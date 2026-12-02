@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{HeapCharge, TrackedBox, TrackedVec};
 use crate::value::*;
 
 #[path = "vm_exec/mod.rs"]
@@ -59,10 +59,29 @@ pub struct BytecodeFunc {
 }
 
 #[derive(Debug)]
+pub(crate) struct ProgramMetadata {
+    pub(crate) atoms: TrackedVec<PropKey>,
+    pub(crate) line_starts: TrackedVec<u32>,
+    // The functions of one compiled unit share this table and trace it once per collection.
+    pub(crate) last_trace: AtomicU64,
+    pub(crate) _charge: HeapCharge,
+}
+
+impl Trace for ProgramMetadata {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        let epoch = tracer.epoch();
+        if self.last_trace.load(Relaxed) != epoch {
+            self.last_trace.store(epoch, Relaxed);
+            self.atoms.trace(tracer);
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct CompiledFunc {
     pub code: TrackedVec<u8>,
     pub(crate) fast: Option<TrackedBox<exec::FastProgram>>,
-    pub atoms: TrackedVec<PropKey>,
+    pub(crate) metadata: Arc<ProgramMetadata>,
     pub name: Option<PropKey>,
     pub flags: FunctionFlags,
     pub kind: FunctionKind,
@@ -80,7 +99,6 @@ pub(crate) struct CompiledFunc {
     pub closures: TrackedVec<ClosureVarDef>,
     pub handlers: TrackedVec<ExceptionHandler>,
     pub filename: TrackedVec<u8>,
-    pub line_starts: TrackedVec<u32>,
     pub pc_map: TrackedVec<PcSourceMap>,
     pub source: Option<StrId>,
     pub source_start: u32,
@@ -220,7 +238,7 @@ impl CompiledFunc {
 
     pub(crate) fn key(&self, atom: sandbolt_bytecode::UnitAtom) -> PropKey {
         if let Some(index) = atom.dynamic_index() {
-            self.atoms[index as usize]
+            self.metadata.atoms[index as usize]
         } else {
             PropKey::atom(crate::atom::Atom(atom.raw()))
         }
@@ -229,7 +247,7 @@ impl CompiledFunc {
 
 impl Trace for CompiledFunc {
     fn trace(&self, tracer: &Tracer<'_>) {
-        self.atoms.trace(tracer);
+        self.metadata.trace(tracer);
         self.name.trace(tracer);
         self.source.trace(tracer);
         self.module.trace(tracer);
