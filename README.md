@@ -89,36 +89,76 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-The host API also reads and defines properties, borrows `ArrayBuffer` and typed array bytes, settles promises from any thread and awaits them as Rust futures without an async runtime, builds modules from Rust values, compiles a script once for many engines, and sets the clock, random source, time zone and locale. The [embedding API documentation](https://docs.rs/sandbolt) covers each.
+The [host API](https://docs.rs/sandbolt) also reads and defines properties and borrows `ArrayBuffer` and typed array bytes. Settle promises from any thread or await them as Rust futures. Compile scripts once for many engines, build modules from Rust values and set the engine's clock, random source, time zone and locale.
 
-## Benchmarks and footprint
+## Conformance
 
-The table compares default release builds of Sandbolt at commit `5d1faf5` (`cargo build --release`, `rustc 1.97.1`) against C QuickJS-ng v0.17.0 (`6d46d07`, `-O3 -DNDEBUG`). Clang 21.1.8 was the fastest of three C compilers tested, and ratios below 1.000 mean Sandbolt took less time.
+With Intl enabled, Sandbolt passes 53,792 of 53,795 [Test262](https://github.com/tc39/test262/tree/2e58f87) files without skipping any. The three listed failures are:
 
-| Metric | Sandbolt | C QuickJS-ng v0.17.0 |
+- [`Temporal/ZonedDateTime/links.js`](https://github.com/tc39/test262/blob/2e58f87/test/intl402/Temporal/ZonedDateTime/links.js) expects time-zone links and historical offsets that differ from current IANA data.
+- [`block-scoped-functions-annex-b-arguments.js`](https://github.com/tc39/test262/blob/2e58f87/test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js) and [`regress-602621.js`](https://github.com/tc39/test262/blob/2e58f87/test/staging/sm/regress/regress-602621.js) are SpiderMonkey staging tests. They expect a block function named `arguments` to replace the arguments object, which Annex B leaves in place.
+
+See [the Test262 runner](crates/sandbolt-test262/README.md) for the command to check the Intl build.
+
+Sandbolt runs the same selection of V8's own test suites as Ekuma 0.2.0, with zero unexpected results. These are counts of passing files. The [V8 runner](crates/sandbolt/tests/v8_conformance/README.md) lists the exclusions and how to run the suites.
+
+| V8 suite | Sandbolt passes | Ekuma passes |
 |---|---:|---:|
-| `microbench.js` median total, 20 rounds (ns) | 4,246.01 | 4,315.15 (Clang 21.1) |
-| `microbench.js` geometric mean vs Clang 21.1 (95% CI) | 0.956 (0.954 to 0.958) | 1.000 |
-| `microbench.js` total ratio vs Clang 21.1 (95% CI) | 0.985 (0.981 to 0.995) | 1.000 |
-| Bootstrap heap used, pre- and post-GC (KiB) | 115.4 | 84.4 |
-| RSS per retained post-GC engine, 32 engines (KiB) | 106.0 | not measured |
-| Cold engine startup p50, 50 runs (ms) | 0.190 | 0.040 |
-| Test262 errors, QuickJS-ng's `test262.conf` (below) | 0 / 82,220 | 49 / 82,220 |
-| `unsafe` blocks / external runtime crates | 0 / 0 | C codebase |
+| Intl | 278 [final] | 286 |
+| mjsunit | 2,591 [final] | 2,615 |
+| Mozilla | 1,493 [final] | 1,500 |
+| WebKit | 467 [final] | 477 |
 
-The `microbench.js` numbers come from 20 randomized-order paired rounds of all 57 tests timed with `os.now` on an AMD EPYC 9R45 pinned to CPU 0. On that suite, Sandbolt takes less time than C QuickJS-ng in both geometric mean (each test weighted equally) and total time. Against GCC 13.4.0 (`4,523.44` ns median total), Sandbolt's geometric mean is `0.930` (95% CI `0.928` to `0.932`) and total ratio is `0.939` (95% CI `0.935` to `0.946`). Against GCC 15.2.0 (`4,739.62` ns median total), the geometric mean is `0.849` (95% CI `0.846` to `0.853`) and total ratio is `0.897` (95% CI `0.891` to `0.908`). All intervals are exact binomial 95% intervals for the median round.
+Sandbolt runs 549,149 cases from the [ICU fixtures](crates/sandbolt-intl/README.md#icu-conformance) with zero unexpected differences. The [expected differences](crates/sandbolt/tests/icu_conformance/expected-differences.tsv) list the cases that do not match ICU.
 
-C stays ahead on cold engine startup and bootstrap heap because Sandbolt builds its initial shapes and intrinsics at boot rather than cloning static tables. On `microbench.js`, Clang 21.1 leads in median time on 28 of the 57 tests (Sandbolt leads on 29), including function calls, closures, regular expressions and `Array.prototype.sort`. These numbers hold for this virtualized Zen 5 host, these default release builds (without LTO or PGO), and QuickJS's microbenchmark suite rather than full application workloads.
+## Performance
 
-## Test262
+The tests run on AWS m8a.4xlarge (AMD EPYC 9R45, x86-64) and m8g.4xlarge (Graviton4, ARM64). Both Sandbolt versions use Rust 1.97.1 release builds of the runtime without Intl. QuickJS-ng v0.17.0 uses Clang 21.1.8 with `-O3`. Ekuma v0.2.0 uses Go 1.27.4 with `GOMAXPROCS=1`.
 
-The default build passes all ECMA-262 tests and 53,792 of 53,795 files overall in `tc39/test262` at `2e58f87`, with nothing skipped. The [three expected failures](crates/sandbolt-test262/expected-failures-intl.txt) are one Intl Temporal test and two SpiderMonkey staging tests. See [the runner's README](crates/sandbolt-test262/README.md) to reproduce the run.
+Each run starts a fresh process pinned to CPU 0. Each round shuffles the order of engines and benchmarks. The V8 suite v7 runs for 10 rounds. QuickJS-ng's `microbench.js` runs for 20 rounds using `os.now`.
 
-On `tc39/test262` (`5ef1e57`) using QuickJS-ng's `test262.conf` (`-a -m --phase-strict`), with the same 4,802 excluded and 5,736 skipped tests as upstream, Sandbolt passes all 82,224 executed variants with 0 errors. Upstream C QuickJS-ng v0.17.0 reports 49 errors on the same configuration without `--phase-strict`. Its runner executes 82,220 variants, because it treats files whose names differ only in leading zeros, such as `escaped-hash-u0023.js` and `escaped-hash-u23.js`, as one file.
+Each ratio divides Sandbolt's time by the comparison engine's time. Below 1 is faster and above 1 is slower. The tables report the median across rounds. The geometric means weight each benchmark equally within each round.
 
-## V8 conformance
+### x86-64 (AMD EPYC 9R45)
 
-Sandbolt also runs V8's Intl, mjsunit, Mozilla and WebKit suites. The [V8 runner](crates/sandbolt/tests/v8_conformance/README.md) documents the pinned checkout and how to run it.
+| Benchmark | vs Sandbolt 0.1.1 | vs QuickJS-ng | vs Ekuma |
+|---|---:|---:|---:|
+| Richards | [final] | [final] | [final] |
+| DeltaBlue | [final] | [final] | [final] |
+| Crypto | [final] | [final] | [final] |
+| RayTrace | [final] | [final] | [final] |
+| EarleyBoyer | [final] | [final] | [final] |
+| RegExp | [final] | [final] | [final] |
+| Splay | [final] | [final] | [final] |
+| NavierStokes | [final] | [final] | [final] |
+| V8 geometric mean | [final] | [final] | [final] |
+| `microbench.js` geometric mean | [final] | [final] | [final] |
+
+### ARM64 (Graviton4)
+
+| Benchmark | vs Sandbolt 0.1.1 | vs QuickJS-ng | vs Ekuma |
+|---|---:|---:|---:|
+| Richards | [final] | [final] | [final] |
+| DeltaBlue | [final] | [final] | [final] |
+| Crypto | [final] | [final] | [final] |
+| RayTrace | [final] | [final] | [final] |
+| EarleyBoyer | [final] | [final] | [final] |
+| RegExp | [final] | [final] | [final] |
+| Splay | [final] | [final] | [final] |
+| NavierStokes | [final] | [final] | [final] |
+| V8 geometric mean | [final] | [final] | [final] |
+| `microbench.js` geometric mean | [final] | [final] | [final] |
+
+### Startup and heap
+
+Cold start measures `JsEngine::new`, not process launch. The table gives the median across rounds of the p50 for 50 calls. Bootstrap heap is the engine ledger's use just after startup and a collection. These measurements compare only the two Sandbolt releases.
+
+| Machine | Metric | Sandbolt 0.1.1 | Sandbolt 0.2.0 |
+|---|---|---:|---:|
+| AMD EPYC 9R45 | Cold start (ms) | [final] | [final] |
+| AMD EPYC 9R45 | Bootstrap heap (KiB) | [final] | [final] |
+| Graviton4 | Cold start (ms) | [final] | [final] |
+| Graviton4 | Bootstrap heap (KiB) | [final] | [final] |
 
 ## License
 

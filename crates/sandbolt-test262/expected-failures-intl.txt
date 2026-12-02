@@ -5,8 +5,7 @@
 # timeout or a crash, and on a listed file that passes, and --update-expected rewrites this file
 # to match a run.
 
-# Temporal support is incomplete.
-# The files under intl402/ may also need Intl.
+# The test expects time-zone links that differ from current IANA data.
 test/intl402/Temporal/ZonedDateTime/links.js
 
 # A block function named arguments replaces the arguments object in these SpiderMonkey tests.
