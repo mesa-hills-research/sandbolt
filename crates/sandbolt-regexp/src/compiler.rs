@@ -20,6 +20,7 @@ pub(crate) struct Compiler<'p, 'h> {
     names: Vec<u8>,
     name_positions: Vec<usize>,
     captures: u8,
+    name_table_scope: u8,
     total: Option<(u8, bool)>,
     named: bool,
     flags: RegExpFlags,
@@ -74,6 +75,7 @@ pub(crate) fn compile(
         names: Vec::new(),
         name_positions: Vec::new(),
         captures: 1,
+        name_table_scope: 0,
         total: None,
         named: false,
         flags,
@@ -378,6 +380,7 @@ impl Compiler<'_, '_> {
                 self.insert(frame.start, &split)?;
                 let end_jump = self.arg32(Op::Goto, u32::MAX)?;
                 // The next alternative owns the pending jump immediately before it.
+                self.name_table_scope = self.name_table_scope.wrapping_add(1);
                 frame.alt = end_jump + 4;
                 frame.alternative_start = self.pos;
                 continue;
@@ -518,7 +521,9 @@ impl Compiler<'_, '_> {
             return Err(syntax("too many captures"));
         }
         self.budget.extend(&mut self.names, &name[..len])?;
-        self.budget.extend(&mut self.names, &[0, 0])?;
+        // Keep libregexp’s byte format without using this counter to validate names.
+        let scope = if len != 0 { self.name_table_scope } else { 0 };
+        self.budget.extend(&mut self.names, &[0, scope])?;
         self.arg8(
             if backward { Op::SaveEnd } else { Op::SaveStart },
             self.captures,
