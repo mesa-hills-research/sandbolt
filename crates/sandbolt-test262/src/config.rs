@@ -274,7 +274,6 @@ impl Config {
         self.exclude_files.contains(path) || exclude > include
     }
 
-    #[cfg(feature = "integrated-runtime")]
     pub(crate) fn heap_override(&self, path: &Path) -> Option<usize> {
         self.heap_overrides.get(path).copied()
     }

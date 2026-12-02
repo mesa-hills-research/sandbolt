@@ -395,6 +395,7 @@ impl JsObject {
 
     /// An ordinary object holding `values`: in the object when they fit, and otherwise in a heap
     /// buffer with room for exactly these.
+    #[cfg(feature = "ctor-templates")]
     #[inline]
     pub(crate) fn ordinary_with(
         ledger: &HeapLedger,
