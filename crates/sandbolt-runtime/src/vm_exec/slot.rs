@@ -24,7 +24,7 @@ use std::cell::Cell;
 
 use sandbolt_bytecode::{BuiltinAtom, FunctionKind, Instruction, Opcode, Operands, UnitAtom};
 
-use super::fast::{FastOp, FastProgram};
+use super::fast::{FastOp, FastProgram, key_only_indexes, shuffle};
 use super::numeric;
 use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
 use crate::object::{ObjectData, ObjectFlags};
@@ -41,10 +41,16 @@ const MAX_CODE: usize = 4096;
 /// The most regions in one function.
 const MAX_REGIONS: usize = 64;
 const NO_EXIT: u16 = u16::MAX;
-/// Region runs in each window over which a region must go round its loop
-/// twice per run on average, or be undone.
-const TRIAL_ENTRIES: u32 = 256;
-/// Refusals after which a region is undone.
+/// Runs in a row that miss before going round the loop, after which an
+/// entry is given back.
+const SHORT_STREAK: u32 = 16;
+/// Runs in each window in which at most half may end before going round the
+/// loop, which costs more to enter and leave than it saves.
+const WINDOW: u32 = 256;
+/// The fewest slot instructions per call for a loop with calls to pay for
+/// leaving and entering the slot tier at each call.
+const OPS_PER_CALL: usize = 24;
+/// Refusals after which an entry is given back.
 const MAX_REFUSALS: u32 = 16;
 
 /// A source of a value on the virtual operand stack.
@@ -144,6 +150,12 @@ pub(crate) enum SlotOp {
     KeyGuard { o: u8, k: u8 },
     /// The `length` of an array or a string.
     Len { d: u8, o: u8 },
+    /// A property read through the fast program's read cache `ic`.
+    GetField { d: u8, o: u8, ic: u16 },
+    /// A global variable read through the fast program's cache `ic`.
+    GetVar { d: u8, ic: u16 },
+    /// `this` in a sloppy function, an object or the global object.
+    This { d: u8 },
     /// Reads closure variable `n`, which must be closed.
     GetRef { d: u8, n: u8 },
     GetRefCheck { d: u8, n: u8 },
@@ -167,18 +179,21 @@ pub(crate) struct ExitRec {
 
 #[derive(Debug)]
 pub(crate) struct Region {
-    /// The slot instruction at the loop head.
+    /// The slot instruction this entry starts at, a loop head or the
+    /// instruction after a call.
     entry: u16,
-    /// The head's raw and fast instruction.
+    /// The entry's raw and fast instruction.
     head_pc: u32,
     fast_ip: u32,
     /// The fast op the patch replaced.
     original: FastOp,
+    /// The operand depth the entry expects.
+    depth: u8,
     /// Closure variables read, `0..refs`.
     refs: u8,
-    entries: Cell<u32>,
-    misses: Cell<u32>,
-    loops: Cell<u32>,
+    runs: Cell<u32>,
+    short_runs: Cell<u32>,
+    streak: Cell<u32>,
     refusals: Cell<u32>,
 }
 
@@ -446,6 +461,7 @@ pub(super) fn run(
     let frame = ctx.runtime.vm.frames[index];
     let heap = &mut ctx.runtime.heap;
     let vm = &mut ctx.runtime.vm;
+    let modules = &ctx.runtime.modules;
     let function = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
     let fast = function.fast.as_deref().unwrap();
     let prog = fast.slot.as_deref().unwrap();
@@ -458,7 +474,7 @@ pub(super) fn run(
     let mut refs = [VarRefId::from_parts(0, 0); MAX_REFS];
     let mut admitted = frame.arg_slots == prog.args
         && frame.floor as usize == base + floor
-        && *sp == base + floor
+        && *sp == base + floor + usize::from(reg.depth)
         && vm.stack.len() >= end;
     if admitted && reg.refs > 0 {
         let callee = heap.objects.get(frame.callee).map(|o| &o.data);
@@ -489,6 +505,10 @@ pub(super) fn run(
 
     #[cfg(test)]
     tests::RUNS.set(tests::RUNS.get() + 1);
+    let global = heap.realm(frame.realm).global_object;
+    let epoch = vm.global_lexical_epoch;
+    let caches = &fast.caches[..];
+    let atoms = &fast.ic_atoms[..];
     let r = &mut vm.stack[base..end];
     let ops = &prog.ops[..];
     let lits = &prog.lits[..];
@@ -768,6 +788,43 @@ pub(super) fn run(
                 };
                 set!(d, length, cur);
             }
+            SlotOp::GetField { d, o, ic } => {
+                let ic = usize::from(ic);
+                let value = read_field(
+                    heap,
+                    function,
+                    &caches[ic],
+                    atoms[ic],
+                    r[usize::from(o)],
+                    frame.realm,
+                );
+                set!(d, value, cur);
+            }
+            SlotOp::GetVar { d, ic } => {
+                let ic = usize::from(ic);
+                let value = read_global(
+                    heap,
+                    function,
+                    &caches[ic],
+                    atoms[ic],
+                    global,
+                    epoch,
+                    modules,
+                    frame.realm,
+                );
+                set!(d, value, cur);
+            }
+            SlotOp::This { d } => {
+                let this = r[1];
+                let value = if this.as_object().is_some() {
+                    Some(this)
+                } else if this == Value::NULL || this == Value::UNDEFINED {
+                    Some(Value::object(global))
+                } else {
+                    None
+                };
+                set!(d, value, cur);
+            }
             SlotOp::KeyGuard { o, k } => {
                 let object = r[usize::from(o)];
                 if object == Value::NULL
@@ -822,18 +879,27 @@ pub(super) fn run(
 
     // A region that rarely goes round its loop, as when it misses early,
     // costs more to enter than it saves.
-    let entries = reg.entries.get() + 1;
-    let total = reg.loops.get().saturating_add(loops);
-    let undo = entries == TRIAL_ENTRIES && total < 2 * TRIAL_ENTRIES;
-    if entries == TRIAL_ENTRIES {
-        reg.entries.set(0);
-        reg.loops.set(0);
+    // A run that ends before going round the loop costs more to enter and
+    // leave than it saves. A streak of them that miss, as on a type the
+    // loop never handles, or half of a window, gives the entry back. Runs
+    // that leave by an edge, as at a call or a short loop's end, count only
+    // in the window.
+    let short = loops == 0;
+    let streak = if short && missed {
+        reg.streak.get() + 1
     } else {
-        reg.entries.set(entries);
-        reg.loops.set(total);
-    }
-    if missed {
-        reg.misses.set(reg.misses.get().saturating_add(1));
+        0
+    };
+    reg.streak.set(streak);
+    let runs = reg.runs.get() + 1;
+    let short_runs = reg.short_runs.get() + u32::from(short);
+    let undo = streak >= SHORT_STREAK || (runs == WINDOW && short_runs * 2 > WINDOW);
+    if runs == WINDOW {
+        reg.runs.set(0);
+        reg.short_runs.set(0);
+    } else {
+        reg.runs.set(runs);
+        reg.short_runs.set(short_runs);
     }
     #[cfg(feature = "dispatch-count")]
     super::dispatch_count::slot_exit(missed);
@@ -858,6 +924,48 @@ pub(super) fn run(
         ip: (rec.fast_ip != u32::MAX).then_some(rec.fast_ip as usize),
         raw: missed && rec.fast_ip == u32::MAX,
     })
+}
+
+/// A property read through a fast program's read cache, kept out of the
+/// dispatch loop.
+#[inline(never)]
+fn read_field(
+    heap: &crate::heap::Heap,
+    function: &CompiledFunc,
+    cell: &Cell<crate::vm::InlineCache>,
+    atom: UnitAtom,
+    object: Value,
+    realm: RealmId,
+) -> Option<Value> {
+    super::cache::get_field(heap, function, cell, atom, object, realm)
+}
+
+/// A global variable read through a fast program's global cache, kept out
+/// of the dispatch loop.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn read_global(
+    heap: &crate::heap::Heap,
+    function: &CompiledFunc,
+    cell: &Cell<crate::vm::InlineCache>,
+    atom: UnitAtom,
+    global: ObjId,
+    epoch: usize,
+    modules: &[ModId],
+    realm: RealmId,
+) -> Option<Value> {
+    let object = heap.object(global);
+    match super::cache::global_slot(
+        heap, function, cell, atom, object, false, false, epoch, modules, realm,
+    )? {
+        super::cache::GlobalBinding::Property { slot, .. } => Some(object.props[slot]),
+        super::cache::GlobalBinding::Lexical { binding, .. } => {
+            match heap.var_refs.get(binding)?.state {
+                VarRefState::Closed(v) if v != Value::UNINITIALIZED => Some(v),
+                _ => None,
+            }
+        }
+    }
 }
 
 /// An element of a dense array or a typed array, as the fast loop's
@@ -1021,6 +1129,7 @@ fn build(
     loops.sort_by_key(|&(head, latch)| (head, std::cmp::Reverse(latch)));
 
     let mut lower = Lowering::new(function, constants, &raw, floor as u8);
+    lower.sites = ic_sites(&raw, fast);
     let mut regions: Vec<Region> = Vec::new();
     let mut covered = 0usize;
     for &(head, latch) in &loops {
@@ -1033,17 +1142,29 @@ fn build(
         let mark = lower.mark();
         match lower.region(head, latch, fast) {
             Some(entry) => {
-                regions.push(Region {
+                let refs = lower.refs;
+                let new = |entry, pc, fast_ip: usize, depth| Region {
                     entry,
-                    head_pc: raw[head].0,
+                    head_pc: pc,
                     fast_ip: fast_ip as u32,
                     original: fast.ops[fast_ip],
-                    refs: lower.refs,
-                    entries: Cell::new(0),
-                    misses: Cell::new(0),
-                    loops: Cell::new(0),
+                    depth,
+                    refs,
+                    runs: Cell::new(0),
+                    short_runs: Cell::new(0),
+                    streak: Cell::new(0),
                     refusals: Cell::new(0),
-                });
+                };
+                regions.push(new(entry, raw[head].0, fast_ip, 0));
+                // The fast loop runs each call, then comes back at the fast
+                // op after it.
+                for &(entry, pc, depth) in &lower.resumes {
+                    if let Ok(ip) = fast.orig_pcs.binary_search(&pc)
+                        && regions.len() < MAX_REGIONS
+                    {
+                        regions.push(new(entry, pc, ip, depth));
+                    }
+                }
                 covered = latch + 1;
             }
             None => lower.reset(mark),
@@ -1137,6 +1258,16 @@ struct Lowering<'a> {
     /// Locals that hold only a postfix operator's old value, written once
     /// and read once, as the fast compiler's `is_dead_temp` finds them.
     dead_temp: Vec<bool>,
+    /// The read caches of the fast program, by the raw instruction they
+    /// serve.
+    sites: Vec<(u32, u16)>,
+    /// Entries after calls: slot instruction, raw instruction and depth.
+    resumes: Vec<(u16, u32, u8)>,
+    /// The depth after a call just lowered, when the next instruction starts
+    /// an entry.
+    resume: Option<u8>,
+    /// Calls in the region being lowered.
+    calls: usize,
     ops: Vec<SlotOp>,
     exit_of: Vec<u16>,
     exits: Vec<ExitRec>,
@@ -1212,6 +1343,10 @@ impl<'a> Lowering<'a> {
             floor,
             cap: function.stack_size as u8,
             dead_temp,
+            sites: Vec::new(),
+            resumes: Vec::new(),
+            resume: None,
+            calls: 0,
             ops: Vec::new(),
             exit_of: Vec::new(),
             exits: Vec::new(),
@@ -1275,6 +1410,14 @@ impl<'a> Lowering<'a> {
         let i = u16::try_from(self.lits.len()).map_err(|_| Reject)?;
         self.lits.push(value);
         Ok(i)
+    }
+
+    /// The fast program's cache for the read at raw instruction `pc`.
+    fn site(&self, pc: u32) -> Lowered<u16> {
+        self.sites
+            .binary_search_by_key(&pc, |&(p, _)| p)
+            .map(|i| self.sites[i].1)
+            .map_err(|_| Reject)
     }
 
     /// A literal index that fits an instruction.
@@ -1471,6 +1614,9 @@ impl<'a> Lowering<'a> {
         self.vs.clear();
         self.fixups.clear();
         self.stubs.clear();
+        self.resumes.clear();
+        self.resume = None;
+        self.calls = 0;
         self.last_def = None;
         if self.depths(head, latch).is_err() {
             return None;
@@ -1478,14 +1624,21 @@ impl<'a> Lowering<'a> {
         let entry = self.ops.len() as u16;
         let first_exit = self.exits.len();
         self.body(head, latch).ok()?;
+        if self.calls > 0 && self.ops.len() - usize::from(entry) < OPS_PER_CALL * self.calls {
+            return None;
+        }
         // An edge continues in the fast program at its target, and so does a
-        // miss at a fast instruction other than the head, which runs the
-        // missed instruction.
+        // miss, which runs the missed instruction there. The fast ops at the
+        // entries become EnterSlot, so a miss at one runs the raw instruction
+        // instead, and an edge there would come straight back.
         let head_pc = self.raw[head].0;
+        let entry_pc = |pc: u32| pc == head_pc || self.resumes.iter().any(|&(_, at, _)| at == pc);
         for rec in &mut self.exits[first_exit..] {
-            if (rec.edge || rec.pc != head_pc)
-                && let Ok(ip) = fast.orig_pcs.binary_search(&rec.pc)
-            {
+            if entry_pc(rec.pc) {
+                if rec.edge {
+                    return None;
+                }
+            } else if let Ok(ip) = fast.orig_pcs.binary_search(&rec.pc) {
                 rec.fast_ip = ip as u32;
             }
         }
@@ -1567,6 +1720,15 @@ impl<'a> Lowering<'a> {
             }
             let step = self.lower(head + i)?;
             live = falls_through(self.raw[head + i + step - 1].1.opcode);
+            // A call right after a call leaves the slot program at once, so
+            // it isn't an entry.
+            if let Some(depth) = self.resume.take()
+                && i + step < n
+                && !is_call(self.raw[head + i + step].1.opcode)
+            {
+                let ip = u16::try_from(self.ops.len()).map_err(|_| Reject)?;
+                self.resumes.push((ip, self.raw[head + i + step].0, depth));
+            }
             i += step;
         }
         if live {
@@ -1727,7 +1889,7 @@ impl<'a> Lowering<'a> {
             }
             (Nip | Nip1 | Dup | Dup1 | Dup2 | Dup3 | Insert2 | Insert3 | Insert4, _)
             | (Perm3 | Perm4 | Perm5 | Swap | Swap2 | Rot3l | Rot3r | Rot4l | Rot5l, _) => {
-                shuffle(&mut self.vs, op)?;
+                shuffle(&mut self.vs, op).ok_or(Reject)?;
             }
             (IncLoc | DecLoc, Operands::Local(n)) => {
                 let home = self.local(n)?;
@@ -1903,10 +2065,54 @@ impl<'a> Lowering<'a> {
                 }
                 self.guarded(SlotOp::KeyGuard { o, k }, at, &pre)?;
             }
-            (GetLength, _) | (GetField, Operands::Atom(_)) => {
-                if op == GetField && !is_length(inst) {
-                    return Err(Reject);
+            (GetField | GetField2, Operands::Atom(_)) if !(op == GetField && is_length(inst)) => {
+                let ic = self.site(at)?;
+                let pre = self.vs.clone();
+                let o = self.materialize(self.top(1)?)?;
+                if op == GetField {
+                    self.pop()?;
                 }
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::GetField { d, o, ic }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (GetVar | GetVarUndef, Operands::Atom(_)) => {
+                let ic = self.site(at)?;
+                let pre = self.vs.clone();
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::GetVar { d, ic }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (PushThis, _) if self.function.strict => self.vs.push(Src::Slot(1)),
+            (PushThis, _) => {
+                let pre = self.vs.clone();
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::This { d }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (
+                Call | Call0 | Call1 | Call2 | Call3 | CallMethod | CallConstructor,
+                Operands::Call(n),
+            ) => {
+                // The fast loop makes the call from the canonical stack, and
+                // the slot program comes back at the next instruction.
+                let pops = usize::from(op.info().n_pop) + usize::from(n);
+                let after = self.vs.len().checked_sub(pops).ok_or(Reject)? + 1;
+                self.canonicalize()?;
+                let vs = self.vs.clone();
+                let e = self.exit(at, &vs, true, false)?;
+                self.emit(SlotOp::Exit { e })?;
+                self.vs.clear();
+                for k in 0..after {
+                    self.vs.push(Src::Slot(self.floor + k as u8));
+                }
+                self.resume = Some(u8::try_from(after).map_err(|_| Reject)?);
+                self.calls += 1;
+            }
+            (GetLength, _) | (GetField, Operands::Atom(_)) => {
                 let pre = self.vs.clone();
                 let o = self.materialize(self.top(1)?)?;
                 self.pop()?;
@@ -2260,6 +2466,9 @@ fn retarget(op: &mut SlotOp, home: u8) {
         | SlotOp::GetEl { d, .. }
         | SlotOp::GetElI { d, .. }
         | SlotOp::Len { d, .. }
+        | SlotOp::GetField { d, .. }
+        | SlotOp::GetVar { d, .. }
+        | SlotOp::This { d }
         | SlotOp::GetRef { d, .. }
         | SlotOp::GetRefCheck { d, .. }
         | SlotOp::Mov { d, .. }
@@ -2271,28 +2480,147 @@ fn retarget(op: &mut SlotOp, home: u8) {
 /// The stack effect of a raw instruction the lowerer knows, or `None`.
 fn effect(inst: Instruction) -> Option<(u8, u8)> {
     use Opcode::*;
-    let supported = match inst.opcode {
-        PushI32 | PushI16 | PushI8 | PushMinus1 | Push0 | Push1 | Push2 | Push3 | Push4 | Push5
-        | Push6 | Push7 | PushConst | PushConst8 | Undefined | Null | PushTrue | PushFalse => true,
-        GetLoc | GetLoc8 | GetLoc0 | GetLoc1 | GetLoc2 | GetLoc3 | GetLoc0Loc1 | PutLoc
-        | PutLoc8 | PutLoc0 | PutLoc1 | PutLoc2 | PutLoc3 | SetLoc | SetLoc8 | SetLoc0
-        | SetLoc1 | SetLoc2 | SetLoc3 | GetArg | GetArg0 | GetArg1 | GetArg2 | GetArg3 | PutArg
-        | PutArg0 | PutArg1 | PutArg2 | PutArg3 | SetArg | SetArg0 | SetArg1 | SetArg2
-        | SetArg3 => true,
-        Nop | Drop | Nip | Nip1 | Dup | Dup1 | Dup2 | Dup3 | Insert2 | Insert3 | Insert4
-        | Perm3 | Perm4 | Perm5 | Swap | Swap2 | Rot3l | Rot3r | Rot4l | Rot5l => true,
-        IncLoc | DecLoc | AddLoc => true,
-        Add | Sub | Mul | Div | Mod | And | Or | Xor | Shl | Sar | Shr | Neg | Plus | Not | Inc
-        | Dec | PostInc | PostDec | Lnot => true,
-        Lt | Lte | Gt | Gte | Eq | Neq | StrictEq | StrictNeq => true,
-        IfFalse | IfFalse8 | IfTrue | IfTrue8 | Goto | Goto8 | Goto16 => true,
-        GetArrayEl | GetArrayEl2 | PutArrayEl | ToPropkey2 | GetLength => true,
-        GetField => is_length(inst),
-        GetVarRef | GetVarRef0 | GetVarRef1 | GetVarRef2 | GetVarRef3 | GetVarRefCheck => true,
-        _ => false,
-    };
+    let supported = matches!(
+        inst.opcode,
+        PushI32
+            | PushI16
+            | PushI8
+            | PushMinus1
+            | Push0
+            | Push1
+            | Push2
+            | Push3
+            | Push4
+            | Push5
+            | Push6
+            | Push7
+            | PushConst
+            | PushConst8
+            | Undefined
+            | Null
+            | PushTrue
+            | PushFalse
+            | GetLoc
+            | GetLoc8
+            | GetLoc0
+            | GetLoc1
+            | GetLoc2
+            | GetLoc3
+            | GetLoc0Loc1
+            | PutLoc
+            | PutLoc8
+            | PutLoc0
+            | PutLoc1
+            | PutLoc2
+            | PutLoc3
+            | SetLoc
+            | SetLoc8
+            | SetLoc0
+            | SetLoc1
+            | SetLoc2
+            | SetLoc3
+            | GetArg
+            | GetArg0
+            | GetArg1
+            | GetArg2
+            | GetArg3
+            | PutArg
+            | PutArg0
+            | PutArg1
+            | PutArg2
+            | PutArg3
+            | SetArg
+            | SetArg0
+            | SetArg1
+            | SetArg2
+            | SetArg3
+            | Nop
+            | Drop
+            | Nip
+            | Nip1
+            | Dup
+            | Dup1
+            | Dup2
+            | Dup3
+            | Insert2
+            | Insert3
+            | Insert4
+            | Perm3
+            | Perm4
+            | Perm5
+            | Swap
+            | Swap2
+            | Rot3l
+            | Rot3r
+            | Rot4l
+            | Rot5l
+            | IncLoc
+            | DecLoc
+            | AddLoc
+            | Add
+            | Sub
+            | Mul
+            | Div
+            | Mod
+            | And
+            | Or
+            | Xor
+            | Shl
+            | Sar
+            | Shr
+            | Neg
+            | Plus
+            | Not
+            | Inc
+            | Dec
+            | PostInc
+            | PostDec
+            | Lnot
+            | Lt
+            | Lte
+            | Gt
+            | Gte
+            | Eq
+            | Neq
+            | StrictEq
+            | StrictNeq
+            | IfFalse
+            | IfFalse8
+            | IfTrue
+            | IfTrue8
+            | Goto
+            | Goto8
+            | Goto16
+            | GetArrayEl
+            | GetArrayEl2
+            | PutArrayEl
+            | ToPropkey2
+            | GetLength
+            | GetField
+            | GetField2
+            | GetVar
+            | GetVarUndef
+            | PushThis
+            | Call
+            | Call0
+            | Call1
+            | Call2
+            | Call3
+            | CallMethod
+            | CallConstructor
+            | GetVarRef
+            | GetVarRef0
+            | GetVarRef1
+            | GetVarRef2
+            | GetVarRef3
+            | GetVarRefCheck
+    );
     let info = inst.opcode.info();
-    supported.then_some((info.n_pop, info.n_push))
+    let args = match inst.operands {
+        Operands::Call(n) => u8::try_from(n).ok()?,
+        _ => 0,
+    };
+    supported.then_some((info.n_pop.checked_add(args)?, info.n_push))
 }
 
 /// Whether moves done one by one would differ from the same moves done in
@@ -2304,102 +2632,47 @@ fn conflicts(moves: &[(u8, Src)]) -> bool {
         .any(|(i, &(_, src))| moves[..i].iter().any(|&(d, _)| src == Src::Slot(d)))
 }
 
-/// Whether every copy of the key that `to_propkey2` at raw instruction `at`
-/// leaves on the stack is read only as the key of `get_array_el`,
-/// `get_array_el2` or `put_array_el`, or dropped. Those take an index and
-/// its decimal string alike, so the key can keep its number. The search
-/// follows both ways of a branch and gives up after 256 instructions.
-fn key_only_indexes(raw: &[(u32, Instruction)], at: usize) -> bool {
-    use Opcode::*;
-    let index_of = |pc: i64| {
-        u32::try_from(pc)
-            .ok()
-            .and_then(|pc| raw.binary_search_by_key(&pc, |&(p, _)| p).ok())
-    };
-    let mut budget = 256usize;
-    // The stack from the object up, with `true` for a copy of the key.
-    let mut work = vec![(at + 1, vec![false, true])];
-    while let Some((mut i, mut stack)) = work.pop() {
-        while stack.contains(&true) {
-            if budget == 0 {
-                return false;
-            }
-            budget -= 1;
-            let Some(&(pc, inst)) = raw.get(i) else {
-                return false;
-            };
-            let op = inst.opcode;
-            let info = op.info();
-            let args = match inst.operands {
-                Operands::Call(n) => usize::from(n),
-                _ => 0,
-            };
-            let pops = usize::from(info.n_pop) + args;
-            let need = shuffle_need(op).unwrap_or(pops);
-            while stack.len() < need {
-                stack.insert(0, false);
-            }
-            let n = stack.len();
-            match op {
-                GetArrayEl | GetArrayEl2 => {
-                    if stack[n - 2] {
-                        return false;
-                    }
-                    stack.truncate(n - if op == GetArrayEl { 2 } else { 1 });
-                    stack.push(false);
+/// The fast program's read caches, by the raw instruction each serves.
+fn ic_sites(raw: &[(u32, Instruction)], fast: &FastProgram) -> Vec<(u32, u16)> {
+    let mut sites = Vec::new();
+    for (ip, op) in fast.ops.iter().enumerate() {
+        let (ic, field) = match *op {
+            FastOp::GetField(ic)
+            | FastOp::GetField2(ic)
+            | FastOp::GetField2CallMethod0(ic)
+            | FastOp::GetLocGetField { ic, .. }
+            | FastOp::GetLocGetFieldAddLoc { ic, .. } => (ic, true),
+            FastOp::GetVar(ic)
+            | FastOp::GetVarUndef(ic)
+            | FastOp::GetLocGetVarAddLoc { ic, .. } => (ic, false),
+            _ => continue,
+        };
+        let (start, end) = (fast.orig_pcs[ip], fast.orig_pcs[ip + 1]);
+        let first = raw.partition_point(|&(pc, _)| pc < start);
+        let site = raw[first..]
+            .iter()
+            .take_while(|&&(pc, _)| pc < end)
+            .find(|&&(_, inst)| {
+                if field {
+                    matches!(inst.opcode, Opcode::GetField | Opcode::GetField2)
+                } else {
+                    matches!(inst.opcode, Opcode::GetVar | Opcode::GetVarUndef)
                 }
-                PutArrayEl => {
-                    if stack[n - 3] || stack[n - 1] {
-                        return false;
-                    }
-                    stack.truncate(n - 3);
-                }
-                Drop => {
-                    stack.pop();
-                }
-                _ if shuffle_need(op).is_some() => {
-                    if shuffle(&mut stack, op).is_err() {
-                        return false;
-                    }
-                }
-                IfFalse | IfFalse8 | IfTrue | IfTrue8 | Goto | Goto8 | Goto16 => {
-                    if op != Goto && op != Goto8 && op != Goto16 {
-                        if stack[n - 1] {
-                            return false;
-                        }
-                        stack.pop();
-                    }
-                    let Some(target) = inst.branch_target(pc).and_then(index_of) else {
-                        return false;
-                    };
-                    if matches!(op, Goto | Goto8 | Goto16) {
-                        i = target;
-                        continue;
-                    }
-                    work.push((target, stack.clone()));
-                }
-                // Leaving the function drops whatever is left on the stack.
-                Return | ReturnUndef | ReturnAsync | Throw | TailCall | TailCallMethod => {
-                    if stack[n - pops..].contains(&true) {
-                        return false;
-                    }
-                    break;
-                }
-                // These read below what they pop, or take an unusual count.
-                Catch | Gosub | Ret | ThrowError | CopyDataProperties | ForOfNext
-                | IteratorGetValueDone | Eval | ApplyEval => return false,
-                _ => {
-                    if stack[n - pops..].contains(&true) || inst.branch_target(pc).is_some() {
-                        return false;
-                    }
-                    stack.truncate(n - pops);
-                    stack.extend(std::iter::repeat_n(false, usize::from(info.n_push)));
-                }
-            }
-            i += 1;
+            });
+        if let Some(&(pc, _)) = site {
+            sites.push((pc, ic));
         }
     }
-    true
+    sites.sort_unstable();
+    sites
+}
+
+fn is_call(op: Opcode) -> bool {
+    use Opcode::*;
+    matches!(
+        op,
+        Call | Call0 | Call1 | Call2 | Call3 | CallMethod | CallConstructor
+    )
 }
 
 /// Whether `inst` reads property `length`.
@@ -2409,54 +2682,6 @@ fn is_length(inst: Instruction) -> bool {
 
 fn falls_through(op: Opcode) -> bool {
     !matches!(op, Opcode::Goto | Opcode::Goto8 | Opcode::Goto16)
-}
-
-/// The stack entries a shuffle reads, or `None` for another instruction.
-fn shuffle_need(op: Opcode) -> Option<usize> {
-    use Opcode::*;
-    Some(match op {
-        Dup => 1,
-        Nip | Dup1 | Dup2 | Insert2 | Swap => 2,
-        Nip1 | Dup3 | Insert3 | Perm3 | Rot3l | Rot3r => 3,
-        Insert4 | Perm4 | Swap2 | Rot4l => 4,
-        Perm5 | Rot5l => 5,
-        _ => return None,
-    })
-}
-
-/// Applies a stack shuffle to a model of the stack.
-fn shuffle<T: Copy>(vs: &mut Vec<T>, op: Opcode) -> Lowered<()> {
-    use Opcode::*;
-    let need = shuffle_need(op).ok_or(Reject)?;
-    let n = vs.len();
-    if n < need {
-        return Err(Reject);
-    }
-    let at = n - need;
-    let s: Vec<T> = vs[at..].to_vec();
-    vs.truncate(at);
-    let out: Vec<T> = match op {
-        Dup => vec![s[0], s[0]],
-        Nip => vec![s[1]],
-        Nip1 => vec![s[1], s[2]],
-        Dup1 => vec![s[0], s[0], s[1]],
-        Dup2 => vec![s[0], s[1], s[0], s[1]],
-        Dup3 => vec![s[0], s[1], s[2], s[0], s[1], s[2]],
-        Insert2 => vec![s[1], s[0], s[1]],
-        Insert3 => vec![s[2], s[0], s[1], s[2]],
-        Insert4 => vec![s[3], s[0], s[1], s[2], s[3]],
-        Perm3 => vec![s[1], s[0], s[2]],
-        Perm4 => vec![s[2], s[0], s[1], s[3]],
-        Perm5 => vec![s[3], s[0], s[1], s[2], s[4]],
-        Swap => vec![s[1], s[0]],
-        Swap2 => vec![s[2], s[3], s[0], s[1]],
-        Rot3l => vec![s[1], s[2], s[0]],
-        Rot3r => vec![s[2], s[0], s[1]],
-        Rot4l => vec![s[1], s[2], s[3], s[0]],
-        _ => vec![s[1], s[2], s[3], s[4], s[0]],
-    };
-    vs.extend(out);
-    Ok(())
 }
 
 #[cfg(test)]

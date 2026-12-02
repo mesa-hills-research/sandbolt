@@ -467,6 +467,14 @@ fn bench_microbench(path: &str, filter: &[String]) {
         )
         .unwrap();
     engine.run_jobs().unwrap();
+    #[cfg(feature = "dispatch-count")]
+    {
+        let [fast, raw, slot, runs, misses, edges] = sandbolt_runtime::dispatch_counts();
+        eprintln!(
+            "dispatches fast {fast} raw {raw} slot {slot} total {} region-runs {runs} misses {misses} edges {edges}",
+            fast + raw + slot
+        );
+    }
 }
 
 fn main() {

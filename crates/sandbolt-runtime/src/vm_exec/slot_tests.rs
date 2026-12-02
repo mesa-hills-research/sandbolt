@@ -652,3 +652,174 @@ fn only_element_operations_may_read_an_index_key() {
     ]);
     assert!(!super::key_only_indexes(&copied, 0));
 }
+
+#[test]
+fn property_reads_use_the_read_caches_and_leave_on_a_miss() {
+    let out = tiered(
+        r#"
+        var log = [];
+        function sum(items, n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) {
+                var o = items[i % items.length];
+                s += o.x * 2 + o.y.length;
+            }
+            return s;
+        }
+        var proto = { y: 'abc' };
+        var a = Object.create(proto); a.x = 1;
+        var b = { x: 2, y: [1, 2] };
+        var c = { get x() { log.push('get'); return 3; }, y: '' };
+        var d = new Proxy({ x: 4, y: 'zz' }, {});
+        [sum([a, b], 40), sum([a, b, c, d], 12), log.length].join()
+        "#,
+    );
+    assert!(out.ends_with(",3"), "{out}");
+}
+
+#[test]
+fn globals_are_read_through_the_global_cache() {
+    let out = tiered(
+        r#"
+        globalThis.scale = 3;
+        let shift = 2;
+        function f(n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) s = (s + i * scale) >> shift << shift;
+            return s;
+        }
+        function g(n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) { s += scale; if (i == 5) bump(); }
+            return s;
+        }
+        function bump() {
+            Object.defineProperty(globalThis, 'scale', { get() { return 100; }, configurable: true });
+        }
+        var r = [f(50)];
+        scale = 5;
+        r.push(f(50), g(10), f(3));
+        try { (function () { for (var i = 0; i < 3; i++) missing; })(); } catch (e) { r.push(e.name); }
+        r.join()
+        "#,
+    );
+    assert!(out.ends_with("ReferenceError"), "{out}");
+}
+
+#[test]
+fn this_in_sloppy_and_strict_loops() {
+    tiered(
+        r#"
+        globalThis.k = 5;
+        function sloppy(n) { var s = 0; for (var i = 0; i < n; i++) s += this.k * i + (this.length | 0); return s; }
+        function strict(n) { 'use strict'; var s = 0; for (var i = 0; i < n; i++) s += this * i; return s; }
+        [sloppy(3), sloppy.call('ab', 3), sloppy.call({ k: 2 }, 3), sloppy.call(4, 3),
+         strict.call(7, 3), strict.call(undefined, 2)].join()
+        "#,
+    );
+}
+
+#[test]
+fn calls_inside_loops_leave_and_come_back() {
+    let out = tiered(
+        r#"
+        var calls = 0;
+        function sq(x) { calls++; return x * x; }
+        function Point(x) { this.x = x; }
+        function boom(i) { if (i == 7) throw new Error('at ' + i); return i; }
+        function f(a, n) {
+            var s = 0, t = 0, w = 0;
+            for (var i = 0; i < n; i++) {
+                w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); 
+                s = s + sq(a[i & 3]) - (i & 1) + (w & 1);
+                t += new Point(i).x + Math.max(i, 3);
+                a[i & 3] = a[i & 3] + 1;
+            }
+            return [s, t, a.join()].join(':');
+        }
+        function g(n) {
+            var i = 0, s = 0, w = 0;
+            try { for (i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += boom(i) * 2 + (w & 0); } } catch (e) { return e.message + ' i=' + i + ' s=' + s; }
+            return s;
+        }
+        function h(o, n) {
+            var s = 0, w = 0;
+            for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += o.get(i) + o.k + (w & 0); }
+            return s;
+        }
+        var o = { k: 1, get(i) { if (i == 4) this.k = 10; return i; } };
+        [f([1, 2, 3, 4], 30), calls, g(20), h(o, 9), f([1.5, -0, 'x', null], 9)].join('|')
+        "#,
+    );
+    assert!(out.contains("at 7 i=7 s=42"), "{out}");
+}
+
+#[test]
+fn recursion_inside_a_loop() {
+    tiered(
+        r#"
+        function fib(n) { var s = 0, w = 0; for (var i = 0; i < 2; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += (n < 2 ? n : fib(n - 1 - i)) + (w & 0); } return s; }
+        function sum(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += fib(i % 12) + (w & 0); } return s; }
+        sum(40)
+        "#,
+    );
+}
+
+#[test]
+fn a_loop_that_misses_at_once_is_given_back_quickly() {
+    let (out, runs) = both(
+        r#"
+        function f(n) { var s = '12345', r = 0; for (var j = 0; j < n; j++) r += (s | 0); return r; }
+        var t = 0;
+        for (var k = 0; k < 50; k++) t += f(100);
+        t
+        "#,
+    );
+    assert_eq!(out, "61725000");
+    assert!(
+        (1..=super::SHORT_STREAK as usize).contains(&runs),
+        "{runs} runs"
+    );
+}
+
+#[test]
+fn a_miss_after_a_call_runs_on_without_reentering() {
+    // One string from the call makes the addition after it miss once. The
+    // loop keeps its entries: about one run per call.
+    let (out, runs) = both(
+        r#"
+        function g(i) { return i == 0 ? 'a' : i; }
+        function f(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += g(i); } return s + (w & 0); }
+        f(100)
+        "#,
+    );
+    assert!(out.starts_with("0a"), "{out}");
+    assert!(runs >= 99, "{runs} runs");
+    // A call of a call's result leaves at once; the first call's resume
+    // point isn't an entry.
+    let (out, runs) = both(
+        r#"
+        function h(i) { return function () { return i * 2; }; }
+        function f(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += h(i)(); } return s + (w & 0); }
+        f(100)
+        "#,
+    );
+    assert_eq!(out, "9900");
+    assert!(runs >= 99, "{runs} runs");
+}
+
+#[test]
+fn a_loop_first_run_short_keeps_its_entry() {
+    // Calls that go round only once leave by the loop's end, which doesn't
+    // count against the entry.
+    let (out, runs) = both(
+        r#"
+        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s; }
+        var t = 0;
+        for (var k = 0; k < 50; k++) t += f(1);
+        t + f(1000)
+        "#,
+    );
+    assert_eq!(out, "499500");
+    assert!(runs >= 51, "{runs} runs");
+}

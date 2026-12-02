@@ -866,6 +866,23 @@ pub(crate) fn run_frame(
                             stack[sp] = last;
                             sp += 1;
                         }
+                        FastOp::Dup2 => {
+                            stack[sp] = stack[sp - 2];
+                            stack[sp + 1] = stack[sp - 1];
+                            sp += 2;
+                        }
+                        FastOp::ToPropkey2 => {
+                            // The element operations that read the key take
+                            // an index as it is, so only a missing base or
+                            // another key needs the raw step.
+                            let base = stack[sp - 2];
+                            if base == Value::UNDEFINED
+                                || base == Value::NULL
+                                || !matches!(stack[sp - 1].decode(), ValueKind::Int32(n) if n >= 0)
+                            {
+                                break FastBreak::Slow(orig_pcs[cur_ip]);
+                            }
+                        }
                         FastOp::Swap => {
                             stack.swap(sp - 2, sp - 1);
                         }
