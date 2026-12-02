@@ -247,6 +247,10 @@ pub(crate) enum FastOp {
     ReturnUndef,
     ReturnAsync,
     Slow,
+    /// The head of a loop that runs in the slot tier, region `n` of the
+    /// program's `slot`. The region keeps the op this one replaced.
+    #[cfg(feature = "slot-tier")]
+    EnterSlot(u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -268,6 +272,9 @@ pub(crate) struct FastProgram {
     pub ic_atoms: TrackedVec<UnitAtom>,
     /// Direct-indexed inline cache table (no PC hash collisions).
     pub caches: TrackedVec<Cell<InlineCache>>,
+    /// The loops that run in the slot tier.
+    #[cfg(feature = "slot-tier")]
+    pub slot: Option<crate::ledger::TrackedBox<super::slot::SlotProgram>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1630,6 +1637,8 @@ impl FastProgram {
             orig_pcs: tracked_pcs,
             ic_atoms: tracked_atoms,
             caches,
+            #[cfg(feature = "slot-tier")]
+            slot: None,
         })
     }
 }

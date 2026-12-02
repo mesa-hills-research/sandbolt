@@ -2,6 +2,8 @@ mod bindings;
 mod cache;
 pub(crate) mod coroutines;
 pub(crate) mod decorators;
+#[cfg(feature = "dispatch-count")]
+pub(crate) mod dispatch_count;
 pub(crate) mod eval;
 mod fast;
 mod forward_args;
@@ -11,6 +13,8 @@ mod load;
 pub(crate) mod modules;
 pub(crate) mod numeric;
 mod objects;
+#[cfg(feature = "slot-tier")]
+mod slot;
 pub(crate) mod stack;
 
 #[cfg(test)]
@@ -214,6 +218,9 @@ const FN_OBJECT_CTOR: u16 = core_builtins::OBJECT_CTOR.0;
 enum FastBreak {
     Slow(u32),
     Interrupted(u32),
+    /// Run region `n` of the slot program from its head.
+    #[cfg(feature = "slot-tier")]
+    EnterSlot(u16),
     ReturnTop {
         value: Value,
         at: u32,
@@ -592,15 +599,22 @@ fn fast_math_minmax(a: Value, b: Value, max: bool) -> Option<Value> {
 #[inline]
 fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> bool {
     let heap = &mut ctx.runtime.heap;
-    let function = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
+    let record = heap.bytecode.get(code).unwrap();
+    let function = record.compiled.as_ref().unwrap();
     if function.fast.is_some() {
         return true;
     }
     if !function.hoisted.is_empty() || heap.ledger.failpoint_armed() {
         return false;
     }
+    #[cfg(not(feature = "slot-tier"))]
     let compiled = FastProgram::compile(&heap.ledger, function)
         .and_then(|prog| TrackedBox::new(&heap.ledger, prog));
+    #[cfg(feature = "slot-tier")]
+    let compiled = FastProgram::compile(&heap.ledger, function).and_then(|mut prog| {
+        slot::attach(&heap.ledger, function, &record.constants, &mut prog);
+        TrackedBox::new(&heap.ledger, prog)
+    });
     if let Ok(prog) = compiled {
         heap.bytecode
             .write(code)
@@ -715,6 +729,8 @@ pub(crate) fn run_frame(
                     let cur_ip = ip;
                     let op = ops[cur_ip];
                     ip = cur_ip + 1;
+                    #[cfg(feature = "dispatch-count")]
+                    dispatch_count::fast();
 
                     match op {
                         FastOp::Nop => {}
@@ -3469,6 +3485,10 @@ pub(crate) fn run_frame(
                         FastOp::Slow => {
                             break FastBreak::Slow(orig_pcs[cur_ip]);
                         }
+                        #[cfg(feature = "slot-tier")]
+                        FastOp::EnterSlot(region) => {
+                            break FastBreak::EnterSlot(region);
+                        }
                     }
                 }
             };
@@ -4166,6 +4186,28 @@ fn handle_fast_break(
                 next_ip: None,
             })
         }
+        #[cfg(feature = "slot-tier")]
+        FastBreak::EnterSlot(region) => {
+            let slot::Outcome::Resume { pc, ip, raw } = slot::run(ctx, index, code, region, sp)?;
+            if !raw {
+                return Ok(BreakOutcome::Resume {
+                    next_pc: pc,
+                    next_ip: ip,
+                });
+            }
+            // After a miss, or at a head the region couldn't take, the raw
+            // machine runs the instruction once.
+            ctx.runtime.vm.stack.truncate(*sp);
+            let result = run_raw_step(ctx, index, code, pc)?;
+            if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
+                return Ok(BreakOutcome::Return(result));
+            }
+            *sp = ctx.runtime.vm.stack.len();
+            Ok(BreakOutcome::Resume {
+                next_pc: ctx.runtime.vm.frames[index].pc,
+                next_ip: None,
+            })
+        }
         FastBreak::EnterJs { .. }
         | FastBreak::ReturnToCaller { .. }
         | FastBreak::ReturnTop { .. }
@@ -4433,6 +4475,8 @@ fn run_raw_step(
     frame.pc = next_pc;
     let mut original = *frame;
     original.pc = at;
+    #[cfg(feature = "dispatch-count")]
+    dispatch_count::raw();
     slow_op(ctx, original, index, code, inst, strict, next_pc)
 }
 

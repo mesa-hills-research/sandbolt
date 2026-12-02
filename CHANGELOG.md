@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Speed
+
+- A loop that calls nothing and works on numbers, locals, arguments and array elements runs as instructions that name their operands in the frame, one dispatch per operation. On fixed inputs this halves the interpreter's dispatches on the V8 suite's Crypto and NavierStokes. Build `sandbolt-runtime` without its default `slot-tier` feature to leave it out.
+
 ### Internationalization
 
 - `sandbolt` enables `intl` by default. Set `default-features = false` in small sandbox builds. Then add individual `intl-*` features for the services you need.

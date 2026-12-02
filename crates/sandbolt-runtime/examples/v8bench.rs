@@ -19,4 +19,12 @@ fn main() {
         std::process::exit(1);
     }
     engine.run_jobs().expect("run jobs");
+    #[cfg(feature = "dispatch-count")]
+    {
+        let [fast, raw, slot, runs, misses, edges] = sandbolt_runtime::dispatch_counts();
+        eprintln!(
+            "dispatches fast {fast} raw {raw} slot {slot} total {} region-runs {runs} misses {misses} edges {edges}",
+            fast + raw + slot
+        );
+    }
 }

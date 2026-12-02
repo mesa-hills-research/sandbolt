@@ -43,6 +43,9 @@ use root::{Args, ExecCtx, Handle, Persistent};
 use value::Abrupt;
 #[cfg(test)]
 use value::{JsResult, Value, ValueKind};
+/// Dispatch counts on this thread, for fixed-work comparisons.
+#[cfg(feature = "dispatch-count")]
+pub use vm::exec::dispatch_count::counts as dispatch_counts;
 
 #[cfg(test)]
 mod tests;
