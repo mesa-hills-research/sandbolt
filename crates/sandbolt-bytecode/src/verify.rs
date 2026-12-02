@@ -282,6 +282,9 @@ fn validate_operands(
         Unsigned(kind) if insn.opcode == SpecialObject && kind > 7 => {
             return Err(error(pc, "invalid special_object selector"));
         }
+        Unsigned(phase) if insn.opcode == PhasedImport && !matches!(phase, 1 | 2) => {
+            return Err(error(pc, "invalid phased_import phase"));
+        }
         Atom(name) if !(insn.opcode == SetName && name.is_none()) => atom(name)?,
         AtomU8(name, kind) => {
             if !(insn.opcode == ThrowError && matches!(kind, 3 | 4) && name.is_none()) {

@@ -1,7 +1,8 @@
 //! Final VM instructions and their little-endian operand layouts.
 //!
 //! Several language features share instructions. `special_object` loads
-//! `import.meta` with selector 6. `import` performs dynamic import. `apply`
+//! `import.meta` with selector 6. `import` performs dynamic import, and
+//! `phased_import` does so in the source (1) or defer (2) phase. `apply`
 //! and `apply_eval` consume argument arrays, including spread calls. Class
 //! field initializers and static blocks are closures created by ordinary
 //! function and class instructions. Temporary scope and label operations
@@ -357,8 +358,7 @@ opcodes! {
     TypeofIsFunction, "typeof_is_function", 1, 1, 1, None;
 
     // Sandbolt extensions.
-    ImportSource, "import_source", 1, 2, 1, None;
-    ImportDefer, "import_defer", 1, 2, 1, None;
+    PhasedImport, "phased_import", 2, 2, 1, U8;
     DecoratorStep, "decorator_step", 2, 8, 1, U8;
     DecoratorOperation, "decorator_operation", 2, 3, 1, U8;
 }

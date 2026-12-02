@@ -11,7 +11,7 @@ use crate::{ImageVerifyError, UnitAtom, verify_image};
 use std::fmt;
 
 pub const IMAGE_MAGIC: &[u8; 8] = b"QJSRBC\0\0";
-pub const IMAGE_VERSION: u32 = 3;
+pub const IMAGE_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecError {
@@ -95,14 +95,14 @@ pub fn decode_image(bytes: &[u8]) -> Result<ProgramImage> {
         });
     }
     let version = r.uint()?;
-    if !matches!(version, 2 | IMAGE_VERSION) {
+    if version != IMAGE_VERSION {
         return Err(r.error(CodecErrorKind::UnsupportedVersion(version)));
     }
     let image = ProgramImage {
         entry_function: r.uint()?,
         atoms: r.list(2, read_const_string)?,
         functions: r.list(1, read_function)?,
-        modules: r.list(1, |r| read_module(r, version))?,
+        modules: r.list(1, read_module)?,
     };
     if !r.remaining.is_empty() {
         return Err(r.error(CodecErrorKind::TrailingBytes));
@@ -705,14 +705,14 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
     })
 }
 
-fn read_module(r: &mut Reader<'_>, version: u32) -> Result<ModuleRecord> {
+fn read_module(r: &mut Reader<'_>) -> Result<ModuleRecord> {
     Ok(ModuleRecord {
         name: r.atom()?,
         function: r.uint()?,
         has_top_level_await: r.boolean()?,
-        requested_modules: r.list(if version == 2 { 2 } else { 3 }, |r| {
+        requested_modules: r.list(3, |r| {
             let name = r.atom()?;
-            let phase = match if version == 2 { 0 } else { r.byte()? } {
+            let phase = match r.byte()? {
                 0 => ImportPhase::Evaluation,
                 1 => ImportPhase::Source,
                 2 => ImportPhase::Defer,

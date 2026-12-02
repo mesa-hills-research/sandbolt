@@ -69,8 +69,7 @@ fn opcode_info_matches_every_final_quickjs_opcode() {
         .collect::<Vec<_>>();
     assert_eq!(table.len(), 252);
     let extensions = [
-        Opcode::ImportSource,
-        Opcode::ImportDefer,
+        Opcode::PhasedImport,
         Opcode::DecoratorStep,
         Opcode::DecoratorOperation,
     ];

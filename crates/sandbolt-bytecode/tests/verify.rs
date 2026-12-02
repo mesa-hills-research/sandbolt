@@ -208,6 +208,25 @@ fn checks_constant_local_argument_varref_and_atom_indices() {
 }
 
 #[test]
+fn phased_import_names_the_source_or_defer_phase() {
+    for (phase, valid) in [(0, false), (1, true), (2, true), (3, false)] {
+        let code = [
+            Undefined as u8,
+            Undefined as u8,
+            PhasedImport as u8,
+            phase,
+            Return as u8,
+        ];
+        let result = verify(&function(&code, 2));
+        if valid {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert!(result.unwrap_err().message.contains("phased_import phase"));
+        }
+    }
+}
+
+#[test]
 fn checks_additional_slots_read_by_disposal_and_iterator_ops() {
     let mut func = function(&[UsingDisposeAsync as u8, 0, 0, Return as u8], 1);
     func.var_count = 1;

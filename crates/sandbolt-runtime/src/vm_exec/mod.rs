@@ -5080,10 +5080,10 @@ fn slow_op(
         InitialYield | Yield | YieldStar | AsyncYieldStar | Await => {
             return coroutines::suspend(ctx, index, op).map(Some);
         }
-        Import | ImportSource | ImportDefer => {
-            let phase = match op {
-                ImportSource => sandbolt_bytecode::ImportPhase::Source,
-                ImportDefer => sandbolt_bytecode::ImportPhase::Defer,
+        Import | PhasedImport => {
+            let phase = match inst.operands {
+                Operands::Unsigned(1) => sandbolt_bytecode::ImportPhase::Source,
+                Operands::Unsigned(2) => sandbolt_bytecode::ImportPhase::Defer,
                 _ => sandbolt_bytecode::ImportPhase::Evaluation,
             };
             let resolution = ctx.with_scope(|ctx| {

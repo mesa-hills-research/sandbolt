@@ -253,15 +253,21 @@ fn minimal_image_has_stable_wire_bytes() {
         ..ProgramImage::default()
     };
     let mut expected = IMAGE_MAGIC.to_vec();
-    expected.extend([3, 0, 0, 1]); // version, entry, atoms, functions
+    expected.extend([4, 0, 0, 1]); // version, entry, atoms, functions
     expected.extend([0; 14]); // function header and empty tables
     expected.extend([1, 0x29]); // code length and return_undef
     expected.extend([0; 5]); // empty debug info and module table
     assert_eq!(encode_image(&image).unwrap(), expected);
     assert_eq!(decode_image(&expected).unwrap(), image);
-    assert_eq!(IMAGE_VERSION, 3);
-    expected[IMAGE_MAGIC.len()] = 2;
-    assert_eq!(decode_image(&expected).unwrap(), image);
+    assert_eq!(IMAGE_VERSION, 4);
+    // Version 3 numbered the extension opcodes differently.
+    for old in [2, 3] {
+        expected[IMAGE_MAGIC.len()] = old;
+        assert_eq!(
+            decode_image(&expected).unwrap_err().kind,
+            CodecErrorKind::UnsupportedVersion(old.into())
+        );
+    }
 }
 
 #[test]
@@ -295,11 +301,11 @@ fn rejects_invalid_magic_tags_versions_and_leb128() {
             CodecErrorKind::IntegerOverflow,
         ),
         (
-            &[2, 0, 0xff, 0xff, 0xff, 0xff, 0x0f],
+            &[4, 0, 0xff, 0xff, 0xff, 0xff, 0x0f],
             CodecErrorKind::Truncated,
         ),
         (
-            &[2, 0, 1, 0xff, 0],
+            &[4, 0, 1, 0xff, 0],
             CodecErrorKind::InvalidTag("string", 0xff),
         ),
     ] {

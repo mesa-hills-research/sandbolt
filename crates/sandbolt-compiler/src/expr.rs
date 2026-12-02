@@ -262,11 +262,11 @@ impl Emitter<'_> {
                 } else {
                     self.plain(Undefined);
                 }
-                self.plain(match phase {
-                    sandbolt_syntax::ImportPhase::Evaluation => Import,
-                    sandbolt_syntax::ImportPhase::Source => ImportSource,
-                    sandbolt_syntax::ImportPhase::Defer => ImportDefer,
-                });
+                match phase {
+                    sandbolt_syntax::ImportPhase::Evaluation => self.plain(Import),
+                    sandbolt_syntax::ImportPhase::Source => self.unsigned(PhasedImport, 1),
+                    sandbolt_syntax::ImportPhase::Defer => self.unsigned(PhasedImport, 2),
+                }
             }
             Expr::Yield { argument, delegate } => self.yield_expression(*argument, *delegate)?,
         }
