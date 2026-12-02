@@ -37,6 +37,7 @@
 - `Scope::new_promise` makes a promise and a `PromiseResolver`. Settle it in a scope with `Scope::resolve` or `Scope::reject`, or from any thread without the engine with `PromiseResolver::resolve`, `reject`, `resolve_with` and `reject_with`, which take effect at the next `JsEngine::run_jobs`. `Scope::promise_state` reads a promise, and `Scope::new_error` makes an `Error` without throwing it.
 - `JsEngine::await_promise` returns a future that drives the engine until a promise settles and then reads its value, with no async runtime required. A resolver settling from another thread wakes it, and so does `InterruptHandle::interrupt`. A promise that nothing can settle any more ends it with `EngineError::Failed`.
 - A module loader can return `ResolvedModule::Synthetic` with a `SyntheticModule`, whose closure makes the module's exports from Rust values in the engine that imports it, once per engine. `ModuleLoader::import_meta`, a defaulted method, adds properties to a module's `import.meta`.
+- `CompiledScript::compile` compiles a script or module once, without an engine, and `JsEngine::execute` and `execute_with` run it in any number of engines on any threads. Each engine loads it into its own heap.
 
 ## 0.1.1 (2026-11-25)
 

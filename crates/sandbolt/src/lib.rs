@@ -97,6 +97,9 @@
 //! whose exports the host makes from Rust values, and can add properties to
 //! `import.meta`.
 //!
+//! A [`CompiledScript`] is compiled once and run by many engines, which
+//! saves parsing the same source in each.
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -195,10 +198,10 @@
 pub use sandbolt_runtime::embed::LocaleError;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle, HeapCharge,
-    HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, IntoJs,
-    IntoKey, JsEngine, JsError, JsResult, ModuleExports, ModuleLoader, ModuleRequest, Persistent,
-    PrintCallback, PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor,
-    ResolvedModule, Scope, Stored, SyntheticModule, TimeZoneError, Tracer, TypedArrayElement,
-    TypedArrayKind, ValueType,
+    Args, CompiledScript, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle,
+    HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
+    InterruptHandler, IntoJs, IntoKey, JsEngine, JsError, JsResult, ModuleExports, ModuleLoader,
+    ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
+    PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule, TimeZoneError, Tracer,
+    TypedArrayElement, TypedArrayKind, ValueType,
 };

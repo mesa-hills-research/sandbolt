@@ -461,9 +461,19 @@ impl JsEngine {
         let source = SourceText::from_utf8(options.filename, source);
         let image = sandbolt_compiler::compile_source(&source, parse)
             .map_err(|error| compile_failure(&source, error))?;
+        self.run_image(&image, &source, finish)
+    }
+
+    /// Runs an image this runtime's compiler made, after `begin_eval`.
+    fn run_image<T>(
+        &mut self,
+        image: &ProgramImage,
+        source: &SourceText,
+        finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
+    ) -> Result<T, EvalFailure> {
         let realm = self.default_realm();
         let result = self.runtime.with_scope(realm, |ctx| {
-            let value = exec::execute_image(ctx, &image, Some(&source), exec::Origin::Compiler)?;
+            let value = exec::execute_image(ctx, image, Some(source), exec::Origin::Compiler)?;
             finish(ctx, value)
         });
         self.runtime.clear_kept_objects();
@@ -473,6 +483,26 @@ impl JsEngine {
             EvalPhase::Runtime
         };
         result.map_err(|e| failure(&mut self.runtime, e, phase))
+    }
+
+    /// Runs a script or module that [`compile_script`] compiled and reads
+    /// its result in a scope.
+    pub(crate) fn execute_compiled<R>(
+        &mut self,
+        image: &ProgramImage,
+        source: &SourceText,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.entry(|engine| {
+            engine.begin_eval()?;
+            engine.run_image(image, source, |ctx, value| {
+                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
+                    let result = scope.0.root(value)?;
+                    read(scope, result).map_err(|error| error.0)
+                })
+            })
+        })
+        .map_err(|failure| failure.error)
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -978,6 +1008,32 @@ pub(crate) fn throw_compile_error(
         CompileError::StackOverflow => ctx.stack_overflow(),
         #[allow(unreachable_patterns)]
         other => ctx.throw_error(ErrorKind::Internal, &format!("{other:?}")),
+    }
+}
+
+/// Compiles a script or module for no engine in particular. The parser's
+/// depth limit is a default engine's, and the size is checked when an engine
+/// loads the image, which charges its heap.
+pub(crate) fn compile_script(
+    source: &str,
+    options: &EvalOptions,
+) -> Result<(ProgramImage, SourceText), EngineError> {
+    let parse = ParseOptions {
+        goal: if options.module {
+            ParseGoal::Module
+        } else {
+            ParseGoal::Script
+        },
+        strict: options.strict,
+        annex_b: options.annex_b,
+        enclosing_private_names: &[],
+        max_depth: (EngineLimits::default().stack_bytes / 1024).clamp(1, 512),
+        max_bytes: usize::MAX,
+    };
+    let source = SourceText::from_utf8(options.filename.clone(), source);
+    match sandbolt_compiler::compile_source(&source, parse) {
+        Ok(image) => Ok((image, source)),
+        Err(error) => Err(compile_failure(&source, error).error),
     }
 }
 

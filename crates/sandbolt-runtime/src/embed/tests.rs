@@ -1569,3 +1569,132 @@ fn export_names_count_toward_the_heap_cap() {
     let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
     assert_eq!(error, EngineError::OutOfMemory);
 }
+
+#[test]
+fn a_compiled_script_runs_in_many_engines_at_once() {
+    let source = "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(20)";
+    let options = EvalOptions::default().with_filename("fib.js");
+    let script = CompiledScript::compile(source, options).unwrap();
+    assert_eq!(script.name(), "fib.js");
+    assert!(!script.is_module());
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let script = script.clone();
+            std::thread::spawn(move || {
+                let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+                let first =
+                    engine.execute_with(&script, |scope, value| scope.from_js::<u32>(value));
+                let text = engine.eval_to_string("fib.toString()", EvalOptions::default());
+                (first, text)
+            })
+        })
+        .collect();
+    for worker in workers {
+        let (first, text) = worker.join().unwrap();
+        assert_eq!(first, Ok(6765));
+        assert!(text.unwrap().starts_with("function fib(n)"));
+    }
+}
+
+#[test]
+fn a_compiled_script_reports_errors_as_eval_does() {
+    let options = EvalOptions::default().with_filename("thrower.js");
+    let script = CompiledScript::compile(
+        "\n(function boom() { throw new TypeError('bad'); })()",
+        options,
+    )
+    .unwrap();
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let error = engine.execute(&script).unwrap_err();
+    let EngineError::Thrown { message, frames } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(message, "TypeError: bad");
+    assert_eq!(
+        (
+            frames[0].file.as_str(),
+            frames[0].function.as_str(),
+            frames[0].line
+        ),
+        ("thrower.js", "boom", 2)
+    );
+
+    let lexical = CompiledScript::compile("let once = 1;", EvalOptions::default()).unwrap();
+    engine.execute(&lexical).unwrap();
+    let error = engine.execute(&lexical).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message.starts_with("SyntaxError")),
+        "{error:?}"
+    );
+
+    let strict =
+        CompiledScript::compile("undeclared = 1", EvalOptions::default().with_strict(true))
+            .unwrap();
+    let error = engine.execute(&strict).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message.starts_with("ReferenceError")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_compiled_module_imports_through_the_loader() {
+    let options = EvalOptions::default()
+        .with_module(true)
+        .with_filename("main.js");
+    let source = "import { build } from 'host:values'; globalThis.built = build;";
+    let script = CompiledScript::compile(source, options).unwrap();
+    assert!(script.is_module());
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut builds = Vec::new();
+    for _ in 0..2 {
+        let mut engine = module_engine(loader.clone());
+        engine.execute(&script).unwrap();
+        engine.run_jobs().unwrap();
+        builds.push(
+            engine
+                .eval_to_string("built", EvalOptions::default())
+                .unwrap(),
+        );
+    }
+    assert_eq!(builds, ["1", "2"]);
+    let error = CompiledScript::compile("import x from 'y'", EvalOptions::default()).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message.starts_with("SyntaxError")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn loading_a_compiled_script_counts_toward_the_heap_cap() {
+    let mut source = String::from("var table = [");
+    for i in 0..20_000 {
+        source.push_str(&format!("'entry number {i}',"));
+    }
+    source.push_str("];");
+    let script = CompiledScript::compile(&source, EvalOptions::default()).unwrap();
+    let limits = EngineLimits {
+        heap_bytes: 512 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    assert_eq!(engine.execute(&script), Err(EngineError::OutOfMemory));
+    let mut roomy = JsEngine::new(EngineLimits::default()).unwrap();
+    roomy.execute(&script).unwrap();
+}
+
+#[test]
+fn a_stop_ends_a_compiled_script() {
+    let script = CompiledScript::compile("for (;;) {}", EvalOptions::default()).unwrap();
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        stop.interrupt();
+    });
+    assert_eq!(engine.execute(&script), Err(EngineError::Interrupted));
+    watchdog.join().unwrap();
+}

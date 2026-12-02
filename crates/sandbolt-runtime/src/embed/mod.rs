@@ -6,6 +6,7 @@ mod module;
 mod promise;
 mod property;
 mod scope;
+mod script;
 mod sealed;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
+pub use script::CompiledScript;
 pub use value::{FromJs, IntoJs, ValueType};
 
 #[cfg(feature = "_intl")]
