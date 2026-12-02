@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
 
 const AREAS: &[(&str, &str)] = &[
     ("bigint", include_str!("differential/bigint.js")),
@@ -71,14 +71,23 @@ struct Job {
 struct Summary {
     cases: usize,
     findings: usize,
+    /// A sum of each batch's hash of Sandbolt's output, the same in builds
+    /// that agree on every row, whatever order the batches ran in.
+    digest: u64,
     allowed: BTreeMap<&'static str, usize>,
     math: BTreeMap<(String, &'static str), [usize; 6]>,
+    /// Work counted by the `dispatch-count` and `ctor-counts` features.
+    counts: BTreeMap<String, u64>,
 }
 
 impl Summary {
     fn merge(&mut self, other: Self) {
         self.cases += other.cases;
         self.findings += other.findings;
+        self.digest = self.digest.wrapping_add(other.digest);
+        for (name, count) in other.counts {
+            *self.counts.entry(name).or_default() += count;
+        }
         for (reason, count) in other.allowed {
             *self.allowed.entry(reason).or_default() += count;
         }
@@ -105,6 +114,45 @@ fn reference(executable: &Path, args: &[&str], script: &Path, zone: &str) -> io:
         )));
     }
     String::from_utf8(result.stdout).map_err(io::Error::other)
+}
+
+fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Adds the work the engine counted on this thread since the last call.
+fn take_counts(counts: &mut BTreeMap<String, u64>) {
+    #[cfg(feature = "dispatch-count")]
+    {
+        thread_local! {
+            static SEEN: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+        }
+        let now = sandbolt_runtime::dispatch_counts();
+        let before = SEEN.replace(now);
+        let names = [
+            "fast ops",
+            "raw instructions",
+            "slot instructions",
+            "slot region runs",
+            "slot runs ended by a miss",
+            "slot runs ended by an edge",
+        ];
+        for ((name, now), before) in names.into_iter().zip(now).zip(before) {
+            *counts.entry(name.into()).or_default() += now - before;
+        }
+    }
+    #[cfg(feature = "ctor-counts")]
+    {
+        let mut text = Vec::new();
+        sandbolt_runtime::ctor_count::write(&mut text).unwrap();
+        for line in String::from_utf8(text).unwrap().lines() {
+            let (name, count) = line.split_once('\t').unwrap();
+            *counts.entry(name.into()).or_default() += count.parse::<u64>().unwrap();
+        }
+    }
+    let _ = counts;
 }
 
 fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
@@ -369,7 +417,17 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
     let source =
         format!("const seed = {seed}, count = {count}, shard = {shard};\n{PRELUDE}\n{script}\n");
     fs::write(path, &source)?;
+    let mut sum = Summary::default();
+    take_counts(&mut sum.counts);
     let sand = sandbolt(&source, zone)?;
+    take_counts(&mut sum.counts);
+    sum.digest = fnv1a(
+        fnv1a(
+            0xcbf2_9ce4_8422_2325,
+            format!("{area} {seed} {zone} {shard}\n").as_bytes(),
+        ),
+        sand.as_bytes(),
+    );
     let (qjs, node) = thread::scope(|scope| {
         let qjs = scope.spawn(|| reference(qjs, &["-C"], path, zone));
         let node = reference(node, &[], path, zone);
@@ -377,7 +435,6 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
     });
     let qjs = qjs?;
     let node = node?;
-    let mut sum = Summary::default();
     let mut qjs = qjs.lines();
     let mut node = node.lines();
     for (i, sand) in sand.lines().enumerate() {
@@ -530,11 +587,20 @@ fn differential() -> io::Result<()> {
         Ok(totals)
     })?;
     let mut findings = 0;
+    println!(
+        "Sandbolt features: slot-tier {}, ctor-templates {}, inherited-adds {}",
+        cfg!(feature = "slot-tier"),
+        cfg!(feature = "ctor-templates"),
+        cfg!(feature = "inherited-adds")
+    );
     for (area, sum) in summaries {
         println!(
-            "{area}: {} cases, {} findings, allowed {:?}",
-            sum.cases, sum.findings, sum.allowed
+            "{area}: {} cases, {} findings, digest {:016x}, allowed {:?}",
+            sum.cases, sum.findings, sum.digest, sum.allowed
         );
+        if !sum.counts.is_empty() {
+            println!("  counted {:?}", sum.counts);
+        }
         if !sum.math.is_empty() {
             println!("Math ULP counts: [0, 1, 2, 3–4, 5+, zero or non-finite mismatch]");
             for ((op, pair), counts) in sum.math {

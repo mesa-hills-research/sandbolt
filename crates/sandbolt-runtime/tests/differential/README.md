@@ -2,6 +2,12 @@
 
 Each run prints the case counts and any disagreements. A failure includes the seed, time zone, shard, operation and inputs. Set `NODE` to use a Node.js executable outside `PATH`.
 
+```sh
+QJS_REF=/path/to/quickjs cargo test --release -p sandbolt-runtime --test differential -- --ignored --nocapture
+```
+
+Add `--no-default-features` to run the same cases without the slot tier, construction templates and the inherited add cache. Each area's summary ends with a digest of Sandbolt's output, which is the same in two builds that agree on every row. With `--features dispatch-count,ctor-counts` the summary also counts slot regions run and objects built from templates.
+
 | Variable | Default | Selects |
 |---|---|---|
 | `SB_DIFF_AREA` | All | Comma-separated names from `bigint,number,math,date,json,string,unicode,typed,sort` |
@@ -41,3 +47,4 @@ The Unicode suite checks all four normalization forms and upper/lower case mappi
 | `view-out-of-bounds-accessors` | Both reference versions throw for `byteLength` and `byteOffset` when a resize leaves the view out of bounds. Current ECMA-262 requires +0. Reading an element through that view still throws. |
 
 Writing a Number NaN may select an implementation-specific payload. The harness compares the NaN value, and separately checks that copies between arrays of the same element type preserve the bytes already stored in the buffer.
+

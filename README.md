@@ -165,10 +165,10 @@ Cold start measures `JsEngine::new`, not process launch. The table gives the med
 Compare Sandbolt with QuickJS-ng v0.17.0 and Node.js 24. Set `QJS_REF` to a checkout with `build/qjs` and put `node` on `PATH`.
 
 ```sh
-QJS_REF=/path/to/quickjs cargo test --release -p sandbolt --no-default-features --test differential -- --ignored --nocapture
+QJS_REF=/path/to/quickjs cargo test --release -p sandbolt-runtime --test differential -- --ignored --nocapture
 ```
 
-See [case selection and allowed differences](crates/sandbolt/tests/differential/README.md).
+See [case selection and allowed differences](crates/sandbolt-runtime/tests/differential/README.md).
 
 ## License
 
