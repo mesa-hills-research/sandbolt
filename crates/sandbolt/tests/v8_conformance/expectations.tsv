@@ -538,7 +538,6 @@ test/mozilla/data/ecma_3/RegExp/regress-330684.js	skip	mozilla.status excludes t
 test/mozilla/data/ecma_3/RegExp/regress-375711.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/regress-375715-04.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Statements/regress-121744.js	skip	upstream disables the test body on every host with quit() or a commented-out call
-test/mozilla/data/ecma_3/Statements/regress-444979.js	fail	The generated eval’s postfix updates exhaust the 16-bit local slot count for temporary references and values.
 test/mozilla/data/ecma_3/Unicode/regress-352044-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Unicode/uc-001.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Unicode/uc-003.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -659,7 +658,6 @@ test/mozilla/data/js1_5/Regress/regress-319391.js	skip	mozilla.status excludes t
 test/mozilla/data/js1_5/Regress/regress-320032.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-320119.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-321874.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-321971.js	fail	The generated eval’s 65,536 assignments exhaust the 16-bit local slot count for temporary references.
 test/mozilla/data/js1_5/Regress/regress-323314-1.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-325925.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-326453.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -687,7 +685,6 @@ test/mozilla/data/js1_5/Regress/regress-361467.js	fail	These tests expect Spider
 test/mozilla/data/js1_5/Regress/regress-361617.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-362583.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-3649-n.js	skip	repeatedly doubles a string until the engine exhausts its string limit
-test/mozilla/data/js1_5/Regress/regress-367561-03.js	fail	The generated eval assigns 32,768 regexps and as many strings, exhausting 16-bit local slots for temporary references.
 test/mozilla/data/js1_5/Regress/regress-372364.js	skip	compares SpiderMonkey-specific TypeError message wording
 test/mozilla/data/js1_5/Regress/regress-383674.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-385393-06.js	fail	These tests expect SpiderMonkey shell functions or object extensions.

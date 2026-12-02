@@ -540,6 +540,12 @@ fn limits(file: &str) -> EngineLimits {
     match file {
         // The generator constructor receives 65,526 arguments.
         "test/mjsunit/regress/regress-11491.js" => limits.stack_bytes = 8 << 20,
+        // The long switch contains 64,000 increments compiled by eval.
+        "test/mozilla/data/ecma_3/Statements/regress-444979.js" => limits.heap_bytes = 128 << 20,
+        // Eval compiles assignments to 65,536 distinct global names.
+        "test/mozilla/data/js1_5/Regress/regress-321971.js" => limits.heap_bytes = 128 << 20,
+        // Eval compiles 32,768 regexp literals and the same number of strings.
+        "test/mozilla/data/js1_5/Regress/regress-367561-03.js" => limits.heap_bytes = 256 << 20,
         // A million-element array and 100,000 nested arrays stay live for GC.
         "test/mozilla/data/js1_5/GC/regress-203278-2.js"
         // The array retains 600,000 objects at once.
