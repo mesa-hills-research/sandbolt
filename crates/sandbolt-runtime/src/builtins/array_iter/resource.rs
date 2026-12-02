@@ -167,14 +167,14 @@ pub(super) fn dispatch<'s>(
 fn new_data(
     ledger: &crate::ledger::HeapLedger,
     async_: bool,
-) -> crate::ledger::AllocResult<ObjectData> {
+) -> crate::ledger::AllocResult<ObjectKind> {
     if async_ {
-        Ok(ObjectData::AsyncDisposableStack(TrackedBox::new(
+        Ok(ObjectKind::AsyncDisposableStack(TrackedBox::new(
             ledger,
             AsyncDisposableStackData::default(),
         )?))
     } else {
-        Ok(ObjectData::DisposableStack(TrackedBox::new(
+        Ok(ObjectKind::DisposableStack(TrackedBox::new(
             ledger,
             DisposableStackData::default(),
         )?))
@@ -208,11 +208,11 @@ fn brand<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, async_: bool) -> JsRes
 fn fields(data: &mut ObjectData) -> (&mut TrackedVec<DisposableResource>, &mut bool) {
     match data {
         ObjectData::DisposableStack(data) => {
-            let data = &mut **data;
+            let data = &mut ***data;
             (&mut data.resources, &mut data.disposed)
         }
         ObjectData::AsyncDisposableStack(data) => {
-            let data = &mut **data;
+            let data = &mut ***data;
             (&mut data.resources, &mut data.disposed)
         }
         _ => unreachable!(),
@@ -313,7 +313,7 @@ fn record_error(
         Some(ctx.realm().suppressed_error_proto),
         ObjectFlags::EXTENSIBLE,
         |ledger| {
-            Ok(ObjectData::Error(TrackedBox::new(
+            Ok(ObjectKind::Error(TrackedBox::new(
                 ledger,
                 ErrorData {
                     kind: ErrorKind::Suppressed,

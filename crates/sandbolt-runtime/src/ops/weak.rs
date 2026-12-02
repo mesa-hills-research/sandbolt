@@ -14,7 +14,7 @@ pub(crate) fn weak_map_with_target<'s>(
     new_target: Option<ObjId>,
 ) -> JsResult<Handle<'s>> {
     new_weak_object(ctx, new_target, family::WEAK_MAP_PROTO, |ledger| {
-        Ok(ObjectData::WeakMap(TrackedBox::new(
+        Ok(ObjectKind::WeakMap(TrackedBox::new(
             ledger,
             WeakMapData::default(),
         )?))
@@ -117,7 +117,7 @@ pub(crate) fn weak_set_with_target<'s>(
     new_target: Option<ObjId>,
 ) -> JsResult<Handle<'s>> {
     new_weak_object(ctx, new_target, family::WEAK_SET_PROTO, |ledger| {
-        Ok(ObjectData::WeakSet(TrackedBox::new(
+        Ok(ObjectKind::WeakSet(TrackedBox::new(
             ledger,
             WeakSetData::default(),
         )?))
@@ -199,7 +199,7 @@ pub(crate) fn weak_ref_with_target<'s>(
 ) -> JsResult<Handle<'s>> {
     let key = require_weak_key(ctx, target)?;
     let reference = new_weak_object(ctx, new_target, family::WEAK_REF_PROTO, |ledger| {
-        Ok(ObjectData::WeakRef(TrackedBox::new(
+        Ok(ObjectKind::WeakRef(TrackedBox::new(
             ledger,
             WeakRefData { target: Some(key) },
         )?))
@@ -262,7 +262,7 @@ pub(crate) fn finalization_registry_with_target<'s>(
     }
     let realm = ctx.realm_id();
     new_weak_object(ctx, new_target, family::REGISTRY_PROTO, |ledger| {
-        Ok(ObjectData::FinalizationRegistry(TrackedBox::new(
+        Ok(ObjectKind::FinalizationRegistry(TrackedBox::new(
             ledger,
             FinalizationRegistryData {
                 cleanup,
@@ -277,7 +277,7 @@ fn new_weak_object<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     new_target: Option<ObjId>,
     proto: Intrinsic,
-    payload: impl Fn(&HeapLedger) -> AllocResult<ObjectData>,
+    payload: impl Fn(&HeapLedger) -> AllocResult<ObjectKind>,
 ) -> JsResult<Handle<'s>> {
     match new_target {
         Some(new_target) => {

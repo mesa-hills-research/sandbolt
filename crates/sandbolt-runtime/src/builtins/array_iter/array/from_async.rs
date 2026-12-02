@@ -51,7 +51,7 @@ pub(super) fn start<'s>(
         let result = ctx.get(output);
         let source = ctx.get(source_object);
         let state = ctx.make_object(None, ObjectFlags::default(), |ledger| {
-            Ok(ObjectData::Iterator(TrackedBox::new(
+            Ok(ObjectKind::Iterator(TrackedBox::new(
                 ledger,
                 IteratorData {
                     kind: IteratorKind::FromAsync(FromAsyncData {

@@ -40,7 +40,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) ->
     let target = ctx.new_target();
     let object = new_object(ctx, target, family::NUMBER_FORMAT_PROTO)?;
     let data = read_options(ctx, args)?;
-    let value = initialize(ctx, object, data, ObjectData::NumberFormat)?;
+    let value = initialize(ctx, object, data, ObjectKind::NumberFormat)?;
     if target.is_none() {
         let constructor = ctx.intrinsic(family::NUMBER_FORMAT_CTOR)?;
         let constructor = ctx.root(Value::object(constructor))?;
@@ -404,7 +404,7 @@ fn grouping_option<'s>(
 fn data(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<(ObjId, NumberFormatData)> {
     let id = value.as_object()?;
     if let ObjectData::NumberFormat(data) = &ctx.heap().object(id).data {
-        Some((id, **data))
+        Some((id, ***data))
     } else {
         None
     }
@@ -456,7 +456,7 @@ fn format_getter<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -
         heap.insert_object(
             Some(prototype),
             ObjectFlags::EXTENSIBLE,
-            ObjectData::BoundFunction(payload),
+            ObjectKind::BoundFunction(payload),
         )
     })?;
     let handle = ctx.root(Value::object(bound))?;

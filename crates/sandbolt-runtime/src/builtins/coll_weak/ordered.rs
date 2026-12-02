@@ -5,7 +5,7 @@ use crate::builtins::install_accessor;
 use crate::ledger::{AllocResult, HeapLedger, TrackedBox};
 use crate::object::{
     CollectionCursor, CollectionIteration, CollectionIteratorData, MapData, ObjectData,
-    ObjectFlags, OrderedCollection, SetData, canonical_key,
+    ObjectFlags, ObjectKind, OrderedCollection, SetData, canonical_key,
 };
 
 pub(crate) fn create_map(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
@@ -134,14 +134,14 @@ pub(super) fn new_collection<'s>(ctx: &mut ExecCtx<'_, 's>, is_set: bool) -> JsR
     })
 }
 
-fn payload(ledger: &HeapLedger, is_set: bool) -> AllocResult<ObjectData> {
+fn payload(ledger: &HeapLedger, is_set: bool) -> AllocResult<ObjectKind> {
     if is_set {
-        Ok(ObjectData::Set(TrackedBox::new(
+        Ok(ObjectKind::Set(TrackedBox::new(
             ledger,
             SetData::default(),
         )?))
     } else {
-        Ok(ObjectData::Map(TrackedBox::new(
+        Ok(ObjectKind::Map(TrackedBox::new(
             ledger,
             MapData::default(),
         )?))
@@ -328,7 +328,7 @@ fn iterator(
         family::MAP_ITERATOR_PROTO
     })?;
     let object = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::CollectionIterator(TrackedBox::new(
+        Ok(ObjectKind::CollectionIterator(TrackedBox::new(
             ledger,
             CollectionIteratorData {
                 target: Some(target),

@@ -86,7 +86,7 @@ fn construct(ctx: &mut ExecCtx<'_, '_>, proto: Intrinsic) -> JsResult<Value> {
     };
     let object =
         ctx.ordinary_create_from_intrinsic(new_target, proto, ObjectFlags::EXTENSIBLE, |_| {
-            Ok(ObjectData::Ordinary)
+            Ok(ObjectKind::Ordinary)
         })?;
     Ok(ctx.get(object))
 }

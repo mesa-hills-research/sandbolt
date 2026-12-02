@@ -491,7 +491,7 @@ pub fn to_object<'s>(ctx: &mut ExecCtx<'_, 's>, handle: Handle<'s>) -> JsResult<
     macro_rules! boxed {
         ($variant:ident, $data:ident) => {{
             ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-                Ok(ObjectData::$variant(TrackedBox::new(
+                Ok(ObjectKind::$variant(TrackedBox::new(
                     ledger,
                     $data { value },
                 )?))

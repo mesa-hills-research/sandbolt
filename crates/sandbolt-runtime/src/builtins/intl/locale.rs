@@ -166,7 +166,7 @@ fn initialize_locale<'s>(
     let ValueKind::String(id) = ctx.get(text).decode() else {
         unreachable!()
     };
-    initialize(ctx, object, LocaleData(id), ObjectData::Locale)
+    initialize(ctx, object, LocaleData(id), ObjectKind::Locale)
 }
 
 fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<StrId> {

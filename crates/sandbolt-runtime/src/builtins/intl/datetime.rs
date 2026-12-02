@@ -84,8 +84,12 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) ->
                 bound: None,
             },
         )?;
-        rt.heap.objects.write(id).unwrap().data = ObjectData::DateTimeFormat(data);
-        Ok(())
+        let kind = ObjectKind::DateTimeFormat(data);
+        rt.heap
+            .objects
+            .write(id)
+            .unwrap()
+            .set_kind(&rt.heap.ledger, kind)
     })?;
     if target.is_none() && legacy_instance(ctx, this)? {
         return define_legacy_fallback(

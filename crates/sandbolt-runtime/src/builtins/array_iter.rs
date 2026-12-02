@@ -1,7 +1,7 @@
 use crate::atom::{Atom, PropKey};
 use crate::builtins::ARRAY_ITER_BASE;
 use crate::ledger::TrackedVec;
-use crate::object::{ArrayIteratorKind, ObjectData, ObjectFlags};
+use crate::object::{ArrayIteratorKind, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::call::{call, is_callable};
 use crate::ops::convert::{to_boolean, to_length};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};

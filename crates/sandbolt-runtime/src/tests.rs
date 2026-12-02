@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use crate::atom::{Atom, PropKey};
-use crate::object::{ErrorKind, ObjectData};
+use crate::object::{ErrorKind, ObjectData, ObjectKind};
 use crate::ops::{call, compare, convert, property::*, weak::*};
 use crate::realm::NativeFn;
 use crate::value::StrId;
@@ -780,7 +780,7 @@ fn html_dda_is_falsy_and_loosely_equal_to_nullish_values() {
             .make_object(
                 Some(ctx.realm().object_proto),
                 ObjectFlags::IS_HTML_DDA,
-                |_| Ok(ObjectData::Ordinary),
+                |_| Ok(ObjectKind::Ordinary),
             )
             .unwrap();
         assert!(!convert::to_boolean(ctx, object));
@@ -903,7 +903,7 @@ fn lazy_auto_native_methods_materialize_once_in_owner_realm() {
         rt.heap
             .objects
             .iter()
-            .flat_map(|(_, obj)| obj.props.iter())
+            .flat_map(|(_, obj)| obj.props().iter())
             .filter(|v| v.is_auto_native())
             .count()
     };

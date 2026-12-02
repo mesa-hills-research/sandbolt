@@ -104,7 +104,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
         .ok_or_else(|| ctx.throw_type_error("Intl.DurationFormat requires new"))?;
     let object = new_object(ctx, Some(target), family::DURATION_FORMAT_PROTO)?;
     let data = read_options(ctx, args)?;
-    initialize(ctx, object, data, ObjectData::DurationFormat)
+    initialize(ctx, object, data, ObjectKind::DurationFormat)
 }
 
 fn read_options<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<DurationFormatData> {
@@ -210,7 +210,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Duratio
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::DurationFormat(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.DurationFormat receiver"))
 }

@@ -8,7 +8,7 @@ use sandbolt_unicode::{canonical_combining_class, is_soft_dotted};
 #[cfg(feature = "intl-segmenter")]
 use crate::builtins::intl::{CaseLocale, case_locale};
 use crate::ledger::TrackedBox;
-use crate::object::{ObjectData, ObjectFlags, StringIteratorData, StringObjectData};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind, StringIteratorData, StringObjectData};
 use crate::ops::convert::{space, to_integer_or_infinity, to_length, to_number, to_uint32};
 use crate::root::append_latin1_bytes;
 use crate::string::{INLINE_LATIN1_CAPACITY, INLINE_UTF16_CAPACITY, JsString};
@@ -117,12 +117,17 @@ fn init_wrapper<'s>(
     string: Handle<'s>,
 ) -> JsResult<()> {
     let value = ctx.get(string);
-    let payload =
-        ctx.allocate(|rt| TrackedBox::new(&rt.heap.ledger, StringObjectData { value }))?;
     let id = ctx.object_id(target)?;
-    let object = ctx.runtime.heap.objects.write(id).unwrap();
-    object.data = ObjectData::StringObject(payload);
-    object.flags |= ObjectFlags::IS_EXOTIC;
+    ctx.allocate(|rt| {
+        let payload = TrackedBox::new(&rt.heap.ledger, StringObjectData { value })?;
+        let kind = ObjectKind::StringObject(payload);
+        rt.heap
+            .objects
+            .write(id)
+            .unwrap()
+            .set_kind(&rt.heap.ledger, kind)
+    })?;
+    ctx.runtime.heap.objects.write(id).unwrap().flags |= ObjectFlags::IS_EXOTIC;
     let len = ctx.heap().string(string_id(value)).len();
     let len = ctx.root(Value::int32(len as i32))?;
     define_data(ctx, target, LENGTH, len, PropFlags::default())
@@ -159,7 +164,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
         |r| r.string_proto,
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
         |heap| {
-            Ok(ObjectData::StringObject(TrackedBox::new(
+            Ok(ObjectKind::StringObject(TrackedBox::new(
                 &heap.ledger,
                 StringObjectData { value },
             )?))
@@ -1277,7 +1282,7 @@ fn iterator<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>) -> JsResult<Value> {
         Some(ctx.realm().string_iterator_proto),
         ObjectFlags::EXTENSIBLE,
         |ledger| {
-            Ok(ObjectData::StringIterator(TrackedBox::new(
+            Ok(ObjectKind::StringIterator(TrackedBox::new(
                 ledger,
                 StringIteratorData { string, index: 0 },
             )?))

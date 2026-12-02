@@ -90,7 +90,7 @@ pub(super) fn plain(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<ObjId> {
         && Some(object.shape) == realm.regexp_shape
         && matches!(object.data, ObjectData::RegExp(_))
         && matches!(
-            object.props[0].decode(),
+            object.props()[0].decode(),
             ValueKind::Int32(_) | ValueKind::Float64(_)
         ))
     .then_some(id)
@@ -102,7 +102,7 @@ fn program(ctx: &ExecCtx<'_, '_>, id: ObjId) -> Arc<RegExpProgram> {
 
 /// `ToLength(lastIndex)` of a plain RegExp, which holds a number.
 fn last_index(ctx: &ExecCtx<'_, '_>, id: ObjId) -> u64 {
-    match ctx.heap().object(id).props[0].decode() {
+    match ctx.heap().object(id).props()[0].decode() {
         ValueKind::Int32(n) => n.max(0) as u64,
         ValueKind::Float64(f) if f > 0.0 => f.min(9_007_199_254_740_991.0) as u64,
         _ => 0,
@@ -111,7 +111,7 @@ fn last_index(ctx: &ExecCtx<'_, '_>, id: ObjId) -> u64 {
 
 fn store_last_index(ctx: &mut ExecCtx<'_, '_>, id: ObjId, index: usize) {
     let value = i32::try_from(index).map_or(Value::number(index as f64), Value::int32);
-    ctx.runtime.heap.objects.write(id).unwrap().props[0] = value;
+    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] = value;
 }
 
 fn flat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>) -> JsResult<(StrId, usize)> {
@@ -646,14 +646,14 @@ pub(super) fn search_index<'s>(
 ) -> JsResult<Value> {
     let program = program(ctx, id);
     let (input, _) = flat(ctx, s)?;
-    let previous = ctx.heap().object(id).props[0];
+    let previous = ctx.heap().object(id).props()[0];
     if previous != Value::int32(0) && previous != Value::number(0.0) {
         store_last_index(ctx, id, 0);
     }
     ctx.check_interrupt()?;
     let legacy = legacy::Update::for_receiver(ctx, ctx.heap().object(id));
     let found = exec_span(ctx, &program.compiled, input, 0, usize::MAX, legacy)?;
-    ctx.runtime.heap.objects.write(id).unwrap().props[0] = previous;
+    ctx.runtime.heap.objects.write(id).unwrap().props_mut()[0] = previous;
     Ok(match found {
         Some((start, _)) => Value::int32(start as i32),
         None => Value::int32(-1),

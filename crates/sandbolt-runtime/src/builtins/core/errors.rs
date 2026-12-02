@@ -1,7 +1,7 @@
 use crate::atom::Atom;
 use crate::builtins::{configure_ctor, install_accessor};
 use crate::ledger::TrackedBox;
-use crate::object::{ErrorData, ErrorKind, FrameSource, ObjectData, ObjectFlags};
+use crate::object::{ErrorData, ErrorKind, FrameSource, ObjectData, ObjectFlags, ObjectKind};
 use crate::realm::Realm;
 use crate::value::{ObjId, ValueKind};
 use crate::vm::exec::stack;
@@ -208,7 +208,7 @@ pub(super) fn dispatch<'s>(
             else {
                 return Err(ctx.throw_type_error("CallSite object expected"));
             };
-            let frame = **frame;
+            let frame = ***frame;
             Ok(match op {
                 SITE_NATIVE => Value::bool(matches!(frame.source, FrameSource::Native)),
                 SITE_CONSTRUCTOR => Value::bool(frame.constructor),
@@ -239,7 +239,7 @@ fn error_constructor<'s>(
         |realm| realm.error_prototype(kind),
         ObjectFlags::EXTENSIBLE,
         |heap| {
-            Ok(ObjectData::Error(TrackedBox::new(
+            Ok(ObjectKind::Error(TrackedBox::new(
                 &heap.ledger,
                 ErrorData {
                     kind,

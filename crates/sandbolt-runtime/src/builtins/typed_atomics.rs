@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use crate::atom::{Atom, PropKey};
 use crate::heap::Heap;
-use crate::object::{ObjectData, ObjectFlags, SharedBufferBacking, TypedArrayData, TypedArrayKind};
+use crate::object::{
+    ObjectData, ObjectFlags, ObjectKind, SharedBufferBacking, TypedArrayData, TypedArrayKind,
+};
 use crate::ops::{call, convert, property};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};

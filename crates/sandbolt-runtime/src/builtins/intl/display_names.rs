@@ -100,7 +100,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             fallback,
             dialect,
         },
-        ObjectData::DisplayNames,
+        ObjectKind::DisplayNames,
     )
 }
 
@@ -116,7 +116,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Display
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::DisplayNames(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.DisplayNames receiver"))
 }

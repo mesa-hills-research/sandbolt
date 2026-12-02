@@ -107,7 +107,8 @@ fn data_property(
         let ordinary = !obj.flags.contains(ObjectFlags::IS_EXOTIC)
             && matches!(
                 obj.data,
-                ObjectData::Ordinary
+                ObjectData::Ordinary(_)
+                    | ObjectData::OrdinarySpilled(_)
                     | ObjectData::BytecodeFunction(_)
                     | ObjectData::NativeFunction(_)
             );
@@ -116,7 +117,7 @@ fn data_property(
         }
         let shape = heap.shape(obj.shape);
         if let Some((slot, flags)) = shape.find(key) {
-            let value = obj.props[slot];
+            let value = obj.props()[slot];
             return (!flags.contains(PropFlags::ACCESSOR) && !value.is_auto_native())
                 .then_some((object, value));
         }
@@ -146,7 +147,7 @@ fn select(
 
     let var_base = frame.base as usize + 2 + frame.arg_slots as usize;
     let receiver = ctx.runtime.vm.stack[var_base].as_object()?;
-    if !matches!(heap.object(receiver).data, ObjectData::Ordinary) {
+    if !heap.object(receiver).data.is_ordinary() {
         return None;
     }
     let key = compiled_key(heap, compiled(ctx, code), proof.target);

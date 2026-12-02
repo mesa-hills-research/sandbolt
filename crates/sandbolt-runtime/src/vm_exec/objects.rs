@@ -2,7 +2,7 @@ use sandbolt_bytecode::{Instruction, Opcode, Operands};
 
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::object::{
-    ErrorKind, JsObject, ObjectData, ObjectFlags, PropSlots, RegExpData, RegExpProgram,
+    ErrorKind, JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots, RegExpData, RegExpProgram,
 };
 use crate::ops::{call, convert, property};
 use crate::root::{ExecCtx, Handle};
@@ -60,15 +60,15 @@ fn make_regexp(ctx: &mut ExecCtx<'_, '_>, program: Arc<RegExpProgram>) -> JsResu
         let props = PropSlots::one(Value::int32(0));
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
-                data: ObjectData::RegExp(RegExpData {
+                ObjectFlags::EXTENSIBLE | ObjectFlags::REGEXP_LEGACY,
+                ObjectKind::RegExp(RegExpData {
                     program: Arc::clone(&program),
                     realm,
                 }),
-            },
+            ),
         )
     })?;
     Ok(Value::object(obj))
@@ -426,9 +426,9 @@ pub(super) fn object_op(
                     let fast = {
                         let heap = ctx.heap();
                         let obj = heap.object(id);
-                        matches!(obj.data, ObjectData::Ordinary)
+                        obj.data.is_ordinary()
                             && obj.flags == ObjectFlags::EXTENSIBLE
-                            && obj.props.is_empty()
+                            && obj.props().is_empty()
                             && heap.shape(obj.shape).props.is_empty()
                     };
                     if fast {

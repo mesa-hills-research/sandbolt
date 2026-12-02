@@ -59,7 +59,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             width,
             auto,
         },
-        ObjectData::RelativeTimeFormat,
+        ObjectKind::RelativeTimeFormat,
     )
 }
 
@@ -67,7 +67,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<Relativ
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::RelativeTimeFormat(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.RelativeTimeFormat receiver"))
 }

@@ -11,7 +11,7 @@ mod tests;
 
 use crate::atom::{Atom, PropKey};
 use crate::ledger::{HeapLedger, TrackedVec};
-use crate::object::ObjectData;
+use crate::object::{ObjectData, ObjectKind};
 use crate::ops::call::{call, is_callable};
 use crate::ops::convert::{to_object, to_string};
 use crate::ops::property::get_property;

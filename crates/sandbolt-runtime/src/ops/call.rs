@@ -2,7 +2,7 @@ use sandbolt_bytecode::FunctionKind;
 
 use crate::atom::Atom;
 use crate::heap::Heap;
-use crate::object::{ObjectData, ObjectFlags};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::value::*;
@@ -494,7 +494,7 @@ fn enter_call(
                     new_target,
                     |realm| realm.object_proto,
                     ObjectFlags::EXTENSIBLE,
-                    |_| Ok(ObjectData::Ordinary),
+                    |_| Ok(ObjectKind::Ordinary),
                 )?;
                 Ok(ctx.get(object))
             })?

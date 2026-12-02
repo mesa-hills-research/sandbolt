@@ -4,7 +4,7 @@ use crate::arena::ArenaItem;
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
-use crate::object::PropSlots;
+use crate::object::PropsMut;
 use crate::value::{ObjId, ShapeId, Value};
 
 pub(crate) const LINEAR_LOOKUP_LIMIT: usize = 8;
@@ -349,7 +349,7 @@ impl Shape {
     pub(crate) fn push_building_prop(
         &mut self,
         ledger: &HeapLedger,
-        values: &mut PropSlots,
+        values: &mut PropsMut<'_>,
         prop: ShapeProp,
         value: Value,
     ) -> AllocResult<()> {
@@ -427,7 +427,7 @@ impl Shape {
     pub(crate) fn dict_insert(
         &mut self,
         ledger: &HeapLedger,
-        values: &mut PropSlots,
+        values: &mut PropsMut<'_>,
         prop: ShapeProp,
         value: Value,
     ) -> AllocResult<()> {
@@ -470,11 +470,11 @@ impl Shape {
         Ok(())
     }
 
-    pub(crate) fn dict_has_spare_capacity(&self, values: &PropSlots) -> bool {
+    pub(crate) fn dict_has_spare_capacity(&self, values_capacity: usize) -> bool {
         let len = self.props.len();
         len as u64 + 1 < LOOKUP_TOMBSTONE as u64
             && len < self.props.capacity()
-            && len < values.capacity()
+            && len < values_capacity
             && self
                 .lookup
                 .as_deref()
@@ -485,7 +485,7 @@ impl Shape {
 
     pub(crate) fn dict_insert_reserved(
         &mut self,
-        values: &mut PropSlots,
+        values: &mut PropsMut<'_>,
         prop: ShapeProp,
         value: Value,
     ) {
@@ -505,7 +505,7 @@ impl Shape {
     pub(crate) fn dict_delete_if_configurable(
         &mut self,
         ledger: &HeapLedger,
-        values: &mut PropSlots,
+        values: &mut PropsMut<'_>,
         key: PropKey,
     ) -> Option<bool> {
         debug_assert!(self.is_dictionary());
@@ -570,14 +570,14 @@ impl Shape {
     pub(crate) fn dict_delete(
         &mut self,
         ledger: &HeapLedger,
-        values: &mut PropSlots,
+        values: &mut PropsMut<'_>,
         key: PropKey,
     ) {
         let deleted = self.dict_delete_if_configurable(ledger, values, key);
         debug_assert_eq!(deleted, Some(true));
     }
 
-    fn compact_in_place(&mut self, ledger: &HeapLedger, values: &mut PropSlots, extra: usize) {
+    fn compact_in_place(&mut self, ledger: &HeapLedger, values: &mut PropsMut<'_>, extra: usize) {
         let mut write = 0;
         for read in 0..self.props.len() {
             let prop = self.props[read];
@@ -614,6 +614,7 @@ fn hash(key: PropKey) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::object::{JsObject, ObjectFlags, ObjectKind, PropSlots};
 
     #[test]
     fn compact_shape_size_and_dictionary_operations() {
@@ -624,7 +625,13 @@ mod tests {
         );
         let ledger = HeapLedger::new(1024 * 1024, 4096).unwrap();
         let mut shape = Shape::build(&ledger, None, 0, std::iter::empty(), 0, true).unwrap();
-        let mut values = PropSlots::new();
+        let mut object = JsObject::new(
+            ShapeId::from_parts(0, 0),
+            PropSlots::new(),
+            ObjectFlags::EXTENSIBLE,
+            ObjectKind::Ordinary,
+        );
+        let mut values = object.props_mut();
         for i in 0..200u32 {
             let prop = ShapeProp {
                 key: PropKey::index(i).unwrap(),

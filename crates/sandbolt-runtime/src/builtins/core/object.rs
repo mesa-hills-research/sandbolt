@@ -1,7 +1,7 @@
 use crate::atom::Atom;
 use crate::builtins::{configure_ctor, install_accessor};
 use crate::ledger::TrackedVec;
-use crate::object::{ObjectData, ObjectFlags};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::compare::same_value;
 use crate::ops::property::PropertyDescriptor;
 use crate::value::{ObjId, ValueKind};
@@ -115,7 +115,7 @@ pub(super) fn dispatch<'s>(
                     target,
                     |realm| realm.object_proto,
                     ObjectFlags::EXTENSIBLE,
-                    |_| Ok(ObjectData::Ordinary),
+                    |_| Ok(ObjectKind::Ordinary),
                 )?
             } else if matches!(ctx.get(a), Value::UNDEFINED | Value::NULL) {
                 ctx.new_object()?

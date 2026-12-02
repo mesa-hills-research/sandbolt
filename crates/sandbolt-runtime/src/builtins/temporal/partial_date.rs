@@ -92,7 +92,7 @@ pub(super) fn make<const YEAR_MONTH: bool>(
             target,
             family::PLAIN_YEAR_MONTH_PROTO,
             PlainYearMonthData(date),
-            ObjectData::PlainYearMonth,
+            ObjectKind::PlainYearMonth,
         )
     } else {
         super::make(
@@ -100,7 +100,7 @@ pub(super) fn make<const YEAR_MONTH: bool>(
             target,
             family::PLAIN_MONTH_DAY_PROTO,
             PlainMonthDayData(date),
-            ObjectData::PlainMonthDay,
+            ObjectKind::PlainMonthDay,
         )
     }
 }

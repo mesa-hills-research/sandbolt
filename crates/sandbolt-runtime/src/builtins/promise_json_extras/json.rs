@@ -54,7 +54,7 @@ pub(super) fn dispatch<'s>(
 
 fn raw_text(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<Value> {
     if let ObjectData::Internal(data) = &ctx.heap().object(value.as_object()?).data
-        && let InternalData::RawJson(text) = **data
+        && let InternalData::RawJson(text) = ***data
     {
         return Some(text);
     }
@@ -104,7 +104,7 @@ fn parse<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, raw: bool) -> JsResult<V
     if raw {
         let raw = ctx.get(text);
         let record = ctx.make_object(None, ObjectFlags::EXTENSIBLE, |ledger| {
-            Ok(ObjectData::Internal(TrackedBox::new(
+            Ok(ObjectKind::Internal(TrackedBox::new(
                 ledger,
                 InternalData::RawJson(raw),
             )?))
@@ -1166,20 +1166,20 @@ impl Parser {
                     let shape = heap.shape(object.shape);
                     if !shape.is_mutable()
                         && !heap.building_shapes
-                        && object.props.len() < object.props.capacity()
+                        && object.props().len() < object.props_capacity()
                         && shape.props.len() < crate::shape::MAX_SHARED_SHAPE_PROPS
                         && let Some(next) = shape.find_transition(change, |target| {
                             heap.shapes.get_weak(target).is_some()
                         })
                     {
                         let object = ctx.runtime.heap.objects.write(obj_id).unwrap();
-                        object.props.push_reserved(val);
+                        object.props_mut().push_reserved(val);
                         object.shape = next;
                         true
                     } else if let Some((slot, flags)) = shape.find(key)
                         && flags == PropFlags::DEFAULT_DATA
                     {
-                        ctx.runtime.heap.objects.write(obj_id).unwrap().props[slot] = val;
+                        ctx.runtime.heap.objects.write(obj_id).unwrap().props_mut()[slot] = val;
                         true
                     } else {
                         false
@@ -1259,7 +1259,7 @@ impl Parser {
                 end: self.pos,
             };
             Some(ctx.make_object(None, ObjectFlags::EXTENSIBLE, |ledger| {
-                Ok(ObjectData::Internal(TrackedBox::new(ledger, data)?))
+                Ok(ObjectKind::Internal(TrackedBox::new(ledger, data)?))
             })?)
         } else {
             None
@@ -1589,7 +1589,7 @@ impl Reviver {
                 value: original,
                 start,
                 end,
-            } = **meta
+            } = ***meta
             else {
                 unreachable!()
             };
@@ -1800,7 +1800,7 @@ fn is_json_plain_primitive(value: Value) -> bool {
 fn is_plain_object_or_array(heap: &Heap, id: ObjId) -> bool {
     matches!(
         heap.object(id).data,
-        ObjectData::Ordinary | ObjectData::Array(_)
+        ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) | ObjectData::Array(_)
     )
 }
 
@@ -2229,22 +2229,20 @@ impl<'a> Writer<'a> {
         let (shape_id, prop_count, cached_all_plain) = {
             let heap = ctx.heap();
             let obj = heap.object(id);
-            if !matches!(obj.data, ObjectData::Ordinary)
-                || obj.flags.contains(ObjectFlags::IS_EXOTIC)
-            {
+            if !obj.data.is_ordinary() || obj.flags.contains(ObjectFlags::IS_EXOTIC) {
                 return Ok(false);
             }
             self.ensure_cache(heap);
             let shape_id = obj.shape;
             if self.plain_obj_shape == Some(shape_id) {
                 if !obj
-                    .props
+                    .props()
                     .iter()
                     .all(|&val| !val.is_auto_native() && is_json_plain_primitive(val))
                 {
                     return Ok(false);
                 }
-                (shape_id, obj.props.len(), true)
+                (shape_id, obj.props().len(), true)
             } else {
                 let shape = heap.shape(shape_id);
                 if shape.is_mutable() || shape.has_index_key() {
@@ -2270,7 +2268,7 @@ impl<'a> Writer<'a> {
                     if prop.key == self.to_json {
                         can_cache = false;
                     }
-                    let val = obj.props[slot];
+                    let val = obj.props()[slot];
                     if val.is_auto_native() || !is_json_plain_primitive(val) {
                         return Ok(false);
                     }
@@ -2307,7 +2305,7 @@ impl<'a> Writer<'a> {
                 {
                     continue;
                 }
-                (prop.key, heap.object(id).props[slot])
+                (prop.key, heap.object(id).props()[slot])
             };
             if matches!(val.decode(), ValueKind::Undefined | ValueKind::Symbol(_)) {
                 continue;
@@ -2376,7 +2374,7 @@ impl<'a> Writer<'a> {
     ) -> JsResult<()> {
         let is_array = match &ctx.heap().object(id).data {
             ObjectData::Array(_) => true,
-            ObjectData::Ordinary => false,
+            ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_) => false,
             ObjectData::Proxy(_) => is_array(ctx, Value::object(id))?,
             _ => false,
         };
@@ -2480,7 +2478,7 @@ impl<'a> Writer<'a> {
             }
         } else if self.replacer.is_none()
             && self.keys.is_none()
-            && matches!(ctx.heap().object(id).data, ObjectData::Ordinary)
+            && ctx.heap().object(id).data.is_ordinary()
             && !ctx.heap().object(id).flags.contains(ObjectFlags::IS_EXOTIC)
             && !ctx.heap().shape(ctx.heap().object(id).shape).is_mutable()
             && !shape_has_array_index(ctx.heap(), ctx.heap().shape(ctx.heap().object(id).shape))
@@ -2515,7 +2513,7 @@ impl<'a> Writer<'a> {
                             && prop.key == key
                             && !prop.flags.contains(PropFlags::ACCESSOR)
                         {
-                            let val = obj.props[slot as usize];
+                            let val = obj.props()[slot as usize];
                             (!val.is_auto_native()).then_some(val)
                         } else {
                             None

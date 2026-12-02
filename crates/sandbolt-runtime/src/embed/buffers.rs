@@ -2,7 +2,7 @@
 
 use crate::builtins::family::{self, Intrinsic};
 use crate::ledger::{TrackedBox, TrackedVec};
-use crate::object::{ArrayBufferData, ObjectData, ObjectFlags};
+use crate::object::{ArrayBufferData, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::convert;
 use crate::payloads::TypedArrayKind as Kind;
 use crate::root::Handle;
@@ -289,7 +289,7 @@ impl<'s> Scope<'s> {
                 bytes.try_reserve_exact(ledger, len)?;
                 fill(&mut bytes);
                 debug_assert_eq!(bytes.len(), len);
-                Ok(ObjectData::ArrayBuffer(TrackedBox::new(
+                Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
                     ledger,
                     ArrayBufferData {
                         bytes,

@@ -3,7 +3,7 @@ use std::fmt::Write;
 use crate::atom::Atom;
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
-use crate::object::{ErrorFrame, ErrorKind, FrameSource, ObjectData, ObjectFlags};
+use crate::object::{ErrorFrame, ErrorKind, FrameSource, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{call, convert, property};
 use crate::root::{ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -249,7 +249,7 @@ fn build_stack_inner(
                 ctx.with_scope(|ctx| {
                     let sites = ctx.root(array)?;
                     let site = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-                        Ok(ObjectData::CallSite(TrackedBox::new(ledger, frame)?))
+                        Ok(ObjectKind::CallSite(TrackedBox::new(ledger, frame)?))
                     })?;
                     crate::builtins::define_data(
                         ctx,
@@ -296,7 +296,7 @@ fn active_frame(heap: &Heap, frame: &CallFrame) -> ErrorFrame {
     let name = heap
         .shape(function.shape)
         .find(Atom::get("name"))
-        .and_then(|(index, _)| match function.props[index].decode() {
+        .and_then(|(index, _)| match function.props()[index].decode() {
             ValueKind::String(id) if heap.string_units(id).next().is_some_and(|u| u != 0) => {
                 Some(id)
             }

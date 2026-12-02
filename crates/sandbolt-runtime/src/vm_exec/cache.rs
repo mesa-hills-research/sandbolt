@@ -26,7 +26,7 @@ pub(super) fn get_field(
             let id = receiver.as_object()?;
             let object = heap.object(id);
             if object.shape == shape {
-                let value = object.props[slot as usize];
+                let value = object.props()[slot as usize];
                 if !value.is_auto_native() {
                     return Some(value);
                 }
@@ -45,7 +45,7 @@ pub(super) fn get_field(
                 // The live object traces its shape, which traces its prototype `holder`.
                 let proto = heap.object(holder);
                 if proto.shape == holder_shape {
-                    let value = proto.props[slot as usize];
+                    let value = proto.props()[slot as usize];
                     if !value.is_auto_native() {
                         return Some(value);
                     }
@@ -69,7 +69,7 @@ pub(super) fn get_field(
                 if proto.shape == middle_shape && ordinary_cache_object(proto) {
                     let proto = heap.object(holder);
                     if proto.shape == holder_shape && ordinary_cache_object(proto) {
-                        let value = proto.props[slot as usize];
+                        let value = proto.props()[slot as usize];
                         return (!value.is_auto_native()).then_some(value);
                     }
                 }
@@ -86,7 +86,7 @@ pub(super) fn get_field(
                 // The active realm traces its intrinsic prototype `holder`.
                 let proto = heap.object(holder);
                 if proto.shape == holder_shape {
-                    let value = proto.props[slot as usize];
+                    let value = proto.props()[slot as usize];
                     if !value.is_auto_native() {
                         return Some(value);
                     }
@@ -110,7 +110,7 @@ pub(super) fn get_field(
             let id = receiver.as_object()?;
             let object = heap.object(id);
             if object.shape == shape && ordinary_cache_object(object) {
-                let value = object.props[slot as usize];
+                let value = object.props()[slot as usize];
                 return (!value.is_auto_native()).then_some(value);
             }
         }
@@ -125,7 +125,7 @@ pub(super) fn get_field(
             if object.shape == shape && ordinary_cache_object(object) {
                 let proto = heap.object(holder);
                 if proto.shape == holder_shape {
-                    let value = proto.props[slot as usize];
+                    let value = proto.props()[slot as usize];
                     return (!value.is_auto_native()).then_some(value);
                 }
             }
@@ -230,7 +230,7 @@ fn fill_get_field(
             if flags.contains(PropFlags::ACCESSOR) {
                 return None;
             }
-            let value = object.props[slot];
+            let value = object.props()[slot];
             if value.is_auto_native() {
                 return None;
             }
@@ -265,7 +265,7 @@ fn fill_get_field(
                 return None;
             }
             let (slot, flags) = proto_shape.find(key)?;
-            let value = proto.props[slot];
+            let value = proto.props()[slot];
             if flags.contains(PropFlags::ACCESSOR) || value.is_auto_native() {
                 return None;
             }
@@ -282,7 +282,7 @@ fn fill_get_field(
         if flags.contains(PropFlags::ACCESSOR) {
             return None;
         }
-        let value = proto.props[slot];
+        let value = proto.props()[slot];
         if value.is_auto_native() {
             return None;
         }
@@ -331,7 +331,7 @@ fn fill_get_field(
     if flags.contains(PropFlags::ACCESSOR) {
         return None;
     }
-    let value = proto.props[slot];
+    let value = proto.props()[slot];
     if value.is_auto_native() {
         return None;
     }
@@ -373,7 +373,7 @@ pub(super) fn put_field(
         InlineCache::Own { shape, slot, flags } => {
             let object = objects.write(id).unwrap();
             if object.shape == shape && flags.contains(PropFlags::WRITABLE) {
-                object.props[slot as usize] = value;
+                object.props_mut()[slot as usize] = value;
                 return PutFieldResult::Done;
             }
         }
@@ -392,7 +392,7 @@ pub(super) fn put_field(
                         && !object.flags.contains(ObjectFlags::IS_PROTOTYPE)
                         && !object.flags.contains(ObjectFlags::IS_EXOTIC)
                         && !matches!(object.data, ObjectData::MappedArguments(_))
-                        && object.props.len() == slot as usize
+                        && object.props().len() == slot as usize
                 };
                 if shape_ok
                     && proto.is_none_or(|p_id| {
@@ -402,8 +402,8 @@ pub(super) fn put_field(
                     })
                 {
                     let object = objects.write(id).unwrap();
-                    if object.props.len() < object.props.capacity() {
-                        object.props.push_reserved(value);
+                    if object.props().len() < object.props_capacity() {
+                        object.props_mut().push_reserved(value);
                         object.shape = to_shape;
                         #[cfg(feature = "ctor-counts")]
                         crate::ctor_count::pend(crate::ctor_count::Event::AddCacheHit);
@@ -537,9 +537,9 @@ fn fill_put_field(
                             holder_shape,
                         });
                         let obj = objects.write(id).unwrap();
-                        if obj.props.len() == slot as usize {
-                            if obj.props.len() < obj.props.capacity() {
-                                obj.props.push_reserved(value);
+                        if obj.props().len() == slot as usize {
+                            if obj.props().len() < obj.props_capacity() {
+                                obj.props_mut().push_reserved(value);
                                 obj.shape = to_shape;
                                 #[cfg(feature = "ctor-counts")]
                                 crate::ctor_count::pend(crate::ctor_count::Event::AddCacheFill);
@@ -580,9 +580,9 @@ fn fill_put_field(
                         proto_shape,
                     });
                     let obj = objects.write(id).unwrap();
-                    if obj.props.len() == slot as usize {
-                        if obj.props.len() < obj.props.capacity() {
-                            obj.props.push_reserved(value);
+                    if obj.props().len() == slot as usize {
+                        if obj.props().len() < obj.props_capacity() {
+                            obj.props_mut().push_reserved(value);
                             obj.shape = to_shape;
                             #[cfg(feature = "ctor-counts")]
                             crate::ctor_count::pend(crate::ctor_count::Event::AddCacheFill);
@@ -607,7 +607,7 @@ fn fill_put_field(
             flags,
         });
     }
-    objects.write(id).unwrap().props[slot] = value;
+    objects.write(id).unwrap().props_mut()[slot] = value;
     PutFieldResult::Done
 }
 
@@ -642,7 +642,7 @@ fn chain_add(
         && object.flags.contains(ObjectFlags::EXTENSIBLE)
         && !object.flags.contains(ObjectFlags::IS_PROTOTYPE)
         && ordinary_cache_object(object)
-        && object.props.len() == slot as usize;
+        && object.props().len() == slot as usize;
     if !receiver_ok
         || objects
             .get_weak(middle)
@@ -660,8 +660,8 @@ fn chain_add(
     #[cfg(test)]
     super::fixed_ctor::bump(&super::fixed_ctor::CONTROL_HITS);
     let object = objects.write(id).unwrap();
-    if object.props.len() < object.props.capacity() {
-        object.props.push_reserved(value);
+    if object.props().len() < object.props_capacity() {
+        object.props_mut().push_reserved(value);
         object.shape = to_shape;
         #[cfg(feature = "ctor-counts")]
         crate::ctor_count::pend(crate::ctor_count::Event::AddCacheHit);
@@ -761,7 +761,7 @@ fn global_data_slot(
 ) -> bool {
     !flags.contains(PropFlags::ACCESSOR)
         && (!writing || flags.contains(PropFlags::WRITABLE))
-        && (writing || want_ref_key || !object.props[slot].is_auto_native())
+        && (writing || want_ref_key || !object.props()[slot].is_auto_native())
 }
 
 #[inline]
@@ -814,7 +814,7 @@ pub(super) fn global_slot(
             && shape == object.shape
             && (!writing || flags.contains(PropFlags::WRITABLE))
             && (!want_ref_key || key != Value::EMPTY)
-            && (writing || want_ref_key || !object.props[slot as usize].is_auto_native()) =>
+            && (writing || want_ref_key || !object.props()[slot as usize].is_auto_native()) =>
         {
             return Some(GlobalBinding::Property {
                 slot: slot as usize,
@@ -974,7 +974,7 @@ pub(super) fn resolved_ref_slot(
             && shape == object.shape
             && key == target
             && (!writing || flags.contains(PropFlags::WRITABLE))
-            && (writing || !object.props[slot as usize].is_auto_native()) =>
+            && (writing || !object.props()[slot as usize].is_auto_native()) =>
         {
             return Some(slot as usize);
         }
@@ -1070,7 +1070,7 @@ mod tests {
         let global = heap.object(heap.realm(realm).global_object);
         let key = heap.atoms.find_str(&heap.strings, name).unwrap();
         let (slot, _) = heap.shape(global.shape).find(key).unwrap();
-        global.props[slot]
+        global.props()[slot]
     }
 
     fn fast_code<'a>(heap: &'a Heap, engine: &JsEngine, name: &str) -> &'a crate::vm::CompiledFunc {
@@ -1397,7 +1397,7 @@ mod tests {
         let InlineCache::Proto1 { holder, slot, .. } = entry else {
             panic!("expected a first-prototype entry for push, found {entry:?}");
         };
-        let push_fn = heap.object(holder).props[slot as usize];
+        let push_fn = heap.object(holder).props()[slot as usize];
         let receiver = global_value(heap, engine.default_realm(), "arr");
         // A hit answers from the entry without the key, so it gets the `pop`
         // site's key. A miss would refill the entry and answer with `pop`.
@@ -1464,7 +1464,7 @@ mod tests {
         assert!(matches!(cell.get(), InlineCache::Empty));
         let object = heap.object(receiver.as_object().unwrap());
         let (slot, _) = heap.shape(object.shape).find(zero).unwrap();
-        assert_eq!(object.props[slot], Value::int32(5));
+        assert_eq!(object.props()[slot], Value::int32(5));
     }
 
     #[test]
@@ -1773,7 +1773,7 @@ mod tests {
             }
             let object = heap.objects.write(id).unwrap();
             object.shape = shape_id;
-            object.props = values;
+            object.set_props(values);
             let cell = Cell::new(InlineCache::Empty);
             assert_eq!(
                 resolved_ref_slot(heap, &cell, heap.object(id), false, str_id, realm),
@@ -1790,7 +1790,12 @@ mod tests {
             let object = heap.objects.write(id).unwrap();
             assert!(
                 shape
-                    .dict_insert(&heap.ledger, &mut object.props, prop, Value::UNDEFINED)
+                    .dict_insert(
+                        &heap.ledger,
+                        &mut object.props_mut(),
+                        prop,
+                        Value::UNDEFINED
+                    )
                     .is_err()
             );
             assert!(!heap.ledger.failpoint_armed());
@@ -1803,7 +1808,7 @@ mod tests {
             assert!(heap.ledger.failpoint_armed());
             assert_eq!(heap.ledger.used_bytes(), before);
             heap.ledger.fail_after(None);
-            assert_eq!(heap.object(id).props[128], Value::int32(128));
+            assert_eq!(heap.object(id).props()[128], Value::int32(128));
         });
     }
 

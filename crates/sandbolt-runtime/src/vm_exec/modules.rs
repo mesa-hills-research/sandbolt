@@ -19,7 +19,7 @@ use crate::embed::{ModuleExports, SyntheticModule};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
-    TypedArrayData, TypedArrayKind,
+    ObjectKind, TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
 use crate::realm::NativeFnId;
@@ -310,7 +310,7 @@ fn namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId, deferred: bool) -> JsResult<O
         None,
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
         |ledger| {
-            Ok(ObjectData::ModuleNamespace(TrackedBox::new(
+            Ok(ObjectKind::ModuleNamespace(TrackedBox::new(
                 ledger,
                 ModuleNamespaceData {
                     module: None,
@@ -567,7 +567,7 @@ fn module_source(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<VarRefId> {
 fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
     let prototype = ctx.intrinsic(crate::builtins::family::ARRAY_BUFFER_PROTO)?;
     let buffer = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::ArrayBuffer(TrackedBox::new(
+        Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
             ledger,
             ArrayBufferData {
                 bytes: TrackedVec::from_slice(ledger, bytes)?,
@@ -583,7 +583,7 @@ fn bytes_module(ctx: &mut ExecCtx<'_, '_>, bytes: &[u8]) -> JsResult<Value> {
         Some(proto),
         ObjectFlags::EXTENSIBLE | ObjectFlags::IS_EXOTIC,
         |ledger| {
-            Ok(ObjectData::TypedArray(TrackedBox::new(
+            Ok(ObjectKind::TypedArray(TrackedBox::new(
                 ledger,
                 TypedArrayData {
                     buffer,
@@ -1580,7 +1580,7 @@ fn evaluate_async_dependencies(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult
     let all = new_promise_capability(ctx, constructor)?.promise;
     let promise = ctx.get(all);
     let wait = ctx.make_object(None, ObjectFlags::default(), |ledger| {
-        Ok(ObjectData::Internal(TrackedBox::new(
+        Ok(ObjectKind::Internal(TrackedBox::new(
             ledger,
             InternalData::ModuleImportWait {
                 promise,
@@ -1636,7 +1636,7 @@ pub(crate) fn import_dependency_job<'s>(
     else {
         unreachable!()
     };
-    let InternalData::ModuleImportWait { promise, remaining } = &mut **state else {
+    let InternalData::ModuleImportWait { promise, remaining } = &mut ***state else {
         unreachable!()
     };
     let promise = *promise;

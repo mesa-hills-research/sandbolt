@@ -1,5 +1,5 @@
 use crate::ledger::TrackedBox;
-use crate::object::{ModuleSourceData, ObjectData, ObjectFlags};
+use crate::object::{ModuleSourceData, ObjectData, ObjectFlags, ObjectKind};
 use crate::root::{Args, ExecCtx, Handle};
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, Value, ValueKind};
@@ -57,7 +57,7 @@ pub(crate) fn new_source(ctx: &mut ExecCtx<'_, '_>, class_name: &str) -> JsResul
     let class_name = ctx.new_string(class_name)?;
     let class_name = ctx.get(class_name);
     let object = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
-        Ok(ObjectData::ModuleSource(TrackedBox::new(
+        Ok(ObjectKind::ModuleSource(TrackedBox::new(
             ledger,
             ModuleSourceData { class_name },
         )?))

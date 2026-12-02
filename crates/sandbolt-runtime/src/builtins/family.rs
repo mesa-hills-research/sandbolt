@@ -36,7 +36,7 @@
 
 use std::ops::Range;
 
-use crate::object::{JsObject, NativeFunctionData, ObjectData, ObjectFlags, PropSlots};
+use crate::object::{JsObject, NativeFunctionData, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::realm::{NativeFn, NativeFnId};
 use crate::root::{ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -438,8 +438,8 @@ fn finish_shapes(
             continue;
         };
         let object = heap.objects.write(id).unwrap();
-        let len = object.props.len();
-        object.props.shrink_to(&ledger, len);
+        let len = object.props().len();
+        object.props_mut().shrink_to(&ledger, len);
         let shape = object.shape;
         heap.shapes.write(shape).unwrap().clear_building(&ledger);
     }
@@ -475,7 +475,7 @@ pub(crate) fn new_prototype<'s>(
     parent: Option<ObjId>,
 ) -> JsResult<Handle<'s>> {
     let flags = ObjectFlags::EXTENSIBLE | ObjectFlags::IS_PROTOTYPE;
-    let object = ctx.make_object(parent, flags, |_| Ok(ObjectData::Ordinary))?;
+    let object = ctx.make_object(parent, flags, |_| Ok(ObjectKind::Ordinary))?;
     let id = ctx.object_id(object)?;
     set_intrinsic(ctx, which, id);
     Ok(object)
@@ -527,12 +527,12 @@ pub(crate) fn new_constructor<'s>(
         };
         heap.objects.insert(
             &heap.ledger,
-            JsObject {
+            JsObject::new(
                 shape,
                 props,
-                flags: ObjectFlags::EXTENSIBLE | ObjectFlags::IS_CONSTRUCTOR,
-                data: ObjectData::NativeFunction(NativeFunctionData { function, realm }),
-            },
+                ObjectFlags::EXTENSIBLE | ObjectFlags::IS_CONSTRUCTOR,
+                ObjectKind::NativeFunction(NativeFunctionData { function, realm }),
+            ),
         )
     })?;
     let ctor = ctx.root(Value::object(id))?;
@@ -679,7 +679,7 @@ pub(crate) fn is_pending(ctx: &ExecCtx<'_, '_>, object: ObjId, key: crate::atom:
     let object = heap.object(object);
     heap.shape(object.shape)
         .find(key)
-        .is_some_and(|(slot, _)| object.props[slot].as_lazy_intrinsic().is_some())
+        .is_some_and(|(slot, _)| object.props()[slot].as_lazy_intrinsic().is_some())
 }
 
 #[cfg(test)]

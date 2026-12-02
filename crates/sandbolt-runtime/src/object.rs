@@ -116,10 +116,6 @@ impl PropSlots {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.truncate(0);
-    }
-
     pub(crate) fn truncate(&mut self, len: usize) {
         match &mut self.0 {
             SlotStorage::Inline { len: old, .. } => *old = len.min(usize::from(*old)) as u8,
@@ -153,48 +149,42 @@ impl PropSlots {
         }
     }
 
-    pub(crate) fn push(&mut self, ledger: &HeapLedger, value: Value) -> AllocResult<()> {
+    #[cfg(test)]
+    fn push(&mut self, ledger: &HeapLedger, value: Value) -> AllocResult<()> {
         self.try_reserve(ledger, 1)?;
         self.push_reserved(value);
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn try_reserve(
         &mut self,
         ledger: &HeapLedger,
         additional: usize,
     ) -> AllocResult<()> {
-        let required = self
-            .len()
-            .checked_add(additional)
-            .ok_or(AllocError::Limit)?;
-        let capacity = self.capacity();
-        if required <= capacity {
+        if fits(self.len(), additional, self.capacity()) {
             return Ok(());
         }
-        let target = required.max(capacity.saturating_mul(2));
-        match self.resize(ledger, target, false) {
-            Err(AllocError::Limit) if target != required => {
-                let available = (ledger.limit_bytes() - ledger.reserve_bytes())
-                    .saturating_sub(ledger.used_bytes());
-                let capacity = available.min(isize::MAX as usize) / SLOT_BYTES;
-                self.resize(ledger, capacity.max(required), false)
-            }
-            result => result,
-        }
+        self.grow(ledger, additional, false)
     }
 
+    #[inline]
     pub(crate) fn try_reserve_exact(
         &mut self,
         ledger: &HeapLedger,
         additional: usize,
     ) -> AllocResult<()> {
-        let required = self
-            .len()
-            .checked_add(additional)
-            .ok_or(AllocError::Limit)?;
-        if required > self.capacity() {
-            self.resize(ledger, required, false)?;
+        if fits(self.len(), additional, self.capacity()) {
+            return Ok(());
+        }
+        self.grow(ledger, additional, true)
+    }
+
+    fn grow(&mut self, ledger: &HeapLedger, additional: usize, exact: bool) -> AllocResult<()> {
+        self.check_account(ledger);
+        let grow_to = (!exact).then(|| self.capacity().saturating_mul(2));
+        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, grow_to)? {
+            self.replace_buffer(ledger, next);
         }
         Ok(())
     }
@@ -215,27 +205,27 @@ impl PropSlots {
                 });
             }
         } else {
-            let _ = self.resize(ledger, target, true);
+            self.check_account(ledger);
+            if let Ok(next) = heap_buffer(ledger, self, target, true) {
+                self.replace_buffer(ledger, next);
+            }
         }
     }
 
-    fn resize(&mut self, ledger: &HeapLedger, target: usize, emergency: bool) -> AllocResult<()> {
+    /// Slots that hold `values` in a charged heap buffer.
+    fn from_buffer(ledger: &HeapLedger, values: Vec<Value>) -> Self {
+        debug_assert!(values.capacity() > INLINE_PROPS);
+        Self(SlotStorage::Heap(values, ledger.clone()))
+    }
+
+    fn check_account(&self, ledger: &HeapLedger) {
         if let SlotStorage::Heap(_, previous) = &self.0 {
             assert!(previous.same_account(ledger), "mismatched heap ledger");
         }
-        let bytes = target
-            .checked_mul(SLOT_BYTES)
-            .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or(AllocError::Limit)?;
-        // Both buffers stay charged until the copy finishes.
-        ledger.charge(bytes, emergency)?;
-        let mut next = Vec::new();
-        if next.try_reserve_exact(target).is_err() {
-            ledger.release_bytes(bytes);
-            return Err(AllocError::Allocator);
-        }
-        debug_assert_eq!(next.capacity(), target);
-        next.extend_from_slice(self);
+    }
+
+    /// Swaps in a buffer from `heap_buffer`, releasing the old one's charge.
+    fn replace_buffer(&mut self, ledger: &HeapLedger, next: Vec<Value>) {
         if let SlotStorage::Heap(data, _) = &mut self.0 {
             let old = data.capacity() * SLOT_BYTES;
             *data = next;
@@ -243,10 +233,74 @@ impl PropSlots {
         } else {
             self.0 = SlotStorage::Heap(next, ledger.clone());
         }
-        #[cfg(feature = "ctor-counts")]
-        crate::ctor_count::note(crate::ctor_count::Event::SlotBacking);
-        Ok(())
     }
+}
+
+/// Whether `additional` more values fit beside `len` in room for `capacity`.
+#[inline]
+fn fits(len: usize, additional: usize, capacity: usize) -> bool {
+    len.checked_add(additional)
+        .is_some_and(|required| required <= capacity)
+}
+
+// The growth helpers are always inlined. Out of line, the buffer they make came back through
+// memory as three words and was reloaded as wider ones, which can't forward from the stores.
+
+/// Copies `values` into a new buffer of `target` slots, charged to `ledger`. The caller's old
+/// buffer stays charged until it releases it, so both count while the copy is made.
+#[inline(always)]
+fn heap_buffer(
+    ledger: &HeapLedger,
+    values: &[Value],
+    target: usize,
+    emergency: bool,
+) -> AllocResult<Vec<Value>> {
+    let bytes = target
+        .checked_mul(SLOT_BYTES)
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or(AllocError::Limit)?;
+    ledger.charge(bytes, emergency)?;
+    let mut next = Vec::new();
+    if next.try_reserve_exact(target).is_err() {
+        ledger.release_bytes(bytes);
+        return Err(AllocError::Allocator);
+    }
+    debug_assert_eq!(next.capacity(), target);
+    next.extend_from_slice(values);
+    #[cfg(feature = "ctor-counts")]
+    crate::ctor_count::note(crate::ctor_count::Event::SlotBacking);
+    Ok(next)
+}
+
+/// A larger buffer for `values`, which sit in room for `capacity`, when `additional` more don't
+/// fit. It holds at least `grow_to`, or exactly as many as needed without one, and what the heap
+/// has left when `grow_to` would pass its limit.
+#[inline(always)]
+fn grown_buffer(
+    ledger: &HeapLedger,
+    values: &[Value],
+    capacity: usize,
+    additional: usize,
+    grow_to: Option<usize>,
+) -> AllocResult<Option<Vec<Value>>> {
+    let required = values
+        .len()
+        .checked_add(additional)
+        .ok_or(AllocError::Limit)?;
+    if required <= capacity {
+        return Ok(None);
+    }
+    let target = grow_to.map_or(required, |grow_to| required.max(grow_to));
+    match heap_buffer(ledger, values, target, false) {
+        Err(AllocError::Limit) if target != required => {
+            let available =
+                (ledger.limit_bytes() - ledger.reserve_bytes()).saturating_sub(ledger.used_bytes());
+            let capacity = available.min(isize::MAX as usize) / SLOT_BYTES;
+            heap_buffer(ledger, values, capacity.max(required), false)
+        }
+        result => result,
+    }
+    .map(Some)
 }
 
 impl Deref for PropSlots {
@@ -272,7 +326,18 @@ impl DerefMut for PropSlots {
 }
 
 impl Drop for PropSlots {
+    #[inline]
     fn drop(&mut self) {
+        if let SlotStorage::Heap(..) = self.0 {
+            self.release();
+        }
+    }
+}
+
+impl PropSlots {
+    // Every special kind's drop holds a copy of `drop`, so the release stays out of line.
+    #[inline(never)]
+    fn release(&mut self) {
         if let SlotStorage::Heap(data, ledger) = &mut self.0 {
             let bytes = data.capacity() * SLOT_BYTES;
             drop(std::mem::take(data));
@@ -281,12 +346,132 @@ impl Drop for PropSlots {
     }
 }
 
+/// How many property values an ordinary object holds in itself before they move to the heap: as
+/// many as fit in the room a special object's slots and payload take beside the tag. That is six
+/// on 64-bit targets and five on 32-bit ones.
+pub const ORDINARY_INLINE_PROPS: usize = size_of::<Special<NativeFunctionData>>() / SLOT_BYTES;
+
+/// The room an ordinary object's first heap buffer has, the power of two past its inline values,
+/// so that later growth doubles through the sizes slots with two inline values reach.
+const SPILL_CAPACITY: usize = (ORDINARY_INLINE_PROPS + 1).next_power_of_two();
+
+/// The size of an object, which holding ordinary values in place of a payload must not change.
+#[cfg(target_pointer_width = "64")]
+pub(crate) const OBJECT_BYTES: usize = 72;
+#[cfg(target_pointer_width = "32")]
+pub(crate) const OBJECT_BYTES: usize = 64;
+
+const _: () = assert!(size_of::<JsObject>() == OBJECT_BYTES);
+const _: () = assert!(size_of::<Option<JsObject>>() == OBJECT_BYTES);
+const _: () = assert!(size_of::<ObjectData>() == (1 + ORDINARY_INLINE_PROPS) * SLOT_BYTES);
+
 #[derive(Debug)]
 pub struct JsObject {
     pub shape: ShapeId,
-    pub props: PropSlots,
     pub flags: ObjectFlags,
+    /// How many of an ordinary object's inline slots hold values. It sits in padding beside the
+    /// flags, so that every variant of `data` starts its fields at the same aligned offset.
+    inline_len: u8,
+    /// The own property values, in the order of the shape's properties, and the payload.
     pub data: ObjectData,
+}
+
+impl JsObject {
+    #[inline(always)]
+    pub fn new(shape: ShapeId, props: PropSlots, flags: ObjectFlags, kind: ObjectKind) -> Self {
+        let (data, inline_len) = ObjectData::new(props, kind);
+        Self {
+            shape,
+            flags,
+            inline_len,
+            data,
+        }
+    }
+
+    /// An ordinary object holding `values`: in the object when they fit, and otherwise in a heap
+    /// buffer with room for exactly these.
+    #[inline]
+    pub(crate) fn ordinary_with(
+        ledger: &HeapLedger,
+        shape: ShapeId,
+        flags: ObjectFlags,
+        values: &[Value],
+    ) -> AllocResult<Self> {
+        let (data, inline_len) = if values.len() <= ORDINARY_INLINE_PROPS {
+            ObjectData::inline(values)
+        } else {
+            let buffer = heap_buffer(ledger, values, values.len(), false)?;
+            (
+                ObjectData::OrdinarySpilled(PropSlots::from_buffer(ledger, buffer)),
+                0,
+            )
+        };
+        Ok(Self {
+            shape,
+            flags,
+            inline_len,
+            data,
+        })
+    }
+
+    /// The own property values, in the order of the shape's properties.
+    #[inline]
+    pub fn props(&self) -> &[Value] {
+        self.data.props_with(self.inline_len)
+    }
+
+    #[inline]
+    pub fn props_mut(&mut self) -> PropsMut<'_> {
+        PropsMut {
+            data: &mut self.data,
+            len: &mut self.inline_len,
+        }
+    }
+
+    /// How many values fit before the next one needs a larger buffer.
+    #[inline]
+    pub fn props_capacity(&self) -> usize {
+        self.data
+            .slots()
+            .map_or(ORDINARY_INLINE_PROPS, PropSlots::capacity)
+    }
+
+    /// The values the heap buffer has room for, if the object has one.
+    #[cfg(any(test, feature = "internal"))]
+    pub fn props_heap_capacity(&self) -> usize {
+        self.data.slots().map_or(0, PropSlots::heap_capacity)
+    }
+
+    /// Replaces the own property values.
+    pub(crate) fn set_props(&mut self, props: PropSlots) {
+        if self.data.is_ordinary() {
+            (self.data, self.inline_len) = ObjectData::ordinary(props);
+        } else if let Some(slots) = self.data.slots_mut() {
+            *slots = props;
+        }
+    }
+
+    /// Gives the object a new kind and payload, keeping its property values. Values an ordinary
+    /// object held in itself move to slots of their own, which can fail to allocate, and then the
+    /// object is left as it was.
+    pub(crate) fn set_kind(&mut self, ledger: &HeapLedger, kind: ObjectKind) -> AllocResult<()> {
+        let props = match &mut self.data {
+            ObjectData::Ordinary(slots) => {
+                let values = &slots[..usize::from(self.inline_len)];
+                if values.len() <= INLINE_PROPS {
+                    let mut props = PropSlots::new();
+                    values.iter().for_each(|&value| props.push_reserved(value));
+                    props
+                } else {
+                    let buffer = heap_buffer(ledger, values, values.len(), false)?;
+                    PropSlots::from_buffer(ledger, buffer)
+                }
+            }
+            data => std::mem::replace(data.slots_mut().unwrap(), PropSlots::new()),
+        };
+        (self.data, self.inline_len) = ObjectData::new(props, kind);
+        Ok(())
+    }
 }
 
 impl ArenaItem for JsObject {
@@ -296,8 +481,169 @@ impl ArenaItem for JsObject {
 impl Trace for JsObject {
     fn trace(&self, tracer: &Tracer<'_>) {
         self.shape.trace(tracer);
-        self.props.trace(tracer);
-        self.data.trace(tracer);
+        // One loop over the values for every kind, then the payload.
+        self.props().trace(tracer);
+        self.data.trace_payload(tracer);
+    }
+}
+
+/// A payload with the property values of the object that holds it, in slots with room for two
+/// before they move to the heap. It dereferences to the payload.
+#[derive(Debug)]
+#[repr(C)]
+pub struct Special<T> {
+    pub props: PropSlots,
+    pub payload: T,
+}
+
+impl<T> Deref for Special<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.payload
+    }
+}
+
+impl<T> DerefMut for Special<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.payload
+    }
+}
+
+enum Backing<'a> {
+    Inline(&'a mut u8, &'a mut [Value; ORDINARY_INLINE_PROPS]),
+    Slots(&'a mut PropSlots),
+}
+
+/// Changes to an object's own property values, wherever the object keeps them.
+pub struct PropsMut<'a> {
+    data: &'a mut ObjectData,
+    len: &'a mut u8,
+}
+
+impl PropsMut<'_> {
+    pub fn capacity(&self) -> usize {
+        self.data
+            .slots()
+            .map_or(ORDINARY_INLINE_PROPS, PropSlots::capacity)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.truncate(0);
+    }
+
+    pub(crate) fn truncate(&mut self, new_len: usize) {
+        match self.data.backing(self.len) {
+            Backing::Inline(len, _) => *len = new_len.min(usize::from(*len)) as u8,
+            Backing::Slots(slots) => slots.truncate(new_len),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) -> Value {
+        match self.data.backing(self.len) {
+            Backing::Inline(len, slots) => {
+                let live = &mut slots[..usize::from(*len)];
+                let value = live[index];
+                live.copy_within(index + 1.., index);
+                *len -= 1;
+                value
+            }
+            Backing::Slots(slots) => slots.remove(index),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_reserved(&mut self, value: Value) {
+        match self.data.backing(self.len) {
+            Backing::Inline(len, slots) => {
+                slots[usize::from(*len)] = value;
+                *len += 1;
+            }
+            Backing::Slots(slots) => slots.push_reserved(value),
+        }
+    }
+
+    pub(crate) fn push(&mut self, ledger: &HeapLedger, value: Value) -> AllocResult<()> {
+        self.try_reserve(ledger, 1)?;
+        self.push_reserved(value);
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn try_reserve(
+        &mut self,
+        ledger: &HeapLedger,
+        additional: usize,
+    ) -> AllocResult<()> {
+        self.reserve(ledger, additional, false)
+    }
+
+    #[inline]
+    pub(crate) fn try_reserve_exact(
+        &mut self,
+        ledger: &HeapLedger,
+        additional: usize,
+    ) -> AllocResult<()> {
+        self.reserve(ledger, additional, true)
+    }
+
+    #[inline]
+    fn reserve(&mut self, ledger: &HeapLedger, additional: usize, exact: bool) -> AllocResult<()> {
+        let next = match self.data.backing(self.len) {
+            Backing::Inline(len, _)
+                if fits(usize::from(*len), additional, ORDINARY_INLINE_PROPS) =>
+            {
+                return Ok(());
+            }
+            Backing::Inline(len, slots) => grown_buffer(
+                ledger,
+                &slots[..usize::from(*len)],
+                ORDINARY_INLINE_PROPS,
+                additional,
+                (!exact).then_some(SPILL_CAPACITY),
+            )?,
+            Backing::Slots(slots) if exact => return slots.try_reserve_exact(ledger, additional),
+            Backing::Slots(slots) => return slots.try_reserve(ledger, additional),
+        };
+        if let Some(next) = next {
+            *self.data = ObjectData::OrdinarySpilled(PropSlots::from_buffer(ledger, next));
+            *self.len = 0;
+        }
+        Ok(())
+    }
+
+    /// Shrinks the heap buffer toward `capacity`, moving an ordinary object's values back into
+    /// the object once they fit.
+    pub(crate) fn shrink_to(&mut self, ledger: &HeapLedger, capacity: usize) {
+        if let ObjectData::OrdinarySpilled(slots) = &*self.data
+            && capacity.max(slots.len()) <= ORDINARY_INLINE_PROPS
+        {
+            slots.check_account(ledger);
+            // Dropping the slots releases their buffer.
+            (*self.data, *self.len) = ObjectData::inline(slots);
+            return;
+        }
+        if let Some(slots) = self.data.slots_mut() {
+            slots.shrink_to(ledger, capacity);
+        }
+    }
+}
+
+impl Deref for PropsMut<'_> {
+    type Target = [Value];
+
+    #[inline]
+    fn deref(&self) -> &[Value] {
+        self.data.props_with(*self.len)
+    }
+}
+
+impl DerefMut for PropsMut<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [Value] {
+        self.data.props_slice_mut_with(*self.len)
     }
 }
 
@@ -325,18 +671,96 @@ impl Trace for Accessor {
 }
 
 macro_rules! object_data {
-    ($( $(#[$attr:meta])* $variant:ident($payload:ident) ),+ $(,)?) => {
+    ($( $(#[$attr:meta])* $variant:ident($payload:ty) ),+ $(,)?) => {
+        /// What an object is apart from its property values: ordinary, or a special kind with
+        /// its payload. Objects are made from one, and keep it in their [`ObjectData`].
+        #[derive(Debug)]
+        pub enum ObjectKind {
+            Ordinary,
+            $( $(#[$attr])* $variant($payload), )+
+        }
+
+        /// An object's own property values together with its kind and payload. Ordinary objects
+        /// keep their values in the room the payload takes in other objects.
         #[derive(Debug)]
         pub enum ObjectData {
-            Ordinary,
-            NativeFunction(NativeFunctionData),
-            RegExp(RegExpData),
-            /// A host object, whose Rust data the host defined.
-            Embedder(HostBox),
-            $( $(#[$attr])* $variant(TrackedBox<$payload>), )+
+            /// An ordinary object whose values fit in the object. The object's `inline_len` says
+            /// how many of the slots they fill.
+            Ordinary([Value; ORDINARY_INLINE_PROPS]),
+            /// An ordinary object whose values moved to the heap.
+            OrdinarySpilled(PropSlots),
+            $( $(#[$attr])* $variant(Special<$payload>), )+
         }
 
         impl ObjectData {
+            // Inlined so that a caller with a known kind writes that variant directly.
+            /// The data for an object of `kind` with `props`, and how many inline slots they fill.
+            #[inline(always)]
+            fn new(props: PropSlots, kind: ObjectKind) -> (Self, u8) {
+                match kind {
+                    ObjectKind::Ordinary => Self::ordinary(props),
+                    $( $(#[$attr])* ObjectKind::$variant(payload) => {
+                        (Self::$variant(Special { props, payload }), 0)
+                    } )+
+                }
+            }
+
+            // The arms that find a PropSlots only name it, and the slice comes after the match.
+            // Arms that do the same thing compile to one, so the match is a single test of the
+            // tag and not a jump table.
+
+            /// The own property values, given how many inline slots an ordinary object fills.
+            #[inline]
+            fn props_with(&self, len: u8) -> &[Value] {
+                let props: &PropSlots = match self {
+                    Self::Ordinary(slots) => return &slots[..usize::from(len)],
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &special.props, )+
+                };
+                props
+            }
+
+            #[inline]
+            fn props_slice_mut_with(&mut self, len: u8) -> &mut [Value] {
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary(slots) => return &mut slots[..usize::from(len)],
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
+                };
+                props
+            }
+
+            /// The slots of an object that doesn't hold its values in itself.
+            #[inline]
+            fn slots(&self) -> Option<&PropSlots> {
+                let props: &PropSlots = match self {
+                    Self::Ordinary(_) => return None,
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &special.props, )+
+                };
+                Some(props)
+            }
+
+            #[inline]
+            fn slots_mut(&mut self) -> Option<&mut PropSlots> {
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary(_) => return None,
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
+                };
+                Some(props)
+            }
+
+            #[inline]
+            fn backing<'a>(&'a mut self, len: &'a mut u8) -> Backing<'a> {
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary(slots) => return Backing::Inline(len, slots),
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
+                };
+                Backing::Slots(props)
+            }
+
             /// Whether dropping the data can run host code: a finalizer, or
             /// the drop of a closure's captures.
             pub(crate) fn runs_host_code(&self) -> bool {
@@ -344,18 +768,41 @@ macro_rules! object_data {
             }
         }
 
-        impl Trace for ObjectData {
-            fn trace(&self, tracer: &Tracer<'_>) {
+        impl ObjectData {
+            /// Traces the payload. The object traces the values.
+            fn trace_payload(&self, tracer: &Tracer<'_>) {
                 match self {
-                    Self::Ordinary => {},
-                    Self::NativeFunction(data) => data.trace(tracer),
-                    Self::RegExp(data) => data.trace(tracer),
-                    Self::Embedder(data) => data.trace(tracer),
-                    $( $(#[$attr])* Self::$variant(data) => data.trace(tracer), )+
+                    Self::Ordinary(_) | Self::OrdinarySpilled(_) => {}
+                    $( $(#[$attr])* Self::$variant(special) => special.payload.trace(tracer), )+
                 }
             }
         }
     };
+}
+
+impl ObjectData {
+    /// Ordinary storage for `props`, in the object when they and any room reserved for more fit.
+    #[inline(always)]
+    fn ordinary(props: PropSlots) -> (Self, u8) {
+        if props.capacity() > ORDINARY_INLINE_PROPS {
+            (Self::OrdinarySpilled(props), 0)
+        } else {
+            Self::inline(&props)
+        }
+    }
+
+    #[inline(always)]
+    fn inline(values: &[Value]) -> (Self, u8) {
+        let mut slots = [Value::EMPTY; ORDINARY_INLINE_PROPS];
+        slots[..values.len()].copy_from_slice(values);
+        (Self::Ordinary(slots), values.len() as u8)
+    }
+
+    /// Whether the object is ordinary, with no payload.
+    #[inline]
+    pub fn is_ordinary(&self) -> bool {
+        matches!(self, Self::Ordinary(_) | Self::OrdinarySpilled(_))
+    }
 }
 
 #[cfg(test)]
@@ -410,82 +857,259 @@ mod tests {
         drop(slots);
         assert_eq!(ledger.used_bytes(), base);
     }
+
+    fn ordinary(props: PropSlots) -> JsObject {
+        let shape = ShapeId::from_parts(0, 0);
+        JsObject::new(shape, props, ObjectFlags::EXTENSIBLE, ObjectKind::Ordinary)
+    }
+
+    fn ints(values: std::ops::Range<i32>) -> Vec<Value> {
+        values.map(Value::int32).collect()
+    }
+
+    #[test]
+    fn ordinary_objects_hold_values_in_place_of_a_payload() {
+        let n = ORDINARY_INLINE_PROPS;
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(n, 6);
+        let ledger = HeapLedger::new(4096, 32).unwrap();
+        let base = ledger.used_bytes();
+        let mut object = ordinary(PropSlots::new());
+        for i in 0..n as i32 {
+            object.props_mut().push(&ledger, Value::int32(i)).unwrap();
+        }
+        assert_eq!(object.props(), ints(0..n as i32));
+        assert_eq!(object.props_capacity(), n);
+        assert_eq!(object.props_heap_capacity(), 0);
+        assert_eq!(ledger.used_bytes(), base);
+
+        // A spill that fails to allocate leaves the values where they were.
+        ledger.fail_after(Some(0));
+        let next = Value::int32(n as i32);
+        assert_eq!(
+            object.props_mut().push(&ledger, next),
+            Err(AllocError::Failpoint)
+        );
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
+        assert_eq!(object.props(), ints(0..n as i32));
+        assert_eq!(ledger.used_bytes(), base);
+
+        object.props_mut().push(&ledger, next).unwrap();
+        assert!(matches!(object.data, ObjectData::OrdinarySpilled(_)));
+        assert!(object.data.is_ordinary());
+        assert_eq!(object.props(), ints(0..n as i32 + 1));
+        assert_eq!(object.props_heap_capacity(), SPILL_CAPACITY);
+        assert_eq!(ledger.used_bytes(), base + SPILL_CAPACITY * SLOT_BYTES);
+
+        // Once they fit again, shrinking moves them back and releases the buffer.
+        assert_eq!(object.props_mut().remove(0), Value::int32(0));
+        object.props_mut().shrink_to(&ledger, 0);
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
+        assert_eq!(object.props(), ints(1..n as i32 + 1));
+        assert_eq!(ledger.used_bytes(), base);
+
+        object.props_mut().truncate(1);
+        assert_eq!(object.props(), ints(1..2));
+        object
+            .props_mut()
+            .try_reserve_exact(&ledger, n + 2)
+            .unwrap();
+        assert_eq!(object.props_heap_capacity(), n + 3);
+        assert_eq!(ledger.used_bytes(), base + (n + 3) * SLOT_BYTES);
+        drop(object);
+        assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn ordinary_storage_keeps_the_room_its_slots_reserved() {
+        let n = ORDINARY_INLINE_PROPS;
+        let ledger = HeapLedger::new(4096, 32).unwrap();
+        let base = ledger.used_bytes();
+        let mut props = PropSlots::new();
+        props.try_reserve_exact(&ledger, n + 3).unwrap();
+        let mut object = ordinary(props);
+        assert_eq!(object.props_capacity(), n + 3);
+        for i in 0..n as i32 + 3 {
+            object.props_mut().push_reserved(Value::int32(i));
+        }
+        assert_eq!(object.props(), ints(0..n as i32 + 3));
+        drop(object);
+
+        // Room for fewer than the object holds goes back to the heap.
+        let mut props = PropSlots::new();
+        props.try_reserve_exact(&ledger, 3).unwrap();
+        props.push_reserved(Value::int32(7));
+        assert_eq!(ledger.used_bytes(), base + 3 * SLOT_BYTES);
+        let mut object = ordinary(props);
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
+        assert_eq!(object.props(), ints(7..8));
+        assert_eq!(ledger.used_bytes(), base);
+
+        let mut spilled = PropSlots::new();
+        spilled.try_reserve_exact(&ledger, n + 1).unwrap();
+        object.set_props(spilled);
+        assert!(matches!(object.data, ObjectData::OrdinarySpilled(_)));
+        assert!(object.props().is_empty());
+        object.set_props(PropSlots::two(Value::int32(1), Value::int32(2)));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
+        assert_eq!(object.props(), ints(1..3));
+        assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn a_new_kind_keeps_the_values_and_moves_them_out_of_the_object() {
+        let ledger = HeapLedger::new(4096, 32).unwrap();
+        let base = ledger.used_bytes();
+        let function = || NativeFunctionData {
+            function: crate::realm::NativeFnId(0),
+            realm: crate::value::RealmId::from_parts(0, 0),
+        };
+        let mut object = ordinary(PropSlots::new());
+        for i in 0..3 {
+            object.props_mut().push(&ledger, Value::int32(i)).unwrap();
+        }
+        ledger.fail_after(Some(0));
+        let kind = ObjectKind::NativeFunction(function());
+        assert_eq!(object.set_kind(&ledger, kind), Err(AllocError::Failpoint));
+        assert!(matches!(object.data, ObjectData::Ordinary(_)));
+        assert_eq!(ledger.used_bytes(), base);
+
+        let kind = ObjectKind::NativeFunction(function());
+        object.set_kind(&ledger, kind).unwrap();
+        assert!(matches!(object.data, ObjectData::NativeFunction(_)));
+        assert!(!object.data.is_ordinary());
+        assert_eq!(object.props(), ints(0..3));
+        assert_eq!(object.props_capacity(), 3);
+        assert_eq!(ledger.used_bytes(), base + 3 * SLOT_BYTES);
+
+        // A special object keeps its slots when its payload changes.
+        let realm = crate::value::RealmId::from_parts(1, 0);
+        let kind = ObjectKind::NativeFunction(NativeFunctionData {
+            realm,
+            ..function()
+        });
+        object.set_kind(&ledger, kind).unwrap();
+        let ObjectData::NativeFunction(special) = &object.data else {
+            panic!("expected a native function");
+        };
+        assert_eq!(special.realm, realm);
+        assert_eq!(object.props(), ints(0..3));
+        assert_eq!(ledger.used_bytes(), base + 3 * SLOT_BYTES);
+
+        // Two values fit in the special object's own slots.
+        let mut object = ordinary(PropSlots::two(Value::int32(1), Value::int32(2)));
+        let kind = ObjectKind::NativeFunction(function());
+        object.set_kind(&ledger, kind).unwrap();
+        assert_eq!(object.props(), ints(1..3));
+        assert_eq!(object.props_heap_capacity(), 0);
+        assert_eq!(ledger.used_bytes(), base + 3 * SLOT_BYTES);
+    }
+
+    #[test]
+    fn values_past_the_live_length_are_not_traced() {
+        let mut runtime = crate::Runtime::new(crate::EngineLimits::default()).unwrap();
+        let heap = &mut runtime.heap;
+        let ordinary_flags = ObjectFlags::EXTENSIBLE;
+        let holder = heap
+            .insert_object(None, ordinary_flags, ObjectKind::Ordinary)
+            .unwrap();
+        let kept = heap
+            .insert_object(None, ordinary_flags, ObjectKind::Ordinary)
+            .unwrap();
+        let dropped = heap
+            .insert_object(None, ordinary_flags, ObjectKind::Ordinary)
+            .unwrap();
+        let ledger = heap.ledger.clone();
+        let mut props = heap.objects.write(holder).unwrap().props_mut();
+        props.push(&ledger, Value::object(kept)).unwrap();
+        props.push(&ledger, Value::object(dropped)).unwrap();
+        props.truncate(1);
+        runtime.vm.stack.push_reserved(Value::object(holder));
+        runtime.collect();
+        assert!(runtime.heap.objects.get_weak(kept).is_some());
+        assert!(runtime.heap.objects.get_weak(dropped).is_none());
+        runtime.vm.stack.clear();
+    }
 }
 
 object_data!(
-    Array(ArrayData),
-    BytecodeFunction(BytecodeFunctionData),
-    BoundFunction(BoundFunctionData),
-    WrappedFunction(WrappedFunctionData),
-    Arguments(ArgumentsData),
-    MappedArguments(MappedArgumentsData),
-    StringObject(StringObjectData),
-    NumberObject(NumberObjectData),
-    BooleanObject(BooleanObjectData),
-    SymbolObject(SymbolObjectData),
-    BigIntObject(BigIntObjectData),
-    Error(ErrorData),
-    CallSite(ErrorFrame),
-    Date(DateData),
-    PlainDate(PlainDateData),
-    PlainTime(PlainTimeData),
-    PlainDateTime(PlainDateTimeData),
-    PlainYearMonth(PlainYearMonthData),
-    PlainMonthDay(PlainMonthDayData),
-    Duration(DurationData),
-    Instant(InstantData),
-    ZonedDateTime(ZonedDateTimeData),
+    NativeFunction(NativeFunctionData),
+    RegExp(RegExpData),
+    // A host object, whose Rust data the host defined.
+    Embedder(HostBox),
+    Array(TrackedBox<ArrayData>),
+    BytecodeFunction(TrackedBox<BytecodeFunctionData>),
+    BoundFunction(TrackedBox<BoundFunctionData>),
+    WrappedFunction(TrackedBox<WrappedFunctionData>),
+    Arguments(TrackedBox<ArgumentsData>),
+    MappedArguments(TrackedBox<MappedArgumentsData>),
+    StringObject(TrackedBox<StringObjectData>),
+    NumberObject(TrackedBox<NumberObjectData>),
+    BooleanObject(TrackedBox<BooleanObjectData>),
+    SymbolObject(TrackedBox<SymbolObjectData>),
+    BigIntObject(TrackedBox<BigIntObjectData>),
+    Error(TrackedBox<ErrorData>),
+    CallSite(TrackedBox<ErrorFrame>),
+    Date(TrackedBox<DateData>),
+    PlainDate(TrackedBox<PlainDateData>),
+    PlainTime(TrackedBox<PlainTimeData>),
+    PlainDateTime(TrackedBox<PlainDateTimeData>),
+    PlainYearMonth(TrackedBox<PlainYearMonthData>),
+    PlainMonthDay(TrackedBox<PlainMonthDayData>),
+    Duration(TrackedBox<DurationData>),
+    Instant(TrackedBox<InstantData>),
+    ZonedDateTime(TrackedBox<ZonedDateTimeData>),
     #[cfg(feature = "_intl")]
-    Locale(LocaleData),
+    Locale(TrackedBox<LocaleData>),
     #[cfg(feature = "_intl")]
-    ListFormat(ListFormatData),
+    ListFormat(TrackedBox<ListFormatData>),
     #[cfg(feature = "intl-collator")]
-    Collator(CollatorData),
+    Collator(TrackedBox<CollatorData>),
     #[cfg(feature = "intl-datetime")]
-    DateTimeFormat(DateTimeFormatData),
+    DateTimeFormat(TrackedBox<DateTimeFormatData>),
     #[cfg(feature = "intl-segmenter")]
-    Segmenter(SegmenterData),
+    Segmenter(TrackedBox<SegmenterData>),
     #[cfg(feature = "intl-segmenter")]
-    Segments(SegmentsData),
+    Segments(TrackedBox<SegmentsData>),
     #[cfg(feature = "intl-segmenter")]
-    SegmentIterator(SegmentIteratorData),
+    SegmentIterator(TrackedBox<SegmentIteratorData>),
     #[cfg(feature = "intl-displaynames")]
-    DisplayNames(DisplayNamesData),
+    DisplayNames(TrackedBox<DisplayNamesData>),
     #[cfg(feature = "intl-number")]
-    NumberFormat(NumberFormatData),
+    NumberFormat(TrackedBox<NumberFormatData>),
     #[cfg(feature = "intl-number")]
-    PluralRules(PluralRulesData),
+    PluralRules(TrackedBox<PluralRulesData>),
     #[cfg(feature = "intl-number")]
-    RelativeTimeFormat(RelativeTimeFormatData),
+    RelativeTimeFormat(TrackedBox<RelativeTimeFormatData>),
     #[cfg(feature = "intl-number")]
-    DurationFormat(DurationFormatData),
-    ArrayBuffer(ArrayBufferData),
-    SharedArrayBuffer(SharedArrayBufferData),
-    TypedArray(TypedArrayData),
-    DataView(DataViewData),
-    Map(MapData),
-    Set(SetData),
-    CollectionIterator(CollectionIteratorData),
-    WeakMap(WeakMapData),
-    WeakSet(WeakSetData),
-    WeakRef(WeakRefData),
-    FinalizationRegistry(FinalizationRegistryData),
-    Proxy(ProxyData),
-    ShadowRealm(ShadowRealmData),
-    Promise(PromiseData),
-    Generator(GeneratorData),
-    AsyncFunction(AsyncFunctionData),
-    AsyncGenerator(AsyncGeneratorData),
-    Iterator(IteratorData),
-    ForInIterator(ForInIteratorData),
-    StringIterator(StringIteratorData),
-    RegExpStringIterator(RegExpStringIteratorData),
-    DisposableStack(DisposableStackData),
-    AsyncDisposableStack(AsyncDisposableStackData),
-    ModuleNamespace(ModuleNamespaceData),
-    ModuleSource(ModuleSourceData),
-    DomException(DomExceptionData),
-    Performance(PerformanceData),
-    Internal(InternalData),
-    HostFunction(HostFunctionData),
+    DurationFormat(TrackedBox<DurationFormatData>),
+    ArrayBuffer(TrackedBox<ArrayBufferData>),
+    SharedArrayBuffer(TrackedBox<SharedArrayBufferData>),
+    TypedArray(TrackedBox<TypedArrayData>),
+    DataView(TrackedBox<DataViewData>),
+    Map(TrackedBox<MapData>),
+    Set(TrackedBox<SetData>),
+    CollectionIterator(TrackedBox<CollectionIteratorData>),
+    WeakMap(TrackedBox<WeakMapData>),
+    WeakSet(TrackedBox<WeakSetData>),
+    WeakRef(TrackedBox<WeakRefData>),
+    FinalizationRegistry(TrackedBox<FinalizationRegistryData>),
+    Proxy(TrackedBox<ProxyData>),
+    ShadowRealm(TrackedBox<ShadowRealmData>),
+    Promise(TrackedBox<PromiseData>),
+    Generator(TrackedBox<GeneratorData>),
+    AsyncFunction(TrackedBox<AsyncFunctionData>),
+    AsyncGenerator(TrackedBox<AsyncGeneratorData>),
+    Iterator(TrackedBox<IteratorData>),
+    ForInIterator(TrackedBox<ForInIteratorData>),
+    StringIterator(TrackedBox<StringIteratorData>),
+    RegExpStringIterator(TrackedBox<RegExpStringIteratorData>),
+    DisposableStack(TrackedBox<DisposableStackData>),
+    AsyncDisposableStack(TrackedBox<AsyncDisposableStackData>),
+    ModuleNamespace(TrackedBox<ModuleNamespaceData>),
+    ModuleSource(TrackedBox<ModuleSourceData>),
+    DomException(TrackedBox<DomExceptionData>),
+    Performance(TrackedBox<PerformanceData>),
+    Internal(TrackedBox<InternalData>),
+    HostFunction(TrackedBox<HostFunctionData>),
 );

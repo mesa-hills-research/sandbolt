@@ -68,7 +68,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             width,
             digits,
         },
-        ObjectData::PluralRules,
+        ObjectKind::PluralRules,
     )
 }
 
@@ -84,7 +84,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<PluralR
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::PluralRules(data) = &ctx.heap().object(id).data
     {
-        return Ok(**data);
+        return Ok(***data);
     }
     Err(ctx.throw_type_error("Incompatible Intl.PluralRules receiver"))
 }

@@ -158,7 +158,7 @@ fn species_constructor_and_concat_spreadability() {
         let sliced = method_root(ctx, input, "slice", &[]);
         assert!(matches!(
             ctx.heap().object(ctx.get(sliced).as_object().unwrap()).data,
-            ObjectData::Ordinary
+            ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_)
         ));
         assert_eq!(
             named(ctx, sliced, "requested").unwrap().as_number(),

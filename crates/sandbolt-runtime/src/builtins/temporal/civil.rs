@@ -179,7 +179,7 @@ pub(super) fn make_date(
         target,
         family::PLAIN_DATE_PROTO,
         PlainDateData(date),
-        ObjectData::PlainDate,
+        ObjectKind::PlainDate,
     )
 }
 
@@ -193,7 +193,7 @@ pub(super) fn make_time(
         target,
         family::PLAIN_TIME_PROTO,
         PlainTimeData(time),
-        ObjectData::PlainTime,
+        ObjectKind::PlainTime,
     )
 }
 
@@ -210,7 +210,7 @@ pub(super) fn make_date_time(
         target,
         family::PLAIN_DATE_TIME_PROTO,
         PlainDateTimeData(dt),
-        ObjectData::PlainDateTime,
+        ObjectKind::PlainDateTime,
     )
 }
 

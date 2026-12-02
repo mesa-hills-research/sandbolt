@@ -192,7 +192,7 @@ fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, args: Args<'s>) -> Js
             settings: data.settings,
             compare: None,
         },
-        ObjectData::Collator,
+        ObjectKind::Collator,
     )
 }
 
@@ -224,7 +224,7 @@ fn receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<(ObjId,
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::Collator(data) = &ctx.heap().object(id).data
     {
-        return Ok((id, **data));
+        return Ok((id, ***data));
     }
     Err(ctx.throw_type_error("Incompatible Intl.Collator receiver"))
 }

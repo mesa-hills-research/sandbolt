@@ -60,7 +60,7 @@ pub(in crate::builtins) fn make_instant(
         target,
         family::INSTANT_PROTO,
         InstantData(ns),
-        ObjectData::Instant,
+        ObjectKind::Instant,
     )
 }
 

@@ -1,6 +1,6 @@
 use crate::atom::{Atom, PropKey};
 use crate::ledger::TrackedBox;
-use crate::object::{ObjectData, ObjectFlags, ShadowRealmData, WrappedFunctionData};
+use crate::object::{ObjectData, ObjectFlags, ObjectKind, ShadowRealmData, WrappedFunctionData};
 use crate::ops::{call, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
@@ -73,7 +73,7 @@ fn constructor<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsR
             SHADOW_REALM_PROTO,
             ObjectFlags::EXTENSIBLE,
             |heap| {
-                Ok(ObjectData::ShadowRealm(TrackedBox::new(
+                Ok(ObjectKind::ShadowRealm(TrackedBox::new(
                     &heap.ledger,
                     ShadowRealmData(realm),
                 )?))
@@ -153,7 +153,7 @@ fn wrap_value(ctx: &mut ExecCtx<'_, '_>, realm: RealmId, value: Value) -> JsResu
             Some(ctx.realm().function_proto),
             ObjectFlags::EXTENSIBLE,
             |ledger| {
-                Ok(ObjectData::WrappedFunction(TrackedBox::new(
+                Ok(ObjectKind::WrappedFunction(TrackedBox::new(
                     ledger,
                     WrappedFunctionData { target, realm },
                 )?))
