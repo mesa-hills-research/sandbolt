@@ -22,6 +22,9 @@ pub(crate) struct Compiler<'p, 'h> {
     code: Vec<u8>,
     names: Vec<u8>,
     name_index: NameIndex,
+    /// Every named group in the pattern, scanned once for the first named
+    /// reference.
+    pattern_names: Option<PatternNames>,
     /// Captures so far, capture zero included.
     captures: u16,
     name_table_scope: u8,
@@ -78,6 +81,7 @@ pub(crate) fn compile(
         code: Vec::new(),
         names: Vec::new(),
         name_index: NameIndex::default(),
+        pattern_names: None,
         captures: 1,
         name_table_scope: 0,
         total: None,
@@ -97,6 +101,9 @@ pub(crate) fn compile(
     c.save(Op::SaveStart, 0)?;
     c.parse()?;
     c.name_index.free(&mut c.budget);
+    if let Some(names) = c.pattern_names.take() {
+        names.free(&mut c.budget);
+    }
     c.save(Op::SaveEnd, 0)?;
     c.op(Op::Match)?;
     if c.at(0) != 0 {
@@ -227,6 +234,21 @@ impl NameIndex {
     fn free(&mut self, budget: &mut Budget<'_>) {
         budget.free(std::mem::take(&mut self.slots));
         budget.free(std::mem::take(&mut self.groups));
+    }
+}
+
+/// The named groups of the whole pattern, as a scan finds them.
+#[derive(Default)]
+struct PatternNames {
+    /// Each name, followed by a zero byte.
+    names: Vec<u8>,
+    index: NameIndex,
+}
+
+impl PatternNames {
+    fn free(mut self, budget: &mut Budget<'_>) {
+        self.index.free(budget);
+        budget.free(self.names);
     }
 }
 
@@ -856,12 +878,26 @@ impl Compiler<'_, '_> {
 
     /// Adds the numbers of the groups named `name` to `refs`, in order.
     fn named_refs(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
+        // The groups before the reference, as parsed.
         for capture in self.name_index.all(&self.names, name) {
             self.budget.push(refs, capture)?;
         }
-        if refs.is_empty() {
-            // Groups later in the pattern.
-            scan_captures(self.pattern, &mut self.budget, Some((name, refs)))?;
+        // And those after it, which a lookbehind sets before it reads them.
+        if self.pattern_names.is_none() {
+            let mut names = PatternNames::default();
+            let scanned = scan_captures(self.pattern, &mut self.budget, Some(&mut names));
+            if let Err(error) = scanned {
+                names.free(&mut self.budget);
+                return Err(error);
+            }
+            self.total = scanned.ok();
+            self.pattern_names = Some(names);
+        }
+        let later = self.pattern_names.as_ref().expect("scanned names");
+        for capture in later.index.all(&later.names, name) {
+            if capture >= self.captures {
+                self.budget.push(refs, capture)?;
+            }
         }
         // libregexp lists them in order.
         refs.sort_unstable();
@@ -1114,12 +1150,12 @@ fn group_name(bytes: &[u8], mut pos: usize, name: &mut [u8; 128]) -> Option<(usi
 }
 
 /// Counts the captures in the whole pattern, capture zero included, up to
-/// the limit, and says whether any group is named. With `lookup`, also adds
-/// the number of each group with the given name to the list.
+/// the limit, and says whether any group is named. With `names`, also finds
+/// the named groups.
 fn scan_captures(
     pattern: &[u8],
     budget: &mut Budget<'_>,
-    mut lookup: Option<(&[u8], &mut Vec<u16>)>,
+    mut names: Option<&mut PatternNames>,
 ) -> Result<(u16, bool)> {
     let at = |i| pattern.get(i).copied().unwrap_or(0);
     let mut pos = 0;
@@ -1132,14 +1168,20 @@ fn scan_captures(
             b'(' if at(pos + 1) != b'?' => capture += 1,
             b'(' if at(pos + 2) == b'<' && !matches!(at(pos + 3), b'=' | b'!') => {
                 named = true;
-                if let Some((target, refs)) = &mut lookup {
+                if let Some(names) = &mut names {
                     pos += 3;
                     if let Some((end, len)) = group_name(pattern, pos, &mut name) {
                         // The loop steps past the `>`.
                         pos = end - 1;
-                        if *target == &name[..len] {
-                            budget.push(refs, capture)?;
-                        }
+                        let offset = names.names.len();
+                        budget.extend(&mut names.names, &name[..len])?;
+                        budget.push(&mut names.names, 0)?;
+                        let group = NamedGroup {
+                            capture,
+                            name: offset as u32,
+                            position: pos,
+                        };
+                        names.index.insert(budget, &names.names, group)?;
                     }
                 }
                 capture += 1;
@@ -1148,6 +1190,7 @@ fn scan_captures(
             b'[' => {
                 pos += 1;
                 while pos < pattern.len() && at(pos) != b']' {
+                    budget.step()?;
                     if at(pos) == b'\\' {
                         pos += 1;
                     }

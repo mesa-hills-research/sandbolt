@@ -332,6 +332,13 @@ fn backreferences_and_group_names() {
     let pattern = r"(?<=\k<c>(?<a>(b))(?<c>x))y";
     assert_eq!(ascii(pattern, "xbxy").unwrap()[0], Some((3, 4)));
     assert_eq!(ascii(pattern, "bbxy"), None);
+    // A reference also reads the groups with its name after it, which a
+    // lookbehind sets first.
+    for groups in [String::new(), groups(1024)] {
+        let pattern = format!(r"{groups}(?<x>a)|(?<=\k<x>(?<x>c))b");
+        assert_eq!(ascii(&pattern, "cb"), None);
+        assert_eq!(ascii(&pattern, "ccb").unwrap()[0], Some((2, 3)));
+    }
     let re = compiled(br"(a)(?<x>b)|(?<$c2>c)(?<x>d)", F::INDICES);
     assert_eq!(re.capture_count, 5);
     assert_eq!(
