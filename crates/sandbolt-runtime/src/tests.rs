@@ -680,6 +680,34 @@ fn scripts_get_a_range_error_past_the_string_length_limit() {
 }
 
 #[test]
+fn template_substitutions_stay_out_of_the_atom_table() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let script = r#"
+        var text = 'fresh ' + Math.random();
+        var joined = `<${text}>${7}${{ toString: () => 'o' }}`;
+        var key = 'key ' + Math.random();
+        var object = { [key]: 1 };
+    "#;
+    engine
+        .eval(script, crate::api::EvalOptions::default())
+        .unwrap();
+    let runtime = engine.runtime_mut();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let mut string = |name| {
+            let key = ctx.intern_str(name).unwrap();
+            string_id(get_property(ctx, global, key).unwrap())
+        };
+        let (text, joined, key) = (string("text"), string("joined"), string("key"));
+        let heap = ctx.heap();
+        let units = |id| String::from_utf16(&heap.string_units(id).collect::<Vec<_>>()).unwrap();
+        assert_eq!(units(joined), format!("<{}>7o", units(text)));
+        assert_eq!(heap.atoms.find(&heap.strings, text), None);
+        assert!(heap.atoms.find(&heap.strings, key).is_some());
+    });
+}
+
+#[test]
 fn primitive_string_length_read_does_not_allocate_a_wrapper() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {
