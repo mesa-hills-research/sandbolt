@@ -2,7 +2,6 @@ mod parse;
 pub(crate) mod zone;
 
 use std::fmt::{self, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::atom::Atom;
 use crate::object::DateData;
@@ -156,7 +155,7 @@ pub(super) fn dispatch<'s>(
 ) -> JsResult<Value> {
     match offset {
         CTOR => construct(ctx, args),
-        NOW => Ok(Value::number(now())),
+        NOW => Ok(Value::number(now(ctx)?)),
         PARSE => {
             let arg = argument(ctx, args, 0)?;
             let string = to_string(ctx, arg)?;
@@ -246,11 +245,8 @@ pub(super) fn dispatch<'s>(
     }
 }
 
-pub(in crate::builtins) fn now() -> f64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_millis() as f64,
-        Err(error) => -(error.duration().as_millis() as f64),
-    }
+pub(in crate::builtins) fn now(ctx: &mut ExecCtx<'_, '_>) -> JsResult<f64> {
+    crate::host::now_millis(ctx)
 }
 
 fn parse_string(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<f64> {
@@ -260,10 +256,13 @@ fn parse_string(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<f64> {
 
 fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let Some(target) = ctx.new_target() else {
-        return format_string(ctx, now(), Format::Local, true, true);
+        // A host clock can be past the range of dates, which reads as an
+        // invalid date, as it does for `new Date()`.
+        let now = clip(now(ctx)?);
+        return format_string(ctx, now, Format::Local, true, true);
     };
     let t = match args.len() {
-        0 => now(),
+        0 => now(ctx)?,
         1 => {
             let arg = args.get(0).unwrap();
             let raw = ctx.get(arg);

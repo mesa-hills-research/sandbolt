@@ -170,7 +170,17 @@ pub(super) fn dispatch<'s>(
             }
             n
         }
-        Random => ctx.runtime.vm.random.next(),
+        Random => {
+            let vm = &mut ctx.runtime.vm;
+            match vm.random_source.as_mut() {
+                // The top 53 bits, as the engine's own stream uses.
+                Some(source) => {
+                    let bits = vm.interrupts.run_host(source)?;
+                    (bits >> 11) as f64 * (1.0 / (1_u64 << 53) as f64)
+                }
+                None => vm.random.next(),
+            }
+        }
         SumPrecise => {
             let items = argument(ctx, args, 0)?;
             sum_precise(ctx, items, 0)?

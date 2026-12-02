@@ -806,6 +806,10 @@ pub struct VmState {
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,
+    /// The host's clock, when it set one, for the current time.
+    pub(crate) clock: Option<crate::api::Clock>,
+    /// The host's random source, when it set one, for `Math.random`.
+    pub(crate) random_source: Option<crate::api::RandomSource>,
 }
 
 impl VmState {
@@ -827,6 +831,8 @@ impl VmState {
             resolution_failed: false,
             global_lexical_epoch: 0,
             random: crate::builtins::num_date::math::RandomStream::new(),
+            clock: None,
+            random_source: None,
         }
     }
 

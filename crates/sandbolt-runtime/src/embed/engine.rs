@@ -8,7 +8,8 @@ use super::{JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
 use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
+    Clock, HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback,
+    RandomSource, TimeZoneError,
 };
 use crate::root::Handle;
 
@@ -162,6 +163,64 @@ impl JsEngine {
     /// Restores the platform's default time zone.
     pub fn clear_time_zone(&mut self) {
         self.0.clear_time_zone();
+    }
+
+    /// Sets the clock that `Date.now`, `Date()`, `new Date()`, the default
+    /// date of `Intl.DateTimeFormat` and `Temporal.Now` read, or the system
+    /// clock again with `None`. Only the instant counts; the time zone comes
+    /// from [`Self::set_time_zone`]. `performance.now` and the timeouts of
+    /// `Atomics.wait` and `Atomics.waitAsync` keep measuring real time. The
+    /// clock is called on the thread running JavaScript, as often as scripts
+    /// ask for the time, and a panic in it stops the script and resumes in
+    /// the host.
+    ///
+    /// ```
+    /// use std::time::{Duration, UNIX_EPOCH};
+    ///
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    /// let mut ticks = 0;
+    /// engine.set_clock(Some(Box::new(move || {
+    ///     ticks += 1;
+    ///     start + Duration::from_millis(ticks)
+    /// })));
+    /// let options = EvalOptions::default;
+    /// assert_eq!(engine.eval_to_string("Date.now()", options()).unwrap(), "1700000000001");
+    /// let iso = engine.eval_to_string("new Date().toISOString()", options()).unwrap();
+    /// assert_eq!(iso, "2023-11-14T22:13:20.002Z");
+    /// ```
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.0.set_clock(clock);
+    }
+
+    /// Sets where `Math.random` draws from, or the engine's own randomly
+    /// seeded stream again with `None`. Each call takes 64 bits and keeps the
+    /// top 53, so a seeded generator makes scripts repeatable. The source is
+    /// called on the thread running JavaScript, and a panic in it stops the
+    /// script and resumes in the host.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut state = 42_u64;
+    /// engine.set_random_source(Some(Box::new(move || {
+    ///     // SplitMix64, enough for a repeatable test.
+    ///     state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    ///     let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    ///     let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ///     z ^ (z >> 31)
+    /// })));
+    /// let first = engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap();
+    /// assert_eq!(first, "0.7415648787718233");
+    /// engine.set_random_source(Some(Box::new(|| u64::MAX)));
+    /// let top = engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap();
+    /// assert_eq!(top, "0.9999999999999999");
+    /// ```
+    pub fn set_random_source(&mut self, source: Option<RandomSource>) {
+        self.0.set_random_source(source);
     }
 
     /// Sets the locale used by new Intl objects. An invalid tag leaves the previous setting in place.

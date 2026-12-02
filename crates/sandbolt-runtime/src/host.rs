@@ -132,6 +132,26 @@ pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     ctx.define_global("print", print)
 }
 
+/// The current time in nanoseconds since the Unix epoch, from the host's
+/// clock when it set one. The clock is host code, so a panic in it stops the
+/// script.
+pub(crate) fn now_nanos(ctx: &mut ExecCtx<'_, '_>) -> JsResult<i128> {
+    let vm = &mut ctx.runtime.vm;
+    let now = match vm.clock.as_mut() {
+        Some(clock) => vm.interrupts.run_host(clock)?,
+        None => std::time::SystemTime::now(),
+    };
+    Ok(match now.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    })
+}
+
+/// The current time as a time value, whole milliseconds since the epoch.
+pub(crate) fn now_millis(ctx: &mut ExecCtx<'_, '_>) -> JsResult<f64> {
+    Ok(now_nanos(ctx)?.div_euclid(1_000_000) as f64)
+}
+
 /// Rust data on a host object or function. Its `Drop` is the finalizer.
 ///
 /// The finalizer runs during the collection that finds the object dead, or

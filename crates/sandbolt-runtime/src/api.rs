@@ -150,6 +150,11 @@ pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
 pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
 /// Polled while a script runs. Returning `true` stops it uncatchably.
 pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
+/// Gives the current time, in place of the system clock.
+pub type Clock = Box<dyn FnMut() -> std::time::SystemTime + Send>;
+/// Gives 64 random bits for each `Math.random` call, in place of the
+/// engine's own stream.
+pub type RandomSource = Box<dyn FnMut() -> u64 + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
@@ -244,6 +249,18 @@ impl JsEngine {
     /// Restores the platform time zone.
     pub fn clear_time_zone(&mut self) {
         self.runtime.time_zone = None;
+    }
+
+    /// Sets the clock the engine reads the current time from, or the
+    /// system clock again with `None`.
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.runtime.vm.clock = clock;
+    }
+
+    /// Sets where `Math.random` draws from, or the engine's own stream again
+    /// with `None`.
+    pub fn set_random_source(&mut self, source: Option<RandomSource>) {
+        self.runtime.vm.random_source = source;
     }
 
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {

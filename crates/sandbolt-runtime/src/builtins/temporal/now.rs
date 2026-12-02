@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use crate::builtins::time_zone::default_zone;
 
 use super::civil;
@@ -36,15 +34,13 @@ fn time_zone_id<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> Js
     Ok(ctx.get(value))
 }
 
-fn now() -> i128 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos() as i128,
-        Err(error) => -(error.duration().as_nanos() as i128),
-    }
+fn now(ctx: &mut ExecCtx<'_, '_>) -> JsResult<i128> {
+    crate::host::now_nanos(ctx)
 }
 
 fn instant<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
-    make_instant(ctx, None, now())
+    let now = now(ctx)?;
+    make_instant(ctx, None, now)
 }
 
 fn local<'s, const KIND: u8>(
@@ -59,7 +55,8 @@ fn local<'s, const KIND: u8>(
         Some(item) => zone::from_value(ctx, item)?,
         None => default_zone(ctx)?,
     };
-    let ns = epoch::check(ctx, now())?;
+    let now = now(ctx)?;
+    let ns = epoch::check(ctx, now)?;
     if KIND == 1 {
         return make_zoned(ctx, None, ns, zone, Calendar::Iso);
     }

@@ -100,6 +100,9 @@
 //! A [`CompiledScript`] is compiled once and run by many engines, which
 //! saves parsing the same source in each.
 //!
+//! [`JsEngine::set_clock`] and [`JsEngine::set_random_source`] replace the
+//! system clock and the random stream, beside the time zone and locale.
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -198,10 +201,10 @@
 pub use sandbolt_runtime::embed::LocaleError;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, CompiledScript, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle,
+    Args, Clock, CompiledScript, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle,
     HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
     InterruptHandler, IntoJs, IntoKey, JsEngine, JsError, JsResult, ModuleExports, ModuleLoader,
     ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
-    PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule, TimeZoneError, Tracer,
-    TypedArrayElement, TypedArrayKind, ValueType,
+    PropertyDescriptor, RandomSource, ResolvedModule, Scope, Stored, SyntheticModule,
+    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };
