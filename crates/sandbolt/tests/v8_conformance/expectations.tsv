@@ -314,7 +314,6 @@ test/mjsunit/queue-microtask-cross-realm-callback-report-exception.js	fail	Requi
 test/mjsunit/rab-gsab-transfer-to-worker.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/realm-property-access.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regexp-capture-3.js	skip	exceeds the isolated test timeout
-test/mjsunit/regexp-duplicate-named-groups.js	fail	The regexp compiler accepts overlapping names after an unrelated nested alternative.
 test/mjsunit/regexp-global.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
 test/mjsunit/regexp-static.js	skip	compares V8-specific exception message wording
 test/mjsunit/regexp-unicode-sets.js	skip	compares V8-specific exception message wording
