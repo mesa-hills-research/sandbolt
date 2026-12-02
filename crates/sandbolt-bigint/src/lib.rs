@@ -177,6 +177,7 @@ fn extend(limbs: &[u64], i: usize) -> u64 {
 fn normalize(limbs: &mut Buffer<'_, '_, u64>) -> Result<(), BigIntError> {
     let mut len = limbs.len();
     while len > 1 && limbs[len - 1] == sign_word(&limbs[..len - 1]) {
+        limbs.step()?;
         len -= 1;
     }
     limbs.truncate(len);

@@ -12,6 +12,7 @@ impl BigInt {
         let scope = Scope::new(host);
         let mut result = scope.filled(self.limbs.len(), 0)?;
         for (out, &word) in result.iter_mut().zip(&self.limbs) {
+            scope.step()?;
             *out = !word;
         }
         Self::finish(result)
@@ -165,6 +166,7 @@ impl BigInt {
             let part = amount % WORD_BITS;
             let mut result = scope.filled(self.limbs.len() - whole, 0)?;
             for (i, out) in result.iter_mut().enumerate() {
+                scope.step()?;
                 *out = self.limbs[i + whole] >> part;
                 if part != 0 {
                     *out |= extend(&self.limbs, i + whole + 1) << (WORD_BITS - part);
@@ -200,6 +202,7 @@ impl BigInt {
         let scope = Scope::new(host);
         let mut result = scope.filled(self.limbs.len().max(other.limbs.len()), 0)?;
         for (i, out) in result.iter_mut().enumerate() {
+            scope.step()?;
             *out = op(extend(&self.limbs, i), extend(&other.limbs, i));
         }
         Self::finish(result)
@@ -235,6 +238,7 @@ impl BigInt {
         let len = bits.div_ceil(WORD_BITS);
         let mut result = scope.filled(len, 0)?;
         for (i, out) in result.iter_mut().enumerate() {
+            scope.step()?;
             *out = extend(&self.limbs, i);
         }
         let shift = len * WORD_BITS - bits;
@@ -262,6 +266,7 @@ fn add_words(
     let inv = if subtract { u64::MAX } else { 0 };
     let mut carry = u128::from(subtract);
     for (i, out) in result.iter_mut().enumerate() {
+        scope.step()?;
         let sum = extend(a, i) as u128 + (extend(b, i) ^ inv) as u128 + carry;
         *out = sum as u64;
         carry = sum >> WORD_BITS;

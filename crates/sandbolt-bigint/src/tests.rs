@@ -627,6 +627,17 @@ fn host_interrupts_inner_loops_and_releases_scratch() {
     check(7, |h| BigInt::parse_radix(&"100100001".repeat(120), 2, h));
     check(2, |h| a.to_string_radix(36, h));
     check(2, |h| a.to_string_radix(8, h));
+    // Operations that go once over each limb poll too.
+    let big = hex(&"feedface9abcdef0".repeat(2000));
+    let negative = big.neg(&mut UnlimitedBigIntHost).unwrap();
+    check(1, |h| big.add(&big, h));
+    check(1, |h| big.sub(&int(1), h));
+    check(1, |h| negative.neg(h));
+    check(1, |h| big.bitand(&negative, h));
+    check(1, |h| big.bitxor(&int(-1), h));
+    check(1, |h| big.bitnot(h));
+    check(1, |h| big.sar(&int(3), h));
+    check(1, |h| negative.as_uint_n(64 * 1500, h));
     let mut host = TestHost {
         interrupt_at: Some(1),
         ..TestHost::default()

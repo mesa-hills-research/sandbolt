@@ -93,6 +93,11 @@ impl<T> Buffer<'_, '_, T> {
         Ok(())
     }
 
+    /// Counts a step of work on the buffer toward the next interrupt poll.
+    pub(super) fn step(&self) -> Result<(), BigIntError> {
+        self.scope.step()
+    }
+
     pub(super) fn truncate(&mut self, len: usize) {
         self.vec.truncate(len);
     }
