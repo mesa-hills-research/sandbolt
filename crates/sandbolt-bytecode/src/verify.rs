@@ -1,8 +1,8 @@
 //! Instruction, operand and control-flow checks for compiled code.
 
 use crate::{
-    ClosureKind, ConstEntry, ExportEntry, FunctionBytecode, ImportPhase, Instruction, Opcode,
-    Operands, ProgramImage, ScopeLink, UnitAtom, VarDef,
+    ClosureKind, ConstEntry, ExportEntry, FOR_OF_STEP, FunctionBytecode, ImportPhase, Instruction,
+    Opcode, Operands, ProgramImage, ScopeLink, UnitAtom, VarDef,
 };
 use std::fmt;
 
@@ -721,7 +721,7 @@ impl Analysis<'_> {
         let pop = u32::from(info.n_pop) + extra;
         let needed = match op {
             // These opcodes can read more than the fixed stack signature.
-            ForOfNext => pop + immediate,
+            ForOfNext => pop + (immediate & !u32::from(FOR_OF_STEP)),
             IteratorGetValueDone => 4,
             CopyDataProperties => pop.max(
                 1 + (immediate & 3)
@@ -831,7 +831,8 @@ impl Analysis<'_> {
             }
             ForOfNext => {
                 // Reads the iterator object and next method without removing the guard.
-                let before_guard = self.truncate(state, state.height - immediate - 1);
+                let skip = immediate & !u32::from(FOR_OF_STEP);
+                let before_guard = self.truncate(state, state.height - skip - 1);
                 self.plain_slots(pc, before_guard, 2)?;
                 State { height, ..state }
             }

@@ -1790,6 +1790,49 @@ fn direct_eval_distinguishes_parameter_and_body_environments() {
 }
 
 #[test]
+fn array_pattern_elisions_step_without_reading_values() {
+    assert_eq!(
+        run(r#"
+        let log;
+        const iterable = (count, bad) => ({ [Symbol.iterator]() {
+            let i = 0;
+            return {
+                next(...args) {
+                    log.push('next' + args.length);
+                    if (++i === bad) return 1;
+                    return {
+                        get done() { log.push('done' + i); return i > count; },
+                        get value() { log.push('value' + i); return i; },
+                    };
+                },
+                return() { log.push('return'); return {}; },
+            };
+        } });
+        const trace = f => {
+            log = [];
+            try { log.push('=' + f()); } catch (error) { log.push(error.name); }
+            return log.join(' ');
+        };
+        let a, b;
+        [trace(() => { [,] = iterable(5); }),
+         trace(() => { [a, , b] = iterable(5); return [a, b]; }),
+         trace(() => { var [, , ,] = iterable(1); }),
+         trace(() => { var [, ...rest] = iterable(2); return rest; }),
+         trace(() => (([, x]) => x)(iterable(3))),
+         trace(() => { [, ,] = iterable(5, 2); }),
+         trace(() => { var [, x, , y] = [1, 2, , 4]; return [x, y]; })].join('\n')
+        "#),
+        "next0 done1 return =undefined\n\
+         next0 done1 value1 next0 done2 next0 done3 value3 return =1,3\n\
+         next0 done1 next0 done2 =undefined\n\
+         next0 done1 next0 done2 value2 next0 done3 =2\n\
+         next0 done1 next0 done2 value2 return =2\n\
+         next0 done1 next0 TypeError\n\
+         =2,4"
+    );
+}
+
+#[test]
 fn body_function_declarations_replace_rest_and_destructured_parameters() {
     assert_eq!(
         run(r#"

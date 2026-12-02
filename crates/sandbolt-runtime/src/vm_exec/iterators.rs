@@ -1,4 +1,4 @@
-use sandbolt_bytecode::{Instruction, Opcode, Operands};
+use sandbolt_bytecode::{FOR_OF_STEP, Instruction, Opcode, Operands};
 
 use crate::atom::{Atom, INLINE_INDEX_LIMIT, KeyKind, PropKey};
 use crate::builtins::promise_json_extras::{
@@ -30,10 +30,11 @@ pub(super) fn iterator_op(
     let tail = ctx.runtime.vm.stack.len();
     // (The loop's backward jump polls the interrupt handler.)
     if op == ForOfNext {
-        let Operands::Unsigned(skip) = inst.operands else {
+        let Operands::Unsigned(operand) = inst.operands else {
             unreachable!()
         };
-        let pos = tail - skip as usize - 3;
+        // A dense array's step reads no getter, so an elision can read the value it drops.
+        let pos = tail - (operand & !u32::from(FOR_OF_STEP)) as usize - 3;
         let iterator = ctx.runtime.vm.stack[pos];
         let method = ctx.runtime.vm.stack[pos + 1];
         if let Some((value, done)) =
@@ -66,15 +67,20 @@ pub(super) fn iterator_op(
                 )
             }
             ForOfNext => {
-                let Operands::Unsigned(skip) = inst.operands else {
+                let Operands::Unsigned(operand) = inst.operands else {
                     unreachable!()
                 };
-                let pos = tail - skip as usize - 3;
-                let iterator = Handle::at(pos);
+                let pos = tail - (operand & !u32::from(FOR_OF_STEP)) as usize - 3;
+                let (iterator, method) = (Handle::at(pos), Handle::at(pos + 1));
                 if ctx.get(iterator) == Value::UNDEFINED {
                     pair(0, Value::UNDEFINED, Value::bool(true))
                 } else {
-                    match iterator_next(ctx, iterator, Handle::at(pos + 1), Args::empty(), false) {
+                    let step = if operand & u32::from(FOR_OF_STEP) != 0 {
+                        iterator_step(ctx, iterator, method).map(|done| (Value::UNDEFINED, done))
+                    } else {
+                        iterator_next(ctx, iterator, method, Args::empty(), false)
+                    };
+                    match step {
                         Ok((value, done)) => {
                             if done {
                                 mark_done = Some(pos);
@@ -571,6 +577,19 @@ fn iterator_next<'s>(
     let result = call::call(ctx, method, iterator, args)?;
     let result = ctx.root(result)?;
     result_value(ctx, result, read_done_value)
+}
+
+/// IteratorStep calls `next` and reads only `done`.
+fn iterator_step<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    iterator: Handle<'s>,
+    method: Handle<'s>,
+) -> JsResult<bool> {
+    let result = call::call(ctx, method, iterator, Args::empty())?;
+    let result = ctx.root(result)?;
+    ctx.object_id(result)?;
+    let done = property::get_property(ctx, result, Atom::get("done"))?;
+    Ok(convert::to_boolean_value(ctx.heap(), done))
 }
 
 fn result_value<'s>(

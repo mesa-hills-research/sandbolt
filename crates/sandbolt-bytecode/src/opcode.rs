@@ -369,6 +369,12 @@ pub const OPCODE_COUNT: usize = Opcode::ALL.len() - 1;
 /// A block function mirrored into the variable environment by sloppy eval.
 pub const ANNEX_B_VAR: u8 = 0x10;
 
+/// A `for_of_next` operand bit, added to the count of values above the
+/// iterator record. The step calls `next` and reads `done` but leaves the
+/// result's `value` unread, as an elision in an array pattern does, and
+/// pushes `undefined` in its place.
+pub const FOR_OF_STEP: u8 = 0x80;
+
 impl Opcode {
     /// Looks up an executable opcode. The zero sentinel is not executable.
     pub const fn from_u8(byte: u8) -> Option<Self> {
