@@ -3,15 +3,15 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
 
 const AREAS: &[(&str, &str)] = &[
     ("bigint", include_str!("differential/bigint.js")),
@@ -107,21 +107,57 @@ impl Summary {
     }
 }
 
+/// How long one batch may run in any engine (`SB_DIFF_TIMEOUT` seconds).
+fn time_limit() -> Duration {
+    Duration::from_secs(number_env("SB_DIFF_TIMEOUT", 900).into())
+}
+
+/// The error a batch that ran out of time ends with.
+const TIMED_OUT: &str = "timed out";
+
 fn reference(executable: &Path, args: &[&str], script: &Path, zone: &str) -> io::Result<String> {
-    let result = Command::new(executable)
+    let mut child = Command::new(executable)
         .args(args)
         .arg(script)
         .env("TZ", zone)
-        .output()?;
-    if !result.status.success() {
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = read(Box::new(child.stdout.take().unwrap()));
+    let stderr = read(Box::new(child.stderr.take().unwrap()));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if start.elapsed() > time_limit() {
+            child.kill()?;
+            child.wait()?;
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap()?, stderr.join().unwrap()?);
+    let Some(status) = status else {
         return Err(io::Error::other(format!(
-            "{} exited {}: {}",
+            "{} {TIMED_OUT}",
+            executable.display()
+        )));
+    };
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "{} exited {status}: {}",
             executable.display(),
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
+            String::from_utf8_lossy(&stderr)
         )));
     }
-    String::from_utf8(result.stdout).map_err(io::Error::other)
+    String::from_utf8(stdout).map_err(io::Error::other)
 }
 
 fn fnv1a(hash: u64, bytes: &[u8]) -> u64 {
@@ -163,14 +199,27 @@ fn take_counts(counts: &mut BTreeMap<String, u64>) {
     let _ = counts;
 }
 
+/// Runs a batch in Sandbolt, stopping it after `SB_DIFF_TIMEOUT` seconds.
 fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
     let mut engine = JsEngine::new(EngineLimits::default()).map_err(io::Error::other)?;
     engine.set_time_zone(zone).map_err(io::Error::other)?;
     let (sender, receiver) = mpsc::channel();
     engine.set_print_callback(Box::new(move |row| sender.send(row.to_owned()).unwrap()));
-    engine
-        .eval(source, EvalOptions::default())
-        .map_err(io::Error::other)?;
+    let stop = engine.interrupt_handle();
+    let (done, finished) = mpsc::channel::<()>();
+    let limit = time_limit();
+    let watchdog = thread::spawn(move || {
+        if finished.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+            stop.interrupt();
+        }
+    });
+    let result = engine.eval(source, EvalOptions::default());
+    drop(done);
+    watchdog.join().unwrap();
+    result.map_err(|error| match error {
+        EngineError::Interrupted => io::Error::other(format!("Sandbolt {TIMED_OUT}")),
+        error => io::Error::other(format!("Sandbolt: {error:?}")),
+    })?;
     drop(engine);
     let mut output = String::new();
     for row in receiver {
@@ -441,6 +490,13 @@ fn program(job: &Job, input: &str) -> Option<String> {
     Some(unquote(quoted))
 }
 
+/// The program a finding ran, as lines to print after it, or nothing.
+fn program_text(job: &Job, input: &str) -> String {
+    program(job, input).map_or_else(String::new, |program| {
+        format!("\n  Program {input}\n{program}")
+    })
+}
+
 /// Reverses the prelude's `quote`.
 fn unquote(text: &str) -> String {
     let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
@@ -484,7 +540,23 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
     fs::write(path, &source)?;
     let mut sum = Summary::default();
     take_counts(&mut sum.counts);
-    let sand = sandbolt(&source, zone)?;
+    // A batch that runs out of time is a finding, and the others go on.
+    let timed_out = |error: io::Error| {
+        if !error.to_string().ends_with(TIMED_OUT) {
+            return Err(error);
+        }
+        eprintln!("{area} seed={seed:#x} TZ={zone} shard={shard}: {error}");
+        Ok(Summary {
+            findings: 1,
+            ..Summary::default()
+        })
+    };
+    let start = Instant::now();
+    let sand = match sandbolt(&source, zone) {
+        Ok(sand) => sand,
+        Err(error) => return timed_out(error),
+    };
+    let sandbolt_time = start.elapsed();
     take_counts(&mut sum.counts);
     sum.digest = fnv1a(
         fnv1a(
@@ -498,8 +570,18 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
         let node = reference(node, &[], path, zone);
         (qjs.join().unwrap(), node)
     });
-    let qjs = qjs?;
-    let node = node?;
+    let reference_time = start.elapsed() - sandbolt_time;
+    if sandbolt_time.max(reference_time) > Duration::from_secs(60) {
+        eprintln!(
+            "slow {area} seed={seed:#x} TZ={zone} shard={shard}: Sandbolt {:.1} s, references {:.1} s",
+            sandbolt_time.as_secs_f64(),
+            reference_time.as_secs_f64()
+        );
+    }
+    let (qjs, node) = match (qjs, node) {
+        (Ok(qjs), Ok(node)) => (qjs, node),
+        (Err(error), _) | (_, Err(error)) => return timed_out(error),
+    };
     let mut qjs = qjs.lines();
     let mut node = node.lines();
     for (i, sand) in sand.lines().enumerate() {
@@ -531,19 +613,20 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
                 *seen += 1;
                 if reason == "program-quickjs-differs" && *seen <= job.show_allowed {
                     eprintln!(
-                        "allowed {area} seed={seed:#x} row={i} {reason}\n  Sandbolt and Node {}\n  QuickJS {}",
-                        sand.result, qjs.result
+                        "allowed {area} seed={seed:#x} row={i} {reason}\n  Sandbolt and Node {}\n  QuickJS {}{}",
+                        sand.result,
+                        qjs.result,
+                        program_text(job, sand.input)
                     );
-                    if let Some(program) = program(job, sand.input) {
-                        eprintln!("  Program {}\n{program}", sand.input);
-                    }
                 }
                 continue;
             }
         }
         if sum.findings < *report_limit {
+            // One write per finding, so batches on other threads can't
+            // print between its lines.
             eprintln!(
-                "{area} seed={seed:#x} TZ={zone} shard={shard} row={i} {} {}\n  Sandbolt {}\n  QuickJS  {} {} {}\n  Node     {} {} {}",
+                "{area} seed={seed:#x} TZ={zone} shard={shard} row={i} {} {}\n  Sandbolt {}\n  QuickJS  {} {} {}\n  Node     {} {} {}{}",
                 sand.op,
                 sand.input,
                 sand.result,
@@ -552,11 +635,9 @@ fn run(job: &Job, path: &Path, qjs: &Path, node: &Path) -> io::Result<Summary> {
                 qjs.result,
                 node.op,
                 node.input,
-                node.result
+                node.result,
+                program_text(job, sand.input)
             );
-            if let Some(program) = program(job, sand.input) {
-                eprintln!("  Program {}\n{program}", sand.input);
-            }
         }
         sum.findings += 1;
     }
