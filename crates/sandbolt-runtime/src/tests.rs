@@ -708,6 +708,35 @@ fn template_substitutions_stay_out_of_the_atom_table() {
 }
 
 #[test]
+fn deletes_turn_a_shape_to_dictionary_mode_on_the_fourth() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let object = ctx.new_object().unwrap();
+        let mut keys = Vec::new();
+        for i in 0..12 {
+            let key = ctx.intern_str(&format!("k{i}")).unwrap();
+            let value = ctx.root(Value::int32(i)).unwrap();
+            assert!(
+                define_own_property(ctx, object, key, PropertyDescriptor::data(value)).unwrap()
+            );
+            keys.push(key);
+        }
+        let id = ctx.get(object).as_object().unwrap();
+        for (deleted, &key) in keys.iter().take(4).enumerate() {
+            let before = ctx.heap().object(id).shape;
+            assert!(delete_property(ctx, object, key).unwrap());
+            let after = ctx.heap().object(id).shape;
+            assert_ne!(after, before);
+            assert_eq!(ctx.heap().shape(after).is_dictionary(), deleted == 3);
+        }
+        assert_eq!(
+            ctx.heap().shape(ctx.heap().object(id).shape).live_count(),
+            8
+        );
+    });
+}
+
+#[test]
 fn primitive_string_length_read_does_not_allocate_a_wrapper() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {

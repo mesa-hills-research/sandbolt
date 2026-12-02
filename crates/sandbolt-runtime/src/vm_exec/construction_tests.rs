@@ -408,6 +408,33 @@ fn warm_new_sites_build_objects_without_entering_constructors() {
     assert!(nested >= 95, "{nested}");
 }
 
+/// A delete gives a prototype a new immutable shape, which the templates
+/// that check the prototype chain can fill for again.
+#[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
+#[test]
+fn templates_fill_again_after_a_delete_from_a_prototype() {
+    use super::fixed_ctor::TEMPLATE_HITS;
+    TEMPLATE_HITS.set(0);
+    let result = run(r#"
+        function P(a, b) { this.a = a; this.b = b; }
+        function S(w) { this.w = w; }
+        for (var m = 0; m < 12; m++) S.prototype['m' + m] = function () { return this.w; };
+        function round() {
+            var s = 0;
+            for (var i = 0; i < 100; i++) s += new P(i, 1).b + new S(1).w;
+            return s;
+        }
+        var s = round();
+        Object.prototype.polyfill = 1;
+        delete Object.prototype.polyfill;
+        delete S.prototype.m3;
+        s + round()
+    "#);
+    assert_eq!(result, "400");
+    let hits = TEMPLATE_HITS.get();
+    assert!(hits >= 2 * 2 * 95, "{hits}");
+}
+
 /// A construction near the stack limit overflows where its frames would
 /// have, at every remaining room: the recursion's padding moves the limit
 /// across each check. The prototypes have null prototypes, so main's add

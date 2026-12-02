@@ -7,7 +7,7 @@ use crate::object::{
 };
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
-use crate::shape::{LINEAR_LOOKUP_LIMIT, MAX_SHARED_SHAPE_PROPS, PropFlags, Shape, ShapeProp};
+use crate::shape::{MAX_SHARED_SHAPE_PROPS, PropFlags, Shape, ShapeProp};
 use crate::string::JsString;
 use crate::symbol::SymbolDescription;
 use crate::value::*;
@@ -2288,8 +2288,13 @@ pub fn delete_property<'s>(
             ctx.allocate(|runtime| {
                 let heap = &mut runtime.heap;
                 let shape = heap.shape(old_shape);
+                // A delete gives the object a new immutable shape, until
+                // deletes and attribute changes have rebuilt it four times
+                // and it turns to dictionary mode. Caches and construction
+                // templates need immutable shapes on the objects they check,
+                // so one delete from a prototype mustn't turn them off.
                 let churn = shape.churn.saturating_add(1);
-                let become_dict = shape.props.len() > LINEAR_LOOKUP_LIMIT || churn >= 4;
+                let become_dict = churn >= 4;
                 let next = Shape::build(
                     &heap.ledger,
                     shape.proto,
