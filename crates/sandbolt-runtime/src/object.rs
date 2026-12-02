@@ -625,49 +625,60 @@ macro_rules! object_data {
                 }
             }
 
+            // The arms that find a PropSlots only name it, and the slice comes after the match.
+            // Arms that do the same thing compile to one, so the match is a single test of the
+            // tag and not a jump table.
+
             /// The own property values, in the order of the shape's properties.
             #[inline]
             pub fn props(&self) -> &[Value] {
-                match self {
-                    Self::Ordinary { len, slots } => &slots[..usize::from(*len)],
+                let props: &PropSlots = match self {
+                    Self::Ordinary { len, slots } => return &slots[..usize::from(*len)],
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &special.props, )+
-                }
+                };
+                props
             }
 
             #[inline]
             fn props_slice_mut(&mut self) -> &mut [Value] {
-                match self {
-                    Self::Ordinary { len, slots } => &mut slots[..usize::from(*len)],
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary { len, slots } => return &mut slots[..usize::from(*len)],
                     Self::OrdinarySpilled(props) => props,
                     $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
-                }
+                };
+                props
             }
 
             /// The slots of an object that doesn't hold its values in itself.
+            #[inline]
             fn slots(&self) -> Option<&PropSlots> {
-                match self {
-                    Self::Ordinary { .. } => None,
-                    Self::OrdinarySpilled(props) => Some(props),
-                    $( $(#[$attr])* Self::$variant(special) => Some(&special.props), )+
-                }
+                let props: &PropSlots = match self {
+                    Self::Ordinary { .. } => return None,
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &special.props, )+
+                };
+                Some(props)
             }
 
+            #[inline]
             fn slots_mut(&mut self) -> Option<&mut PropSlots> {
-                match self {
-                    Self::Ordinary { .. } => None,
-                    Self::OrdinarySpilled(props) => Some(props),
-                    $( $(#[$attr])* Self::$variant(special) => Some(&mut special.props), )+
-                }
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary { .. } => return None,
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
+                };
+                Some(props)
             }
 
             #[inline]
             fn backing(&mut self) -> Backing<'_> {
-                match self {
-                    Self::Ordinary { len, slots } => Backing::Inline(len, slots),
-                    Self::OrdinarySpilled(props) => Backing::Slots(props),
-                    $( $(#[$attr])* Self::$variant(special) => Backing::Slots(&mut special.props), )+
-                }
+                let props: &mut PropSlots = match self {
+                    Self::Ordinary { len, slots } => return Backing::Inline(len, slots),
+                    Self::OrdinarySpilled(props) => props,
+                    $( $(#[$attr])* Self::$variant(special) => &mut special.props, )+
+                };
+                Backing::Slots(props)
             }
 
             /// Whether dropping the data can run host code: a finalizer, or
