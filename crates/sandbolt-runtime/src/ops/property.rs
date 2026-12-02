@@ -454,43 +454,7 @@ fn typed_index(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<usize>> {
     if !matches!(heap.object(id).data, ObjectData::TypedArray(_)) {
         return None;
     }
-    let atom = match key.decode() {
-        KeyKind::Index(index) => return Some(Some(index as usize)),
-        KeyKind::Symbol(_) => return None,
-        KeyKind::String(atom) => atom,
-    };
-    let mut buffer = [0; 32];
-    let text = if let Some(text) = crate::atom::AtomTable::builtin(atom) {
-        text
-    } else {
-        let id = heap.atoms.dynamic_string(atom)?;
-        let len = heap.string(id).len() as usize;
-        if len > buffer.len() {
-            return None;
-        }
-        for (out, unit) in buffer.iter_mut().zip(heap.string_units(id)) {
-            *out = u8::try_from(unit).ok()?;
-        }
-        std::str::from_utf8(&buffer[..len]).ok()?
-    };
-    if matches!(text, "-0" | "NaN" | "Infinity" | "-Infinity") {
-        return Some(None);
-    }
-    if !text
-        .as_bytes()
-        .first()
-        .is_some_and(|ch| matches!(ch, b'-' | b'0'..=b'9'))
-    {
-        return None;
-    }
-    let (number, end) = sandbolt_dtoa::atod(text, 10, Default::default());
-    if end != text.len() || sandbolt_dtoa::dtoa(number, 10, 0, Default::default()) != text {
-        return None;
-    }
-    Some(
-        (number >= 0.0 && number.fract() == 0.0 && number < usize::MAX as f64)
-            .then_some(number as usize),
-    )
+    heap.atoms.canonical_numeric(&heap.strings, key)
 }
 
 fn typed_has(heap: &Heap, id: ObjId, index: Option<usize>) -> bool {

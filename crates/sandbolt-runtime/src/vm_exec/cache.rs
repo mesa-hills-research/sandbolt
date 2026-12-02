@@ -3,10 +3,11 @@ use std::cell::Cell;
 use sandbolt_bytecode::{BuiltinAtom, UnitAtom};
 
 use crate::arena::Arena;
-use crate::atom::{Atom, PropKey};
+use crate::atom::{Atom, AtomTable, KeyKind, PropKey};
 use crate::heap::Heap;
 use crate::object::{JsObject, ObjectData, ObjectFlags};
 use crate::shape::{PropFlags, Shape};
+use crate::string::JsString;
 use crate::symbol::{SymbolData, SymbolRegistry};
 use crate::value::*;
 use crate::vm::{CompiledFunc, InlineCache, PrimCacheTag};
@@ -105,6 +106,30 @@ pub(super) fn get_field(
                 return Some(Value::int32(heap.string(id).len() as i32));
             }
         }
+        InlineCache::OwnExoticKey { shape, slot } => {
+            let id = receiver.as_object()?;
+            let object = heap.object(id);
+            if object.shape == shape && ordinary_cache_object(object) {
+                let value = object.props[slot as usize];
+                return (!value.is_auto_native()).then_some(value);
+            }
+        }
+        InlineCache::Proto1ExoticKey {
+            shape,
+            holder,
+            holder_shape,
+            slot,
+        } => {
+            let id = receiver.as_object()?;
+            let object = heap.object(id);
+            if object.shape == shape && ordinary_cache_object(object) {
+                let proto = heap.object(holder);
+                if proto.shape == holder_shape {
+                    let value = proto.props[slot as usize];
+                    return (!value.is_auto_native()).then_some(value);
+                }
+            }
+        }
         _ => {}
     }
     fill_get_field(heap, function, cell, atom, receiver, realm)
@@ -132,6 +157,28 @@ fn is_plain_for_key(heap: &Heap, object: &JsObject, key: crate::atom::PropKey) -
         ObjectData::Array(_) | ObjectData::StringObject(_)
     ) && heap.array_index(key).is_none()
         && key != crate::atom::PropKey::atom(Atom::LENGTH)
+}
+
+/// Whether an exotic object can answer `key` itself rather than from its
+/// shape. Arrays and String objects answer `length` and array indices, mapped
+/// `arguments` answer indices, and typed arrays answer canonical numeric
+/// strings. Proxies and module namespaces answer every key, but their shapes
+/// hold no key such a read can name and lead to no prototype.
+fn exotic_key(atoms: &AtomTable, strings: &Arena<JsString>, key: PropKey) -> bool {
+    key == PropKey::atom(Atom::LENGTH) || atoms.canonical_numeric(strings, key).is_some()
+}
+
+/// The keys of `exotic_key` that an `Own` write hit could meet on an exotic
+/// receiver that writes them elsewhere. The hit needs the key writable in the
+/// receiver's own shape. Arrays keep `length` out of their shape, String
+/// objects keep it read-only, and typed arrays keep numeric keys out of
+/// theirs. An Array's own index in its shape is below its length, so writing
+/// the slot is all a write does. That leaves the mapped indices of
+/// `arguments`, which are small enough to be inline index keys. The write
+/// fill caches no entry for these keys, so the write hit needs no check. The
+/// test reads no string, so the write path needs no more arguments.
+fn exotic_write_key(key: PropKey) -> bool {
+    matches!(key.decode(), KeyKind::Index(_))
 }
 
 #[inline]
@@ -187,10 +234,12 @@ fn fill_get_field(
             if value.is_auto_native() {
                 return None;
             }
-            cell.set(InlineCache::Own {
-                shape: object.shape,
-                slot: slot as u32,
-                flags,
+            let shape = object.shape;
+            let slot = slot as u32;
+            cell.set(if exotic_key(&heap.atoms, &heap.strings, key) {
+                InlineCache::OwnExoticKey { shape, slot }
+            } else {
+                InlineCache::Own { shape, slot, flags }
             });
             return Some(value);
         }
@@ -237,11 +286,21 @@ fn fill_get_field(
         if value.is_auto_native() {
             return None;
         }
-        cell.set(InlineCache::Proto1 {
-            shape: object.shape,
-            holder,
-            holder_shape: proto.shape,
-            slot: slot as u32,
+        let (shape, holder_shape, slot) = (object.shape, proto.shape, slot as u32);
+        cell.set(if exotic_key(&heap.atoms, &heap.strings, key) {
+            InlineCache::Proto1ExoticKey {
+                shape,
+                holder,
+                holder_shape,
+                slot,
+            }
+        } else {
+            InlineCache::Proto1 {
+                shape,
+                holder,
+                holder_shape,
+                slot,
+            }
         });
         return Some(value);
     }
@@ -496,11 +555,15 @@ fn fill_put_field(
     if flags.contains(PropFlags::ACCESSOR) || !flags.contains(PropFlags::WRITABLE) {
         return PutFieldResult::Slow;
     }
-    cell.set(InlineCache::Own {
-        shape: shape_id,
-        slot: slot as u32,
-        flags,
-    });
+    // The receiver is ordinary, so this write is right, but an entry for an
+    // exotic write key could answer for an exotic receiver later.
+    if !exotic_write_key(key) {
+        cell.set(InlineCache::Own {
+            shape: shape_id,
+            slot: slot as u32,
+            flags,
+        });
+    }
     objects.write(id).unwrap().props[slot] = value;
     PutFieldResult::Done
 }
@@ -867,6 +930,371 @@ mod tests {
                 InlineCache::Proto2 { middle, holder, .. } => Some((middle, holder)),
                 _ => None,
             })
+    }
+
+    #[test]
+    fn cached_prototype_length_does_not_shadow_array_length() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let options = EvalOptions::default();
+        let warm = r#"
+            const p = { length: 99 };
+            const o = Object.create(p);
+            const a = [1, 2, 3];
+            Object.setPrototypeOf(a, p);
+            function getLen(x) { return x.length; }
+            getLen(o);
+        "#;
+        assert_eq!(engine.eval_to_string(warm, options.clone()).unwrap(), "99");
+        assert!(cache_has(&engine, "getLen", |ic| matches!(
+            ic,
+            InlineCache::Proto1ExoticKey { .. }
+        )));
+        assert_eq!(engine.eval_to_string("getLen(a)", options).unwrap(), "3");
+    }
+
+    #[test]
+    fn exotic_receivers_miss_ordinary_caches() {
+        for (name, warm, read, expected, proto) in [
+            (
+                "array index",
+                r#"
+                const p = {0: 99};
+                const o = Object.setPrototypeOf({}, p);
+                const a = Object.setPrototypeOf([1, 2, 3], p);
+                function read(x) { const {0: value} = x; return value; }
+                read(o);
+            "#,
+                "read(a)",
+                "1",
+                true,
+            ),
+            (
+                "array constructed with prototype",
+                r#"
+                function Ctor() {}
+                Ctor.prototype = {length: 99};
+                const o = Object.create(Ctor.prototype);
+                const a = Reflect.construct(Array, [1, 2, 3], Ctor);
+                function read(x) { return x.length; }
+                read(o);
+            "#,
+                "read(a)",
+                "3",
+                true,
+            ),
+            (
+                "string reparented length",
+                r#"
+                const p = {length: 99};
+                const o = Object.create(p);
+                const s = Object.setPrototypeOf(new String('abc'), p);
+                function read(x) { return x.length; }
+                read(o);
+            "#,
+                "read(s)",
+                "3",
+                true,
+            ),
+            (
+                "string constructed index",
+                r#"
+                function Ctor() {}
+                Ctor.prototype = {0: 99};
+                const o = Object.create(Ctor.prototype);
+                Object.defineProperty(o, 'length', {value: 0});
+                const s = Reflect.construct(String, ['abc'], Ctor);
+                function read(x) { const {0: value} = x; return value; }
+                read(o);
+            "#,
+                "read(s)",
+                "a",
+                true,
+            ),
+            (
+                "string own length",
+                r#"
+                function Ctor() {}
+                Ctor.prototype = {};
+                const o = Object.create(Ctor.prototype);
+                Object.defineProperty(o, 'length', {value: 99});
+                const s = Reflect.construct(String, ['abc'], Ctor);
+                function read(x) { return x.length; }
+                read(o);
+            "#,
+                "read(s)",
+                "3",
+                false,
+            ),
+            (
+                "typed array length",
+                r#"
+                const p = {length: 99};
+                const o = Object.create(p);
+                const a = Object.setPrototypeOf(new Uint8Array([1, 2, 3]), p);
+                function read(x) { return x.length; }
+                read(o);
+            "#,
+                "read(a)",
+                "99",
+                true,
+            ),
+            (
+                "typed array index",
+                r#"
+                const p = {0: 99};
+                const o = Object.create(p);
+                const a = Object.setPrototypeOf(new Uint8Array([1, 2, 3]), p);
+                function read(x) { const {0: value} = x; return value; }
+                read(o);
+            "#,
+                "read(a)",
+                "1",
+                true,
+            ),
+            (
+                "typed array from array cache",
+                r#"
+                const p = {NaN: 99};
+                const a = Object.setPrototypeOf([], p);
+                const t = Object.setPrototypeOf(new Uint8Array(1), p);
+                function read(x) { return x.NaN; }
+                read(a);
+            "#,
+                "read(t)",
+                "undefined",
+                true,
+            ),
+            (
+                "typed array negative zero from array cache",
+                r#"
+                const p = {'-0': 99};
+                const a = Object.setPrototypeOf([], p);
+                const t = Object.setPrototypeOf(new Uint8Array(1), p);
+                function read(x) { const {'-0': value} = x; return value; }
+                read(a);
+            "#,
+                "read(t)",
+                "undefined",
+                true,
+            ),
+            (
+                "typed array fraction from array cache",
+                r#"
+                const p = {'1.5': 99};
+                const a = Object.setPrototypeOf([], p);
+                const t = Object.setPrototypeOf(new Uint8Array(1), p);
+                function read(x) { const {'1.5': value} = x; return value; }
+                read(a);
+            "#,
+                "read(t)",
+                "undefined",
+                true,
+            ),
+            (
+                "typed array infinity from array cache",
+                r#"
+                const p = {Infinity: 99};
+                const a = Object.setPrototypeOf([], p);
+                const t = Object.setPrototypeOf(new Uint8Array(1), p);
+                function read(x) { return x.Infinity; }
+                read(a);
+            "#,
+                "read(t)",
+                "undefined",
+                true,
+            ),
+            (
+                "mapped arguments index read",
+                r#"
+                const o = {0: 99};
+                Object.defineProperties(o, {
+                    length: {value: 1, writable: true, configurable: true},
+                    callee: {value: undefined, writable: true, configurable: true},
+                    [Symbol.iterator]: {value: undefined, writable: true, configurable: true}
+                });
+                function makeArgs(x) { x = 31; return arguments; }
+                const a = makeArgs(7);
+                function read(x) { const {0: value} = x; return value; }
+                read(o);
+            "#,
+                "read(a)",
+                "31",
+                false,
+            ),
+            (
+                "unmapped arguments index read",
+                r#"
+                function makeArgs(x) { 'use strict'; x = 31; return arguments; }
+                const a = makeArgs(7);
+                const o = Object.defineProperties({}, Object.getOwnPropertyDescriptors(a));
+                function read(x) { const {0: value} = x; return value; }
+                read(o);
+            "#,
+                "read(a)",
+                "7",
+                false,
+            ),
+        ] {
+            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+            let options = EvalOptions::default();
+            let warm_value = engine.eval_to_string(warm, options.clone()).unwrap();
+            let cache = cache_has(&engine, "read", |ic| {
+                if proto {
+                    matches!(
+                        ic,
+                        InlineCache::Proto1 { .. } | InlineCache::Proto1ExoticKey { .. }
+                    )
+                } else {
+                    matches!(
+                        ic,
+                        InlineCache::Own { .. } | InlineCache::OwnExoticKey { .. }
+                    )
+                }
+            });
+            let result = engine.eval_to_string(read, options).unwrap();
+            assert_eq!(
+                result, expected,
+                "{name}: warmed {warm_value}, cache entry present {cache}"
+            );
+        }
+    }
+
+    #[test]
+    fn exotic_keys_are_length_and_canonical_numeric_strings() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let exotic = [
+            "length",
+            "0",
+            "7",
+            "4294967294",
+            "4294967295",
+            "-1",
+            "-0",
+            "1.5",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1e+21",
+        ];
+        let plain = [
+            "push", "x", "01", "1.50", "+1", "-", "0x1", "1e21", " 1", "nan",
+        ];
+        let script = exotic
+            .iter()
+            .chain(&plain)
+            .map(|key| format!("o[{key:?}] = 1;"))
+            .collect::<String>();
+        engine
+            .eval(&format!("var o = {{}}; {script}"), EvalOptions::default())
+            .unwrap();
+        let heap = engine.runtime().heap();
+        let key = |text: &str| heap.atoms.find_str(&heap.strings, text).unwrap();
+        for text in exotic {
+            assert!(exotic_key(&heap.atoms, &heap.strings, key(text)), "{text}");
+            let index = matches!(text, "0" | "7");
+            assert_eq!(exotic_write_key(key(text)), index, "{text}");
+        }
+        for text in plain {
+            assert!(!exotic_key(&heap.atoms, &heap.strings, key(text)), "{text}");
+            assert!(!exotic_write_key(key(text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn array_method_reads_keep_the_prototype_hit() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let warm = r#"
+            var arr = [1, 2, 3];
+            function methods(a) { return [a.push, a.pop]; }
+            methods(arr);
+            methods(arr)[0] === Array.prototype.push;
+        "#;
+        assert_eq!(
+            engine.eval_to_string(warm, EvalOptions::default()).unwrap(),
+            "true"
+        );
+        let heap = engine.runtime().heap();
+        let function = fast_code(heap, &engine, "methods");
+        let fast = function.fast.as_ref().unwrap();
+        let site = |name: &str| {
+            let key = heap.atoms.find_str(&heap.strings, name).unwrap();
+            (0..fast.caches.len())
+                .find(|&i| super::super::compiled_key(heap, function, fast.ic_atoms[i]) == key)
+                .unwrap()
+        };
+        let (push, pop) = (site("push"), site("pop"));
+        let entry = fast.caches[push].get();
+        let InlineCache::Proto1 { holder, slot, .. } = entry else {
+            panic!("expected a first-prototype entry for push, found {entry:?}");
+        };
+        let push_fn = heap.object(holder).props[slot as usize];
+        let receiver = global_value(heap, engine.default_realm(), "arr");
+        // A hit answers from the entry without the key, so it gets the `pop`
+        // site's key. A miss would refill the entry and answer with `pop`.
+        let value = super::get_field(
+            heap,
+            function,
+            &fast.caches[push],
+            fast.ic_atoms[pop],
+            receiver,
+            engine.default_realm(),
+        );
+        assert_eq!(value, Some(push_fn));
+        assert!(matches!(
+            fast.caches[push].get(),
+            InlineCache::Proto1 { holder: h, slot: s, .. } if h == holder && s == slot
+        ));
+    }
+
+    #[test]
+    fn write_fills_leave_index_keys_uncached() {
+        // Scripts name no index key in a field write, so this points a
+        // compiled write at index 0 by hand.
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let script = "var o = {0: 1}; function w(x) { x.zz = 2; } w({zz: 0});";
+        engine.eval(script, EvalOptions::default()).unwrap();
+        let realm = engine.default_realm();
+        let heap = &mut engine.runtime_mut().heap;
+        let receiver = global_value(heap, realm, "o");
+        let w = global_value(heap, realm, "w").as_object().unwrap();
+        let ObjectData::BytecodeFunction(w) = &heap.object(w).data else {
+            panic!("expected a bytecode function");
+        };
+        let code = w.code;
+        let zz = heap.atoms.find_str(&heap.strings, "zz").unwrap();
+        let zero = PropKey::index(0).unwrap();
+        let compiled = heap
+            .bytecode
+            .write(code)
+            .unwrap()
+            .compiled
+            .as_mut()
+            .unwrap();
+        let named = compiled.atoms.iter().position(|&key| key == zz).unwrap();
+        compiled.atoms[named] = zero;
+        let function = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
+        let fast = function.fast.as_ref().unwrap();
+        let site = (0..fast.caches.len())
+            .find(|&i| function.key(fast.ic_atoms[i]) == zero)
+            .unwrap();
+        let cell = Cell::new(InlineCache::Empty);
+        let result = put_field(
+            &mut heap.objects,
+            &heap.shapes,
+            &heap.symbols,
+            &heap.symbol_registry,
+            heap.building_shapes,
+            function,
+            &cell,
+            fast.ic_atoms[site],
+            receiver,
+            Value::int32(5),
+        );
+        assert!(matches!(result, PutFieldResult::Done));
+        assert!(matches!(cell.get(), InlineCache::Empty));
+        let object = heap.object(receiver.as_object().unwrap());
+        let (slot, _) = heap.shape(object.shape).find(zero).unwrap();
+        assert_eq!(object.props[slot], Value::int32(5));
     }
 
     #[test]
