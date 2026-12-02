@@ -190,6 +190,50 @@ impl WordLike {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Dictionary {
+    Other,
+    Burmese,
+    Cj,
+    Complex,
+    Han,
+    Khmer,
+    Thai,
+}
+
+impl Dictionary {
+    pub(super) fn of(cp: u32) -> Self {
+        #[rustfmt::skip]
+        const VALUES: &[Dictionary] = &[
+            Dictionary::Other,
+            Dictionary::Burmese,
+            Dictionary::Cj,
+            Dictionary::Complex,
+            Dictionary::Han,
+            Dictionary::Khmer,
+            Dictionary::Thai,
+        ];
+        VALUES[super::class(include_bytes!("../../data/segment-dictionary.bin"), cp)]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Compatibility {
+    Other,
+    No,
+}
+
+impl Compatibility {
+    pub(super) fn of(cp: u32) -> Self {
+        #[rustfmt::skip]
+        const VALUES: &[Compatibility] = &[
+            Compatibility::Other,
+            Compatibility::No,
+        ];
+        VALUES[super::class(include_bytes!("../../data/segment-compatibility.bin"), cp)]
+    }
+}
+
 #[rustfmt::skip]
 pub(crate) static LOCALES: &[(&str, &str)] = &[
     ("af", "af"),

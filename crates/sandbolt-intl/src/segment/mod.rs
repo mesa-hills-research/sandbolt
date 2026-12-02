@@ -1,8 +1,11 @@
 //! Unicode text boundaries (UAX #29) over UTF-16 with CLDR sentence tailoring.
 
 mod data;
+mod dictionary;
 
-use data::{Grapheme, Indic, Pictographic, Sentence, Word, WordLike};
+pub use dictionary::{DictionaryPoint, WordSource, word_boundaries};
+
+use data::{Dictionary, Grapheme, Indic, Pictographic, Sentence, Word, WordLike};
 
 pub fn lookup_locale(locale: &crate::Locale) -> Option<&'static str> {
     let key = locale.base_name().to_ascii_lowercase();
@@ -86,7 +89,8 @@ where
     }
 }
 
-/// Finds a segment starting at a known boundary. `unit` reads one UTF-16 unit
+/// Finds a Unicode rule boundary. Use [`word_boundaries`] for dictionary breaks.
+/// `unit` reads one UTF-16 unit
 /// and can interrupt the scan, including reads made by lookahead rules.
 pub fn next_boundary<E>(
     granularity: Granularity,
@@ -100,7 +104,10 @@ pub fn next_boundary<E>(
     };
     let (end, word_like) = match granularity {
         Granularity::Grapheme => (grapheme(&mut text, first, next)?, false),
-        Granularity::Word => word(&mut text, first, next)?,
+        Granularity::Word => {
+            let rule = word(&mut text, start, first, next, false)?;
+            (rule.boundary.end, rule.boundary.word_like)
+        }
         Granularity::Sentence => (sentence(&mut text, tailoring, first, next)?, false),
     };
     Ok(Some(Boundary { end, word_like }))
@@ -187,12 +194,51 @@ impl Word {
     }
 }
 
+struct WordPoint {
+    kind: Word,
+    dictionary: Dictionary,
+    kana_kanji: bool,
+}
+
+impl WordPoint {
+    fn of(cp: u32, tailored: bool) -> Self {
+        let original = Word::of(cp);
+        let dictionary = if tailored {
+            Dictionary::of(cp)
+        } else {
+            Dictionary::Other
+        };
+        let kana_kanji = tailored
+            && (original == Word::Katakana
+                || dictionary == Dictionary::Han
+                || dictionary == Dictionary::Cj && original != Word::Extend);
+        let kind = match dictionary {
+            Dictionary::Han if matches!(original, Word::ALetter | Word::Extend) => Word::Other,
+            Dictionary::Cj if original == Word::ALetter => Word::Other,
+            script
+                if script.complex()
+                    && original != Word::Extend
+                    && Grapheme::of(cp) != Grapheme::Control =>
+            {
+                Word::ALetter
+            }
+            _ => original,
+        };
+        Self {
+            kind,
+            dictionary,
+            kana_kanji,
+        }
+    }
+}
+
 fn word_ahead<E>(
     text: &mut Text<impl FnMut(u32) -> Result<Option<u16>, E>>,
     mut i: u32,
+    tailored: bool,
 ) -> Result<Word, E> {
     while let Some((cp, next)) = text.at(i)? {
-        let kind = Word::of(cp);
+        let kind = WordPoint::of(cp, tailored).kind;
         if !kind.ignored() {
             return Ok(kind);
         }
@@ -201,19 +247,30 @@ fn word_ahead<E>(
     Ok(Word::Other)
 }
 
+struct RuleWord {
+    boundary: Boundary,
+    dictionary_start: Option<u32>,
+}
+
 fn word<E>(
     text: &mut Text<impl FnMut(u32) -> Result<Option<u16>, E>>,
+    start: u32,
     first: u32,
     mut i: u32,
-) -> Result<(u32, bool), E> {
+    tailored: bool,
+) -> Result<RuleWord, E> {
     use Word::*;
-    let mut left = Word::of(first);
+    let first_point = WordPoint::of(first, tailored);
+    let mut left = first_point.kind;
     let mut raw_left = left;
+    let mut kana_kanji = first_point.kana_kanji;
+    let mut dictionary_start = first_point.dictionary.has_trie().then_some(start);
     let mut before = Other;
     let mut ri_odd = left == RegionalIndicator;
     let mut word_like = left.word_like(first);
     while let Some((cp, next)) = text.at(i)? {
-        let right = Word::of(cp);
+        let point = WordPoint::of(cp, tailored);
+        let right = point.kind;
         // WB3–WB4 use adjacent code points. WB5 onward ignore Extend,
         // Format and Zwj except at the start of a segment.
         let join = if (raw_left, right) == (Cr, Lf) {
@@ -223,6 +280,7 @@ fn word<E>(
         } else if raw_left == Zwj && Pictographic::of(cp) == Pictographic::Yes
             || (raw_left, right) == (WSegSpace, WSegSpace)
             || right.ignored()
+            || kana_kanji && point.kana_kanji
         {
             true
         } else {
@@ -245,17 +303,20 @@ fn word<E>(
             {
                 true
             } else if left.letter() && right.mid_letter() {
-                word_ahead(text, next)?.letter()
+                word_ahead(text, next, tailored)?.letter()
             } else if left == HebrewLetter && right == DoubleQuote {
-                word_ahead(text, next)? == HebrewLetter
+                word_ahead(text, next, tailored)? == HebrewLetter
             } else if left_num && right.mid_number() {
-                word_ahead(text, next)? == Numeric
+                word_ahead(text, next, tailored)? == Numeric
             } else {
                 false
             }
         };
         if !join {
             break;
+        }
+        if point.dictionary.has_trie() {
+            dictionary_start.get_or_insert(i);
         }
         word_like |= right.word_like(cp);
         if !right.ignored() {
@@ -264,9 +325,13 @@ fn word<E>(
             left = right;
         }
         raw_left = right;
+        kana_kanji = point.kana_kanji;
         i = next;
     }
-    Ok((i, word_like))
+    Ok(RuleWord {
+        boundary: Boundary { end: i, word_like },
+        dictionary_start,
+    })
 }
 
 impl Sentence {
