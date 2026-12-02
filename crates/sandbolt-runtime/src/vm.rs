@@ -175,6 +175,24 @@ pub(crate) enum InlineCache {
         writable: bool,
         key: Value,
     },
+    /// An `Own` read entry for a key an exotic object can answer itself (see
+    /// `cache::exotic_key`). Exotic objects can share an ordinary object's
+    /// shape, so this entry answers only for an ordinary receiver. A variant
+    /// of its own keeps that check off the hits for every other key. Writes
+    /// need no such entry (see `cache::exotic_write_key`).
+    OwnExoticKey {
+        shape: ShapeId,
+        slot: u32,
+    },
+    /// A `Proto1` entry for a key an exotic object can answer itself, which
+    /// answers only for an ordinary receiver, as `OwnExoticKey` does. The fill
+    /// checked the holder for the key, and the holder can't change kind.
+    Proto1ExoticKey {
+        shape: ShapeId,
+        holder: ObjId,
+        holder_shape: ShapeId,
+        slot: u32,
+    },
 }
 
 impl CompiledFunc {
