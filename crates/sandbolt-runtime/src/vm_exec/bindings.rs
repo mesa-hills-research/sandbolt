@@ -916,6 +916,8 @@ pub(super) fn arguments(
     code: BcId,
     kind: ArgumentsKind,
 ) -> JsResult<Value> {
+    #[cfg(feature = "ctor-counts")]
+    crate::ctor_count::note(crate::ctor_count::Event::ArgumentsObject);
     let mapped = matches!(kind, ArgumentsKind::Mapped);
     let count = frame.arg_count as usize;
     let start = frame.base as usize + 2;
