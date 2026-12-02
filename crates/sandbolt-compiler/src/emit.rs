@@ -22,6 +22,9 @@ pub(crate) struct Scope {
     pub(crate) with_object: Option<u16>,
     pub(crate) eval_object: Option<u16>,
     pub(crate) parameter_end: bool,
+    /// The locals holding DisposeResources' needsAwait and hasAwaited flags,
+    /// for a scope with an `await using` declaration.
+    pub(crate) await_flags: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Copy)]

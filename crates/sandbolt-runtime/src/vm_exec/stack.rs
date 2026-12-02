@@ -76,13 +76,18 @@ pub(crate) fn capture_on_object<'s>(
         .map_or(1, |index| index + 1);
     if let Some(stack) = build_stack(ctx, ctx.get(target), skip, None, None)? {
         let stack = ctx.root(stack)?;
-        crate::builtins::define_data(
-            ctx,
-            target,
-            Atom::get("stack"),
-            stack,
-            PropFlags::WRITABLE | PropFlags::CONFIGURABLE,
-        )?;
+        // DefinePropertyOrThrow: a non-extensible object without the property, or a
+        // non-configurable `stack`, rejects it.
+        let desc = property::PropertyDescriptor {
+            value: Some(stack),
+            writable: Some(true),
+            enumerable: Some(false),
+            configurable: Some(true),
+            ..Default::default()
+        };
+        if !property::define_own_property(ctx, target, Atom::get("stack"), desc)? {
+            return Err(ctx.throw_type_error("cannot define property stack"));
+        }
     }
     Ok(())
 }

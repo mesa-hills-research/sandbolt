@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use sandbolt_bytecode::{BuiltinAtom, Instruction, Opcode, Operands, UnitAtom};
+use sandbolt_bytecode::{BuiltinAtom, FOR_OF_STEP, Instruction, Opcode, Operands, UnitAtom};
 
 use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
 use crate::vm::{CompiledFunc, InlineCache};
@@ -1564,7 +1564,10 @@ impl FastProgram {
                         FastOp::Delete
                     }
                     (ForOfStart, _) => FastOp::ForOfStart,
-                    (ForOfNext, Operands::Unsigned(skip)) => FastOp::ForOfNext(skip as u16),
+                    // A dense array's step reads no getter, so it can read the value it drops.
+                    (ForOfNext, Operands::Unsigned(skip)) => {
+                        FastOp::ForOfNext((skip & !u32::from(FOR_OF_STEP)) as u16)
+                    }
                     (IteratorClose, _) => FastOp::IteratorClose,
                     (ForInNext, _) => FastOp::ForInNext,
                     (Object, _) => FastOp::NewObject,

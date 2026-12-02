@@ -253,15 +253,70 @@ fn minimal_image_has_stable_wire_bytes() {
         ..ProgramImage::default()
     };
     let mut expected = IMAGE_MAGIC.to_vec();
-    expected.extend([3, 0, 0, 1]); // version, entry, atoms, functions
+    expected.extend([4, 0, 0, 1]); // version, entry, atoms, functions
     expected.extend([0; 14]); // function header and empty tables
     expected.extend([1, 0x29]); // code length and return_undef
     expected.extend([0; 5]); // empty debug info and module table
     assert_eq!(encode_image(&image).unwrap(), expected);
     assert_eq!(decode_image(&expected).unwrap(), image);
-    assert_eq!(IMAGE_VERSION, 3);
-    expected[IMAGE_MAGIC.len()] = 2;
-    assert_eq!(decode_image(&expected).unwrap(), image);
+    assert_eq!(IMAGE_VERSION, 4);
+    for old in [2, 3] {
+        expected[IMAGE_MAGIC.len()] = old;
+        assert_eq!(decode_image(&expected).unwrap(), image);
+    }
+    expected[IMAGE_MAGIC.len()] = 5;
+    assert_eq!(
+        decode_image(&expected).unwrap_err().kind,
+        CodecErrorKind::UnsupportedVersion(5)
+    );
+}
+
+#[test]
+fn older_images_with_changed_instructions_are_refused() {
+    use Opcode::*;
+    // Version 3 used the bytes of phased_import and get_ref for import_source
+    // and import_defer, and its eval took no `this` below the callee.
+    let import = [
+        Undefined as u8,
+        Undefined as u8,
+        PhasedImport as u8,
+        1,
+        Return as u8,
+    ];
+    let eval = [
+        Undefined as u8,
+        Undefined as u8,
+        Eval as u8,
+        0,
+        0,
+        0,
+        0,
+        Nip as u8,
+        Return as u8,
+    ];
+    for (code, byte, name) in [
+        (&import[..], PhasedImport as u8, "import_source"),
+        (&import[..], GetRef as u8, "import_defer"),
+        (&eval[..], Eval as u8, "eval"),
+    ] {
+        let image = ProgramImage {
+            functions: vec![FunctionBytecode {
+                code: code.to_vec(),
+                stack_size: 2,
+                ..FunctionBytecode::default()
+            }],
+            ..ProgramImage::default()
+        };
+        let mut encoded = encode_image(&image).unwrap();
+        assert_eq!(decode_image(&encoded).unwrap(), image);
+        encoded[IMAGE_MAGIC.len()] = 3;
+        let at = encoded.windows(code.len()).position(|w| w == code).unwrap();
+        encoded[at + 2] = byte;
+        assert_eq!(
+            decode_image(&encoded).unwrap_err().kind,
+            CodecErrorKind::ChangedInstruction(3, name)
+        );
+    }
 }
 
 #[test]
@@ -295,11 +350,11 @@ fn rejects_invalid_magic_tags_versions_and_leb128() {
             CodecErrorKind::IntegerOverflow,
         ),
         (
-            &[2, 0, 0xff, 0xff, 0xff, 0xff, 0x0f],
+            &[4, 0, 0xff, 0xff, 0xff, 0xff, 0x0f],
             CodecErrorKind::Truncated,
         ),
         (
-            &[2, 0, 1, 0xff, 0],
+            &[4, 0, 1, 0xff, 0],
             CodecErrorKind::InvalidTag("string", 0xff),
         ),
     ] {

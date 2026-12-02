@@ -1,7 +1,13 @@
 //! Final VM instructions and their little-endian operand layouts.
 //!
 //! Several language features share instructions. `special_object` loads
-//! `import.meta` with selector 6. `import` performs dynamic import. `apply`
+//! `import.meta` with selector 6. Unlike QuickJS-ng's, `eval` and
+//! `apply_eval` read the call reference's `this` below the callee, which a
+//! function other than %eval% receives. `import` performs dynamic import, and
+//! `phased_import` does so in the source (1) or defer (2) phase. `get_ref`
+//! reads a name that direct eval code resolves at run time as a call
+//! reference, pushing the `with` object that holds it, or `undefined`, and
+//! the value. `apply`
 //! and `apply_eval` consume argument arrays, including spread calls. Class
 //! field initializers and static blocks are closures created by ordinary
 //! function and class instructions. Temporary scope and label operations
@@ -357,8 +363,8 @@ opcodes! {
     TypeofIsFunction, "typeof_is_function", 1, 1, 1, None;
 
     // Sandbolt extensions.
-    ImportSource, "import_source", 1, 2, 1, None;
-    ImportDefer, "import_defer", 1, 2, 1, None;
+    PhasedImport, "phased_import", 2, 2, 1, U8;
+    GetRef, "get_ref", 5, 0, 2, Atom;
     DecoratorStep, "decorator_step", 2, 8, 1, U8;
     DecoratorOperation, "decorator_operation", 2, 3, 1, U8;
 }
@@ -368,6 +374,12 @@ pub const OPCODE_COUNT: usize = Opcode::ALL.len() - 1;
 
 /// A block function mirrored into the variable environment by sloppy eval.
 pub const ANNEX_B_VAR: u8 = 0x10;
+
+/// A `for_of_next` operand bit, added to the count of values above the
+/// iterator record. The step calls `next` and reads `done` but leaves the
+/// result's `value` unread, as an elision in an array pattern does, and
+/// pushes `undefined` in its place.
+pub const FOR_OF_STEP: u8 = 0x80;
 
 impl Opcode {
     /// Looks up an executable opcode. The zero sentinel is not executable.

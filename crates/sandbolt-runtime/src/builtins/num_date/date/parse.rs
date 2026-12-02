@@ -136,9 +136,17 @@ fn legacy(text: &[u8]) -> Option<Parsed> {
                     has_time = true;
                     fields[3] = value;
                     fields[4] = s.digits(1, 2)?;
+                    let mut fraction = false;
                     if s.eat(b':') {
                         fields[5] = s.digits(1, 2)?;
+                        let before = s.0.len();
                         fields[6] = s.milliseconds();
+                        fraction = s.0.len() != before;
+                    }
+                    // As in V8, only a zone or an offset may directly follow whole minutes
+                    // or seconds, so `1:30PM` and `1:30(comment)` are rejected.
+                    if !fraction && !matches!(s.peek(), 0 | b' ' | b'Z' | b'z' | b'+' | b'-') {
+                        return None;
                     }
                 } else {
                     if negative && value == 0 {
@@ -156,10 +164,14 @@ fn legacy(text: &[u8]) -> Option<Parsed> {
             }
             b',' => s.advance(),
             b'(' => {
+                // A comment ends at its matching parenthesis or at the end of the text.
                 s.advance();
                 let mut depth = 1;
                 while depth != 0 {
-                    match *s.0.first()? {
+                    let Some(&c) = s.0.first() else {
+                        break;
+                    };
+                    match c {
                         b'(' => depth += 1,
                         b')' => depth -= 1,
                         _ => {}

@@ -369,6 +369,23 @@ fn captured_stack_filters_frames_and_honors_own_stack() {
 }
 
 #[test]
+fn captured_stack_throws_when_the_target_rejects_the_property() {
+    assert_eq!(
+        run(r#"
+        const capture = target => {
+            try { Error.captureStackTrace(target); return typeof target.stack; }
+            catch (error) { return error.name; }
+        };
+        const fixed = {};
+        Object.defineProperty(fixed, 'stack', { value: 1, writable: true });
+        [capture({}), capture(Object.preventExtensions({})), capture(Object.seal({ stack: 1 })),
+         capture(fixed), capture(new Proxy({}, { defineProperty: () => false }))].join()
+        "#),
+        "string,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
 fn syntax_and_iterator_frames_keep_the_source_location() {
     assert_eq!(
         run(r#"
@@ -1790,6 +1807,49 @@ fn direct_eval_distinguishes_parameter_and_body_environments() {
 }
 
 #[test]
+fn array_pattern_elisions_step_without_reading_values() {
+    assert_eq!(
+        run(r#"
+        let log;
+        const iterable = (count, bad) => ({ [Symbol.iterator]() {
+            let i = 0;
+            return {
+                next(...args) {
+                    log.push('next' + args.length);
+                    if (++i === bad) return 1;
+                    return {
+                        get done() { log.push('done' + i); return i > count; },
+                        get value() { log.push('value' + i); return i; },
+                    };
+                },
+                return() { log.push('return'); return {}; },
+            };
+        } });
+        const trace = f => {
+            log = [];
+            try { log.push('=' + f()); } catch (error) { log.push(error.name); }
+            return log.join(' ');
+        };
+        let a, b;
+        [trace(() => { [,] = iterable(5); }),
+         trace(() => { [a, , b] = iterable(5); return [a, b]; }),
+         trace(() => { var [, , ,] = iterable(1); }),
+         trace(() => { var [, ...rest] = iterable(2); return rest; }),
+         trace(() => (([, x]) => x)(iterable(3))),
+         trace(() => { [, ,] = iterable(5, 2); }),
+         trace(() => { var [, x, , y] = [1, 2, , 4]; return [x, y]; })].join('\n')
+        "#),
+        "next0 done1 return =undefined\n\
+         next0 done1 value1 next0 done2 next0 done3 value3 return =1,3\n\
+         next0 done1 next0 done2 =undefined\n\
+         next0 done1 next0 done2 value2 next0 done3 =2\n\
+         next0 done1 next0 done2 value2 return =2\n\
+         next0 done1 next0 TypeError\n\
+         =2,4"
+    );
+}
+
+#[test]
 fn body_function_declarations_replace_rest_and_destructured_parameters() {
     assert_eq!(
         run(r#"
@@ -1882,6 +1942,47 @@ fn direct_eval_respects_catch_and_with_scopes() {
         [inCatch(), inDestructuredCatch(), withObject()].join(',')
         "#),
         "2:2,SyntaxError,1:5:5:4"
+    );
+}
+
+#[test]
+fn eval_code_calls_with_object_properties_with_the_object_as_this() {
+    assert_eq!(
+        run(r#"
+        const o = { f() { return this === o ? 'o' : String(this); } };
+        const t = fn => { try { return fn(); } catch (error) { return error.name; } };
+        [t(() => { with (o) return eval('f()'); }),
+         t(() => { const f = () => 'local'; with (o) return eval('f()'); }),
+         t(() => { with (o) { let f = function () { 'use strict'; return String(this); };
+                               return eval('f()'); } }),
+         t(() => { eval("var h = function () { 'use strict'; return String(this); }");
+                   with ({}) return eval('h()'); }),
+         t(() => { with (o) return eval('nosuch()'); }),
+         t(() => { with ({ f() { return 'p'; }, [Symbol.unscopables]: { f: true } })
+                       return eval('typeof f'); }),
+         t(() => { let k; with (o) k = eval('() => f()'); return k(); }),
+         t(() => { with (o) return eval('eval("f()")'); }),
+         t(() => { with (o) return eval('[f``, f?.(), f(...[])].join()'); })].join(',')
+        "#),
+        "o,o,undefined,undefined,ReferenceError,undefined,o,o,o,o,o"
+    );
+}
+
+#[test]
+fn an_eval_call_through_with_passes_the_object_to_other_functions() {
+    assert_eq!(
+        run(r#"
+        const o = { eval(...args) { return [this === o, args.length].join(':'); } };
+        const x = 'outer';
+        [(() => { with (o) return eval(); })(),
+         (() => { with (o) return eval(...[1, 2]); })(),
+         (() => { with (o) return eval('eval(3)'); })(),
+         (() => { var eval = function () { 'use strict'; return String(this); }; return eval(); })(),
+         (() => { const x = 'local'; with ({ eval }) return eval('x'); })(),
+         (() => { const x = 'local'; with ({}) return [eval('x'), eval(...['x'])].join(':'); })()]
+            .join(',')
+        "#),
+        "true:0,true:2,true:1,undefined,local,local:local"
     );
 }
 

@@ -262,11 +262,11 @@ impl Emitter<'_> {
                 } else {
                     self.plain(Undefined);
                 }
-                self.plain(match phase {
-                    sandbolt_syntax::ImportPhase::Evaluation => Import,
-                    sandbolt_syntax::ImportPhase::Source => ImportSource,
-                    sandbolt_syntax::ImportPhase::Defer => ImportDefer,
-                });
+                match phase {
+                    sandbolt_syntax::ImportPhase::Evaluation => self.plain(Import),
+                    sandbolt_syntax::ImportPhase::Source => self.unsigned(PhasedImport, 1),
+                    sandbolt_syntax::ImportPhase::Defer => self.unsigned(PhasedImport, 2),
+                }
             }
             Expr::Yield { argument, delegate } => self.yield_expression(*argument, *delegate)?,
         }
@@ -812,8 +812,9 @@ impl Emitter<'_> {
             self.plain(Dup);
             false
         } else if direct {
-            self.read(BuiltinAtom::Eval.id());
-            false
+            // A function other than %eval% runs as an ordinary call with the
+            // reference's `this`, which the eval instructions read below the callee.
+            self.callee(callee, chain)?
         } else {
             self.callee(callee, chain)?
         };
@@ -841,6 +842,8 @@ impl Emitter<'_> {
             }
             if tail {
                 self.plain(Return);
+            } else if direct {
+                self.plain(Nip);
             }
         } else {
             for &arg in args {
@@ -857,9 +860,7 @@ impl Emitter<'_> {
                     arguments: argc,
                     scope: self.f().scope,
                 });
-                if tail {
-                    self.plain(Return);
-                }
+                self.plain(if tail { Return } else { Nip });
             } else {
                 self.op(
                     if constructor || super_call {

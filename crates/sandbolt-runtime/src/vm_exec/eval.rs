@@ -43,6 +43,7 @@ pub(crate) fn compile_indirect(
             allow_super_property: false,
             allow_super_call: false,
             in_class_field_init: false,
+            in_with: false,
         },
         ..parse_options(ctx.runtime, &EvalOptions::default())
     };
@@ -98,13 +99,18 @@ pub(super) fn execute(
         ..Default::default()
     };
     let field_context = f.class_field_context;
-    let goal = ParseGoal::DirectEval {
-        allow_new_target: f.flags.new_target_allowed || field_context,
-        allow_super_property: f.flags.super_allowed,
-        allow_super_call: f.flags.super_call_allowed,
-        in_class_field_init: field_context,
-    };
+    let flags = f.flags;
     let environment = environment(ctx, caller, scope)?;
+    let goal = ParseGoal::DirectEval {
+        allow_new_target: flags.new_target_allowed || field_context,
+        allow_super_property: flags.super_allowed,
+        allow_super_call: flags.super_call_allowed,
+        in_class_field_init: field_context,
+        in_with: environment
+            .bindings
+            .iter()
+            .any(|binding| matches!(binding, EvalBinding::Object { with: true, .. })),
+    };
     let mut parse = ParseOptions {
         goal,
         ..parse_options(ctx.runtime, &options)
@@ -449,7 +455,8 @@ pub(super) fn lookup(
                     Ok(true)
                 })?;
                 if found {
-                    return Ok(Some(ResolvedBinding::property(Value::object(id))));
+                    let binding = ResolvedBinding::property(Value::object(id));
+                    return Ok(Some(if with { binding.with_base() } else { binding }));
                 }
             }
             _ => {}

@@ -742,7 +742,7 @@ impl Compiler<'_, '_> {
         })
     }
 
-    fn has_named(&mut self) -> bool {
+    pub(crate) fn has_named(&mut self) -> bool {
         self.named || self.total().1
     }
 

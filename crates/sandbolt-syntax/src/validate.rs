@@ -103,6 +103,7 @@ pub(crate) fn validate(source: &SourceText, opts: ParseOptions, program: &Parsed
         allow_super_property,
         allow_super_call,
         in_class_field_init,
+        ..
     } = opts.goal
     {
         ctx.new_target = allow_new_target;
