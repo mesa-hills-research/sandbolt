@@ -1,6 +1,7 @@
+use super::storage::CHUNK;
 use super::{
     BigInt, BigIntError, BigIntHost, Buffer, MAX_BITS, Magnitude, Scope, TOO_LARGE, WORD_BITS,
-    extend, negative, normalize, sign_word,
+    extend, mul, negative, normalize, sign_word,
 };
 
 impl BigInt {
@@ -12,6 +13,7 @@ impl BigInt {
         let scope = Scope::new(host);
         let mut result = scope.filled(self.limbs.len(), 0)?;
         for (out, &word) in result.iter_mut().zip(&self.limbs) {
+            scope.step()?;
             *out = !word;
         }
         Self::finish(result)
@@ -165,6 +167,7 @@ impl BigInt {
             let part = amount % WORD_BITS;
             let mut result = scope.filled(self.limbs.len() - whole, 0)?;
             for (i, out) in result.iter_mut().enumerate() {
+                scope.step()?;
                 *out = self.limbs[i + whole] >> part;
                 if part != 0 {
                     *out |= extend(&self.limbs, i + whole + 1) << (WORD_BITS - part);
@@ -200,6 +203,7 @@ impl BigInt {
         let scope = Scope::new(host);
         let mut result = scope.filled(self.limbs.len().max(other.limbs.len()), 0)?;
         for (i, out) in result.iter_mut().enumerate() {
+            scope.step()?;
             *out = op(extend(&self.limbs, i), extend(&other.limbs, i));
         }
         Self::finish(result)
@@ -235,6 +239,7 @@ impl BigInt {
         let len = bits.div_ceil(WORD_BITS);
         let mut result = scope.filled(len, 0)?;
         for (i, out) in result.iter_mut().enumerate() {
+            scope.step()?;
             *out = extend(&self.limbs, i);
         }
         let shift = len * WORD_BITS - bits;
@@ -262,6 +267,7 @@ fn add_words(
     let inv = if subtract { u64::MAX } else { 0 };
     let mut carry = u128::from(subtract);
     for (i, out) in result.iter_mut().enumerate() {
+        scope.step()?;
         let sum = extend(a, i) as u128 + (extend(b, i) ^ inv) as u128 + carry;
         *out = sum as u64;
         carry = sum >> WORD_BITS;
@@ -284,7 +290,10 @@ pub(super) fn left_words<'s, 'h>(
     let part = amount % WORD_BITS;
     let len = a.len() + whole;
     let mut result = scope.filled(len, 0)?;
-    result[whole..].copy_from_slice(a);
+    for (out, chunk) in result[whole..].chunks_mut(CHUNK).zip(a.chunks(CHUNK)) {
+        scope.steps(chunk.len())?;
+        out.copy_from_slice(chunk);
+    }
     if part != 0 {
         let high = shift_words(&mut result[whole..], part as u32, scope)?;
         let extra = high | (sign_word(a) << part);
@@ -311,12 +320,31 @@ fn mul_words<'s, 'h>(
     b: &[u64],
     scope: &'s Scope<'h>,
 ) -> Result<Buffer<'s, 'h, u64>, BigIntError> {
+    mul_words_with(a, b, mul::THRESHOLDS, scope)
+}
+
+/// Multiplies two's complement limbs, by Karatsuba's method from the given
+/// operand lengths.
+pub(super) fn mul_words_with<'s, 'h>(
+    a: &[u64],
+    b: &[u64],
+    t: mul::Thresholds,
+    scope: &'s Scope<'h>,
+) -> Result<Buffer<'s, 'h, u64>, BigIntError> {
     scope.poll()?;
     if a == [0] || b == [0] {
         return scope.filled(1, 0);
     }
-    if Magnitude::new(a).bit_len() + Magnitude::new(b).bit_len() - 1 > MAX_BITS {
+    let (ma, mb) = (Magnitude::new(a), Magnitude::new(b));
+    if ma.bit_len() + mb.bit_len() - 1 > MAX_BITS {
         return Err(TOO_LARGE);
+    }
+    let shorter = ma.len().min(mb.len());
+    if shorter >= t.mul.min(t.square_base) {
+        let same = a == b;
+        if shorter >= if same { t.square_base } else { t.mul } {
+            return mul_large(&ma, &mb, same, t, scope);
+        }
     }
     let mut result = scope.filled(a.len() + b.len(), 0)?;
     for (i, &x) in a.iter().enumerate() {
@@ -336,6 +364,41 @@ fn mul_words<'s, 'h>(
     if negative(b) {
         sub_mul(&mut result[b.len()..], a, 1, scope)?;
     }
+    normalize(&mut result)?;
+    Ok(result)
+}
+
+/// Multiplies magnitudes by Karatsuba's method and gives the product the
+/// sign.
+fn mul_large<'s, 'h>(
+    a: &Magnitude<'_>,
+    b: &Magnitude<'_>,
+    same: bool,
+    t: mul::Thresholds,
+    scope: &'s Scope<'h>,
+) -> Result<Buffer<'s, 'h, u64>, BigIntError> {
+    let magnitude = |m: &Magnitude<'_>| -> Result<Buffer<'s, 'h, u64>, BigIntError> {
+        let mut words = scope.filled(m.len(), 0)?;
+        copy_words(m, &mut words, scope)?;
+        Ok(words)
+    };
+    let x = magnitude(a)?;
+    // One more limb than the product, for a sign bit.
+    let mut result = scope.filled(a.len() + b.len() + 1, 0)?;
+    let product = &mut result[..a.len() + b.len()];
+    if same {
+        mul::square(product, &x, t, scope)?;
+    } else {
+        let y = magnitude(b)?;
+        let (long, short) = if x.len() >= y.len() {
+            (&x, &y)
+        } else {
+            (&y, &x)
+        };
+        mul::mul(product, long, short, t, scope)?;
+    }
+    drop(x);
+    apply_sign(&mut result, a.negative ^ b.negative, scope)?;
     normalize(&mut result)?;
     Ok(result)
 }

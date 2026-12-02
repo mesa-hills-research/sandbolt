@@ -4,6 +4,9 @@
 
 mod arithmetic;
 mod convert;
+mod mul;
+#[cfg(test)]
+mod mul_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -11,8 +14,9 @@ mod tests;
 use crate::storage::{Buffer, Scope};
 use std::cmp::Ordering;
 
-/// Maximum bit length of a BigInt's magnitude.
-pub const MAX_BITS: usize = 1 << 20;
+/// Maximum bit length of a BigInt's magnitude: V8's `BigInt::kMaxBits`, the
+/// most 64-bit limbs below 2^30 bits.
+pub const MAX_BITS: usize = ((1 << 30) - 1) / 64 * 64;
 const WORD_BITS: usize = u64::BITS as usize;
 const MAX_LIMBS: usize = MAX_BITS / WORD_BITS;
 const TOO_LARGE: BigIntError = BigIntError::RangeError("BigInt is too large");
@@ -177,6 +181,7 @@ fn extend(limbs: &[u64], i: usize) -> u64 {
 fn normalize(limbs: &mut Buffer<'_, '_, u64>) -> Result<(), BigIntError> {
     let mut len = limbs.len();
     while len > 1 && limbs[len - 1] == sign_word(&limbs[..len - 1]) {
+        limbs.step()?;
         len -= 1;
     }
     limbs.truncate(len);

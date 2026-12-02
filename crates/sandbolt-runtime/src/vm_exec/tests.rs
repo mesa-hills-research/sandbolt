@@ -541,9 +541,9 @@ fn short_bigint_arithmetic_keeps_js_signs_and_range_errors() {
         let x = -37n, y = 2n, n = -2n;
         let result = [x + y, x - y, x * y, x / y, x % y, -x / n, -x % n,
             x & y, x | y, x ^ y, ~x, x << n, x >> n, x >> 64n, 3n >> -64n,
-            (-1n) ** 70368744177663n, y ** 45n, y ** 46n, 0n << 1048576n];
+            (-1n) ** 70368744177663n, y ** 45n, y ** 46n, 0n << 1073741760n];
         for (const op of [() => x / 0n, () => x % 0n, () => y ** -1n,
-            () => x >>> 1n, () => 1n << 1048576n]) {
+            () => x >>> 1n, () => 1n << 1073741760n]) {
             try { op(); } catch (e) { result.push(e.name); }
         }
         result.join('|');

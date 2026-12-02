@@ -561,6 +561,9 @@ fn limits(file: &str) -> EngineLimits {
         | "test/mozilla/data/js1_5/Regress/regress-367561-01.js"
         // Object and array chains each have 250,000 levels at collection.
         | "test/webkit/fast/js/nested-object-gc.js" => limits.heap_bytes = 512 << 20,
+        // 2n ** 1000000000n is a BigInt of about 125 MB, and storing it counts
+        // a second copy of its limbs for a moment.
+        "test/mjsunit/harmony/bigint/regressions.js" => limits.heap_bytes = 256 << 20,
         _ => {}
     }
     limits

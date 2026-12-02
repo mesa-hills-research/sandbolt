@@ -275,6 +275,7 @@ impl<'p> Compiler<'p, '_> {
         let mut stack = Vec::new();
         self.open_class(&mut stack)?;
         loop {
+            self.budget.step()?;
             let frame = stack.last_mut().expect("class frame");
             if self.at(0) == b']' {
                 self.pos += 1;
@@ -493,7 +494,7 @@ impl<'p> Compiler<'p, '_> {
                 }
                 // A pattern with a group name is parsed with NamedCaptureGroups, where `\k`
                 // is no identity escape (Annex B.1.2), in a class as well.
-                if self.unicode() || (escaped == b'k' && self.has_named()) {
+                if self.unicode() || (escaped == b'k' && self.has_named()?) {
                     return Err(syntax("invalid escape sequence in regular expression"));
                 }
             }

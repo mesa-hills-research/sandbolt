@@ -2,15 +2,38 @@ use crate::{RegExpError, RegExpHost};
 use std::mem::size_of;
 
 type Result<T> = std::result::Result<T, RegExpError>;
+/// Steps of compiling, checking or lowering a pattern between polls.
+const STEPS_PER_POLL: u32 = 1024;
 
 pub(crate) struct Budget<'a> {
     pub(crate) host: &'a mut dyn RegExpHost,
     charged: usize,
+    steps: u32,
 }
 
 impl<'a> Budget<'a> {
     pub(crate) fn new(host: &'a mut dyn RegExpHost) -> Self {
-        Self { host, charged: 0 }
+        Self {
+            host,
+            charged: 0,
+            steps: 0,
+        }
+    }
+
+    /// Counts one step of work that grows with the pattern, and asks the host
+    /// whether to stop every `STEPS_PER_POLL` steps.
+    #[inline]
+    pub(crate) fn step(&mut self) -> Result<()> {
+        self.steps += 1;
+        if self.steps < STEPS_PER_POLL {
+            return Ok(());
+        }
+        self.steps = 0;
+        if self.host.poll_interrupt() {
+            Err(RegExpError::Interrupted)
+        } else {
+            Ok(())
+        }
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<()> {

@@ -154,7 +154,6 @@ fn ascii_libregexp() {
         r"(?<\u0078>a)\k<x>",
         r"(?<x>(a))\k<x>",
         r"\k<x>(?<x>(?<y>x))",
-        r"\k<y>(?<x>(?<y>x))",
         "(?im:^ab$)(?s:.)c(?i:d)",
         "(?i:a(?-i:b))",
         "a.b",

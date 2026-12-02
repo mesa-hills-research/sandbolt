@@ -288,6 +288,8 @@ fn as_n_truncates_and_extends_across_word_edges() {
 
 #[test]
 fn max_bits_is_a_magnitude_limit() {
+    // V8's BigInt::kMaxBits.
+    assert_eq!(MAX_BITS, 1_073_741_760);
     let host = &mut UnlimitedBigIntHost;
     let max = power_of_two(MAX_BITS - 1);
     let neg = max.neg(host).unwrap();
@@ -311,11 +313,19 @@ fn max_bits_is_a_magnitude_limit() {
     assert_eq!(int(3).pow(&int(MAX_BITS as i128), host), Err(TOO_LARGE));
     assert_eq!(max.mul(&int(1), host).unwrap(), max);
     assert_eq!(max.divrem(&int(-1), host).unwrap(), (neg, int(0)));
+}
+
+#[test]
+#[ignore = "builds strings of a billion digits"]
+fn max_bits_limits_strings() {
+    let host = &mut UnlimitedBigIntHost;
+    let max = power_of_two(MAX_BITS - 1);
     let mut binary = max.to_string_radix(2, host).unwrap();
     assert_eq!(binary.len(), MAX_BITS);
     assert_eq!(BigInt::parse_radix(&binary, 2, host).unwrap(), max);
     binary.push('0');
     assert_eq!(BigInt::parse_radix(&binary, 2, host), Err(TOO_LARGE));
+    drop(binary);
     assert_eq!(
         BigInt::parse_radix(&"1".repeat(MAX_BITS + 1), 3, host),
         Err(TOO_LARGE)
@@ -481,14 +491,14 @@ fn negative_float_comparisons_reverse_exponent_order() {
 }
 
 #[derive(Default)]
-struct TestHost {
-    used: usize,
-    peak: usize,
-    charges: usize,
-    polls: usize,
-    limit: Option<usize>,
-    fail_at: Option<usize>,
-    interrupt_at: Option<usize>,
+pub(super) struct TestHost {
+    pub(super) used: usize,
+    pub(super) peak: usize,
+    pub(super) charges: usize,
+    pub(super) polls: usize,
+    pub(super) limit: Option<usize>,
+    pub(super) fail_at: Option<usize>,
+    pub(super) interrupt_at: Option<usize>,
 }
 
 impl BigIntHost for TestHost {
@@ -627,6 +637,22 @@ fn host_interrupts_inner_loops_and_releases_scratch() {
     check(7, |h| BigInt::parse_radix(&"100100001".repeat(120), 2, h));
     check(2, |h| a.to_string_radix(36, h));
     check(2, |h| a.to_string_radix(8, h));
+    // Operations that go once over each limb poll too.
+    let big = hex(&"feedface9abcdef0".repeat(2000));
+    let negative = big.neg(&mut UnlimitedBigIntHost).unwrap();
+    check(1, |h| big.add(&big, h));
+    check(1, |h| big.sub(&int(1), h));
+    check(1, |h| negative.neg(h));
+    check(1, |h| big.bitand(&negative, h));
+    check(1, |h| big.bitxor(&int(-1), h));
+    check(1, |h| big.bitnot(h));
+    check(1, |h| big.sar(&int(3), h));
+    check(1, |h| negative.as_uint_n(64 * 1500, h));
+    // So do the fills and copies of large results.
+    let power = power_of_two(262_144);
+    check(1, |h| power.shl(&int(64 * 4096), h));
+    check(1, |h| power.as_int_n(1 << 20, h));
+    check(1, |h| power.as_uint_n(1 << 20, h));
     let mut host = TestHost {
         interrupt_at: Some(1),
         ..TestHost::default()

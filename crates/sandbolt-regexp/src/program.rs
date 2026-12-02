@@ -84,7 +84,7 @@ pub(crate) enum Inst {
     },
     BackRef {
         at: u32,
-        count: u8,
+        count: u16,
         backward: bool,
         ignore: bool,
     },
@@ -139,7 +139,8 @@ pub(crate) struct Program {
     pub(crate) classes: Vec<Class>,
     pub(crate) ranges: Vec<(u32, u32)>,
     pub(crate) units: Vec<u16>,
-    pub(crate) refs: Vec<u8>,
+    /// The captures of each `BackRef`, `refs[at..at + count]`.
+    pub(crate) refs: Vec<u16>,
     /// The VM tries each start position itself: the bytecode began with
     /// libregexp's `SplitGoto; Any; Goto` loop, which lowering left out.
     pub(crate) search: bool,
@@ -156,7 +157,7 @@ impl Program {
             + self.classes.capacity() * size_of::<Class>()
             + self.ranges.capacity() * size_of::<(u32, u32)>()
             + self.units.capacity() * size_of::<u16>()
-            + self.refs.capacity()
+            + self.refs.capacity() * size_of::<u16>()
     }
 
     #[inline]
@@ -262,6 +263,7 @@ pub(crate) fn lower(h: &Header<'_>, budget: &mut Budget<'_>) -> Result<Program> 
     let mut ops = Vec::new();
     let mut pc = 0;
     while pc < body.len() {
+        budget.step()?;
         let op = Op::decode(body[pc]).expect("validated opcode");
         budget.push(&mut ops, (pc, op))?;
         pc = op.end(body, pc).expect("validated operands");
@@ -340,9 +342,11 @@ impl Lowering<'_> {
     fn run(&mut self, first: usize, budget: &mut Budget<'_>) -> Result<()> {
         let mut i = first;
         while i < self.ops.len() {
+            budget.step()?;
             i = self.lower_at(i, budget)?;
         }
         for k in 0..self.fixups.len() {
+            budget.step()?;
             let at = self.fixups[k] as usize;
             let map = |t: u32| {
                 let target = self.index[t as usize];
@@ -585,9 +589,16 @@ impl Lowering<'_> {
             Op::SaveStart | Op::SaveEnd => {
                 Inst::Save(u32::from(body[pc + 1]) * 2 + u32::from(op == Op::SaveEnd))
             }
+            Op::SaveStart16 | Op::SaveEnd16 => {
+                Inst::Save(u32::from(read16(body, pc + 1)) * 2 + u32::from(op == Op::SaveEnd16))
+            }
             Op::SaveReset => Inst::SaveReset {
                 from: u32::from(body[pc + 1]) * 2,
                 to: (u32::from(body[pc + 2]) + 1) * 2,
+            },
+            Op::SaveReset16 => Inst::SaveReset {
+                from: u32::from(read16(body, pc + 1)) * 2,
+                to: (u32::from(read16(body, pc + 3)) + 1) * 2,
             },
             Op::SetI32 => Inst::SetI32 {
                 slot: reg(0),
@@ -621,17 +632,31 @@ impl Lowering<'_> {
                 }
             }
             Op::BackRef | Op::BackRefI | Op::BackwardRef | Op::BackwardRefI => {
-                let count = body[pc + 1];
+                let count = u16::from(body[pc + 1]);
                 let at = self.program.refs.len() as u32;
-                budget.extend(
-                    &mut self.program.refs,
-                    &body[pc + 2..pc + 2 + usize::from(count)],
-                )?;
+                let refs = &body[pc + 2..pc + 2 + usize::from(count)];
+                budget.reserve(&mut self.program.refs, refs.len())?;
+                self.program.refs.extend(refs.iter().map(|&i| u16::from(i)));
                 Inst::BackRef {
                     at,
                     count,
                     backward: matches!(op, Op::BackwardRef | Op::BackwardRefI),
                     ignore: matches!(op, Op::BackRefI | Op::BackwardRefI),
+                }
+            }
+            Op::BackRef16 | Op::BackRefI16 | Op::BackwardRef16 | Op::BackwardRefI16 => {
+                let count = read16(body, pc + 1);
+                let at = self.program.refs.len() as u32;
+                budget.reserve(&mut self.program.refs, usize::from(count))?;
+                for k in 0..usize::from(count) {
+                    budget.step()?;
+                    self.program.refs.push(read16(body, pc + 3 + 2 * k));
+                }
+                Inst::BackRef {
+                    at,
+                    count,
+                    backward: matches!(op, Op::BackwardRef16 | Op::BackwardRefI16),
+                    ignore: matches!(op, Op::BackRefI16 | Op::BackwardRefI16),
                 }
             }
             Op::Prev => Inst::Prev,
@@ -675,6 +700,7 @@ pub(crate) fn analyze(
     let mut first = FirstUnits::default();
     let mut known = true;
     while let Some(pc) = work.pop() {
+        budget.step()?;
         let pc = pc as usize;
         if seen[pc] {
             continue;
@@ -868,6 +894,7 @@ fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Need
     budget.reserve(&mut looped, n)?;
     looped.resize(n, false);
     for (pc, inst) in insts.iter().enumerate() {
+        budget.step()?;
         match *inst {
             Inst::Look(t) | Inst::NegLook(t) => {
                 inner[pc + 1] += 1;
@@ -900,6 +927,7 @@ fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Need
     let mut best: Option<Needle> = None;
     let mut sound = true;
     for pc in 0..n {
+        budget.step()?;
         depth += inner[pc];
         skip += skipped[pc];
         if depth > 0 {

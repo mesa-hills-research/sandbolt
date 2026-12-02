@@ -93,6 +93,140 @@ fn repeated_capture_names_require_distinct_alternatives_of_one_disjunction() {
         ascii(pattern, "y"),
         Some(vec![Some((0, 1)), None, Some((0, 1))])
     );
+    // More alternatives than a byte counts, all with one name.
+    let pattern = format!(r"^(?:{}(?<x>b))\k<x>$", "(?<x>a)|".repeat(270));
+    let found = ascii(&pattern, "bb").unwrap();
+    assert_eq!(found.len(), 272);
+    assert_eq!(found[271], Some((0, 1)));
+    assert!(found[1..271].iter().all(Option::is_none));
+    let pattern: String = (0..0x2000).map(|i| format!("(?<a{i}>)|")).collect();
+    assert!(ascii(&format!("{pattern}(?<b>)"), "xxx").is_some());
+}
+
+/// A pattern as a tree, to tell which repeated names the spec allows.
+enum Node {
+    Char,
+    Group {
+        name: Option<char>,
+        alternatives: Vec<Vec<Node>>,
+    },
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+fn random_alternatives(rng: &mut Rng, depth: u32) -> Vec<Vec<Node>> {
+    (0..=rng.below(2))
+        .map(|_| {
+            (0..=rng.below(2))
+                .map(|_| {
+                    if depth == 0 || rng.below(3) == 0 {
+                        Node::Char
+                    } else {
+                        Node::Group {
+                            name: [None, Some('a'), Some('b')][rng.below(3) as usize],
+                            alternatives: random_alternatives(rng, depth - 1),
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn render(alternatives: &[Vec<Node>], out: &mut String) {
+    for (i, sequence) in alternatives.iter().enumerate() {
+        if i != 0 {
+            out.push('|');
+        }
+        for node in sequence {
+            match node {
+                Node::Char => out.push('x'),
+                Node::Group { name, alternatives } => {
+                    match name {
+                        Some(name) => out.push_str(&format!("(?<{name}>")),
+                        None => out.push_str("(?:"),
+                    }
+                    render(alternatives, out);
+                    out.push(')');
+                }
+            }
+        }
+    }
+}
+
+/// Each named group's name and path: the disjunction (by its order in the
+/// pattern) and alternative at each level.
+fn named_paths(
+    alternatives: &[Vec<Node>],
+    path: &mut Vec<(usize, usize)>,
+    next: &mut usize,
+    out: &mut Vec<(char, Vec<(usize, usize)>)>,
+) {
+    let id = *next;
+    *next += 1;
+    for (alternative, sequence) in alternatives.iter().enumerate() {
+        path.push((id, alternative));
+        for node in sequence {
+            if let Node::Group { name, alternatives } = node {
+                if let Some(name) = name {
+                    out.push((*name, path.clone()));
+                }
+                named_paths(alternatives, path, next, out);
+            }
+        }
+        path.pop();
+    }
+}
+
+#[test]
+fn repeated_names_follow_the_spec_on_random_patterns() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut valid, mut invalid) = (0, 0);
+    for _ in 0..20_000 {
+        let tree = random_alternatives(&mut rng, 3);
+        let mut pattern = String::new();
+        render(&tree, &mut pattern);
+        let mut groups = Vec::new();
+        named_paths(&tree, &mut Vec::new(), &mut 0, &mut groups);
+        // Two groups with one name may both take part in a match unless
+        // they lie in different alternatives of one disjunction.
+        let exclusive = |a: &[(usize, usize)], b: &[(usize, usize)]| {
+            a.iter()
+                .zip(b)
+                .find(|(x, y)| x != y)
+                .is_some_and(|(x, y)| x.0 == y.0)
+        };
+        let allowed = groups.iter().enumerate().all(|(i, (name, path))| {
+            groups[..i]
+                .iter()
+                .all(|(other, earlier)| other != name || exclusive(earlier, path))
+        });
+        let result = compile(pattern.as_bytes(), F(0), &mut UnlimitedRegExpHost);
+        assert_eq!(result.is_ok(), allowed, "{pattern}");
+        if allowed {
+            valid += 1;
+        } else {
+            assert_eq!(
+                result,
+                Err(RegExpError::Syntax("duplicate group name".into())),
+                "{pattern}"
+            );
+            invalid += 1;
+        }
+    }
+    assert!(
+        valid > 5_000 && invalid > 5_000,
+        "{valid} valid, {invalid} invalid"
+    );
 }
 
 #[test]
@@ -190,6 +324,21 @@ fn backreferences_and_group_names() {
         ascii(r"(?<\u0078>a)\k<x>", "aa"),
         Some(vec![Some((0, 2)), Some((0, 1))])
     );
+    // Forward references find and number groups that start right after a name.
+    assert_eq!(
+        ascii(r"\k<b>(?<a>(?<b>x))", "x"),
+        Some(vec![Some((0, 1)), Some((0, 1)), Some((0, 1))])
+    );
+    let pattern = r"(?<=\k<c>(?<a>(b))(?<c>x))y";
+    assert_eq!(ascii(pattern, "xbxy").unwrap()[0], Some((3, 4)));
+    assert_eq!(ascii(pattern, "bbxy"), None);
+    // A reference also reads the groups with its name after it, which a
+    // lookbehind sets first.
+    for groups in [String::new(), groups(1024)] {
+        let pattern = format!(r"{groups}(?<x>a)|(?<=\k<x>(?<x>c))b");
+        assert_eq!(ascii(&pattern, "cb"), None);
+        assert_eq!(ascii(&pattern, "ccb").unwrap()[0], Some((2, 3)));
+    }
     let re = compiled(br"(a)(?<x>b)|(?<$c2>c)(?<x>d)", F::INDICES);
     assert_eq!(re.capture_count, 5);
     assert_eq!(
@@ -415,11 +564,271 @@ fn diagnostics() {
             "too many imbricated quantifiers".into()
         ))
     );
-    let captures = "()".repeat(255);
+    let captures = "()".repeat(32_768);
     assert_eq!(
         compile(captures.as_bytes(), F(0), &mut UnlimitedRegExpHost),
         Err(RegExpError::Syntax("too many captures".into()))
     );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `count` empty groups, numbered from 1.
+fn groups(count: usize) -> String {
+    "()".repeat(count)
+}
+
+#[test]
+fn byte_operands_keep_libregexps_bytecode() {
+    // lre_compile of QuickJS-ng 0.17.0 with `y`, as the differential test
+    // prints it.
+    for (pattern, expected) in [
+        (
+            r"(?<a>\d{2,3}|b)\k<a>",
+            "a000020130000000130013010f1c0000001b000300000024010030003900170001000000efffffff\
+             0d030000000162001401200101140010610000",
+        ),
+        (
+            r"(?:(a)|b(c))*\1\2",
+            "200003013700000013000f270000002a001501020f0c000000130101610014010d0a000000016200\
+             130201630014022b000dd4ffffff200101200102140010",
+        ),
+        (
+            r"(?<=(a)\1)b",
+            "200002001a0000001300280d00000022010114012c0161002c130111016200140010",
+        ),
+    ] {
+        assert_eq!(
+            hex(compiled(pattern.as_bytes(), F::STICKY).bytecode()),
+            expected,
+            "{pattern}"
+        );
+    }
+    // The most groups whose numbers fit a byte take libregexp's 1,032 bytes.
+    let re = compiled(format!("{}\\254", groups(254)).as_bytes(), F::STICKY);
+    assert_eq!(re.capture_count, 255);
+    assert_eq!(re.bytecode().len(), 1032);
+    assert_eq!(
+        hex(&re.bytecode()[..20]),
+        "2000ff0000040000130013011401130214021303"
+    );
+}
+
+#[test]
+fn captures_go_up_to_v8s_limit() {
+    let host = &mut UnlimitedRegExpHost;
+    let pattern = groups(32_767);
+    let re = compiled(pattern.as_bytes(), F::STICKY);
+    assert_eq!(re.capture_count, 32_768);
+    let bytecode = re.bytecode();
+    // The count byte is 0 and the count follows the header.
+    assert_eq!(bytecode[2], 0);
+    assert_eq!(u16::from_ne_bytes([bytecode[8], bytecode[9]]), 32_768);
+    assert_eq!(
+        CompiledRegExp::from_bytecode(bytecode.to_vec(), host).unwrap(),
+        re
+    );
+    let found = exec(&re, RegExpInput::Latin1(b""), 0, host)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.captures, vec![Some((0, 0)); 32_768]);
+    // Names are found without comparing each with every earlier one.
+    let named: String = (0..32_767).map(|i| format!("(?<a{i}>)")).collect();
+    let re = compiled(format!(r"\k<a32766>{named}\k<a0>").as_bytes(), F::STICKY);
+    assert_eq!(re.group_names[32_767].as_deref(), Some("a32766"));
+    assert!(
+        exec(&re, RegExpInput::Latin1(b""), 0, host)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        compile(format!("{named}(?<a5>)").as_bytes(), F(0), host),
+        Err(RegExpError::Syntax("duplicate group name".into()))
+    );
+    // One name for every group, each in its own alternative.
+    let pattern = format!(r"(?:{}(?<x>b))\k<x>", "(?<x>a)|".repeat(32_766));
+    let re = compiled(pattern.as_bytes(), F::STICKY);
+    let found = exec(&re, RegExpInput::Latin1(b"bb"), 0, host)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.captures[32_767], Some((0, 1)));
+    // One past a byte takes the wide header too.
+    let re = compiled(groups(255).as_bytes(), F::STICKY);
+    assert_eq!((re.capture_count, re.bytecode()[2]), (256, 0));
+    assert_eq!(
+        u16::from_ne_bytes([re.bytecode()[8], re.bytecode()[9]]),
+        256
+    );
+}
+
+#[test]
+fn captures_past_254_save_reset_and_refer_back() {
+    // Numbered and named references, backward and forward.
+    let pattern = format!(r"^{}(?<n>a)\k<n>\300$", groups(299));
+    let mut expected = vec![Some((0, 0)); 300];
+    expected[0] = Some((0, 3));
+    expected.push(Some((0, 1)));
+    assert_eq!(ascii(&pattern, "aaa"), Some(expected.clone()));
+    assert_eq!(ascii(&pattern, "aab"), None);
+    let mut forward = expected;
+    forward[0] = Some((0, 1));
+    assert_eq!(
+        ascii(&format!(r"^\k<n>\300{}(?<n>a)$", groups(299)), "a"),
+        Some(forward)
+    );
+    let pattern = format!(r"^{}(a)\300$", groups(299));
+    assert!(
+        captures(
+            pattern.as_bytes(),
+            F::IGNORECASE,
+            RegExpInput::Latin1(b"aA"),
+            0
+        )
+        .is_some()
+    );
+    assert_eq!(ascii(&pattern, "aA"), None);
+    // Backward references in a lookbehind read right to left.
+    let pattern = format!(r"^{}(.)(.)(?<=\300\299)$", groups(298));
+    assert!(ascii(&pattern, "aa").is_some());
+    assert_eq!(ascii(&pattern, "ab"), None);
+    // A name in two alternatives refers to whichever is set.
+    let pattern = format!(r"^{}(?:(?<n>a)|(?<n>b))\k<n>$", groups(300));
+    assert!(ascii(&pattern, "aa").is_some());
+    assert!(ascii(&pattern, "bb").is_some());
+    assert_eq!(ascii(&pattern, "ab"), None);
+    // Each repetition clears the captures inside it, up to capture 261.
+    let pattern = format!(r"^(?:{}(a)|b)+$", groups(260));
+    let found = ascii(&pattern, "ab").unwrap();
+    assert_eq!(found.len(), 262);
+    assert!(found[1..].iter().all(Option::is_none));
+    let found = ascii(&pattern, "ba").unwrap();
+    assert_eq!(found[1], Some((1, 1)));
+    assert_eq!(found[261], Some((1, 2)));
+}
+
+#[test]
+fn long_capture_resets_and_reference_lists_poll_the_host() {
+    // One instruction each: a reset of 65,534 slots, and a reference to
+    // 32,767 groups that are all unset.
+    let reset = format!("(?:{}){{0}}", groups(32_767));
+    let refs = format!(r"(?:{}(?<x>b)){{0}}\k<x>", "(?<x>a)|".repeat(32_766));
+    for pattern in [reset, refs] {
+        let re = compiled(pattern.as_bytes(), F::STICKY);
+        let input = RegExpInput::Latin1(b"");
+        let mut host = Host::default();
+        assert!(exec(&re, input, 0, &mut host).unwrap().is_some());
+        assert!(host.polls >= 100, "{} polls", host.polls);
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            exec(&re, input, 0, &mut host),
+            Err(RegExpError::Interrupted)
+        );
+        assert_eq!((host.polls, host.bytes), (1, 0));
+    }
+}
+
+#[test]
+fn compiling_and_loading_poll_the_host() {
+    // Each step of these grows with the pattern.
+    let wide = format!(r"\k<x>{}(?<x>a)", groups(1024));
+    let classes = "[a-z]".repeat(4096);
+    let alternatives = "a|".repeat(4096);
+    for pattern in [wide.as_str(), &classes, &alternatives] {
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            compile(pattern.as_bytes(), F(0), &mut host),
+            Err(RegExpError::Interrupted),
+            "{}",
+            &pattern[..20]
+        );
+        assert_eq!(host.polls, 1);
+        assert_eq!(host.bytes, 0);
+        let bytecode = compiled(pattern.as_bytes(), 0).bytecode().to_vec();
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            CompiledRegExp::from_bytecode(bytecode, &mut host),
+            Err(RegExpError::Interrupted)
+        );
+        assert_eq!(host.polls, 1);
+        assert_eq!(host.bytes, 0);
+    }
+    // References to many groups count a step for each.
+    let refs = format!(
+        "(?:{}(?<x>b)){}",
+        "(?<x>a)|".repeat(4095),
+        r"\k<x>".repeat(500)
+    );
+    let mut host = Host::default();
+    let bytecode = compile(refs.as_bytes(), F(0), &mut host)
+        .unwrap()
+        .bytecode()
+        .to_vec();
+    assert!(host.polls > 2000, "{} polls", host.polls);
+    let mut host = Host::default();
+    CompiledRegExp::from_bytecode(bytecode, &mut host).unwrap();
+    assert!(host.polls > 2000, "{} polls", host.polls);
+    let mut host = Host {
+        interrupt: true,
+        ..Default::default()
+    };
+    compile(b"(a|b)+c", F(0), &mut host).unwrap();
+    assert_eq!(host.polls, 0);
+}
+
+#[test]
+fn rejects_malformed_wide_bytecode() {
+    let re = compiled(
+        format!(r"{}(?<n>a)\k<n>", groups(300)).as_bytes(),
+        F::STICKY,
+    );
+    let bytecode = re.bytecode();
+    for truncated in 0..bytecode.len() {
+        assert_eq!(
+            check_bytecode(&bytecode[..truncated]),
+            Err(RegExpError::InvalidBytecode),
+            "{truncated}"
+        );
+    }
+    let damage = |at: usize, bytes: &[u8]| {
+        let mut damaged = bytecode.to_vec();
+        damaged[at..at + bytes.len()].copy_from_slice(bytes);
+        check_bytecode(&damaged)
+    };
+    // A count a byte holds, and one past V8's limit.
+    assert_eq!(
+        damage(8, &255u16.to_ne_bytes()),
+        Err(RegExpError::InvalidBytecode)
+    );
+    assert_eq!(
+        damage(8, &32_769u16.to_ne_bytes()),
+        Err(RegExpError::InvalidBytecode)
+    );
+    // The body ends `BackRef16 1 301`, `SaveEnd 0`, `Match`.
+    let body_len = u32::from_ne_bytes(bytecode[4..8].try_into().unwrap()) as usize;
+    let back = 10 + body_len - 3 - 5;
+    let [lo, hi] = 301u16.to_ne_bytes();
+    let [one_lo, one_hi] = 1u16.to_ne_bytes();
+    assert_eq!(bytecode[back + 1..back + 5], [one_lo, one_hi, lo, hi]);
+    assert_eq!(
+        damage(back + 3, &302u16.to_ne_bytes()),
+        Err(RegExpError::InvalidBytecode)
+    );
+    assert_eq!(
+        damage(back + 1, &0u16.to_ne_bytes()),
+        Err(RegExpError::InvalidBytecode)
+    );
+    assert_eq!(damage(back + 3, &301u16.to_ne_bytes()), Ok(()));
 }
 
 #[derive(Default)]

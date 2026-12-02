@@ -1327,6 +1327,7 @@ fn build_result<'s>(
         let result = ctx.root(Value::object(obj))?;
         let input_val = ctx.get(input);
         for (i, &capture) in captures.iter().enumerate() {
+            poll_captures(ctx, i)?;
             if let Some((s, e)) = capture {
                 let value = ctx.with_scope(|ctx| {
                     let input = ctx.root(input_val)?;
@@ -1369,6 +1370,7 @@ fn build_result<'s>(
     let (result_val, names_val, input_val) = (ctx.get(result), ctx.get(names), ctx.get(input));
     let indices = indices.map(|(a, b)| (ctx.get(a), ctx.get(b)));
     for (i, &capture) in captures.iter().enumerate() {
+        poll_captures(ctx, i)?;
         ctx.with_scope(|ctx| {
             let input = ctx.root(input_val)?;
             let value = if let Some((s, e)) = capture {
@@ -1412,6 +1414,16 @@ fn build_result<'s>(
         })?;
     }
     Ok(result_val)
+}
+
+/// Asks for interrupts every 256 captures as a loop goes through a match's
+/// captures, which can number 32,768.
+fn poll_captures(ctx: &mut ExecCtx<'_, '_>, i: usize) -> JsResult<()> {
+    if i != 0 && i.is_multiple_of(256) {
+        ctx.check_interrupt()
+    } else {
+        Ok(())
+    }
 }
 
 fn put_group<'s>(
