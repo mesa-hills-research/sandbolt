@@ -29,11 +29,18 @@ struct State {
     format: Format,
     tag: StrId,
     zone: time_zone::TimeZone,
+    zone_region: [u8; 3],
     explicit_zone: bool,
     options: FormatOptions,
 }
 
 impl State {
+    fn zone_region(&self) -> &str {
+        std::str::from_utf8(&self.zone_region)
+            .unwrap()
+            .trim_end_matches('\0')
+    }
+
     fn zone_id(&self) -> time_zone::ZoneId {
         if self.explicit_zone {
             self.zone.id()
@@ -209,7 +216,7 @@ fn create<'s>(
     }
     let locale = matched.unwrap_or_else(DateLocale::fallback);
     let mut tag = Locale::parse(locale.name()).expect("CLDR date locale");
-    let requested = requested.unwrap_or_else(|| tag.clone());
+    let mut requested = requested.unwrap_or_else(|| tag.clone());
     let number_locale = NumberLocale::lookup(&tag).unwrap_or_else(NumberLocale::fallback);
     let default_digits = number_locale.numbering_system();
     let default_calendar = tag
@@ -382,6 +389,13 @@ fn create<'s>(
     let format = Format::new(FormatOptions { request, ..options }, || {
         ctx.tick_interrupt(1)
     })?;
+    // The requested region can differ from the locale that supplies the text.
+    if requested.region().is_none() && format.uses_generic_zone() {
+        requested.maximize();
+    }
+    let region = requested.region().unwrap_or("001").as_bytes();
+    let mut zone_region = [0; 3];
+    zone_region[..region.len()].copy_from_slice(region);
     let tag = ctx.new_string(&tag.to_string())?;
     let ValueKind::String(tag) = ctx.get(tag).decode() else {
         unreachable!()
@@ -390,6 +404,7 @@ fn create<'s>(
         format,
         tag,
         zone,
+        zone_region,
         explicit_zone,
         options,
     })
@@ -907,6 +922,43 @@ fn zone_names_use_the_standard_name_without_nearby_daylight_time() {
 
 #[cfg(test)]
 #[test]
+fn generic_zone_names_use_localized_cities_and_territories() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const cases = [ ['de','US/Pacific','shortGeneric'], ['zh','America/Los_Angeles','shortGeneric'],
+                        ['en','Europe/London','shortGeneric'], ['en','Antarctica/Troll','longGeneric'],
+                        ['en','Antarctica/Troll','long'], ['en','Etc/GMT+3','shortGeneric'] ];
+        cases.map(([locale,timeZone,timeZoneName]) => new Intl.DateTimeFormat(locale, {
+            timeZone,timeZoneName
+        }).formatToParts(Date.UTC(2024,6,1)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "Los Angeles (Ortszeit)|洛杉矶时间|United Kingdom Time|Troll Station Time|GMT+02:00|GMT-3"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn generic_metazone_names_use_the_requested_region_to_disambiguate() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        function name(locale, year) {
+            return new Intl.DateTimeFormat(locale, {timeZone:'America/Chicago', timeZoneName:'longGeneric'})
+                .formatToParts(Date.UTC(year,6,15)).find(p => p.type === 'timeZoneName').value;
+        }
+        [name('en-MX',1995), name('en-MX',2004), name('en-US',1995)].join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "Central Time (United States)|Central Time|Central Time"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn japanese_textual_era_years_use_their_cldr_numbering() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
@@ -1012,7 +1064,7 @@ pub(in crate::builtins) fn temporal_locale_string<'s>(
     let state = create(ctx, args, required, Defaults::Date, input.zone.take())?;
     let format = temporal_format(ctx, &state, input.kind, input.calendar)?;
     let id = state.zone_id();
-    let date = temporal_fields(format, &state.zone, id.as_str(), &input);
+    let date = temporal_fields(ctx, format, &state, id.as_str(), &input)?;
     output::<false>(ctx, format, date, None)
 }
 
@@ -1129,15 +1181,18 @@ fn format_inputs<const PARTS: bool>(
             } else {
                 None
             };
-            let make = |timestamp: i64| {
+            let mut make = |timestamp: i64| {
                 fields(
+                    ctx,
                     state.format,
-                    &state.zone,
+                    state,
                     id,
                     i128::from(timestamp) * 1_000_000,
                 )
             };
-            output::<PARTS>(ctx, state.format, make(start), end.map(make))
+            let start = make(start)?;
+            let end = end.map(make).transpose()?;
+            output::<PARTS>(ctx, state.format, start, end)
         }
         (Formattable::Temporal(start), end @ (Some(Formattable::Temporal(_)) | None)) => {
             let end = if let Some(Formattable::Temporal(end)) = end {
@@ -1161,23 +1216,26 @@ fn format_inputs<const PARTS: bool>(
                 );
             }
             let format = temporal_format(ctx, state, start.kind, start.calendar)?;
-            let make = |input| temporal_fields(format, &state.zone, id, input);
-            output::<PARTS>(ctx, format, make(&start), end.as_ref().map(make))
+            let mut make = |input| temporal_fields(ctx, format, state, id, input);
+            let start = make(&start)?;
+            let end = end.as_ref().map(make).transpose()?;
+            output::<PARTS>(ctx, format, start, end)
         }
         _ => Err(ctx.throw_type_error("The date range endpoints have different types")),
     }
 }
 
 fn temporal_fields<'a>(
+    ctx: &mut ExecCtx<'_, '_>,
     format: Format,
-    zone: &'a time_zone::TimeZone,
+    state: &State,
     zone_id: &'a str,
     input: &LocaleInput,
-) -> DateFields<'a> {
+) -> JsResult<DateFields<'a>> {
     if matches!(input.kind, LocaleKind::Instant | LocaleKind::Zoned) {
-        fields(format, zone, zone_id, input.nanos)
+        fields(ctx, format, state, zone_id, input.nanos)
     } else {
-        local_fields(
+        Ok(local_fields(
             format.calendar,
             input.nanos,
             ZoneFields {
@@ -1186,21 +1244,24 @@ fn temporal_fields<'a>(
                 offset: 0,
                 daylight: false,
                 stable_standard: false,
+                partial_location: false,
                 epoch_seconds: 0,
             },
-        )
+        ))
     }
 }
 
 fn fields<'a>(
+    ctx: &mut ExecCtx<'_, '_>,
     format: Format,
-    zone: &'a time_zone::TimeZone,
+    state: &State,
     zone_id: &'a str,
     timestamp: i128,
-) -> DateFields<'a> {
+) -> JsResult<DateFields<'a>> {
+    let zone = &state.zone;
     let epoch_seconds = timestamp.div_euclid(1_000_000_000) as i64;
     let offset = zone.offset_seconds(epoch_seconds);
-    let zone = ZoneFields {
+    let mut zone = ZoneFields {
         id: if matches!(zone, time_zone::TimeZone::Fixed(_)) {
             ""
         } else {
@@ -1210,13 +1271,15 @@ fn fields<'a>(
         offset,
         daylight: zone.is_daylight(epoch_seconds),
         stable_standard: format.uses_generic_zone() && zone.has_stable_standard_time(epoch_seconds),
+        partial_location: false,
         epoch_seconds,
     };
-    local_fields(
-        format.calendar,
-        timestamp + i128::from(offset) * 1_000_000_000,
-        zone,
-    )
+    let wall = timestamp + i128::from(offset) * 1_000_000_000;
+    if let Some(reference) = format.generic_zone_reference(zone, state.zone_region()) {
+        zone.partial_location =
+            time_zone::reference_offset(ctx, reference, wall)? != (offset, zone.daylight);
+    }
+    Ok(local_fields(format.calendar, wall, zone))
 }
 
 fn local_fields(calendar: Calendar, timestamp: i128, zone: ZoneFields<'_>) -> DateFields<'_> {

@@ -33,7 +33,7 @@ Run `python3 -I tools/generate_word_dictionaries.py <ICU-79.1-checkout>` to pack
 
 Generate the `Intl.DisplayNames` tables and the currency names shared with `Intl.NumberFormat` with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. The tables store local names and follow CLDR parent locales for inherited names.
 
-Regenerate the date patterns and names with `python3 -I tools/generate_datetime.py cldr-common-49.zip`. The same `--check` flag compares them with `data/datetime.bin`.
+Run `python3 -I tools/generate_datetime.py cldr-common-49.zip` for date patterns, names and time-zone locations. `--check` compares them with `data/datetime.bin` and `data/zone-locations.bin`.
 
 The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/tree/031d9e89f6a3fd26a14491e090729d46094328fd). Pass the source checkout to `python3 -I tools/generate_calendars.py`, or add `--check` to compare it with the checked-in tables. The generator verifies the SHA-256 of each input. No tool or network access is needed at build time. The calendar data uses the Unicode License v3 in `LICENSE-ICU4X`.
 
