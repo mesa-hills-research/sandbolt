@@ -652,3 +652,20 @@ fn only_element_operations_may_read_an_index_key() {
     ]);
     assert!(!super::key_only_indexes(&copied, 0));
 }
+
+#[test]
+fn a_loop_that_misses_at_once_is_given_back_quickly() {
+    let (out, runs) = both(
+        r#"
+        function f(n) { var s = '12345', r = 0; for (var j = 0; j < n; j++) r += (s | 0); return r; }
+        var t = 0;
+        for (var k = 0; k < 50; k++) t += f(100);
+        t
+        "#,
+    );
+    assert_eq!(out, "61725000");
+    assert!(
+        (1..=super::SHORT_STREAK as usize).contains(&runs),
+        "{runs} runs"
+    );
+}

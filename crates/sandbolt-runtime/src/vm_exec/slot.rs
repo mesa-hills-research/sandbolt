@@ -41,10 +41,14 @@ const MAX_CODE: usize = 4096;
 /// The most regions in one function.
 const MAX_REGIONS: usize = 64;
 const NO_EXIT: u16 = u16::MAX;
-/// Region runs in each window over which a region must go round its loop
-/// twice per run on average, or be undone.
-const TRIAL_ENTRIES: u32 = 256;
-/// Refusals after which a region is undone.
+/// A run of fewer slot instructions than this costs more to enter and leave
+/// than it saves.
+const SHORT_RUN: u32 = 16;
+/// Short runs in a row after which an entry is given back.
+const SHORT_STREAK: u32 = 16;
+/// Runs in each window in which at most half may be short.
+const WINDOW: u32 = 256;
+/// Refusals after which an entry is given back.
 const MAX_REFUSALS: u32 = 16;
 
 /// A source of a value on the virtual operand stack.
@@ -176,9 +180,9 @@ pub(crate) struct Region {
     original: FastOp,
     /// Closure variables read, `0..refs`.
     refs: u8,
-    entries: Cell<u32>,
-    misses: Cell<u32>,
-    loops: Cell<u32>,
+    runs: Cell<u32>,
+    short_runs: Cell<u32>,
+    streak: Cell<u32>,
     refusals: Cell<u32>,
 }
 
@@ -494,7 +498,7 @@ pub(super) fn run(
     let lits = &prog.lits[..];
     let interrupts = &mut vm.interrupts;
     let mut ip = usize::from(reg.entry);
-    let mut loops = 0u32;
+    let mut steps = 0u32;
 
     macro_rules! miss {
         ($cur:expr) => {
@@ -516,7 +520,6 @@ pub(super) fn run(
                 if interrupts.tick(1) {
                     break Stop::Tick($cur);
                 }
-                loops += 1;
             }
             ip = t;
         }};
@@ -538,6 +541,7 @@ pub(super) fn run(
         let cur = ip;
         let op = ops[cur];
         ip = cur + 1;
+        steps += 1;
         #[cfg(feature = "dispatch-count")]
         super::dispatch_count::slot();
         match op {
@@ -552,7 +556,6 @@ pub(super) fn run(
                 if interrupts.tick(1) {
                     break Stop::Tick(cur);
                 }
-                loops += 1;
                 ip = usize::from(t);
             }
             SlotOp::Exit { e } => break Stop::Exit(e),
@@ -822,18 +825,21 @@ pub(super) fn run(
 
     // A region that rarely goes round its loop, as when it misses early,
     // costs more to enter than it saves.
-    let entries = reg.entries.get() + 1;
-    let total = reg.loops.get().saturating_add(loops);
-    let undo = entries == TRIAL_ENTRIES && total < 2 * TRIAL_ENTRIES;
-    if entries == TRIAL_ENTRIES {
-        reg.entries.set(0);
-        reg.loops.set(0);
+    // A run too short to pay for entering and leaving, as when it misses
+    // early, counts against the entry. A streak of them, or half of a
+    // window, gives the entry back.
+    let short = steps < SHORT_RUN;
+    let streak = if short { reg.streak.get() + 1 } else { 0 };
+    reg.streak.set(streak);
+    let runs = reg.runs.get() + 1;
+    let short_runs = reg.short_runs.get() + u32::from(short);
+    let undo = streak >= SHORT_STREAK || (runs == WINDOW && short_runs * 2 > WINDOW);
+    if runs == WINDOW {
+        reg.runs.set(0);
+        reg.short_runs.set(0);
     } else {
-        reg.entries.set(entries);
-        reg.loops.set(total);
-    }
-    if missed {
-        reg.misses.set(reg.misses.get().saturating_add(1));
+        reg.runs.set(runs);
+        reg.short_runs.set(short_runs);
     }
     #[cfg(feature = "dispatch-count")]
     super::dispatch_count::slot_exit(missed);
@@ -1039,9 +1045,9 @@ fn build(
                     fast_ip: fast_ip as u32,
                     original: fast.ops[fast_ip],
                     refs: lower.refs,
-                    entries: Cell::new(0),
-                    misses: Cell::new(0),
-                    loops: Cell::new(0),
+                    runs: Cell::new(0),
+                    short_runs: Cell::new(0),
+                    streak: Cell::new(0),
                     refusals: Cell::new(0),
                 });
                 covered = latch + 1;
