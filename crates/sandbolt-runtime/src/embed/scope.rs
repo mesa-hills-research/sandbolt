@@ -222,6 +222,29 @@ impl<'s> Scope<'s> {
         JsError(self.0.throw_type_error(message))
     }
 
+    /// Throws a JavaScript RangeError with `message`.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// engine.scope(|scope| {
+    ///     let percent = scope.new_function("percent", 1, |scope, call| {
+    ///         let n: f64 = scope.arg(call.args, 0)?;
+    ///         if !(0.0..=100.0).contains(&n) {
+    ///             return Err(scope.throw_range_error("expected 0 to 100"));
+    ///         }
+    ///         scope.to_js(n / 100.0)
+    ///     })?;
+    ///     scope.define_global("percent", percent)
+    /// }).unwrap();
+    /// let error = engine.eval("percent(120)", EvalOptions::default()).unwrap_err();
+    /// assert!(matches!(error, EngineError::Thrown { message, .. } if message == "RangeError: expected 0 to 100"));
+    /// ```
+    pub fn throw_range_error(&mut self, message: &str) -> JsError {
+        JsError(self.0.throw_range_error(message))
+    }
+
     /// Takes the pending exception. A stop cannot be caught this way.
     pub fn take_exception(&mut self) -> JsResult<Option<Handle<'s>>> {
         if self.0.runtime.vm.interrupts.raised() {
