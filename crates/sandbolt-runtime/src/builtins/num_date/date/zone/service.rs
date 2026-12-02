@@ -236,10 +236,11 @@ impl TimeZone {
     }
 
     #[cfg(feature = "intl-datetime")]
-    pub(crate) fn is_daylight(&self, utc: i64) -> bool {
+    pub(crate) fn offset_and_daylight(&self, utc: i64) -> (i32, bool) {
         match self {
-            Self::Named(zone) => zone.rules.is_daylight(utc),
-            _ => false,
+            Self::Utc(_) => (0, false),
+            Self::Fixed(seconds) => (*seconds, false),
+            Self::Named(zone) => zone.rules.offset_and_daylight(utc),
         }
     }
 
@@ -616,11 +617,8 @@ pub(crate) fn reference_offset(
         .or_else(|| gap.map(|(at, _, _)| at - 1))
         .expect("reference zone wall time");
     let seconds = instant.div_euclid(SECOND) as i64;
-    Ok((
-        seconds,
-        reference.offset_seconds(seconds),
-        reference.is_daylight(seconds),
-    ))
+    let (offset, daylight) = reference.offset_and_daylight(seconds);
+    Ok((seconds, offset, daylight))
 }
 
 pub(crate) fn default_zone(ctx: &mut ExecCtx<'_, '_>) -> JsResult<TimeZone> {

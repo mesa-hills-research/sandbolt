@@ -1411,6 +1411,7 @@ pub(in crate::builtins) fn local_zone_name(
     zone: &time_zone::TimeZone,
     epoch_seconds: i64,
     offset: i32,
+    daylight: bool,
 ) -> Option<&'static str> {
     if matches!(zone, time_zone::TimeZone::Fixed(_)) {
         return None;
@@ -1421,7 +1422,6 @@ pub(in crate::builtins) fn local_zone_name(
         .is_none()
         .then(platform_locale_name)
         .flatten();
-    let daylight = zone.is_daylight(epoch_seconds);
     let slot = usize::from(daylight);
     let lookup = |locale: DateLocale| {
         let id = (!matches!(zone, time_zone::TimeZone::Utc(_))).then(|| zone.id());
@@ -1470,7 +1470,7 @@ fn fields<'a>(
 ) -> JsResult<DateFields<'a>> {
     let zone = &state.zone;
     let epoch_seconds = timestamp.div_euclid(1_000_000_000) as i64;
-    let offset = zone.offset_seconds(epoch_seconds);
+    let (offset, daylight) = zone.offset_and_daylight(epoch_seconds);
     let mut zone = ZoneFields {
         id: if matches!(zone, time_zone::TimeZone::Fixed(_)) {
             ""
@@ -1479,7 +1479,7 @@ fn fields<'a>(
         },
         utc: matches!(zone, time_zone::TimeZone::Utc(_)),
         offset,
-        daylight: zone.is_daylight(epoch_seconds),
+        daylight,
         stable_standard: format.uses_generic_zone() && zone.has_stable_standard_time(epoch_seconds),
         partial_location: false,
         epoch_seconds,

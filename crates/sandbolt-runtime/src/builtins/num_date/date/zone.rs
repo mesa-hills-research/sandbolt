@@ -138,25 +138,52 @@ impl Zone {
         })
     }
 
-    #[cfg(feature = "intl-datetime")]
-    fn is_daylight(&self, utc: i64) -> bool {
-        if let Some(rule) = &self.future
-            && self.transitions.last().is_none_or(|&(at, _)| utc > at)
-        {
-            return rule.offset(utc) != rule.standard;
+    fn future_at(&self, utc: i64) -> Option<&Rule> {
+        self.future
+            .as_ref()
+            .filter(|_| self.transitions.last().is_none_or(|&(at, _)| utc > at))
+    }
+
+    fn transition_end(&self, utc: i64) -> usize {
+        self.transitions.partition_point(|&(at, _)| at <= utc)
+    }
+
+    fn historical_offset(&self, end: usize) -> i32 {
+        if end == 0 {
+            self.initial
+        } else {
+            self.transitions[end - 1].1
         }
-        let i = self.transitions.partition_point(|&(at, _)| at <= utc);
-        i.checked_sub(1)
+    }
+
+    #[cfg(feature = "intl-datetime")]
+    fn historical_daylight(&self, end: usize) -> bool {
+        end.checked_sub(1)
             .map_or(self.initial_daylight, |index| self.daylight[index])
+    }
+
+    #[cfg(feature = "intl-datetime")]
+    fn offset_and_daylight(&self, utc: i64) -> (i32, bool) {
+        if let Some(rule) = self.future_at(utc) {
+            let offset = rule.offset(utc);
+            return (offset, offset != rule.standard);
+        }
+        let end = self.transition_end(utc);
+        (self.historical_offset(end), self.historical_daylight(end))
     }
 
     #[cfg(feature = "intl-datetime")]
     fn has_nearby_daylight(&self, utc: i64) -> bool {
         const WINDOW: i64 = 184 * DAY;
-        if self.is_daylight(utc) {
+        let (i, daylight) = if let Some(rule) = self.future_at(utc) {
+            (self.transitions.len(), rule.offset(utc) != rule.standard)
+        } else {
+            let i = self.transition_end(utc);
+            (i, self.historical_daylight(i))
+        };
+        if daylight {
             return true;
         }
-        let i = self.transitions.partition_point(|&(at, _)| at <= utc);
         if self
             .transitions
             .get(i)
@@ -184,17 +211,10 @@ impl Zone {
     }
 
     fn offset(&self, utc: i64) -> i32 {
-        if let Some(rule) = &self.future
-            && self.transitions.last().is_none_or(|&(at, _)| utc > at)
-        {
+        if let Some(rule) = self.future_at(utc) {
             return rule.offset(utc);
         }
-        let i = self.transitions.partition_point(|&(at, _)| at <= utc);
-        if i == 0 {
-            self.initial
-        } else {
-            self.transitions[i - 1].1
-        }
+        self.historical_offset(self.transition_end(utc))
     }
 }
 
@@ -541,9 +561,9 @@ mod tests {
             }
             bytes.extend(std::iter::repeat_n(0, width));
             bytes.push(1);
-            for n in [-14_400_i32, -18_000] {
-                bytes.extend(n.to_be_bytes());
-                bytes.extend([0, 0]);
+            for (offset, daylight) in [(-14_400_i32, 1), (-18_000, 0)] {
+                bytes.extend(offset.to_be_bytes());
+                bytes.extend([daylight, 0]);
             }
         }
         bytes.extend(b"\nEST5EDT,M3.2.0,M11.1.0\n");
@@ -553,5 +573,14 @@ mod tests {
         assert_eq!(zone.offset(0), -18_000);
         assert_eq!(zone.offset(utc(2050, 1, 1, 0)), -18_000);
         assert_eq!(zone.offset(utc(2050, 7, 1, 0)), -14_400);
+        #[cfg(feature = "intl-datetime")]
+        for (instant, expected) in [
+            (-1, (-14_400, true)),
+            (0, (-18_000, false)),
+            (utc(2050, 1, 1, 0), (-18_000, false)),
+            (utc(2050, 7, 1, 0), (-14_400, true)),
+        ] {
+            assert_eq!(zone.offset_and_daylight(instant), expected);
+        }
     }
 }
