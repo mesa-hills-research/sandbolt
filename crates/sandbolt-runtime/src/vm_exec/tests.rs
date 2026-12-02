@@ -1408,6 +1408,41 @@ fn dispatches_property_proxy_traps_and_preserves_invariants() {
     );
 }
 
+/// A dictionary-mode shape holds an ordinary object's index keys, but an
+/// array, typed array or String object keeps its elements elsewhere, so
+/// deleting an index must take their own path.
+#[test]
+fn deleting_an_index_from_an_exotic_object_in_dictionary_mode() {
+    assert_eq!(
+        run(r#"
+        function grow(o, n) { for (let k = 0; k < n; k++) o['k' + k] = k; delete o.k0; return o; }
+        const out = [];
+        for (const n of [8, 9]) {
+            const ta = grow(new Uint8Array(3), n), s = grow(new String('ab'), n);
+            const a = grow([1, 2, 3], n);
+            out.push([delete ta[0], delete ta['0'], delete s[1], delete s.length,
+                Reflect.deleteProperty(ta, 0), ta[0], s[1], s.length,
+                delete a[0], 0 in a, a[0], a.length].join());
+        }
+        const strict = (() => {
+            'use strict';
+            const ta = grow(new Uint8Array(3), 9), s = grow(new String('ab'), 9);
+            return [() => delete ta[0], () => delete s[1]].map(f => {
+                try { f(); return 'deleted'; } catch (e) { return e.name; }
+            });
+        })();
+        [...out, ...strict].join(' | ')
+    "#),
+        [
+            "false,false,false,false,false,0,b,2,true,false,,3",
+            "false,false,false,false,false,0,b,2,true,false,,3",
+            "TypeError",
+            "TypeError",
+        ]
+        .join(" | ")
+    );
+}
+
 #[test]
 fn string_typed_array_and_arguments_exotic_properties() {
     assert_eq!(

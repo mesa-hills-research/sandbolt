@@ -2266,7 +2266,7 @@ pub(crate) fn run_frame(
                                     }
                                     ObjectData::Ordinary(_) | ObjectData::OrdinarySpilled(_)
                                         if int_key
-                                            && !object.flags.contains(
+                                            && !object.flags.intersects(
                                                 ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE,
                                             )
                                             && object.flags.contains(ObjectFlags::EXTENSIBLE)
@@ -2467,7 +2467,7 @@ pub(crate) fn run_frame(
                             let obj = heap.object(id);
                             if obj
                                 .flags
-                                .contains(ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE)
+                                .intersects(ObjectFlags::IS_EXOTIC | ObjectFlags::IS_PROTOTYPE)
                                 || matches!(obj.data, ObjectData::MappedArguments(_))
                                 || !heap.shape(obj.shape).is_dictionary()
                             {
