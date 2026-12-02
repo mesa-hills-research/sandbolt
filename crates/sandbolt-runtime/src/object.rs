@@ -39,8 +39,13 @@ impl ObjectFlags {
     pub const IMMUTABLE_PROTO: Self = Self(64);
     pub(crate) const REGEXP_LEGACY: Self = Self(128);
 
+    /// Whether every flag in `flag` is set.
     pub const fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 == flag.0
+    }
+    /// Whether any flag in `flags` is set.
+    pub const fn intersects(self, flags: Self) -> bool {
+        self.0 & flags.0 != 0
     }
     pub fn set(&mut self, flag: Self, on: bool) {
         if on {

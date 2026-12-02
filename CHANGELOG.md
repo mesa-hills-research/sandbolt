@@ -66,6 +66,7 @@
 ### Fixes
 
 - Strings stop at 1,073,741,823 code units. Past that, `+`, template literals, `concat` and joins throw a RangeError, where doubling a string could make one whose `length` was negative.
+- `delete` of an index on an array, typed array or String object that has had named properties added and removed gives the right result. It used to return true and leave an array's element in place, and strict code got no TypeError for a typed array's or String object's index.
 - A regular expression with a named group rejects `\k` in a character class, as Annex B requires. For example, `/[\k](?<a>)/` throws a SyntaxError. Named backreferences can see later groups in lookbehind.
 - Property caches respect own `length` and index properties on arrays, string objects, typed arrays and `arguments` even when their prototypes change. Indexed setters also work across live ShadowRealms.
 - Assignments keep the binding they resolved before a direct `eval` on the right-hand side. Computed class names and heritage run in strict mode, and a constructor's `this` can be initialized by `super()` in a direct `eval`.
