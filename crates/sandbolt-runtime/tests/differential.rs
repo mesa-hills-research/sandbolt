@@ -25,10 +25,11 @@ const AREAS: &[(&str, &str)] = &[
     ("sort", include_str!("differential/sort.js")),
     ("loop", include_str!("differential/loop.js")),
     ("construct", include_str!("differential/construct.js")),
+    ("layout", include_str!("differential/layout.js")),
 ];
 /// Areas whose cases are generated programs. Their input names the draw, so
 /// a finding can print the program's source.
-const PROGRAM_AREAS: &[&str] = &["loop", "construct"];
+const PROGRAM_AREAS: &[&str] = &["loop", "construct", "layout"];
 const PRELUDE: &str = include_str!("differential/prelude.js");
 const ZONES: &[&str] = &[
     "UTC",
@@ -317,7 +318,7 @@ fn allowed(rows: [&Row<'_>; 3], zone: &str) -> Option<&'static str> {
         "loop" if rows.iter().any(|row| row.result.ends_with("limit\"")) => {
             Some("program-string-limit")
         }
-        "loop" | "construct" if matches_node => Some("program-quickjs-differs"),
+        "loop" | "construct" | "layout" if matches_node => Some("program-quickjs-differs"),
         "bigint.compare-number" if matches_node => Some("bigint-mixed-comparison"),
         "date.toString"
             if node

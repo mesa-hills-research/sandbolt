@@ -10,7 +10,7 @@ Add `--no-default-features` to run the same cases without the slot tier, constru
 
 | Variable | Default | Selects |
 |---|---|---|
-| `SB_DIFF_AREA` | All | Comma-separated names from `bigint,number,math,date,json,string,unicode,typed,sort,loop,construct` |
+| `SB_DIFF_AREA` | All | Comma-separated names from `bigint,number,math,date,json,string,unicode,typed,sort,loop,construct,layout` |
 | `SB_DIFF_SEED` | `0x62c988ca` | First seed, in decimal or hexadecimal |
 | `SB_DIFF_COUNT` | `256` | Random inputs per generator, in addition to fixed cases |
 | `SB_DIFF_ROUNDS` | `1` | Number of consecutive seeds |
@@ -19,7 +19,7 @@ Add `--no-default-features` to run the same cases without the slot tier, constru
 | `SB_DIFF_REPORT_LIMIT` | `12` | Number of failing rows to print per batch |
 | `SB_DIFF_SHOW_ALLOWED` | `0` | Number of allowed program rows to print per batch, with their programs |
 
-The `loop` and `construct` areas generate programs rather than inputs, one per draw. `loop` runs numeric loops over numbers, arrays, typed arrays, strings, getters and proxies, called with several argument sets. `construct` builds objects from constructors, `Class.create` wrappers and classes many times, changing prototypes, setters, frozen and proxy prototypes, nested constructor paths and base classes between rounds. A finding prints the program's source, which runs by itself in any of the three engines.
+The `loop`, `construct` and `layout` areas generate programs rather than inputs, one per draw. `loop` runs numeric loops over numbers, arrays, typed arrays, strings, getters and proxies, called with several argument sets. `construct` builds objects from constructors, `Class.create` wrappers and classes many times, changing prototypes, setters, frozen and proxy prototypes, nested constructor paths and base classes between rounds. `layout` adds, deletes and redefines properties across the six inline slots of an object and compares key order through `Object.keys`, for-in, `JSON.stringify` and `Reflect.ownKeys`. A finding prints the program's source, which runs by itself in any of the three engines.
 
 The Unicode suite checks all four normalization forms and upper/lower case mappings for each code point, including unpaired surrogates. The string suite also checks characters in context. A Unicode row covers 64 code points. Date runs in UTC, New York, Paris and Lord Howe using the host's zone database. Each Math histogram counts pairwise distances of 0, 1, 2, 3–4 and 5 or more ulps, plus special-value mismatches.
 
