@@ -131,7 +131,7 @@ pub(crate) enum SlotOp {
     Inc { d: u8, a: u8 },
     Dec { d: u8, a: u8 },
     LNot { d: u8, a: u8 },
-    /// `d = x; x = x + 1` for a number in `x`.
+    /// Copies number `x` to `d`, then adds one to `x`.
     PostInc { d: u8, x: u8 },
     PostDec { d: u8, x: u8 },
     GetEl { d: u8, o: u8, k: u8 },
@@ -995,7 +995,8 @@ fn build(
             return Ok(None);
         }
     }
-    // Loops, by their backward jumps: (head, latch) instruction indices.
+    // Each loop as the instruction indices of its head and of its backward
+    // jump, the latch.
     let mut loops: Vec<(usize, usize)> = Vec::new();
     for (i, &(at, inst)) in raw.iter().enumerate() {
         if matches!(
@@ -1103,7 +1104,7 @@ impl Cmp {
     }
 }
 
-/// An edge that needs code after the region's body: a way out of the region
+/// An edge that needs code after the region's body, a way out of the region
 /// or a join whose stack needs moving first.
 struct Stub {
     from: usize,
@@ -1488,7 +1489,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The operand depth at each instruction reached from the head, which
-    /// must agree on every path; and the joins.
+    /// must agree on every path, and the joins.
     fn depths(&mut self, head: usize, latch: usize) -> Lowered<()> {
         let n = latch + 1 - head;
         self.depth.clear();
@@ -1572,7 +1573,7 @@ impl<'a> Lowering<'a> {
             let e = self.exit(next, &vs, true, false)?;
             self.emit(SlotOp::Exit { e })?;
         }
-        // Code after the body: ways out, and joins that need moves.
+        // After the body go the ways out and the joins that need moves.
         let stubs = std::mem::take(&mut self.stubs);
         for stub in stubs {
             let ip = u16::try_from(self.ops.len()).map_err(|_| Reject)?;
@@ -1878,8 +1879,8 @@ impl<'a> Lowering<'a> {
                 let o = self.materialize(top)?;
                 let k = self.materialize(top + 1)?;
                 if self.next_is(i, &[Dup2]) && self.next_is(i + 1, &[GetArrayEl]) {
-                    // to_propkey2, dup2, get_array_el: one read, which misses
-                    // before the conversion. The stack keeps the object and
+                    // `to_propkey2`, `dup2` and `get_array_el` become one read,
+                    // which misses before the conversion. The stack keeps the object and
                     // key under the element.
                     let d = self.temp(self.vs.len())?;
                     let ip = self.guarded(SlotOp::GetEl { d, o, k }, at, &pre)?;
@@ -2282,7 +2283,7 @@ fn effect(inst: Instruction) -> Option<(u8, u8)> {
 }
 
 /// Whether moves done one by one would differ from the same moves done in
-/// parallel: when a move reads a slot an earlier one wrote.
+/// parallel, which happens when a move reads a slot an earlier one wrote.
 fn conflicts(moves: &[(u8, Src)]) -> bool {
     moves
         .iter()

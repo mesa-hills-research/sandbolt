@@ -4195,8 +4195,8 @@ fn handle_fast_break(
                     next_ip: ip,
                 });
             }
-            // A miss, or a head the region couldn't take: the raw machine
-            // runs the instruction once.
+            // After a miss, or at a head the region couldn't take, the raw
+            // machine runs the instruction once.
             ctx.runtime.vm.stack.truncate(*sp);
             let result = run_raw_step(ctx, index, code, pc)?;
             if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
