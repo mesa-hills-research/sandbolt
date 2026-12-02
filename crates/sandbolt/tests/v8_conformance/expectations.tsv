@@ -127,8 +127,6 @@ test/mjsunit/harmony/atomics-waitasync-1thread-2timeout.js	fail	Requires the d8 
 test/mjsunit/harmony/atomics-waitasync-1thread-buffer-out-of-scope-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeouts-and-no-timeouts.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/harmony/await-using-with-sync-async-null-undefined-tick-count.js	fail	Async disposal requires a different number of promise turns for synchronous and nullish resources.
-test/mjsunit/harmony/await-using-with-sync-null-undefined-tick-count.js	fail	Async disposal requires a different number of promise turns for synchronous and nullish resources.
 test/mjsunit/harmony/bigint/misc.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/harmony/bigint/regress-fftmul-2.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/harmony/bigint/regressions.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
@@ -339,7 +337,6 @@ test/mjsunit/regress/regress-375748220.js	skip	compares V8-specific exception me
 test/mjsunit/regress/regress-380416869.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-390568195.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-40060821.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
-test/mjsunit/regress/regress-4214.js	fail	A function named eval resolved through with is called without its with receiver.
 test/mjsunit/regress/regress-437956096.js	fail	These tests require the Worker global.
 test/mjsunit/regress/regress-438523582.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-439522866.js	fail	Requires the d8 Worker shell API.
@@ -352,7 +349,6 @@ test/mjsunit/regress/regress-500174491.js	fail	This test requires d8.test.verify
 test/mjsunit/regress/regress-500980.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-503097371.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-504697280.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-515494863.js	fail	Reports a dependency’s handled evaluation rejection as unhandled when independent imports share an async child.
 test/mjsunit/regress/regress-5173.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-5216.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-522126182.js	fail	Expects the maximum string size to be reached before the fixture exhausts the engine heap.
@@ -436,7 +432,6 @@ test/mjsunit/regress/regress-crbug-357137.js	skip	requires a large allocation or
 test/mjsunit/regress/regress-crbug-364374.js	fail	CreateDateTimeFormat as amended by Temporal preserves the supplied IANA identifier. V8 expects aliases for the same zone to resolve to one spelling.
 test/mjsunit/regress/regress-crbug-42213031.js	skip	requires an asynchronous major GC before observing the WeakRef target
 test/mjsunit/regress/regress-crbug-435825.js	fail	These tests require V8's stack trace API.
-test/mjsunit/regress/regress-crbug-478011.js	fail	Expects V8’s nonstandard Error.captureStackTrace to throw on a non-extensible target.
 test/mjsunit/regress/regress-crbug-482998.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-crbug-487322.js	fail	CreateDateTimeFormat as amended by Temporal preserves the supplied IANA identifier. V8 expects aliases for the same zone to resolve to one spelling.
 test/mjsunit/regress/regress-crbug-505370.js	fail	These tests require V8's stack trace API.
@@ -457,14 +452,12 @@ test/mjsunit/regress/regress-crbug-918301.js	skip64	the requested string fits th
 test/mjsunit/regress/regress-crbug-986187.js	skip	requires V8's young-generation collection
 test/mjsunit/regress/regress-declare-arguments-maybe-assigned.js	fail	Annex B.3.2.1 preserves the arguments binding outside a block declaring a function named arguments. V8 expects the function to replace the arguments object.
 test/mjsunit/regress/regress-regexp-construct-result.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
-test/mjsunit/regress/regress-v8-10602.js	fail	Expects Annex B’s NamedCaptureGroups grammar to reject the identity escape k in a character class.
 test/mjsunit/regress/regress-v8-10817.js	fail	Compares V8-specific exception message wording.
 test/mjsunit/regress/regress-v8-11360.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12122.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12219.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-v8-12421.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12472.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
-test/mjsunit/regress/regress-v8-12595.js	fail	Destructuring elision reaches an iterator result’s value getter instead of only advancing the iterator.
 test/mjsunit/regress/regress-v8-12705.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-v8-12729-1.mjs	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12729.mjs	skip	compares V8-specific exception message wording
@@ -493,7 +486,6 @@ test/mozilla/data/ecma/Array/15.4.4.4-2.js	fail	Expects a non-configurable built
 test/mozilla/data/ecma/Array/15.4.4.5-3.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma/Array/15.4.5.1-1.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/ecma/Date/15.9.5.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/ecma/ExecutionContexts/10.2.2-2.js	fail	A method call evaluated inside with loses the with object as receiver.
 test/mozilla/data/ecma/GlobalObject/15.1.2.2-1.js	fail	Built-in function length properties are configurable and built-in functions do not expose the enumerable prototype properties these tests expect.
 test/mozilla/data/ecma/GlobalObject/15.1.2.2-2.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma/GlobalObject/15.1.2.3-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
@@ -596,6 +588,7 @@ test/mozilla/data/js1_5/Array/regress-474529.js	fail	These remaining legacy expe
 test/mozilla/data/js1_5/Array/regress-99120-01.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Array/regress-99120-02.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Date/regress-301738-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
+test/mozilla/data/js1_5/Date/regress-309925-02.js	fail	Expects SpiderMonkey to accept a parenthesized comment directly after a time. V8 marks this fixture FAIL_OK.
 test/mozilla/data/js1_5/Exceptions/errstack-001.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-123002.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-257751.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -980,7 +973,6 @@ test/webkit/class-syntax-prototype.js	skip	compares V8-specific exception messag
 test/webkit/class-syntax-semicolon.js	skip	compares V8-specific exception message wording
 test/webkit/class-syntax-super.js	skip	compares V8-specific exception message wording
 test/webkit/cyclic-prototypes.js	skip	compares V8-specific exception message wording
-test/webkit/date-parse-comments-test.js	fail	Expects V8’s legacy Date.parse extensions for comments in non-ISO dates.
 test/webkit/delete-getters-setters.js	skip	compares V8-specific exception message wording
 test/webkit/dfg-check-structure-elimination-for-non-cell.js	skip	compares V8-specific exception message wording
 test/webkit/dfg-compare-final-object-to-final-object-or-other-when-both-proven-final-object.js	skip	compares V8-specific exception message wording
