@@ -1,7 +1,8 @@
 use sandbolt_intl::segment::{
-    Boundary, DictionaryPoint, Granularity, SentenceTailoring, WordSource, lookup_locale,
-    next_boundary, word_boundaries,
+    Boundary, DictionaryPoint, Granularity, SentenceTailoring, WordSource, next_boundary,
+    word_boundaries,
 };
+use sandbolt_intl::segmenter_locale as lookup_locale;
 
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;

@@ -43,6 +43,19 @@ Umm al-Qura uses the KACST month starts supplied by ICU4C for 1300–1600 AH (2,
 
 Chinese and Dangi use the ICU4X lunisolar tables for 1900–2102 (1,421 bytes each). They cover Qing rules through 1911 and the modern Chinese and Korean rules from 1912. Outside the tables, mean solar terms and new moons approximate the calendar, with the calculated years anchored to the recorded dates at both ends.
 
+### Locale subsets
+
+The checked-in tables cover all supported locales. To make a smaller build, run the locale data generator from `crates/sandbolt-intl` before building:
+
+```sh
+python3 -I tools/generate_locale_data.py cldr-common-49.zip UnicodeData.txt \
+    --manifest tools/example-locales.json
+```
+
+The manifest is a JSON array of tags from Sandbolt's locale coverage, such as `fr-CA` and `zh-TW`. The generator always keeps `en-US`. Formatters use inherited data and collation imports without exposing their locales through `supportedLocalesOf`. Locale matching still strips subtags, so keeping `fr` also supports a request for `fr-CA`. To expose both `zh-TW` and `zh-Hant-TW`, list both tags.
+
+The manifest changes locale-specific tables. Canonicalization, time-zone rules, calendars and Unicode segmentation data stay available. Cargo still controls which services are built. Run the generator without `--manifest` to restore all locale data, or add `--check` to compare an existing set of tables with the generated output.
+
 ### Collation
 
 Pass the CLDR archive and Unicode 18.0.0 [`UnicodeData.txt`](https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt) to `python3 -IB tools/generate_collation.py`. The separate generator pins both inputs and supports `--check`. It compiles FractionalUCA, locale overlays and canonical combining classes. The runtime derives ordinary implicit weights and Hangul decomposition. The radical-stroke table is shared by the Unihan collations.

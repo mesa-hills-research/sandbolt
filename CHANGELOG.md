@@ -9,6 +9,7 @@
 ### Internationalization
 
 - `sandbolt` enables `intl` by default. Set `default-features = false` in small sandbox builds. Then add individual `intl-*` features for the services you need.
+- `Intl.DisplayNames`, `Intl.ListFormat` and `Intl.Segmenter` use the region's likely script when the tag omits it. For example, `zh-TW` uses Traditional Chinese.
 
 ### Modules
 

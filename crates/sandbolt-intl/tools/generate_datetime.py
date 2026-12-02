@@ -356,14 +356,19 @@ class Dates:
         data["#zones"] = zone_rows
         # Lookup can match a region without a script when CLDR supplies the
         # likely script's patterns. The alias inherits the target's records.
-        aliases = {}
-        for locale in sorted(local):
-            match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
-            if match:
-                language, _, region = match.groups()
-                short = f"{language}_{region}"
-                if short not in data and self.cldr.likely.get(tag(short)) == locale.replace("_", "-"):
-                    aliases[short] = locale
+        if self.cldr.exposed is None:
+            aliases = {}
+            for locale in sorted(local):
+                match = re.fullmatch(r"(\w+)_([A-Z][a-z]{3})_([A-Z]{2}|\d{3})", locale)
+                if match:
+                    language, _, region = match.groups()
+                    short = f"{language}_{region}"
+                    if short not in data and self.cldr.likely.get(tag(short)) == locale.replace("_", "-"):
+                        aliases[short] = locale
+            exposed = local | aliases.keys()
+        else:
+            aliases = {name: source for name, source in self.cldr.exposed.items() if name != source}
+            exposed = self.cldr.exposed
         for alias, target in aliases.items():
             data[alias] = data[target]
         ordered = sorted(data, key=tag)
@@ -386,7 +391,7 @@ class Dates:
             name = tag(locale)
             parent = None if locale in ("#zones", "root") else aliases.get(locale, self.cldr.parent(locale))
             inherited = data[parent] if parent is not None else {}
-            parent_only = locale not in local and locale not in aliases
+            parent_only = locale not in exposed
             parent_id = 0x7fff if parent is None else ids[parent] | (0x8000 if parent_only else 0)
             entries = tuple(sorted((k, v) for k, v in data[locale].items() if inherited.get(k) != v))
             if entries not in lists:
