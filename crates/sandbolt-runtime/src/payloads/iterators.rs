@@ -33,6 +33,12 @@ pub(crate) struct DenseForIn {
 }
 
 impl ForInIteratorData {
+    /// Whether no key has been seen yet, so the current object's keys need
+    /// no check against keys of objects earlier in the chain.
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.dense.is_none() && self.visited.is_empty()
+    }
+
     pub(crate) fn has_seen(&self, key: PropKey) -> bool {
         if let Some(dense) = &self.dense {
             if key == PropKey::atom(crate::atom::Atom::LENGTH) {

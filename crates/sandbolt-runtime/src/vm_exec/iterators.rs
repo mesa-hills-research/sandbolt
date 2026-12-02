@@ -808,7 +808,10 @@ pub(crate) fn for_in_next<'s>(
             }
         } else {
             if data.keys.is_none() {
-                if data.dense.is_none()
+                // The dense walk lists every index without checking it
+                // against keys seen earlier, so it serves only while no key
+                // has been seen.
+                if data.is_fresh()
                     && let Some(dense) = dense_for_in(ctx.heap(), target)
                 {
                     for_in_data_mut(&mut ctx.runtime.heap, iterator).dense = Some(dense);
@@ -933,6 +936,27 @@ mod tests {
             [own.join(''), keys.join(','), order.join(''), calls.join(',')].join('|');
         "#),
             "02|1,inherited|ba|keys,b,a,proto"
+        );
+    }
+
+    #[test]
+    fn for_in_skips_array_prototype_indexes_that_own_keys_shadow() {
+        assert_eq!(
+            run(r#"
+            const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(','); };
+            const ta = new Uint8Array(3); Object.setPrototypeOf(ta, [1, 2]);
+            const s = new String('ab'); Object.setPrototypeOf(s, ['x', 'y', 'z']);
+            const plain = { 0: 'a', 1: 'b' }; Object.setPrototypeOf(plain, [1, 2]);
+            const named = { a: 1 }; Object.setPrototypeOf(named, [1, 2]);
+            const empty = Object.create([1, 2]);
+            const arr = [7, 8]; Object.setPrototypeOf(arr, { 0: 1, 1: 2, 2: 3 });
+            const both = [7, 8]; Object.setPrototypeOf(both, [1, 2, 3]);
+            const hidden = {};
+            Object.defineProperty(hidden, '0', { value: 1, enumerable: false });
+            Object.setPrototypeOf(hidden, [1, 2]);
+            [ta, s, plain, named, empty, arr, both, hidden].map(keys).join(' | ');
+        "#),
+            "0,1,2 | 0,1,2 | 0,1 | a,0,1 | 0,1 | 0,1,2 | 0,1,2 | 1"
         );
     }
 }

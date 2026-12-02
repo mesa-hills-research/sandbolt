@@ -65,6 +65,7 @@
 
 ### Fixes
 
+- `for-in` lists each key once when a prototype in the chain is an array. It used to list an array prototype's indexes again after the same keys of the object itself.
 - A regular expression with a named group rejects `\k` in a character class, as Annex B requires. For example, `/[\k](?<a>)/` throws a SyntaxError. Named backreferences can see later groups in lookbehind.
 - Property caches respect own `length` and index properties on arrays, string objects, typed arrays and `arguments` even when their prototypes change. Indexed setters also work across live ShadowRealms.
 - Assignments keep the binding they resolved before a direct `eval` on the right-hand side. Computed class names and heritage run in strict mode, and a constructor's `this` can be initialized by `super()` in a direct `eval`.
