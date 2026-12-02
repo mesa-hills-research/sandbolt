@@ -803,3 +803,59 @@ fn strict_calls_in_tail_position_are_marked() {
         assert_eq!(tail_calls(&image, 0), 0, "{text}");
     }
 }
+
+#[test]
+fn generated_eval_code_reuses_short_lived_temps() {
+    // Each dynamic reference and each postfix update of one needs a hidden temp,
+    // so without reuse these exceed the 65,535 locals a frame can have.
+    let mut text = String::from("var t = 0;");
+    for i in 0..70_000 {
+        text.push_str(&format!(" t++; x{i} = {i}; c += (d = 1);"));
+    }
+    let source = SourceText::from_utf8("eval.js", &text);
+    let goal = ParseGoal::DirectEval {
+        allow_new_target: false,
+        allow_super_property: false,
+        allow_super_call: false,
+        in_class_field_init: false,
+        in_with: false,
+    };
+    let image = compile_source(
+        &source,
+        ParseOptions {
+            goal,
+            max_bytes: usize::MAX,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    verify_image(&image).unwrap();
+    assert!(
+        image.functions[0].var_count < 16,
+        "{}",
+        image.functions[0].var_count
+    );
+}
+
+#[test]
+fn postfix_updates_of_locals_keep_a_temp_each() {
+    // The fast tiers fuse `x++` on a binding in a frame slot when its temp is
+    // written and read once in the whole function.
+    let image = script("function f(a) { let i = 0; let j = 0; i++; j++; a--; return i + j + a; }");
+    let ops = instructions(&image, 1);
+    let temps: Vec<u16> = ops
+        .windows(3)
+        .filter_map(|w| match (w[0].opcode, w[1].opcode, w[2].operands) {
+            (Opcode::PostInc | Opcode::PostDec, Opcode::Swap, Operands::Local(n)) => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(temps.len(), 3);
+    for &temp in &temps {
+        let uses = ops
+            .iter()
+            .filter(|i| i.operands == Operands::Local(temp))
+            .count();
+        assert_eq!(uses, 2, "temp {temp}");
+    }
+}
