@@ -55,6 +55,32 @@ fn number_range_converts_left_before_reading_right() {
 
 #[test]
 #[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
+fn legacy_intl_constructors_throw_when_the_fallback_cannot_be_defined() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        for (const C of [Intl.NumberFormat, Intl.DateTimeFormat].filter(Boolean)) {
+            const receiver = Object.create(C.prototype);
+            if (C.call(receiver) !== receiver) throw Error(C.name + ' first call');
+            const blocked = Object.preventExtensions(Object.create(C.prototype));
+            const proxy = new Proxy(Object.create(C.prototype), {defineProperty() {return false}});
+            for (const value of [receiver, blocked, proxy]) {
+                let rejected = false;
+                try { C.call(value); } catch (error) { rejected = error instanceof TypeError; }
+                if (!rejected) throw Error(C.name + ' accepted a failed definition');
+            }
+        }
+        true
+        "#,
+        ),
+        "true"
+    );
+}
+
+#[test]
+#[cfg(any(feature = "intl-number", feature = "intl-datetime"))]
 fn intl_legacy_symbol_is_traced_per_realm() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let a = engine.default_realm();

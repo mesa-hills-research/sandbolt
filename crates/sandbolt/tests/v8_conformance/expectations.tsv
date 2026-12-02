@@ -15,7 +15,7 @@ test/intl/date-format/timezone.js	fail	Expects GMT to become UTC. ECMA-402 prese
 test/intl/date-format/year-woy-field.js	fail	Expects the week-of-year Y field in the Telugu Buddhist pattern to report a numeric year.
 test/intl/default_locale.js	fail	Requires V8’s Intl.v8BreakIterator extension.
 test/intl/general/case-mapping.js	fail	Expects ICU’s Greek uppercase tailoring, including stripping tonos.
-test/intl/general/constructor.js	fail	A second legacy Intl constructor call on the same receiver should reject the existing fallback symbol.
+test/intl/general/constructor.js	fail	Requires V8’s Intl.v8BreakIterator extension after checking the standard Intl constructors.
 test/intl/general/mapped-locale.js	fail	Expects ICU best-fit locale mapping to retain the CN region for zh.
 test/intl/general/supported-locales-of.js	fail	Requires V8’s Intl.v8BreakIterator extension.
 test/intl/localematcher/bestfit-macrolanguages.js	fail	Expects ICU best-fit macrolanguage matching for ku.
