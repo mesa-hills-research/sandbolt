@@ -192,10 +192,8 @@ fn read_options<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Durat
     let fraction = option(ctx, opts, "fractionalDigits")?;
     let fraction_digits = number_option(ctx, fraction, 0, 9)?.map(|n| n as u8);
     let format = NumberFormat::new(locale, system);
-    let data_name = locale.data_name();
-    let _charge = scratch(ctx, data_name.len())?;
-    let list =
-        ListLocale::lookup(&Locale::parse(data_name).unwrap()).unwrap_or_else(ListLocale::fallback);
+    let _charge = scratch(ctx, locale.data_name().len())?;
+    let list = ListLocale::for_number(locale);
     Ok(DurationFormatData {
         format,
         clock,

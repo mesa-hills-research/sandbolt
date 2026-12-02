@@ -157,9 +157,12 @@ def generate(cldr, common):
         else:
             name_rows += b"".join(struct.pack("<HI", key, ref) for key, ref in entries)
     header = struct.pack("<III", len(keys), len(locales), len(name_rows))
+    exposed = dict(cldr.exposed_locales())
+    if cldr.exposed is None:
+        exposed.update(cldr.regional_aliases())
     code = common["rows"]("LOCALES", "(&str, &str, u16)", (
-        f'("{tag(name)}", "{name.replace("_", "-")}", {index[name]})'
-        for name in locales if name in cldr.locales))
+        f'("{tag(name)}", "{name.replace("_", "-")}", {index[locale]})'
+        for name, locale in sorted(exposed.items(), key=lambda item: tag(item[0]))))
     return {
         "data/currency-names.bin": generate_currency_names(cldr, locales, index, tag),
         "data/display-names.bin": header + key_rows + locale_rows + name_rows + pool,
