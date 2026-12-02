@@ -959,6 +959,30 @@ fn generic_metazone_names_use_the_requested_region_to_disambiguate() {
 
 #[cfg(test)]
 #[test]
+fn chinese_date_styles_keep_the_local_day_numbering() {
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const make = locale => new Intl.DateTimeFormat(locale, {
+            calendar:'chinese', dateStyle:'full', timeZone:'UTC'
+        });
+        const format = make('zh'), date = Date.UTC(2020, 4, 23);
+        const day = (f, date) => f.formatToParts(date).find(p => p.type === 'day').value;
+        [format.format(date), day(format, Date.UTC(2020, 5, 12)),
+         day(make('zh-Hant-HK'), date)].join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "2020庚子年闰四月初一星期六|廿一|1");
+}
+
+#[cfg(test)]
+#[test]
 fn buddhist_week_year_follows_the_local_week() {
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
