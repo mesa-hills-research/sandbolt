@@ -485,9 +485,19 @@ fn format_string<'s>(
         let local = matches!(format, Format::Local | Format::Locale);
         let zone = local.then(|| zone::default_zone(ctx)).transpose()?;
         let epoch_seconds = (t as i64).div_euclid(1000);
-        let offset = zone
-            .as_ref()
-            .map_or(0, |zone| zone.offset_seconds(epoch_seconds));
+        let offset_only = || {
+            zone.as_ref()
+                .map_or(0, |zone| zone.offset_seconds(epoch_seconds))
+        };
+        #[cfg(feature = "intl-datetime")]
+        let (offset, daylight) = match &zone {
+            Some(zone) if time && matches!(format, Format::Local) => {
+                zone.offset_and_daylight(epoch_seconds)
+            }
+            _ => (offset_only(), false),
+        };
+        #[cfg(not(feature = "intl-datetime"))]
+        let offset = offset_only();
         let fields = fields_with_offset(t as i64, offset);
         let [y, m, d, h, min, s, ms] = fields.parts;
         let weekday = WEEKDAYS[fields.weekday];
@@ -549,8 +559,13 @@ fn format_string<'s>(
         if time
             && matches!(format, Format::Local)
             && let Some(zone) = &zone
-            && let Some(name) =
-                crate::builtins::intl::datetime::local_zone_name(ctx, zone, epoch_seconds, offset)?
+            && let Some(name) = crate::builtins::intl::datetime::local_zone_name(
+                ctx,
+                zone,
+                epoch_seconds,
+                offset,
+                daylight,
+            )
         {
             write!(text, " ({name})").unwrap();
         }

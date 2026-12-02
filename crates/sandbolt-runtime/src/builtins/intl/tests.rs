@@ -432,6 +432,55 @@ fn segment_keeps_dictionary_breaks_for_each_iterator() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn segment_containing_reuses_a_completed_dictionary_scan() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const segments = new Intl.Segmenter('ja', {granularity:'word'}).segment('日本語'.repeat(3000));
+        segments.containing(3).segment;
+    "#
+        ),
+        "日本語"
+    );
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 30
+    })));
+    assert_eq!(
+        engine.eval_to_string("segments.containing(2000).segment", EvalOptions::default()),
+        Ok("日本語".into())
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_containing_agrees_with_iteration_after_reentrant_lookup() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const thai = 'ภาษาไทยทดสอบการตัดคำ'.repeat(5);
+        const text = thai + ', 👩‍🚀 ' + thai;
+        const segments = new Intl.Segmenter('th', {granularity:'word'}).segment(text);
+        const entries = [...segments];
+        const match = i => {
+            const actual = segments.containing({valueOf() {segments.containing(text.length - i - 1); return i;}});
+            const expected = entries.find(part => part.index <= i && i < part.index + part.segment.length);
+            return JSON.stringify(actual) === JSON.stringify(expected);
+        };
+        [text.length-1, 0, thai.length+3, 8, thai.length-1, thai.length+9, 0].every(match);
+    "#
+        ),
+        "true"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_dictionary_work_respects_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 2 * 1024 * 1024,
@@ -860,6 +909,61 @@ fn date_strings_localize_named_zones_and_still_parse() {
         eval(&mut engine, "new Date(2019, 1, 1).toTimeString()"),
         "00:00:00 GMT+0500 (за часом на Французьких Південних і Антарктичних територіях)"
     );
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
+fn local_date_names_follow_the_instant_and_host_settings() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("en-US").unwrap();
+    engine.set_time_zone("Asia/Aqtau").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+            [0,6,0].map(month => new Date(Date.UTC(2024,month,15)).toTimeString()).join('|');
+        "#
+        ),
+        "05:00:00 GMT+0500 (West Kazakhstan Time)|05:00:00 GMT+0500 (Kazakhstan Time)|05:00:00 GMT+0500 (West Kazakhstan Time)"
+    );
+    engine.set_time_zone("Europe/Madrid").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+            [0,6,0].map(month => new Date(Date.UTC(2024,month,15)).toTimeString()).join('|');
+        "#
+        ),
+        "01:00:00 GMT+0100 (Central European Standard Time)|02:00:00 GMT+0200 (Central European Summer Time)|01:00:00 GMT+0100 (Central European Standard Time)"
+    );
+    engine.set_locale("de").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(Date.UTC(2024,0,15)).toTimeString()"),
+        "01:00:00 GMT+0100 (Mitteleuropäische Normalzeit)"
+    );
+    engine.set_time_zone("+01:00").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(Date.UTC(2024,0,15)).toTimeString()"),
+        "01:00:00 GMT+0100"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
+fn local_date_zone_names_are_charged_until_the_zone_changes() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("en-US").unwrap();
+    engine.set_time_zone("UTC").unwrap();
+    assert!(engine.runtime().local_zone_names.is_none());
+    assert_eq!(
+        eval(&mut engine, "new Date(0).toTimeString()"),
+        "00:00:00 GMT+0000 (Coordinated Universal Time)"
+    );
+    assert!(engine.runtime().local_zone_names.is_some());
+    let with_cache = engine.runtime().heap.ledger.used_bytes();
+    engine.clear_time_zone();
+    assert!(engine.runtime().local_zone_names.is_none());
+    assert!(engine.runtime().heap.ledger.used_bytes() < with_cache);
 }
 
 #[test]
