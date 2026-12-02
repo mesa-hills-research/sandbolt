@@ -273,6 +273,7 @@ impl Host {
             // An interrupt handle stops execution as the host call returns.
             // A deferred request instead waits for the VM's next poll.
             requested.store(true, Ordering::Relaxed);
+            ctx.poll_interrupt_after_host_return();
             ctx.root(Value::UNDEFINED)
         })?;
         let stop = interrupt.clone();

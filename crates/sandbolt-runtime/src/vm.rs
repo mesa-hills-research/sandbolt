@@ -706,6 +706,12 @@ impl Interrupts {
         self.tick(1)
     }
 
+    #[cfg(feature = "internal")]
+    pub(crate) fn poll_after_host_return(&mut self) {
+        // Returning from the host callback consumes one tick.
+        self.ticks = 2;
+    }
+
     /// Counts `weight` ticks, a backward jump or a call being one, and polls
     /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
     /// tick polls too.

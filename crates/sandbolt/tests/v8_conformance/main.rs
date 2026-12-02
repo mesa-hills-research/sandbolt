@@ -531,6 +531,11 @@ fn d8_termination_respects_execution_stage() {
     let checkpoint = Outcome::Fail("d8 terminated during the script's microtask checkpoint".into());
     write(script, "d8.terminate();");
     assert_eq!(run(Suite::Mjsunit, script), checkpoint);
+    write(
+        script,
+        "d8.terminate(); (() => {})(); throw Error('after terminate');",
+    );
+    assert_eq!(run(Suite::Mjsunit, script), Outcome::Pass);
     for file in [script, module] {
         write(file, r#"import('data:text/javascript,d8.terminateNow()');"#);
     }
