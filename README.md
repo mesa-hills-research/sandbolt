@@ -61,7 +61,33 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Use `JsEngine::scope` to install Rust functions and objects. To stop a script from another thread, use `JsEngine::interrupt_handle`. A stop returns `EngineError::Interrupted` and cannot be caught in JavaScript. No filesystem, network or OS globals are installed by default. See the [embedding API documentation](https://docs.rs/sandbolt) for a complete example.
+To stop a script from another thread, use `JsEngine::interrupt_handle`. A stop returns `EngineError::Interrupted` and cannot be caught in JavaScript. No filesystem, network or OS globals are installed by default.
+
+Use `JsEngine::scope` to install Rust functions and objects, and convert values between Rust and JavaScript as they cross:
+
+```rust
+use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = JsEngine::new(EngineLimits::default())?;
+    engine.scope(|scope| {
+        let add = scope.new_function("add", 2, |scope, call| {
+            let a: f64 = scope.arg(call.args, 0)?;
+            let b: f64 = scope.arg(call.args, 1)?;
+            scope.to_js(a + b)
+        })?;
+        scope.define_global("add", add)
+    })?;
+
+    let sums = engine.eval_with("[add(1, 2), add(3, 4)]", EvalOptions::default(), |scope, list| {
+        scope.from_js::<Vec<f64>>(list)
+    })?;
+    assert_eq!(sums, [3.0, 7.0]);
+    Ok(())
+}
+```
+
+The host API also reads and defines properties, borrows `ArrayBuffer` and typed array bytes, settles promises from any thread and awaits them as Rust futures without an async runtime, builds modules from Rust values, compiles a script once for many engines, and sets the clock, random source, time zone and locale. The [embedding API documentation](https://docs.rs/sandbolt) covers each.
 
 ## Benchmarks and footprint
 
