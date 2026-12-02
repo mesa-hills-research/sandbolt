@@ -59,14 +59,14 @@ With Intl, Sandbolt passes 53,792 of 53,795 [Test262](https://github.com/tc39/te
 - [`Temporal/ZonedDateTime/links.js`](https://github.com/tc39/test262/blob/2e58f87/test/intl402/Temporal/ZonedDateTime/links.js) expects time-zone links and historical offsets that differ from current IANA data.
 - [`block-scoped-functions-annex-b-arguments.js`](https://github.com/tc39/test262/blob/2e58f87/test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js) and [`regress-602621.js`](https://github.com/tc39/test262/blob/2e58f87/test/staging/sm/regress/regress-602621.js) are SpiderMonkey staging tests. They expect a block function named `arguments` to replace the arguments object. Annex B leaves it in place.
 
-The [V8 runner](crates/sandbolt/tests/v8_conformance/README.md) uses Ekuma 0.2.0's suite selection. There are zero unexpected results. The table counts passing files.
+The [V8 runner](crates/sandbolt/tests/v8_conformance/README.md) uses Ekuma 0.2.0's suite selection and reports zero unexpected results. Like Ekuma, it follows `mozilla.status` and accepts either outcome for 64 Mozilla entries, so the pass count can vary.
 
 | V8 suite | Sandbolt passes | Ekuma passes |
 |---|---:|---:|
-| Intl | 278 [final] | 286 |
-| mjsunit | 2,591 [final] | 2,615 |
-| Mozilla | 1,493 [final] | 1,500 |
-| WebKit | 467 [final] | 477 |
+| Intl | 278 | 286 |
+| mjsunit | 2,591 | 2,615 |
+| Mozilla | 1,493 | 1,500 |
+| WebKit | 467 | 477 |
 
 The [ICU check](crates/sandbolt-intl/README.md#icu-conformance) reports zero unexpected differences across 549,149 cases. The [expected differences](crates/sandbolt/tests/icu_conformance/expected-differences.tsv) list the cases that do not match ICU.
 
@@ -78,48 +78,48 @@ Each ratio is Sandbolt's time divided by the comparison engine's time. Below 1 i
 
 | Benchmark | vs Sandbolt 0.1.1 | vs QuickJS-ng | vs Ekuma |
 |---|---:|---:|---:|
-| Richards | [final] | [final] | [final] |
-| DeltaBlue | [final] | [final] | [final] |
-| Crypto | [final] | [final] | [final] |
-| RayTrace | [final] | [final] | [final] |
-| EarleyBoyer | [final] | [final] | [final] |
-| RegExp | [final] | [final] | [final] |
-| Splay | [final] | [final] | [final] |
-| NavierStokes | [final] | [final] | [final] |
-| V8 geometric mean | [final] | [final] | [final] |
-| `microbench.js` geometric mean | [final] | [final] | [final] |
+| Richards | 0.587 | 1.173 | 2.185 |
+| DeltaBlue | 0.686 | 1.463 | 2.200 |
+| Crypto | 0.292 | 0.527 | 1.067 |
+| RayTrace | 0.158 | 0.847 | 1.023 |
+| EarleyBoyer | 0.676 | 3.391 | 4.314 |
+| RegExp | 0.081 | 0.310 | 1.483 |
+| Splay | 0.528 | 1.877 | 2.168 |
+| NavierStokes | 0.283 | 0.501 | 1.220 |
+| V8 geometric mean | 0.333 | 0.964 | 1.749 |
+| `microbench.js` geometric mean | 0.864 | 0.798 | 1.258 |
 
-### ARM64 (Graviton4)
+### ARM64 (Graviton4 Neoverse-V2)
 
 | Benchmark | vs Sandbolt 0.1.1 | vs QuickJS-ng | vs Ekuma |
 |---|---:|---:|---:|
-| Richards | [final] | [final] | [final] |
-| DeltaBlue | [final] | [final] | [final] |
-| Crypto | [final] | [final] | [final] |
-| RayTrace | [final] | [final] | [final] |
-| EarleyBoyer | [final] | [final] | [final] |
-| RegExp | [final] | [final] | [final] |
-| Splay | [final] | [final] | [final] |
-| NavierStokes | [final] | [final] | [final] |
-| V8 geometric mean | [final] | [final] | [final] |
-| `microbench.js` geometric mean | [final] | [final] | [final] |
+| Richards | 0.524 | 1.460 | 2.498 |
+| DeltaBlue | 0.624 | 1.606 | 2.167 |
+| Crypto | 0.288 | 0.760 | 1.393 |
+| RayTrace | 0.129 | 0.697 | 0.830 |
+| EarleyBoyer | 0.622 | 3.739 | 3.951 |
+| RegExp | 0.091 | 0.314 | 1.247 |
+| Splay | 0.506 | 2.391 | 2.215 |
+| NavierStokes | 0.286 | 0.803 | 1.474 |
+| V8 geometric mean | 0.316 | 1.138 | 1.779 |
+| `microbench.js` geometric mean | 0.879 | 0.950 | 1.412 |
 
 ### Startup and heap
 
 Cold start times engine creation using `JsEngine::new`. Each round gives the p50 of 50 calls. The table gives the median across rounds. Bootstrap heap is the ledger's use after creation and a collection.
 
-| Machine | Metric | Sandbolt 0.1.1 | Sandbolt 0.2.0 |
+| Architecture | Metric | Sandbolt 0.1.1 | Sandbolt 0.2.0 |
 |---|---|---:|---:|
-| AMD EPYC 9R45 | Cold start (ms) | [final] | [final] |
-| AMD EPYC 9R45 | Bootstrap heap (KiB) | [final] | [final] |
-| Graviton4 | Cold start (ms) | [final] | [final] |
-| Graviton4 | Bootstrap heap (KiB) | [final] | [final] |
+| x86-64 | Cold start (ms) | 0.163 | 0.080 |
+| x86-64 | Bootstrap heap (KiB) | 115.4 | 66.7 |
+| ARM64 | Cold start (ms) | 0.260 | 0.126 |
+| ARM64 | Bootstrap heap (KiB) | 115.4 | 66.7 |
 
 ### Benchmark setup
 
-Tests run on AWS m8a.4xlarge (AMD EPYC 9R45, x86-64) and m8g.4xlarge (Graviton4, ARM64). Both Sandbolt versions use Rust 1.97.1 release builds of the runtime without Intl. QuickJS-ng v0.17.0 uses Clang 21.1.8 with `-O3`. Ekuma v0.2.0 uses Go 1.27.4 with `GOMAXPROCS=1`.
+Tests run on AWS m8a.4xlarge (AMD EPYC 9R45, x86-64) and m8g.4xlarge (Graviton4 Neoverse-V2, ARM64). Both Sandbolt versions use Rust 1.97.1 release builds of the runtime without Intl or custom code alignment. QuickJS-ng v0.17.0 uses Clang 21.1.8 with `-O3`. Ekuma v0.2.0 uses Go 1.27.4 with `GOMAXPROCS=1`.
 
-Each run starts a fresh process pinned to CPU 0. Engine and benchmark order are shuffled each round. The V8 suite v7 runs for 10 rounds. QuickJS-ng's `microbench.js` runs for 20 rounds using `os.now`. Ratios are medians across rounds. Geometric means weight each benchmark equally within a round.
+Each run starts a fresh process pinned to CPU 0. Engine and benchmark order are shuffled each round. The V8 suite v7 runs for 10 rounds. QuickJS-ng's `microbench.js` runs for 20 rounds using `os.now`. Startup and heap use 5 rounds. The tables give medians across rounds. Geometric means weight each benchmark equally within a round.
 
 ## Build size
 

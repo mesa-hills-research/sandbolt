@@ -9,7 +9,6 @@
 - Function calls build frames in place and can pass `arguments` to `apply` without building the arguments object. Default array sort compares strings directly, and repeated string joins can reuse an earlier result.
 - Built-ins initialize on first use, so a new engine starts with less heap. Functions share their script's atom and line tables. The parser, assembler and verifier use less temporary memory on large scripts.
 - Regular expressions use a faster matcher and native paths for common methods. Multiplication and squaring use Karatsuba for large BigInts.
-- A `delete` from an object with more than eight properties keeps its shape immutable until the fourth delete or attribute change. One delete from `Object.prototype` or a class prototype used to turn off construction layouts and add caches for every constructor below it.
 - `Date.prototype.toString` caches localized time-zone names and reads the offset and daylight status in one lookup. `Intl.Segmenter` reuses word scans across `containing()` calls.
 
 ### Host API
@@ -60,7 +59,7 @@
 
 ### Behaviour changes
 
-- `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment runs to the end of the text. Whole minutes or seconds must be followed by a space, `Z` or an offset sign. Strings such as `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"`, which used to parse, now give `NaN`.
+- `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment runs to the end of the text. If text follows whole minutes or seconds, it must start with a space, `Z` or an offset sign. Strings such as `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"`, which used to parse, now give `NaN`.
 - `Intl.DisplayNames`, `Intl.ListFormat` and `Intl.Segmenter` use the region's likely script when a locale tag omits it. For example, `zh-TW` uses Traditional Chinese.
 - `Date.prototype.getTimezoneOffset` preserves fractional minutes for historical offsets that include seconds.
 
@@ -70,6 +69,7 @@
 - `delete` of an index on an array, typed array or String object that has had named properties added and removed gives the right result. It used to return true and leave an array's element in place, and strict code got no TypeError for a typed array's or String object's index.
 - `for-in` lists each key once when a prototype in the chain is an array. It used to list an array prototype's indexes again after the same keys of the object itself.
 - Compiling a script, module, `eval` or `new Function` collects garbage before it gives up for lack of room. Right after a large allocation died, a compile could throw "out of memory" and then succeed when run again.
+- Deleting a property can preserve an immutable shape even on prototypes with more than eight properties. Construction templates and add caches can then refill after a `delete` from `Object.prototype` or a class prototype. An object switches to dictionary mode on its fourth rebuild from a delete or an attribute change.
 - `Object.keys`, `Reflect.ownKeys` and the other functions that list an object's keys work on objects with many properties. With the default limits, an object with 100,000 properties used to throw a RangeError for the call stack.
 - A regular expression with a named group rejects `\k` in a character class, as Annex B requires. For example, `/[\k](?<a>)/` throws a SyntaxError. Named backreferences can see later groups in lookbehind.
 - Property caches respect own `length` and index properties on arrays, string objects, typed arrays and `arguments` even when their prototypes change. Indexed setters also work across live ShadowRealms.
