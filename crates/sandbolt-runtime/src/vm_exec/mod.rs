@@ -6,6 +6,8 @@ pub(crate) mod decorators;
 pub(crate) mod dispatch_count;
 pub(crate) mod eval;
 mod fast;
+#[cfg(feature = "inherited-adds")]
+mod fixed_ctor;
 mod forward_args;
 mod iterators;
 pub(crate) mod legacy;
@@ -17,6 +19,8 @@ mod objects;
 mod slot;
 pub(crate) mod stack;
 
+#[cfg(test)]
+mod construction_tests;
 #[cfg(test)]
 mod tail_call_tests;
 #[cfg(test)]

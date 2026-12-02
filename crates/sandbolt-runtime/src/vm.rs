@@ -193,6 +193,20 @@ pub(crate) enum InlineCache {
         holder_shape: ShapeId,
         slot: u32,
     },
+    // Last, so the other entries keep their tags.
+    /// An add whose key is missing from the receiver's prototype `middle`.
+    /// The next prototype, `middle_shape`'s, ends the chain or holds the key
+    /// as writable data. Its identity follows from `middle_shape`, which is
+    /// immutable, so only its shape is kept.
+    #[cfg(feature = "inherited-adds")]
+    TransitionChain {
+        from_shape: ShapeId,
+        to_shape: ShapeId,
+        slot: u32,
+        middle: ObjId,
+        middle_shape: ShapeId,
+        holder_shape: ShapeId,
+    },
 }
 
 impl CompiledFunc {
