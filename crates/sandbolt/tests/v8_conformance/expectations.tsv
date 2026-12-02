@@ -85,9 +85,7 @@ test/mjsunit/error-tostring-omit.js	skip	compares V8-specific exception message 
 test/mjsunit/es6/array-species.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/es6/block-sloppy-function.js	fail	Annex B.3.2.1 preserves the arguments binding outside a block declaring a function named arguments. V8 expects the function to replace the arguments object.
 test/mjsunit/es6/catch-parameter-redeclaration.js	fail	Failure: expected <true> found <false> (line 16)
-test/mjsunit/es6/destructuring.js	fail	The compiler reinitializes a destructured parameter instead of replacing its value with the body function.
 test/mjsunit/es6/for-each-in-catch.js	fail	Failure: expected <true> found <false> (line 16)
-test/mjsunit/es6/generator-destructuring.js	fail	The compiler reinitializes a destructured parameter instead of replacing its value with the body function.
 test/mjsunit/es6/iteration-semantics.js	skip	compares V8-specific exception message wording
 test/mjsunit/es6/iterator-prototype.js	fail	Iterator.prototype has 16 own string keys in Sandbolt. V8 expects 14.
 test/mjsunit/es6/proxies-accesschecks.js	fail	Requires the d8 Realm shell API.
@@ -322,7 +320,6 @@ test/mjsunit/regexp-static.js	skip	compares V8-specific exception message wordin
 test/mjsunit/regexp-unicode-sets.js	skip	compares V8-specific exception message wording
 test/mjsunit/regexp/drain.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress-432143539.js	skip	requires an asynchronous V8 GC task
-test/mjsunit/regress-v8-13459.js	fail	The compiler reinitializes a rest parameter instead of replacing its value with the body function.
 test/mjsunit/regress/d8-readbuffer.js	fail	Requires the d8 readbuffer shell API.
 test/mjsunit/regress/modules-import-defer-cross-realm-synthetic.mjs	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/modules-skip-regress-797581-1.js	skip	fixture excluded by mjsunit.status
