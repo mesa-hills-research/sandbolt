@@ -458,7 +458,7 @@ fn a_swap_at_a_join_moves_in_parallel() {
 fn bytecode(
     code: &[(sandbolt_bytecode::Opcode, sandbolt_bytecode::Operands)],
     vars: u16,
-) -> String {
+) -> (String, usize) {
     use sandbolt_bytecode::{FunctionBytecode, Instruction, ProgramImage, VarDef};
     let bytes = code
         .iter()
@@ -498,8 +498,7 @@ fn bytecode(
         results[0].0, results[1].0,
         "the slot tier changed the result"
     );
-    assert!(results[0].1 > 0, "no region ran");
-    results.swap_remove(0).0
+    results.swap_remove(0)
 }
 
 /// `x = 1; for (i = 0; i < 3; i++) { <body>; s = old x + x }; throw s * 100 + x`,
@@ -548,7 +547,9 @@ fn store_under_alias(store: &[(sandbolt_bytecode::Opcode, sandbolt_bytecode::Ope
         .collect();
     code[exit_at].1 = Jump(pcs[end] - pcs[exit_at] - 1);
     code[back].1 = Jump(pcs[head] - pcs[back] - 1);
-    bytecode(&code, 3)
+    let (out, runs) = bytecode(&code, 3);
+    assert!(runs > 0, "no region ran");
+    out
 }
 
 #[test]
@@ -563,4 +564,39 @@ fn a_store_under_a_live_copy_keeps_its_value() {
     );
     // `add_loc` adds the sum to `x`, under the old `x`.
     assert_eq!(store_under_alias(&[(AddLoc, Local(0))]), "3722");
+}
+
+#[test]
+fn an_index_key_read_by_anything_else_is_converted() {
+    use sandbolt_bytecode::{Opcode::*, Operands::*};
+    // `s = (7)[0 as key] + 1` in a loop: the key `to_propkey2` leaves is the
+    // string "0", so the sum is "01".
+    let mut code = vec![(Push0, Signed(0)), (PutLoc1, Local(1))];
+    let head = code.len();
+    code.extend([(GetLoc1, Local(1)), (PushI8, Signed(3)), (Lt, None)]);
+    let exit_at = code.len();
+    code.push((IfFalse8, Jump(0)));
+    code.extend([(PushI8, Signed(7)), (Push0, Signed(0)), (ToPropkey2, None)]);
+    code.extend([
+        (Push1, Signed(1)),
+        (Add, None),
+        (PutLoc8, Local(2)),
+        (Drop, None),
+    ]);
+    code.extend([(GetLoc1, Local(1)), (Inc, None), (PutLoc1, Local(1))]);
+    let back = code.len();
+    code.push((Goto8, Jump(0)));
+    let end = code.len();
+    code.extend([(GetLoc8, Local(2)), (Throw, None)]);
+    let pcs: Vec<i32> = code
+        .iter()
+        .scan(0i32, |pc, &(op, _)| {
+            let at = *pc;
+            *pc += i32::from(op.info().size);
+            Some(at)
+        })
+        .collect();
+    code[exit_at].1 = Jump(pcs[end] - pcs[exit_at] - 1);
+    code[back].1 = Jump(pcs[head] - pcs[back] - 1);
+    assert_eq!(bytecode(&code, 3).0, "01");
 }

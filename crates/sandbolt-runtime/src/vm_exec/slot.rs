@@ -1882,8 +1882,11 @@ impl<'a> Lowering<'a> {
                 self.guarded(op, at, &pre)?;
             }
             (ToPropkey2, _) => {
-                // With an index key the conversion keeps the key's value, and
-                // only `get_array_el` and `put_array_el` read it.
+                // With an index key the conversion keeps the key's value,
+                // when only element reads and stores read the key.
+                if !key_only_indexes(self.raw, i) {
+                    return Err(Reject);
+                }
                 let pre = self.vs.clone();
                 let top = self.top(2)?;
                 let o = self.materialize(top)?;
@@ -2301,6 +2304,102 @@ fn conflicts(moves: &[(u8, Src)]) -> bool {
         .any(|(i, &(_, src))| moves[..i].iter().any(|&(d, _)| src == Src::Slot(d)))
 }
 
+/// Whether every copy of the key that `to_propkey2` at raw instruction `at`
+/// leaves on the stack is read only as the key of `get_array_el`,
+/// `get_array_el2` or `put_array_el`, or dropped. Those take an index and
+/// its decimal string alike, so the key can keep its number. The search
+/// follows both ways of a branch and gives up after 256 instructions.
+fn key_only_indexes(raw: &[(u32, Instruction)], at: usize) -> bool {
+    use Opcode::*;
+    let index_of = |pc: i64| {
+        u32::try_from(pc)
+            .ok()
+            .and_then(|pc| raw.binary_search_by_key(&pc, |&(p, _)| p).ok())
+    };
+    let mut budget = 256usize;
+    // The stack from the object up, with `true` for a copy of the key.
+    let mut work = vec![(at + 1, vec![false, true])];
+    while let Some((mut i, mut stack)) = work.pop() {
+        while stack.contains(&true) {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            let Some(&(pc, inst)) = raw.get(i) else {
+                return false;
+            };
+            let op = inst.opcode;
+            let info = op.info();
+            let args = match inst.operands {
+                Operands::Call(n) => usize::from(n),
+                _ => 0,
+            };
+            let pops = usize::from(info.n_pop) + args;
+            let need = shuffle_need(op).unwrap_or(pops);
+            while stack.len() < need {
+                stack.insert(0, false);
+            }
+            let n = stack.len();
+            match op {
+                GetArrayEl | GetArrayEl2 => {
+                    if stack[n - 2] {
+                        return false;
+                    }
+                    stack.truncate(n - if op == GetArrayEl { 2 } else { 1 });
+                    stack.push(false);
+                }
+                PutArrayEl => {
+                    if stack[n - 3] || stack[n - 1] {
+                        return false;
+                    }
+                    stack.truncate(n - 3);
+                }
+                Drop => {
+                    stack.pop();
+                }
+                _ if shuffle_need(op).is_some() => {
+                    if shuffle(&mut stack, op).is_err() {
+                        return false;
+                    }
+                }
+                IfFalse | IfFalse8 | IfTrue | IfTrue8 | Goto | Goto8 | Goto16 => {
+                    if op != Goto && op != Goto8 && op != Goto16 {
+                        if stack[n - 1] {
+                            return false;
+                        }
+                        stack.pop();
+                    }
+                    let Some(target) = inst.branch_target(pc).and_then(index_of) else {
+                        return false;
+                    };
+                    if matches!(op, Goto | Goto8 | Goto16) {
+                        i = target;
+                        continue;
+                    }
+                    work.push((target, stack.clone()));
+                }
+                // Leaving the function drops whatever is left on the stack.
+                Return | ReturnUndef | ReturnAsync | Throw | TailCall | TailCallMethod => {
+                    if stack[n - pops..].contains(&true) {
+                        return false;
+                    }
+                    break;
+                }
+                Catch | Gosub | Ret | ThrowError => return false,
+                _ => {
+                    if stack[n - pops..].contains(&true) || inst.branch_target(pc).is_some() {
+                        return false;
+                    }
+                    stack.truncate(n - pops);
+                    stack.extend(std::iter::repeat_n(false, usize::from(info.n_push)));
+                }
+            }
+            i += 1;
+        }
+    }
+    true
+}
+
 /// Whether `inst` reads property `length`.
 fn is_length(inst: Instruction) -> bool {
     matches!(inst.operands, Operands::Atom(atom) if atom.raw() == BuiltinAtom::Length as u32)
@@ -2310,25 +2409,31 @@ fn falls_through(op: Opcode) -> bool {
     !matches!(op, Opcode::Goto | Opcode::Goto8 | Opcode::Goto16)
 }
 
-/// Applies a stack shuffle to the virtual stack.
-fn shuffle(vs: &mut Vec<Src>, op: Opcode) -> Lowered<()> {
+/// The stack entries a shuffle reads, or `None` for another instruction.
+fn shuffle_need(op: Opcode) -> Option<usize> {
     use Opcode::*;
-    let need = match op {
+    Some(match op {
         Dup => 1,
         Nip | Dup1 | Dup2 | Insert2 | Swap => 2,
         Nip1 | Dup3 | Insert3 | Perm3 | Rot3l | Rot3r => 3,
         Insert4 | Perm4 | Swap2 | Rot4l => 4,
         Perm5 | Rot5l => 5,
-        _ => return Err(Reject),
-    };
+        _ => return None,
+    })
+}
+
+/// Applies a stack shuffle to a model of the stack.
+fn shuffle<T: Copy>(vs: &mut Vec<T>, op: Opcode) -> Lowered<()> {
+    use Opcode::*;
+    let need = shuffle_need(op).ok_or(Reject)?;
     let n = vs.len();
     if n < need {
         return Err(Reject);
     }
     let at = n - need;
-    let s: Vec<Src> = vs[at..].to_vec();
+    let s: Vec<T> = vs[at..].to_vec();
     vs.truncate(at);
-    let out: Vec<Src> = match op {
+    let out: Vec<T> = match op {
         Dup => vec![s[0], s[0]],
         Nip => vec![s[1]],
         Nip1 => vec![s[1], s[2]],
