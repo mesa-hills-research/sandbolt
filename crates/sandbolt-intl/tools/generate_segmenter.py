@@ -131,6 +131,8 @@ def generate(archive):
                      "    }", "}\n"])
     for kind in ("Grapheme", "Word", "Sentence"):
         files[f"data/segment-test-{kind.lower()}.bin"] = break_tests(archive, kind)
+    scripts = [(*ucd_range(cp), script) for cp, script in records(archive, "Scripts.txt")]
+    files["data/segment-script.bin"] = ranges(scripts, sorted({script for _, _, script in scripts}))
     files["src/segment/data.rs"] = "\n".join(code).encode()
     return files
 

@@ -328,6 +328,40 @@ fn segment_word_dictionaries_follow_the_script() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn segment_continuations_do_not_start_dictionary_runs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const s = new Intl.Segmenter('ja', {granularity:'word'});
+        const words = text => Array.from(s.segment(text), x => x.segment).join('/');
+        ['_ﾞﾋ', 'カ\u3099ﾞー', 'ヿ\u309aﾟエ', '〱ーセヌ', 'エヶ゠ﾞヹ'].map(words).join('|')
+    "#
+        ),
+        "_ﾞﾋ|カ\u{3099}ﾞー|ヿ\u{309a}ﾟエ|〱ーセ/ヌ|エヶ゠ﾞヹ"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_hangul_syllables_stay_separate_from_other_letters() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const s = new Intl.Segmenter('ko', {granularity:'word'});
+        const words = text => Array.from(s.segment(text), x => x.segment + ':' + (+x.isWordLike)).join('/');
+        ['ก가', 'ក한', '가나a', '가나\u0301'].map(words).join('|')
+    "#
+        ),
+        "ก:1/가:1|ក:1/한:1|가나:1/a:1|가나\u{0301}:0"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_keeps_dictionary_breaks_for_each_iterator() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert_eq!(

@@ -35,9 +35,7 @@ localeDisplayName.txt	2161	"ჩინური (გამარტივებ�
 localeDisplayName.txt	2180	"გამარტივებული ჩინური (fonipa)"	"გამარტივებული ჩინური (IPA)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
 localeDisplayName.txt	2389	"중국어(간체, fonipa)"	"중국어(간체, IPA 음성학)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
 localeDisplayName.txt	2408	"중국어(간체, fonipa)"	"중국어(간체, IPA 음성학)"	CLDR 49 has a draft FONIPA translation. The ICU fixture falls back to the code.
-rbbitst.txt	748	"1:1,3:0"	"3:1"	ICU uses separate Hangul word rules. Sandbolt uses default Unicode word boundaries.
 rbbitst.txt	1584	"5:1,6:0,10:1,11:0,17:1,18:0,20:1,21:0,23:1,24:0,26:1,27:0,29:1,30:0,36:1,37:0,42:1,43:0,46:1,47:0,49:1,50:0,55:1,56:0"	"5:1,6:0,10:1,11:0,17:1,18:0,20:1,21:0,26:1,27:0,29:1,30:0,42:1,43:0,46:1,47:0,49:1,50:0,55:1,56:0"	Intl.Segmenter has no POSIX variant extension key. ICU selects POSIX English word rules.
-rbbitst.txt	1586	"1:1,3:0"	"3:1"	ICU uses separate Hangul word rules. Sandbolt uses default Unicode word boundaries.
 format/numberformattestspecification.txt	1042	"other"	"few"	CLDR 49 selects few for Serbian 2 with no visible fraction, including 2E0.
 format/format.txt	35	"8/8/07, 6:54\u{202f}PM"	"8/8/07, 6:54 PM"	Sandbolt uses CLDR's ASCII day-period pattern.
 format/format.txt	100	"11:59:00\u{202f}PM GMT"	"11:59:00 PM UTC"	Sandbolt uses CLDR's ASCII day-period pattern and ECMA-402 resolves GMT to UTC.
