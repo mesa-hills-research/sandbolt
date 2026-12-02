@@ -443,7 +443,8 @@ pub(super) fn replace<'s>(
                 ctx.with_scope(|ctx| {
                     let s = ctx.root(subject)?;
                     let mut args = TrackedVec::new();
-                    for pair in spans.chunks_exact(2) {
+                    for (i, pair) in spans.chunks_exact(2).enumerate() {
+                        super::poll_captures(ctx, i)?;
                         let value = if pair[0] == UNMATCHED {
                             ctx.root(Value::UNDEFINED)?
                         } else {
@@ -611,7 +612,8 @@ pub(super) fn split<'s>(
             return Ok(ctx.get(result));
         }
         p = e;
-        for pair in spans.as_slice()[2..].chunks_exact(2) {
+        for (i, pair) in spans.as_slice()[2..].chunks_exact(2).enumerate() {
+            super::poll_captures(ctx, i + 1)?;
             ctx.with_scope(|ctx| {
                 let value = if pair[0] == UNMATCHED {
                     Value::UNDEFINED

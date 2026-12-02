@@ -1310,6 +1310,39 @@ fn a_scope_asks_the_interrupt_handler_once_as_it_starts() {
 }
 
 #[test]
+fn matches_with_many_captures_ask_the_interrupt_handler_as_they_are_read() {
+    // Room on the stack for a callback with 32,770 arguments.
+    let mut engine = JsEngine::new(EngineLimits {
+        stack_bytes: 8 << 20,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = polls.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        false
+    })));
+    eval(
+        &mut engine,
+        "var re = new RegExp('(?<a0>)' + '()'.repeat(32766), 'd');
+         var plain = new RegExp('()'.repeat(32767))",
+    );
+    // Results of 32,768 captures each, read in chunks of 256 between polls.
+    for (script, length) in [
+        ("re.exec('').length", "32768"),
+        ("Object.keys(re.exec('').indices).length", "32769"),
+        ("'xy'.split(plain).length", "32769"),
+        ("'x'.replace(plain, (...args) => args.length)", "32770x"),
+    ] {
+        let before = polls.load(Ordering::Relaxed);
+        assert_eq!(eval(&mut engine, script), length, "{script}");
+        let asked = polls.load(Ordering::Relaxed) - before;
+        assert!(asked >= 120, "{script}: {asked} polls");
+    }
+}
+
+#[test]
 fn engine_state_is_shared_by_host_functions_and_traced_as_a_root() {
     struct Registry {
         callbacks: Vec<Stored>,
