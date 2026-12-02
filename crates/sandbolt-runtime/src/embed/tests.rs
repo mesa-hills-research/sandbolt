@@ -20,7 +20,8 @@ fn thrown_message<T: std::fmt::Debug>(scope: &mut Scope<'_>, result: JsResult<T>
 
 macro_rules! thrown {
     ($scope:ident, $result:expr $(,)?) => {{
-        let result = $result;
+        // Dropping the value ends any borrow of the scope it holds.
+        let result = $result.map(|_| ());
         thrown_message($scope, result)
     }};
 }
@@ -532,4 +533,336 @@ impl<'s> Scope<'s> {
         let length: u32 = self.get(array, "length")?;
         (0..length).map(|i| self.get(array, i)).collect()
     }
+}
+
+#[test]
+fn arrays_come_from_vecs_and_handles() {
+    eval(
+        "Object.defineProperty(Array.prototype, 0, { set() { throw 'setter ran'; } }); 0",
+        |scope, _| {
+            let numbers = scope.to_js(vec![1.5, 2.5])?;
+            assert!(scope.is_array(numbers)?);
+            assert_eq!(scope.get::<f64>(numbers, 0)?, 1.5);
+            let nested = scope.to_js(vec![vec!["a".to_string()], vec![]])?;
+            let inner = scope.get(nested, 0)?;
+            assert_eq!(scope.from_js::<Vec<String>>(inner)?, ["a"]);
+            assert_eq!(scope.get::<u32>(nested, "length")?, 2);
+            let options = scope.to_js(vec![Some(1_u8), None])?;
+            assert!(scope.has_own(options, 1)?);
+            let global = scope.global()?;
+            let pair = scope.new_array_from(&[global, numbers])?;
+            let second: Handle<'_> = scope.get(pair, 1)?;
+            assert_eq!(scope.from_js::<Vec<f64>>(second)?, [1.5, 2.5]);
+            let empty = scope.new_array()?;
+            assert_eq!(scope.from_js::<Vec<u8>>(empty)?, Vec::<u8>::new());
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn vecs_read_arrays_and_proxies_of_arrays() {
+    let source = "(() => { const seen = []; const p = new Proxy([1, 2], { \
+                  get(t, k) { seen.push(String(k)); return Reflect.get(t, k); } }); \
+                  const revocable = Proxy.revocable([], {}); revocable.revoke(); \
+                  const text = new Proxy([8, 9], { get: (t, k) => k === 'length' ? '2' : t[k] }); \
+                  return [p, seen, [1, , 3], { length: 1, 0: 1 }, revocable.proxy, text]; })()";
+    eval(source, |scope, list| {
+        let proxy = scope.get(list, 0)?;
+        let seen = scope.get(list, 1)?;
+        assert_eq!(scope.from_js::<Vec<u8>>(proxy)?, [1, 2]);
+        assert_eq!(scope.from_js::<Vec<String>>(seen)?, ["length", "0", "1"]);
+        let holes = scope.get(list, 2)?;
+        assert_eq!(
+            scope.from_js::<Vec<Option<u8>>>(holes)?,
+            [Some(1), None, Some(3)]
+        );
+        let message = thrown!(scope, scope.from_js::<Vec<u8>>(holes));
+        assert_eq!(message, "TypeError: expected a number, got undefined");
+        let like = scope.get(list, 3)?;
+        let message = thrown!(scope, scope.from_js::<Vec<u8>>(like));
+        assert_eq!(message, "TypeError: expected an array, got object");
+        let lengths = scope.get(list, 5)?;
+        assert_eq!(scope.from_js::<Vec<u8>>(lengths)?, [8, 9]);
+        let revoked = scope.get(list, 4)?;
+        let message = thrown!(scope, scope.is_array(revoked));
+        assert_eq!(message, "TypeError: Proxy is revoked");
+        Ok(())
+    });
+}
+
+#[test]
+fn long_arrays_convert_without_growing_the_root_stack() {
+    // 64 KiB of stack holds about 8,000 roots, so rooting every element in
+    // one scope would overflow it.
+    let limits = EngineLimits {
+        stack_bytes: 64 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let length = 20_000;
+    let values: Vec<u32> = (0..length).collect();
+    let result = engine.scope(|scope| {
+        let array = scope.to_js(values.clone())?;
+        assert_eq!(scope.get::<u32>(array, "length")?, length);
+        let back: Vec<u32> = scope.from_js(array)?;
+        assert_eq!(back, values);
+        let strings = scope.to_js(vec!["s"; length as usize])?;
+        assert_eq!(
+            scope.from_js::<Vec<String>>(strings)?.len(),
+            length as usize
+        );
+        // Rooting as many values in one scope does overflow.
+        let rooted = scope.with_scope([], |scope, []| {
+            (0..length).try_for_each(|i| scope.to_js(i).map(drop))
+        });
+        assert!(rooted.is_err());
+        let error = scope.take_exception()?.unwrap();
+        let message = scope.to_string(error)?;
+        assert_eq!(message, "RangeError: Maximum call stack size exceeded");
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn a_vast_sparse_array_runs_out_of_heap_not_host_memory() {
+    eval("const a = []; a.length = 4e9; a", |scope, sparse| {
+        let error = scope.from_js::<Vec<Option<u64>>>(sparse).unwrap_err();
+        assert!(error.is_thrown());
+        let exception = scope.take_exception()?.unwrap();
+        let message = scope.to_string(exception)?;
+        assert_eq!(message, "InternalError: out of memory");
+        Ok(())
+    });
+}
+
+#[test]
+fn a_stop_ends_a_long_conversion() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    engine
+        .scope(|scope| {
+            let read = scope.new_function("read", 1, move |scope, call| {
+                stop.interrupt();
+                let values: Vec<f64> = scope.arg(call.args, 0)?;
+                scope.to_js(values.len())
+            })?;
+            scope.define_global("read", read)
+        })
+        .unwrap();
+    let result = engine.eval("read(new Array(100000).fill(1))", EvalOptions::default());
+    assert_eq!(result, Err(EngineError::Interrupted));
+}
+
+#[test]
+fn array_buffer_bytes_are_shared_with_javascript() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .scope(|scope| {
+            let buffer = scope.new_array_buffer(&[1, 2, 3, 4])?;
+            assert_eq!(scope.array_buffer_bytes(buffer)?, [1, 2, 3, 4]);
+            scope.array_buffer_bytes_mut(buffer)?[0] = 9;
+            scope.define_global("buffer", buffer)
+        })
+        .unwrap();
+    let options = EvalOptions::default;
+    let text = engine.eval_to_string("new Uint8Array(buffer).join()", options());
+    assert_eq!(text.unwrap(), "9,2,3,4");
+    let result = engine.eval_with(
+        "[buffer, buffer.transfer(8), new SharedArrayBuffer(2), 1]",
+        options(),
+        |scope, list| {
+            let detached = scope.get(list, 0)?;
+            assert_eq!(scope.array_buffer_bytes(detached)?, []);
+            assert_eq!(scope.array_buffer_bytes_mut(detached)?, []);
+            let moved = scope.get(list, 1)?;
+            assert_eq!(scope.array_buffer_bytes(moved)?, [9, 2, 3, 4, 0, 0, 0, 0]);
+            let shared = scope.get(list, 2)?;
+            let message = thrown!(scope, scope.array_buffer_bytes(shared));
+            assert_eq!(
+                message,
+                "TypeError: a SharedArrayBuffer's bytes can't be borrowed"
+            );
+            let number = scope.get(list, 3)?;
+            let message = thrown!(scope, scope.array_buffer_bytes(number));
+            assert_eq!(message, "TypeError: expected an ArrayBuffer");
+            Ok(())
+        },
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn an_immutable_buffer_lends_its_bytes_only_to_read() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let source = "const b = new ArrayBuffer(2); new Uint8Array(b)[1] = 5; \
+                  const fixed = b.transferToImmutable(); [fixed, new Uint8Array(fixed)]";
+    let result = engine.eval_with(source, EvalOptions::default(), |scope, list| {
+        let fixed = scope.get(list, 0)?;
+        assert_eq!(scope.array_buffer_bytes(fixed)?, [0, 5]);
+        let message = thrown!(scope, scope.array_buffer_bytes_mut(fixed));
+        assert_eq!(message, "TypeError: ArrayBuffer is immutable");
+        let view = scope.get(list, 1)?;
+        assert_eq!(scope.view_bytes(view)?, [0, 5]);
+        let message = thrown!(scope, scope.view_bytes_mut(view));
+        assert_eq!(message, "TypeError: ArrayBuffer is immutable");
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn typed_arrays_round_trip_every_element_type() {
+    fn round_trip<T>(scope: &mut Scope<'_>, values: &[T], kind: TypedArrayKind) -> JsResult<()>
+    where
+        T: TypedArrayElement + PartialEq + std::fmt::Debug,
+    {
+        let array = scope.new_typed_array_from(values)?;
+        assert_eq!(scope.typed_array_kind(array), Some(kind));
+        assert_eq!(scope.view_bytes(array)?.len(), size_of_val(values));
+        assert_eq!(scope.typed_array_to_vec::<T>(array)?, values);
+        Ok(())
+    }
+    eval("0", |scope, _| {
+        use TypedArrayKind as K;
+        round_trip(scope, &[-1_i8, 2], K::Int8)?;
+        round_trip(scope, &[255_u8, 0], K::Uint8)?;
+        round_trip(scope, &[-300_i16], K::Int16)?;
+        round_trip(scope, &[65535_u16], K::Uint16)?;
+        round_trip(scope, &[i32::MIN, 7], K::Int32)?;
+        round_trip(scope, &[u32::MAX], K::Uint32)?;
+        round_trip(scope, &[i64::MIN, -1], K::BigInt64)?;
+        round_trip(scope, &[u64::MAX], K::BigUint64)?;
+        round_trip(scope, &[0.1_f32, f32::INFINITY], K::Float32)?;
+        round_trip(scope, &[std::f64::consts::E, -0.0], K::Float64)?;
+        let empty: &[f64] = &[];
+        round_trip(scope, empty, K::Float64)?;
+        assert_eq!(TypedArrayKind::Float16.element_size(), 2);
+        Ok(())
+    });
+}
+
+#[test]
+fn typed_array_reads_check_the_kind_and_the_view() {
+    let source = "const b = new ArrayBuffer(8, { maxByteLength: 16 }); \
+                  new Uint8Array(b).set([1, 2, 3, 4, 5, 6, 7, 8]); \
+                  const shared = new Int16Array(new SharedArrayBuffer(4)); shared[1] = -2; \
+                  [b, new Uint16Array(b, 2), new Uint8Array(b, 4, 4), new DataView(b, 1, 2), \
+                   new Uint8ClampedArray([300]), shared, new Float16Array(1)]";
+    eval(source, |scope, list| {
+        let buffer = scope.get(list, 0)?;
+        let tracking = scope.get(list, 1)?;
+        let fixed = scope.get(list, 2)?;
+        let view = scope.get(list, 3)?;
+        assert_eq!(scope.view_bytes(tracking)?, [3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            scope.typed_array_to_vec::<u16>(tracking)?,
+            [0x0403, 0x0605, 0x0807]
+        );
+        assert_eq!(scope.view_bytes(fixed)?, [5, 6, 7, 8]);
+        assert_eq!(scope.view_bytes(view)?, [2, 3]);
+        scope.view_bytes_mut(view)?[0] = 20;
+        assert_eq!(scope.array_buffer_bytes(buffer)?[1], 20);
+
+        let resize = scope.get(buffer, "resize")?;
+        let five = scope.to_js(5)?;
+        scope.call(resize, buffer, &[five])?;
+        assert_eq!(scope.view_bytes(tracking)?, [3, 4]);
+        assert_eq!(scope.view_bytes(fixed)?, []);
+        assert_eq!(scope.typed_array_to_vec::<u8>(fixed)?, []);
+
+        let clamped = scope.get(list, 4)?;
+        assert_eq!(
+            scope.typed_array_kind(clamped),
+            Some(TypedArrayKind::Uint8Clamped)
+        );
+        assert_eq!(scope.typed_array_to_vec::<u8>(clamped)?, [255]);
+        let message = thrown!(scope, scope.typed_array_to_vec::<i8>(clamped));
+        assert_eq!(message, "TypeError: expected an Int8Array");
+        let shared = scope.get(list, 5)?;
+        assert_eq!(scope.typed_array_to_vec::<i16>(shared)?, [0, -2]);
+        let message = thrown!(scope, scope.view_bytes(shared));
+        assert_eq!(
+            message,
+            "TypeError: a SharedArrayBuffer's bytes can't be borrowed"
+        );
+        let half = scope.get(list, 6)?;
+        assert_eq!(scope.view_bytes(half)?, [0, 0]);
+        let message = thrown!(scope, scope.view_bytes(buffer));
+        assert_eq!(message, "TypeError: expected a typed array or DataView");
+        assert_eq!(scope.typed_array_kind(buffer), None);
+        Ok(())
+    });
+}
+
+#[test]
+fn new_typed_array_validates_like_the_constructor() {
+    eval("0", |scope, _| {
+        let buffer = scope.new_array_buffer(&[1, 0, 2, 0, 3, 0, 4, 0])?;
+        let middle = scope.new_typed_array(TypedArrayKind::Uint16, buffer, 2, Some(2))?;
+        assert_eq!(scope.typed_array_to_vec::<u16>(middle)?, [2, 3]);
+        let rest = scope.new_typed_array(TypedArrayKind::Int32, buffer, 4, None)?;
+        assert_eq!(scope.typed_array_to_vec::<i32>(rest)?, [0x0004_0003]);
+        let message = thrown!(
+            scope,
+            scope.new_typed_array(TypedArrayKind::Uint16, buffer, 1, None)
+        );
+        assert!(message.starts_with("RangeError"), "{message}");
+        let message = thrown!(
+            scope,
+            scope.new_typed_array(TypedArrayKind::Uint8, buffer, 4, Some(5))
+        );
+        assert!(message.starts_with("RangeError"), "{message}");
+        for source in [
+            "4",
+            "[1, 2]",
+            "({ length: 1 })",
+            "new Proxy(new ArrayBuffer(4), {})",
+        ] {
+            let value = scope.with_scope_escape([], |scope, []| {
+                let global = scope.global()?;
+                let eval: Handle<'_> = scope.get(global, "eval")?;
+                let source = scope.to_js(source)?;
+                scope.call(eval, global, &[source])
+            })?;
+            let message = thrown!(
+                scope,
+                scope.new_typed_array(TypedArrayKind::Uint8, value, 0, None)
+            );
+            assert!(
+                message.starts_with("TypeError: expected an ArrayBuffer or SharedArrayBuffer"),
+                "{message}"
+            );
+        }
+        let global = scope.global()?;
+        let float: Handle<'_> = scope.get(global, "Float64Array")?;
+        let other = scope.to_js("replaced")?;
+        scope.set(global, "Float64Array", other)?;
+        let view = scope.new_typed_array(TypedArrayKind::Float64, buffer, 0, None)?;
+        assert_eq!(scope.typed_array_kind(view), Some(TypedArrayKind::Float64));
+        scope.set(global, "Float64Array", float)?;
+        Ok(())
+    });
+}
+
+#[test]
+fn buffers_over_the_heap_cap_throw_the_out_of_memory_error() {
+    let limits = EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let samples = vec![0.5_f64; 1024 * 1024];
+    let bytes = vec![7_u8; 4 * 1024 * 1024];
+    let result = engine.scope(|scope| {
+        let message = thrown!(scope, scope.new_typed_array_from(&samples));
+        assert_eq!(message, "InternalError: out of memory");
+        let message = thrown!(scope, scope.new_array_buffer(&bytes));
+        assert_eq!(message, "InternalError: out of memory");
+        let small = scope.new_typed_array_from(&samples[..1000])?;
+        assert_eq!(scope.typed_array_to_vec::<f64>(small)?, &samples[..1000]);
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
 }

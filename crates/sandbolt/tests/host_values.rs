@@ -113,3 +113,37 @@ fn properties_can_be_listed_and_redefined() {
     );
     assert_eq!(keys, Ok(vec!["visible".to_string()]));
 }
+
+#[test]
+fn host_functions_work_on_buffers_in_place_and_return_vecs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .scope(|scope| {
+            let invert = scope.new_function("invert", 1, |scope, call| {
+                let pixels = call
+                    .args
+                    .get(0)
+                    .ok_or_else(|| scope.throw_type_error("expected pixels"))?;
+                for byte in scope.view_bytes_mut(pixels)? {
+                    *byte = !*byte;
+                }
+                scope.undefined()
+            })?;
+            scope.define_global("invert", invert)?;
+            let histogram = scope.new_function("histogram", 1, |scope, call| {
+                let samples: Vec<f64> = scope.arg(call.args, 0)?;
+                let mut buckets = vec![0_u32; 4];
+                for sample in samples {
+                    buckets[(sample.clamp(0.0, 0.999) * 4.0) as usize] += 1;
+                }
+                scope.to_js(buckets)
+            })?;
+            scope.define_global("histogram", histogram)
+        })
+        .unwrap();
+    let options = EvalOptions::default;
+    let script = "const p = new Uint8Array([0, 15, 255]); invert(p.subarray(1)); p.join()";
+    assert_eq!(engine.eval_to_string(script, options()).unwrap(), "0,240,0");
+    let script = "histogram([0.1, 0.2, 0.6, 0.9, 1.5]).join()";
+    assert_eq!(engine.eval_to_string(script, options()).unwrap(), "2,0,1,2");
+}

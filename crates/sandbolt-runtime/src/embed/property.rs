@@ -11,9 +11,7 @@ use super::{JsError, JsResult, Scope};
 
 mod sealed {
     use super::*;
-
-    /// Only this crate can make one, so only this crate can convert a key.
-    pub struct Token(pub(super) ());
+    pub(super) use crate::embed::sealed::Token;
 
     /// A key in the engine's own form, opaque outside this crate.
     pub struct RawKey(pub(super) PropKey);
