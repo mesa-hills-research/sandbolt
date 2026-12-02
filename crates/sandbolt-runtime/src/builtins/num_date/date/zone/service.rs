@@ -603,7 +603,7 @@ pub(crate) fn reference_offset(
     ctx: &mut ExecCtx<'_, '_>,
     name: &str,
     wall: i128,
-) -> JsResult<(i32, bool)> {
+) -> JsResult<(i64, i32, bool)> {
     // CLDR reference zones use the bundled rules and require no file access.
     let reference = load_in_context(ctx, |ctx, ledger| embedded(name, ledger, &mut || poll(ctx)))
         .map_err(|error| zone_error(ctx, error))?;
@@ -617,6 +617,7 @@ pub(crate) fn reference_offset(
         .expect("reference zone wall time");
     let seconds = instant.div_euclid(SECOND) as i64;
     Ok((
+        seconds,
         reference.offset_seconds(seconds),
         reference.is_daylight(seconds),
     ))

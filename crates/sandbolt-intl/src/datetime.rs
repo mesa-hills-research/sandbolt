@@ -7,6 +7,7 @@ use crate::NumberingSystem;
 use crate::calendar::Calendar;
 use crate::packed::{read_u32, text};
 
+// Both tables share locale IDs and parent links but use separate string pools.
 static DATES: DateTable = DateTable::new(include_bytes!("../data/datetime.bin"));
 static LOCATIONS: DateTable = DateTable::new(include_bytes!("../data/zone-locations.bin"));
 
@@ -1622,11 +1623,22 @@ impl Format {
         meta: Metazone,
         long: bool,
     ) -> Option<&'static str> {
-        if !zone.stable_standard || meta.daylight(zone.offset).unwrap_or(zone.daylight) {
+        if !zone.stable_standard || zone_daylight(Some(meta), zone.offset, zone.daylight) {
             return None;
         }
-        self.zone_label("z", id, long, "standard")
-            .or_else(|| self.zone_label("m", meta.name, long, "standard"))
+        let standard = self
+            .zone_label("z", id, long, "standard")
+            .or_else(|| self.zone_label("m", meta.name, long, "standard"))?;
+        // A shared label still needs the metazone's regional reference check.
+        let shared = self
+            .zone_label("m", meta.name, long, "generic")
+            .is_some_and(|generic| {
+                standard
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .eq(generic.chars().flat_map(char::to_lowercase))
+            });
+        (!shared).then_some(standard)
     }
 
     fn write_generic_location(self, id: &str, buf: &mut Text<384>) -> bool {
@@ -1684,9 +1696,7 @@ impl Format {
                 date.zone.id
             };
             let meta = metazone(id, date.zone.epoch_seconds);
-            let daylight = meta
-                .and_then(|meta| meta.daylight(date.zone.offset))
-                .unwrap_or(date.zone.daylight);
+            let daylight = zone_daylight(meta, date.zone.offset, date.zone.daylight);
             let generic = matches!(letter, b'v' | b'V');
             let variant = if generic {
                 "generic"
@@ -1810,6 +1820,17 @@ pub struct ZoneFields<'a> {
     pub epoch_seconds: i64,
 }
 
+impl ZoneFields<'_> {
+    pub fn reference_differs(self, id: &str, time: i64, offset: i32, daylight: bool) -> bool {
+        self.offset != offset
+            || zone_daylight(
+                metazone(self.id, self.epoch_seconds),
+                self.offset,
+                self.daylight,
+            ) != zone_daylight(metazone(id, time), offset, daylight)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Source {
     Shared,
@@ -1852,6 +1873,11 @@ impl Metazone {
             None
         }
     }
+}
+
+fn zone_daylight(meta: Option<Metazone>, offset: i32, daylight: bool) -> bool {
+    meta.and_then(|meta| meta.daylight(offset))
+        .unwrap_or(daylight)
 }
 
 fn zone_location_row(kind: &str, id: &str) -> Option<&'static str> {

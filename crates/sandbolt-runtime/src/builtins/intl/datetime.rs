@@ -51,6 +51,12 @@ impl State {
     }
 }
 
+fn pack_zone_region(region: &str) -> [u8; 3] {
+    let mut code = [0; 3];
+    code[..region.len()].copy_from_slice(region.as_bytes());
+    code
+}
+
 pub(in crate::builtins) static DATE_TIME_FORMAT: [Native; 6] = [
     Native::constructor("DateTimeFormat", 0, construct),
     Native::getter("format", format_getter),
@@ -213,13 +219,22 @@ fn create<'s>(
         }
     }
     let _requested_charge = requested_charge;
+    let mut host_region = None;
     if matched.is_none() {
-        // Host extensions do not participate in resolving the requested locale list.
-        matched = if let Some(host) = &ctx.runtime.locale {
-            DateLocale::lookup(&host.0)
-        } else {
-            platform_locale().as_ref().and_then(DateLocale::lookup)
-        };
+        let platform = ctx.runtime.locale.is_none().then(platform_locale).flatten();
+        let host = ctx
+            .runtime
+            .locale
+            .as_ref()
+            .map(|host| &*host.0)
+            .or(platform.as_ref());
+        // A host locale supplies its region but not its extensions.
+        if let Some(host) = host
+            && let Some(found) = DateLocale::lookup(host)
+        {
+            matched = Some(found);
+            host_region = host.region().map(pack_zone_region);
+        }
     }
     let locale = matched.unwrap_or_else(DateLocale::fallback);
     let mut tag = Locale::parse(locale.name()).expect("CLDR date locale");
@@ -397,12 +412,12 @@ fn create<'s>(
         ctx.tick_interrupt(1)
     })?;
     // The requested region can differ from the locale that supplies the text.
-    if requested.region().is_none() && format.uses_generic_zone() {
-        requested.maximize();
-    }
-    let region = requested.region().unwrap_or("001").as_bytes();
-    let mut zone_region = [0; 3];
-    zone_region[..region.len()].copy_from_slice(region);
+    let zone_region = host_region.unwrap_or_else(|| {
+        if requested.region().is_none() && format.uses_generic_zone() {
+            requested.maximize();
+        }
+        pack_zone_region(requested.region().unwrap_or("001"))
+    });
     let tag = ctx.new_string(&tag.to_string())?;
     let ValueKind::String(tag) = ctx.get(tag).decode() else {
         unreachable!()
@@ -966,6 +981,53 @@ fn generic_metazone_names_use_the_requested_region_to_disambiguate() {
 
 #[cfg(test)]
 #[test]
+fn a_standard_name_shared_with_the_metazone_can_need_a_location() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const cases = [['en-GB','Africa/Algiers'], ['de','Africa/Algiers'],
+                       ['en-GB','Europe/Kaliningrad'], ['es','Africa/Tunis']];
+        cases.map(([locale,timeZone]) => new Intl.DateTimeFormat(locale, {timeZone,timeZoneName:'shortGeneric'})
+            .formatToParts(Date.UTC(2024,6,15,12)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "CET (Algiers)|MEZ (Algier)|EET (Kaliningrad)|CET (Túnez)"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn generic_zone_reference_uses_cldr_daylight_offsets() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    let actual = engine.eval_to_string(r#"
+        const f = new Intl.DateTimeFormat('en-ZA', {timeZone:'Africa/Windhoek',timeZoneName:'shortGeneric'});
+        [1995,2004].map(year => f.formatToParts(Date.UTC(year,6,15,12))
+            .find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(actual, "WAT|WAT");
+}
+
+#[cfg(test)]
+#[test]
+fn default_locale_keeps_its_region_for_generic_zone_names() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
+    engine.set_locale("en-MX").unwrap();
+    let actual = engine.eval_to_string(r#"
+        [undefined, 'en-MX'].map(locale => new Intl.DateTimeFormat(locale, {
+            timeZone:'America/Chicago', timeZoneName:'longGeneric'
+        }).formatToParts(Date.UTC(1995,6,15,12)).find(p => p.type === 'timeZoneName').value).join('|');
+    "#, EvalOptions::default()).unwrap();
+    assert_eq!(
+        actual,
+        "Central Time (United States)|Central Time (United States)"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn japanese_textual_era_years_use_their_cldr_numbering() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
@@ -1283,8 +1345,8 @@ fn fields<'a>(
     };
     let wall = timestamp + i128::from(offset) * 1_000_000_000;
     if let Some(reference) = format.generic_zone_reference(zone, state.zone_region()) {
-        zone.partial_location =
-            time_zone::reference_offset(ctx, reference, wall)? != (offset, zone.daylight);
+        let (time, offset, daylight) = time_zone::reference_offset(ctx, reference, wall)?;
+        zone.partial_location = zone.reference_differs(reference, time, offset, daylight);
     }
     Ok(local_fields(format.calendar, wall, zone))
 }
