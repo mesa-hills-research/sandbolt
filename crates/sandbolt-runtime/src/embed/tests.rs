@@ -1379,24 +1379,29 @@ impl ModuleLoader for HostModules {
         let module = match request.specifier() {
             "host:values" => SyntheticModule::new(move |scope, exports| {
                 let build = HostModules::count(&builds);
-                exports.export("build", scope.to_js(build)?);
-                exports.export("zeta", scope.to_js("first")?);
-                exports.export("alpha", scope.to_js(1)?);
-                exports.export("zeta", scope.to_js("replaced")?);
-                exports.export("default", scope.to_js("the default")?);
+                exports.export(scope, "build", build)?;
+                exports.export(scope, "zeta", "first")?;
+                exports.export(scope, "alpha", 1)?;
+                exports.export(scope, "zeta", "replaced")?;
+                exports.export(scope, "default", "the default")?;
                 Ok(())
             }),
             "host:flaky" => SyntheticModule::new(move |scope, exports| {
                 if HostModules::count(&builds) == 1 {
                     return Err(scope.throw_range_error("not yet"));
                 }
-                exports.export("ok", scope.to_js(true)?);
+                exports.export(scope, "ok", true)?;
                 Ok(())
             }),
             "host:panics" => SyntheticModule::new(|_, _| panic!("build bug")),
+            "host:huge" => SyntheticModule::new(|scope, exports| {
+                let name = "x".repeat(4 * 1024 * 1024);
+                exports.export(scope, &name, 1)
+            }),
             specifier => {
                 let source = match specifier {
                     "./meta.js" => "export const meta = import.meta;",
+                    "reenter.js" => "",
                     "./reexport.js" => "export { build as again } from 'host:values';",
                     _ => return Err(format!("no module {specifier}")),
                 };
@@ -1424,6 +1429,12 @@ impl ModuleLoader for HostModules {
         }
         if module == "panics.js" {
             panic!("meta bug");
+        }
+        if module == "reenter.js" {
+            let global = scope.global()?;
+            let read: Handle<'_> = scope.get(global, "readMeta")?;
+            let inner = scope.call(read, global, &[])?;
+            scope.set(meta, "inner", inner)?;
         }
         scope.set(meta, "seen", format!("{module} #{call}"))
     }
@@ -1531,4 +1542,30 @@ fn a_throwing_import_meta_hook_is_retried() {
         run_module(&mut engine, "panics.js", "try { import.meta; } catch {}")
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"meta bug"));
+}
+
+#[test]
+fn import_meta_read_inside_the_hook_is_the_same_object() {
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut engine = module_engine(loader.clone());
+    let source = "globalThis.readMeta = () => import.meta; \
+                  globalThis.out = [import.meta.inner === import.meta, import.meta.seen].join();";
+    run_module(&mut engine, "reenter.js", source).unwrap();
+    let out = engine
+        .eval_to_string("out", EvalOptions::default())
+        .unwrap();
+    assert_eq!(out, "true,reenter.js #1");
+    assert_eq!(loader.metas.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn export_names_count_toward_the_heap_cap() {
+    let limits = EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
+    let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
+    assert_eq!(error, EngineError::OutOfMemory);
 }

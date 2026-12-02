@@ -495,31 +495,24 @@ fn synthetic_module(
         let ctx = &mut scope.0;
         host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
         let entries = exports.entries();
-        let mut names = Vec::with_capacity(entries.len());
-        for (name, _) in entries {
-            names.push(ctx.intern_str(name)?);
-        }
         let id = register(ctx, key, attributes, None, false)?;
-        let mut cells = Vec::with_capacity(entries.len());
-        for &(_, value) in entries {
-            let cell = new_cell(ctx, ctx.get(value))?;
-            ctx.root(Value::var_ref(cell))?;
-            cells.push(cell);
-        }
         ctx.allocate(|rt| {
             let record = rt.heap.modules.write(id).unwrap();
-            record.exports.try_reserve(&rt.heap.ledger, cells.len())?;
+            record.exports.try_reserve(&rt.heap.ledger, entries.len())?;
             record
                 .export_bindings
-                .try_reserve(&rt.heap.ledger, cells.len())?;
-            for (slot, (&cell, &name)) in cells.iter().zip(&names).enumerate() {
-                record.exports.push_reserved(Value::var_ref(cell));
-                record
-                    .export_bindings
-                    .push_reserved(ModuleExport::Local { name, slot });
-            }
-            Ok(())
+                .try_reserve(&rt.heap.ledger, entries.len())
         })?;
+        // Each cell goes into the record's reserved room before the next
+        // allocation, so no collection finds it unreachable.
+        for (slot, &(name, value)) in entries.iter().enumerate() {
+            let cell = new_cell(ctx, ctx.get(value))?;
+            let record = record_mut(ctx, id);
+            record.exports.push_reserved(Value::var_ref(cell));
+            record
+                .export_bindings
+                .push_reserved(ModuleExport::Local { name, slot });
+        }
         Ok(id)
     });
     if result.is_err() {
@@ -1001,6 +994,10 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
     let url = convert::key_value(ctx, record(ctx, id).name.unwrap())?;
     let key = ctx.intern_str("url")?;
     super::define_default(ctx, meta, key, url)?;
+    // Published before the hook runs, so a read of import.meta from inside
+    // the hook gets the same object rather than starting another.
+    let object = ctx.object_id(meta)?;
+    record_mut(ctx, id).meta = Some(object);
     if let Some(loader) = ctx.runtime.vm.module_loader.clone() {
         let ValueKind::String(name) = ctx.get(url).decode() else {
             unreachable!("a module name is a string")
@@ -1013,12 +1010,12 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
             let ran = catch_unwind(AssertUnwindSafe(|| loader.import_meta(scope, &name, meta)));
             Ok(ran.map(|ran| ran.map_err(|error| error.0)))
         })?;
-        // The object is kept only once the hook has finished with it, so a
-        // throw leaves the next read to try again.
-        host_returned(ctx, ran)?;
+        if let Err(error) = host_returned(ctx, ran) {
+            // A throw leaves the next read to try again with a new object.
+            record_mut(ctx, id).meta = None;
+            return Err(error);
+        }
     }
-    let object = ctx.object_id(meta)?;
-    record_mut(ctx, id).meta = Some(object);
     Ok(Value::object(object))
 }
 

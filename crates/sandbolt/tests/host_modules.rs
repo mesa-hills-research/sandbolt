@@ -21,10 +21,8 @@ impl ModuleLoader for Host {
             "host:env" => {
                 let tenant = self.tenant;
                 let module = SyntheticModule::new(move |scope, exports| {
-                    exports.export("tenant", scope.to_js(tenant)?);
-                    let limits = scope.to_js(vec![1_u32, 10, 100])?;
-                    exports.export("limits", limits);
-                    Ok(())
+                    exports.export(scope, "tenant", tenant)?;
+                    exports.export(scope, "limits", vec![1_u32, 10, 100])
                 });
                 Ok(ResolvedModule::Synthetic {
                     name: "host:env".into(),
