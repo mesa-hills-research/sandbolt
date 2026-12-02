@@ -81,3 +81,37 @@ function randomText(length) {
     }
     return s;
 }
+
+// Generated programs. Each draw is a self-contained program, so it can run
+// without the prelude, and its input names the draw with a hash of its text.
+const programScalar = `const bits = new DataView(new ArrayBuffer(8));
+function scalar(v) {
+    if (typeof v === 'number') {
+        if (v !== v) return 'NaN';
+        bits.setFloat64(0, v);
+        return bits.getUint32(0).toString(16) + ':' + bits.getUint32(4).toString(16);
+    }
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (typeof v === 'bigint') return v + 'n';
+    if (typeof v === 'object' && v !== null) return 'object';
+    return typeof v === 'function' || typeof v === 'symbol' ? typeof v : String(v);
+}
+`;
+
+function programHash(text) {
+    let h = 0x811c9dc5;
+    for (let k = 0; k < text.length; k++) h = Math.imul(h ^ text.charCodeAt(k), 0x01000193);
+    return hex(h >>> 0, 8);
+}
+
+function runPrograms(op, generate) {
+    for (let i = 0; i < count; i++) {
+        const text = generate(i);
+        const name = 'p' + i + ':' + programHash(text);
+        if (show >= 0) {
+            if (i === show) print('source\t' + quote(name) + '\t' + quote(text));
+            continue;
+        }
+        check(op, name, () => (0, eval)('(function () {\n' + text + '\n})')());
+    }
+}

@@ -10,13 +10,16 @@ Add `--no-default-features` to run the same cases without the slot tier, constru
 
 | Variable | Default | Selects |
 |---|---|---|
-| `SB_DIFF_AREA` | All | Comma-separated names from `bigint,number,math,date,json,string,unicode,typed,sort` |
+| `SB_DIFF_AREA` | All | Comma-separated names from `bigint,number,math,date,json,string,unicode,typed,sort,loop` |
 | `SB_DIFF_SEED` | `0x62c988ca` | First seed, in decimal or hexadecimal |
 | `SB_DIFF_COUNT` | `256` | Random inputs per generator, in addition to fixed cases |
 | `SB_DIFF_ROUNDS` | `1` | Number of consecutive seeds |
 | `SB_DIFF_SHARD` | All | One Unicode block of 4,096 code points, indexed from 0 to 271 |
 | `SB_DIFF_THREADS` | Available CPUs | Number of batches to run at once |
 | `SB_DIFF_REPORT_LIMIT` | `12` | Number of failing rows to print per batch |
+| `SB_DIFF_SHOW_ALLOWED` | `0` | Number of allowed program rows to print per batch, with their programs |
+
+The `loop` area generates programs rather than inputs, one per draw. `loop` runs numeric loops over numbers, arrays, typed arrays, strings, getters and proxies, called with several argument sets. A finding prints the program's source, which runs by itself in any of the three engines.
 
 The Unicode suite checks all four normalization forms and upper/lower case mappings for each code point, including unpaired surrogates. The string suite also checks characters in context. A Unicode row covers 64 code points. Date runs in UTC, New York, Paris and Lord Howe using the host's zone database. Each Math histogram counts pairwise distances of 0, 1, 2, 3–4 and 5 or more ulps, plus special-value mismatches.
 
@@ -42,9 +45,16 @@ The Unicode suite checks all four normalization forms and upper/lower case mappi
 | `number-parseInt-approximation` | `parseInt` permits an approximate integer for radices other than 2, 4, 8, 10, 16 and 32. |
 | `number-radix` | Nondecimal strings can differ. The test uses exact integer arithmetic to check Sandbolt's output against the double's rounding interval and to rule out a shorter significand. |
 | `number-shortest-power-of-two` | QuickJS-ng can print extra digits when the nearest shorter spelling is outside the asymmetric rounding interval of a power of two. Sandbolt agrees with Node on the shorter spelling, including when JSON uses it. |
+| `program-quickjs-differs` | In a generated program, QuickJS-ng differs where Sandbolt and Node agree. The causes found so far are listed below, each with the rule that decides it. |
+| `program-string-limit` | A loop program stops when its engine refuses a long string. ECMA-262 leaves the maximum string length to the implementation, and Node, QuickJS-ng and Sandbolt each have their own. |
 | `sort-inconsistent` | The order is implementation-defined for an inconsistent comparator. Length, contents and handling of holes still have to match. |
 | `sort-inherited-write` | QuickJS-ng can skip writing a sorted element if the same value is inherited at that index. `sort` must perform a `Set` at each occupied index. |
 | `view-out-of-bounds-accessors` | Both reference versions throw for `byteLength` and `byteOffset` when a resize leaves the view out of bounds. Current ECMA-262 requires +0. Reading an element through that view still throws. |
 
 Writing a Number NaN may select an implementation-specific payload. The harness compares the NaN value, and separately checks that copies between arrays of the same element type preserve the bytes already stored in the buffer.
 
+## QuickJS-ng in generated programs
+
+| Cause | Rule |
+|---|---|
+| Assigning an invalid length to an array whose `length` isn't writable throws RangeError. | `OrdinarySetWithOwnDescriptor` returns false for a non-writable `length` before `ArraySetLength` validates the value, so sloppy code ignores the assignment and strict code throws TypeError. |
