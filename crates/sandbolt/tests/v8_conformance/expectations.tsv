@@ -717,6 +717,7 @@ test/mozilla/data/js1_5/Regress/regress-89474.js	skip	requires the SpiderMonkey 
 test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mozilla/data/js1_5/Regress/regress-98901.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mozilla/data/js1_5/Scope/regress-185485.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
+test/mozilla/data/js1_5/String/regress-56940-01.js	skip	Estimates string concatenation complexity from millisecond wall-clock samples. Repeat runs can return different estimates.
 test/mozilla/data/js1_5/decompilation/regress-344120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
 test/mozilla/data/js1_5/decompilation/regress-346892.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
 test/mozilla/data/js1_5/decompilation/regress-346902.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
