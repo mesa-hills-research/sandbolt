@@ -18,6 +18,7 @@ Add `--no-default-features` to run the same cases without the slot tier, constru
 | `SB_DIFF_THREADS` | Available CPUs | Number of batches to run at once |
 | `SB_DIFF_REPORT_LIMIT` | `12` | Number of failing rows to print per batch |
 | `SB_DIFF_SHOW_ALLOWED` | `0` | Number of allowed program rows to print per batch, with their programs |
+| `SB_DIFF_TIMEOUT` | `900` | Seconds a batch may run in any engine before it stops and counts as a finding |
 
 The `loop`, `construct` and `layout` areas generate programs rather than inputs, one per draw. `loop` runs numeric loops over numbers, arrays, typed arrays, strings, getters and proxies, called with several argument sets. `construct` builds objects from constructors, `Class.create` wrappers and classes many times, changing prototypes, setters, frozen and proxy prototypes, nested constructor paths and base classes between rounds. `layout` adds, deletes and redefines properties across the six inline slots of an object and compares key order through `Object.keys`, for-in, `JSON.stringify` and `Reflect.ownKeys`. A finding prints the program's source, which runs by itself in any of the three engines.
 
