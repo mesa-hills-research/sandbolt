@@ -1443,6 +1443,35 @@ fn deleting_an_index_from_an_exotic_object_in_dictionary_mode() {
     );
 }
 
+/// Compiling collects garbage before it gives up for lack of room, as
+/// allocating does, so a heap full of garbage doesn't fail a compile that
+/// fits once the garbage goes.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn compiling_collects_before_it_runs_out_of_room() {
+    assert_eq!(
+        run(r#"
+        const body = 'var a = 0; ' + 'a = a + 1; '.repeat(20000) + 'return a;';
+        const garbage = () => 'x'.repeat(55e6).length;
+        const ways = [
+            () => Function(body)(),
+            () => (0, eval)('(function () { ' + body + ' })()'),
+            () => eval('(function () { ' + body + ' })()'),
+        ];
+        ways.map(compile => { garbage(); return compile(); }).join()
+    "#),
+        "20000,20000,20000"
+    );
+    // A host's script compiles the same way.
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default();
+    let script = format!("var a = 0; {} a", "a = a + 1; ".repeat(20000));
+    engine
+        .eval("'x'.repeat(55e6).length", options.clone())
+        .unwrap();
+    assert_eq!(engine.eval_to_string(&script, options).unwrap(), "20000");
+}
+
 #[test]
 fn string_typed_array_and_arguments_exotic_properties() {
     assert_eq!(

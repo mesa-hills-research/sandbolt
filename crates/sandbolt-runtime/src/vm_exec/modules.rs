@@ -419,10 +419,10 @@ fn resolve_request(
             module: true,
             ..Default::default()
         };
-        let parse = parse_options(ctx.runtime, &opts);
-        if source.len() > parse.max_bytes {
-            return Err(ctx.throw_oom());
-        }
+        let mut parse = parse_options(ctx.runtime, &opts);
+        crate::api::within_budget(ctx, &mut parse, |_, parse| {
+            Ok((source.len() <= parse.max_bytes).then_some(()))
+        })?;
         let source = SourceText::from_utf8(name, &source);
         let image = crate::api::compile_text(ctx, &source, parse)?;
         return register_image(
