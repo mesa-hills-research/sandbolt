@@ -210,6 +210,23 @@ fn all_ones_operands_carry_through_every_level() {
 }
 
 #[test]
+fn unbalanced_products_charge_scratch_for_the_shorter_operand() {
+    let mut rng = Rng(0x5eed_0006);
+    let long: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
+    let short: Vec<u64> = (0..40).map(|_| rng.next()).collect();
+    let (a, b) = (magnitude(&long, false), magnitude(&short, true));
+    let mut host = tests::TestHost::default();
+    let result = a.mul(&b, &mut host).unwrap();
+    assert_eq!(result, product(&a, &b, SCHOOLBOOK));
+    // The result, the magnitudes and scratch for 40-limb chunks.
+    assert!(
+        host.peak < 3 * result.byte_size(),
+        "{} bytes at the peak",
+        host.peak
+    );
+}
+
+#[test]
 fn karatsuba_charges_scratch_and_polls() {
     let mut rng = Rng(0x5eed_0004);
     let a = rng.value(600);

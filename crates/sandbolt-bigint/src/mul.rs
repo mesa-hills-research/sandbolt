@@ -38,7 +38,7 @@ pub(super) fn mul(
     scope: &Scope<'_>,
 ) -> Result<()> {
     debug_assert!(a.len() >= b.len() && !b.is_empty() && out.len() == a.len() + b.len());
-    let mut scratch = scope.filled(mul_scratch(a.len(), t), 0)?;
+    let mut scratch = scope.filled(mul_scratch(a.len(), b.len(), t), 0)?;
     mul_with(out, a, b, &mut scratch, t, scope)
 }
 
@@ -49,15 +49,20 @@ pub(super) fn square(out: &mut [u64], a: &[u64], t: Thresholds, scope: &Scope<'_
     square_with(out, a, &mut scratch, t, scope)
 }
 
-/// Scratch limbs `mul_with` needs for operands of at most `n` limbs. It only
-/// grows with `n`, so a bound for the longer operand covers every call below.
-fn mul_scratch(n: usize, t: Thresholds) -> usize {
-    if n < t.mul {
-        return 0;
+/// Scratch limbs `mul_with` needs for operands of `n >= m` limbs. It doesn't
+/// shrink as either length grows, so it covers each call below with shorter
+/// operands.
+fn mul_scratch(n: usize, m: usize, t: Thresholds) -> usize {
+    if m < t.mul {
+        0
+    } else if n >= 2 * m {
+        // A chunk's product.
+        2 * m + mul_scratch(m, m, t)
+    } else {
+        // Two sums of k + 1 limbs and their product.
+        let k = n.div_ceil(2);
+        4 * k + 4 + mul_scratch(k + 1, k + 1, t)
     }
-    let k = n.div_ceil(2);
-    // Two sums of k + 1 limbs and their product, or a chunk's product.
-    (4 * k + 4 + mul_scratch(k + 1, t)).max(n + mul_scratch(n / 2, t))
 }
 
 fn square_scratch(n: usize, t: Thresholds) -> usize {
