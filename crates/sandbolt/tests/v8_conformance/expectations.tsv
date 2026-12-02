@@ -355,8 +355,6 @@ test/mjsunit/regress/regress-4595.js	fail	The test exceeds the conformance runne
 test/mjsunit/regress/regress-4815.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-484904778.js	fail	Sandbolt rejects the deeply nested pattern in the RegExp constructor. V8 can reach its regexp compiler's size limit in RegExp.prototype.test.
 test/mjsunit/regress/regress-490446682.js	fail	d8.profiler.setOnProfileEndListener registers a callback for the CPU profile produced by console.profileEnd.
-test/mjsunit/regress/regress-493591676.mjs	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
-test/mjsunit/regress/regress-495503057.mjs	fail	Requires d8.terminateNow during dynamic import evaluation.
 test/mjsunit/regress/regress-500174491.js	fail	This test requires d8.test.verifySourcePositions on a wrapped function.
 test/mjsunit/regress/regress-500980.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-503097371.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
@@ -366,7 +364,6 @@ test/mjsunit/regress/regress-5173.js	fail	Compares V8-specific Error.stack forma
 test/mjsunit/regress/regress-5216.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-522126182.js	fail	Expects the maximum string size to be reached before the fixture exhausts the engine heap.
 test/mjsunit/regress/regress-523431532.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/regress/regress-523435063.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-524.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-5245.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-547027738.js	fail	Requires the d8 Realm shell API.
@@ -378,16 +375,14 @@ test/mjsunit/regress/regress-558568713.js	skip64	the requested string fits the 6
 test/mjsunit/regress/regress-559408989.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-561672123.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-562529689.js	fail	These tests require d8.debugger to run with the debugger active.
-test/mjsunit/regress/regress-564880275-2.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
-test/mjsunit/regress/regress-564880275-3.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
-test/mjsunit/regress/regress-564880275-5.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
-test/mjsunit/regress/regress-564880275.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
+test/mjsunit/regress/regress-564880275-2.js	fail	Requires d8 to resume its task queue after termination so a later task can read the error from two interrupted modules.
+test/mjsunit/regress/regress-564880275-3.js	fail	Requires d8 to resume its task queue after termination so a later task can check that the module failure survived.
+test/mjsunit/regress/regress-564880275.js	fail	Requires d8 to resume its task queue after termination so a later task can read the interrupted module’s error.
 test/mjsunit/regress/regress-566974863.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-567827593.js	fail	V8 expects TypeError above its ICU formatting input limit. ECMA-402 ToIntlMathematicalValue accepts these BigInt and decimal string inputs. It also rounds the string "1e-400" to zero. V8 expects "1E-400".
 test/mjsunit/regress/regress-573263262.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-574438306.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-576225189.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/regress/regress-576644328.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-576897250.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-577242074.js	fail	d8.test.createAccessCheckedInterceptorObject intercepts named reads when access is denied. setAccessPolicy changes the policy on existing instances.
 test/mjsunit/regress/regress-577255778.js	fail	These tests require d8.debugger to run with the debugger active.

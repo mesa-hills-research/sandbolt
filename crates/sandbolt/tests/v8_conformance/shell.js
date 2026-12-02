@@ -1,5 +1,5 @@
 // The print and timer conventions follow Ekuma's d8 shell (0BSD).
-(function (write, execute, exists, readBytes, exit, fullShell, findReporter, canAccess, microtasks, osName, shellPath, scheduler) {
+(function (write, execute, exists, readBytes, exit, terminate, terminateNow, fullShell, findReporter, canAccess, microtasks, osName, shellPath, scheduler) {
   'use strict';
   const global = globalThis;
   const {apply} = Reflect;
@@ -45,6 +45,10 @@
         const index = (id | 0) - removed - 1;
         if (index >= 0 && index < tasks.length) tasks[index] = null;
       },
+      hasTasks() {
+        for (let i = 0; i < tasks.length; i++) if (tasks[i] !== null) return true;
+        return false;
+      },
       nextTask() {
         if (tasks.length === 0) return false;
         const task = shift(tasks);
@@ -85,7 +89,7 @@
     exit(code);
   };
   global.load = execute;
-  global.d8 = {file: {execute, exists}, quit, test: {}};
+  global.d8 = {file: {execute, exists}, quit, terminate, terminateNow, test: {}};
   const markNode = WeakSet.prototype.add.bind(queue.domNodes);
   const isNode = WeakSet.prototype.has.bind(queue.domNodes);
   function EventTarget() { return this; }
@@ -195,5 +199,5 @@
   global.onerror = null;
 
   return {queue, reportException};
-})(__v8_write, __v8_execute, __v8_exists, __v8_read_bytes, __v8_exit, __v8_full_shell,
+})(__v8_write, __v8_execute, __v8_exists, __v8_read_bytes, __v8_exit, __v8_terminate, __v8_terminate_now, __v8_full_shell,
    __v8_find_reporter, __v8_access, __v8_microtasks, __v8_os, __v8_path, __v8_scheduler)

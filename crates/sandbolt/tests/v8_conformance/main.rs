@@ -518,6 +518,61 @@ fn shell_results_follow_v8() {
 }
 
 #[test]
+fn d8_termination_respects_execution_stage() {
+    let temp = env::temp_dir().join(format!("sandbolt-v8-stop-{}", std::process::id()));
+    fs::create_dir_all(temp.join("test/mjsunit")).unwrap();
+    fs::create_dir_all(temp.join("test/webkit/resources")).unwrap();
+    let root = Arc::new(Checkout::open(&temp).unwrap());
+    let write = |file: &str, source| fs::write(temp.join(file), source).unwrap();
+    let run = |suite, file| shell::run(&root, suite, file, Duration::from_secs(1));
+    write("test/mjsunit/mjsunit.js", "");
+    let script = "test/mjsunit/stop.js";
+    let module = "test/mjsunit/stop.mjs";
+    let checkpoint = Outcome::Fail("d8 terminated during the script's microtask checkpoint".into());
+    write(script, "d8.terminate();");
+    assert_eq!(run(Suite::Mjsunit, script), checkpoint);
+    for file in [script, module] {
+        write(file, r#"import('data:text/javascript,d8.terminateNow()');"#);
+    }
+    assert_eq!(run(Suite::Mjsunit, script), checkpoint);
+    assert_eq!(run(Suite::Mjsunit, module), Outcome::Pass);
+    write(
+        script,
+        "setTimeout(() => { throw Error('earlier timer'); });\n\
+         setTimeout(() => d8.terminateNow());",
+    );
+    assert!(
+        matches!(run(Suite::Mjsunit, script), Outcome::Fail(reason) if reason.contains("earlier timer"))
+    );
+    write(
+        script,
+        "setTimeout(() => d8.terminateNow()); setTimeout(() => {throw Error('not run');});",
+    );
+    assert_eq!(
+        run(Suite::Mjsunit, script),
+        Outcome::Fail("d8 terminated with pending foreground tasks".into())
+    );
+    let webkit = "test/webkit/stop.js";
+    write("test/webkit/resources/standalone-pre.js", "");
+    write("test/webkit/resources/standalone-post.js", "");
+    write("test/webkit/stop-expected.txt", "before\n");
+    write(
+        webkit,
+        "print('before'); Promise.resolve().then(() => print('job'));\n\
+         try { d8.terminateNow(); print('after'); }\n\
+         catch { print('catch'); } finally { print('finally'); }",
+    );
+    assert_eq!(run(Suite::WebKit, webkit), Outcome::Pass);
+    write(
+        webkit,
+        "Promise.resolve().then(() => print('job'));\n\
+         throw { toString() { print('before'); d8.terminate(); for (;;) {} } };",
+    );
+    assert_eq!(run(Suite::WebKit, webkit), Outcome::Pass);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn v8_directives_keep_order_and_exclude_native_assertions() {
     let src = "// Flags: --no_lazy --throws --icu-locale=fr_CA\n// Files: one.js two.js\n// Environment Variables: LANG=de_DE.UTF-8 TZ=America/Denver\n// Files: three.js\n// NO HARNESS\n";
     let d = suite::Directives::parse(Suite::Mjsunit, "test/mjsunit/case.js", src).unwrap();

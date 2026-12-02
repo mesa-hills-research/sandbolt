@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sandbolt::{InterruptHandle, ModuleLoader, ModuleRequest, ResolvedModule, Stored, Tracer};
@@ -37,6 +38,14 @@ impl Outcome {
 enum Exit {
     Quit(i32),
     GcArguments,
+    Termination,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Evaluation,
+    ScriptCheckpoint,
+    Tasks,
 }
 
 pub(super) struct State {
@@ -188,6 +197,7 @@ impl ModuleLoader for Loader {
 pub(super) struct Host {
     root: Arc<Checkout>,
     interrupt: InterruptHandle,
+    termination_requested: Arc<AtomicBool>,
     full: bool,
     gc: bool,
     microtasks: bool,
@@ -257,6 +267,21 @@ impl Host {
             ctx.check_interrupt()?;
             unreachable!()
         })?;
+        let requested = self.termination_requested.clone();
+        let terminate = ctx.new_function("terminate", 0, move |ctx, _| {
+            state(ctx).exit = Some(Exit::Termination);
+            // An interrupt handle stops execution as the host call returns.
+            // A deferred request instead waits for the VM's next poll.
+            requested.store(true, Ordering::Relaxed);
+            ctx.root(Value::UNDEFINED)
+        })?;
+        let stop = interrupt.clone();
+        let terminate_now = ctx.new_function("terminateNow", 0, move |ctx, _| {
+            state(ctx).exit = Some(Exit::Termination);
+            stop.interrupt();
+            ctx.check_interrupt()?;
+            unreachable!()
+        })?;
         let reporter = ctx.new_function("findExceptionReporter", 1, |ctx, call| {
             let callback = call
                 .args
@@ -284,6 +309,8 @@ impl Host {
             ("__v8_exists", exists),
             ("__v8_read_bytes", read_bytes),
             ("__v8_exit", quit),
+            ("__v8_terminate", terminate),
+            ("__v8_terminate_now", terminate_now),
             ("__v8_full_shell", full),
             ("__v8_find_reporter", reporter),
             ("__v8_access", access),
@@ -340,7 +367,7 @@ impl Host {
         };
         eval_script(
             ctx,
-            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_read_bytes; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_find_reporter; delete globalThis.__v8_access; delete globalThis.__v8_microtasks; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
+            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_read_bytes; delete globalThis.__v8_exit; delete globalThis.__v8_terminate; delete globalThis.__v8_terminate_now; delete globalThis.__v8_full_shell; delete globalThis.__v8_find_reporter; delete globalThis.__v8_access; delete globalThis.__v8_microtasks; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
             options("v8-shell.js", false),
         )?;
         Ok(reporter)
@@ -349,6 +376,9 @@ impl Host {
 
 struct Shell {
     engine: JsEngine,
+    deadline: Instant,
+    stage: Stage,
+    task_error: Option<EngineError>,
 }
 
 impl Shell {
@@ -362,7 +392,11 @@ impl Shell {
     ) -> Result<Self, EngineError> {
         let mut engine = JsEngine::new(EngineLimits::default())?;
         let deadline = Instant::now() + timeout;
-        engine.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+        let termination_requested = Arc::new(AtomicBool::new(false));
+        let requested = termination_requested.clone();
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            requested.load(Ordering::Relaxed) || Instant::now() >= deadline
+        })));
         engine.set_module_loader(Arc::new(Loader {
             checkout: root.clone(),
             modules,
@@ -397,6 +431,7 @@ impl Shell {
         let host = Arc::new(Host {
             root: root.clone(),
             interrupt: engine.interrupt_handle(),
+            termination_requested,
             full: suite != Suite::Intl,
             gc: directives.gc,
             microtasks: directives.microtasks,
@@ -408,7 +443,12 @@ impl Shell {
                 host.install_shell(ctx).map(|_| ())
             }
         })?;
-        let mut shell = Self { engine };
+        let mut shell = Self {
+            engine,
+            deadline,
+            stage: Stage::Evaluation,
+            task_error: None,
+        };
         if let Some(clock) = clock {
             shell.script("v8-clock.js", &format!(
                 "globalThis.Date = (() => {{ const Date = globalThis.Date; const fixed = {clock}; \
@@ -420,8 +460,8 @@ impl Shell {
     }
 
     fn script(&mut self, name: &str, source: &str, module: bool) -> Result<(), EngineError> {
+        self.stage = Stage::Evaluation;
         self.engine.eval(source, options(name, module))?;
-        self.engine.run_jobs()?;
         if module {
             self.pump_tasks()?;
             if self.engine.has_pending_module_evaluations() {
@@ -429,17 +469,20 @@ impl Shell {
                     "module evaluation is still pending".into(),
                 ));
             }
+        } else {
+            self.stage = Stage::ScriptCheckpoint;
+            self.engine.run_jobs()?;
         }
         Ok(())
     }
 
-    fn next_task(&mut self) -> Result<bool, EngineError> {
+    fn scheduler_call(&mut self, method: &str) -> Result<bool, EngineError> {
         self.engine.scope(|ctx| {
             let Some(scheduler) = state(ctx).scheduler else {
                 return Ok(false);
             };
             let scheduler = ctx.load(scheduler)?;
-            let key = ctx.intern_str("nextTask")?;
+            let key = ctx.intern_str(method)?;
             let tick = property::get_property(ctx, scheduler, key)?;
             let tick = ctx.root(tick)?;
             let args = ctx.args(&[])?;
@@ -454,20 +497,20 @@ impl Shell {
     }
 
     fn pump_tasks(&mut self) -> Result<(), EngineError> {
-        let mut failure = None;
+        self.stage = Stage::Tasks;
         loop {
             self.engine.run_jobs()?;
-            let ran_task = match self.next_task() {
+            let ran_task = match self.scheduler_call("nextTask") {
                 Ok(ran) => ran,
                 Err(error @ EngineError::Thrown { .. }) => {
-                    failure.get_or_insert(error);
+                    self.task_error.get_or_insert(error);
                     true
                 }
                 Err(error) => return Err(error),
             };
             if !ran_task {
                 if !self.engine.has_pending_async_deadlines() {
-                    return failure.map_or(Ok(()), Err);
+                    return self.task_error.take().map_or(Ok(()), Err);
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -475,7 +518,7 @@ impl Shell {
     }
 
     fn output(&mut self) -> (String, bool, Option<Exit>) {
-        // quit() and timeouts leave the engine stopped until this host entry.
+        // Exit requests and timeouts leave the engine stopped until this host entry.
         self.engine.clear_interrupt();
         self.engine.set_interrupt_handler(None);
         self.engine
@@ -587,6 +630,7 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
     if result.is_ok() {
         result = shell.drain();
     }
+    let timed_out = Instant::now() >= shell.deadline;
     let (stdout, suppressed, exit) = shell.output();
     if matches!(exit, Some(Exit::GcArguments)) {
         return Outcome::Skip("requires V8 gc with arguments".into());
@@ -613,7 +657,31 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
         // A successful exit still has stdout to check in Mozilla and WebKit.
         result = Ok(());
     } else if result == Err(EngineError::Interrupted) {
-        return Outcome::Timeout;
+        if timed_out || !matches!(exit, Some(Exit::Termination)) {
+            return Outcome::Timeout;
+        }
+        match shell.stage {
+            Stage::Evaluation => result = Ok(()),
+            Stage::ScriptCheckpoint => {
+                return Outcome::Fail(
+                    "d8 terminated during the script's microtask checkpoint".into(),
+                );
+            }
+            Stage::Tasks => {
+                if let Some(error) = shell.task_error.take() {
+                    return Outcome::Fail(reason(error, file));
+                }
+                // d8 can keep processing tasks after termination. Stopping here
+                // would miss any assertions in those tasks.
+                match shell.scheduler_call("hasTasks") {
+                    Ok(false) => result = Ok(()),
+                    Ok(true) => {
+                        return Outcome::Fail("d8 terminated with pending foreground tasks".into());
+                    }
+                    Err(error) => return Outcome::broken(error),
+                }
+            }
+        }
     } else if helper_failed {
         return Outcome::broken(reason(result.unwrap_err(), file));
     }
