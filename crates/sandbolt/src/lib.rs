@@ -1,9 +1,10 @@
-//! Sandbolt is a pure-Rust port of QuickJS-ng v0.17.0, a small embeddable
-//! JavaScript engine with no external dependencies or unsafe code.
+//! Sandbolt is an embeddable JavaScript engine written in Rust with no unsafe
+//! code or external dependencies. Intl is on by default.
 //!
-//! Start a [`JsEngine`] with [`EngineLimits`] to cap its heap and stack. Use a
-//! [`Scope`] to create values or install Rust functions and objects. No filesystem,
-//! network, or OS globals are installed by default.
+//! Use [`EngineLimits`] to cap the heap and stack of a [`JsEngine`]. Its heap
+//! ledger charges owned capacity before allocation. Use a [`Scope`] to create
+//! values and install Rust functions and objects. Scripts have no filesystem,
+//! network or OS globals by default.
 //!
 //! ```
 //! use sandbolt::{EngineError, EngineLimits, EvalOptions, HostData, JsEngine};
@@ -52,10 +53,10 @@
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Evaluation and job draining are
-//! separate: call [`JsEngine::run_jobs`] when you are ready to run pending jobs.
-//! An engine can move between threads between calls, but cannot be used by two
-//! threads at once. Its [`InterruptHandle`] can be shared across threads.
+//! A stop cannot be caught in JavaScript. Call [`JsEngine::run_jobs`] when you
+//! are ready to run pending jobs. An engine can move between threads between
+//! calls, but cannot be used by two threads at once. Share its
+//! [`InterruptHandle`] to stop a script from another thread.
 //!
 //! # Values and scopes
 //!
@@ -64,8 +65,8 @@
 //! [`Scope::to_js`] and [`Scope::from_js`] convert Rust values through
 //! [`IntoJs`] and [`FromJs`], which hosts can implement for their own types.
 //! Reading is strict, so a number never reads as a string or the reverse.
-//! [`Scope::get`], [`Scope::set`], [`Scope::define_property`] and the other
-//! property methods take a string, an index or a handle as the key:
+//! Property methods such as [`Scope::get`], [`Scope::set`] and
+//! [`Scope::define_property`] take a string, an index or a handle as the key:
 //!
 //! ```
 //! use sandbolt::{EngineLimits, EvalOptions, JsEngine};
@@ -230,6 +231,11 @@
 //! shared services. Omitted constructors are absent, and locale methods use
 //! their non-Intl behavior when their service isn't built. DateTimeFormat uses
 //! digits and calendars even without `intl-number` or `intl-calendars`.
+//!
+//! # License
+//!
+//! Sandbolt is MIT-licensed. It began as a Rust port of QuickJS-ng v0.17.0.
+//! The parts derived from QuickJS-ng retain its MIT notice.
 
 #![deny(unsafe_code)]
 

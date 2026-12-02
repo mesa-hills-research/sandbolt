@@ -1,3 +1,5 @@
 # sandbolt-bigint
 
-Implements arbitrary-precision integer arithmetic, bitwise operations and string conversions for ECMAScript `BigInt` values, with allocation accounting and interrupt checks. This crate is an internal component of [Sandbolt](https://github.com/mesa-hills-research/sandbolt/blob/main/README.md), a pure-Rust port of QuickJS-ng v0.17.0. Most users should depend on `sandbolt` instead.
+Implements ECMAScript `BigInt` arithmetic, bitwise operations and string conversions with heap accounting and interrupt checks. Values can hold up to 1,073,741,760 bits when the heap cap permits.
+
+This is an internal crate. To embed the engine, use [`sandbolt`](https://github.com/mesa-hills-research/sandbolt) instead.

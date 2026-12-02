@@ -1,4 +1,4 @@
-//! Unicode utilities from QuickJS-ng v0.17.0.
+//! Unicode properties, case conversion and normalization for Sandbolt.
 
 #![deny(unsafe_code)]
 
