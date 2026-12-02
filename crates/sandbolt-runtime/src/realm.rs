@@ -776,6 +776,8 @@ pub struct Runtime {
     pub(crate) native_dispatch: &'static [NativeFn],
     pub(crate) time_zone: Option<crate::builtins::time_zone::TimeZone>,
     pub(crate) platform_time_zone: Option<crate::builtins::time_zone::TimeZone>,
+    #[cfg(feature = "intl-datetime")]
+    pub(crate) local_zone_names: Option<TrackedBox<crate::builtins::intl::LocalZoneNames>>,
     #[cfg(feature = "_intl")]
     pub(crate) locale: Option<crate::builtins::intl::HostLocale>,
     /// Whether `install_builtins` also defines the families kept for tests.
@@ -790,6 +792,13 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn clear_local_zone_names(&mut self) {
+        #[cfg(feature = "intl-datetime")]
+        {
+            self.local_zone_names = None;
+        }
+    }
+
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))?;
@@ -830,6 +839,8 @@ impl Runtime {
             native_dispatch: &[],
             time_zone: None,
             platform_time_zone: None,
+            #[cfg(feature = "intl-datetime")]
+            local_zone_names: None,
             #[cfg(feature = "_intl")]
             locale: None,
             #[cfg(test)]

@@ -2,6 +2,8 @@
 mod collator;
 #[cfg(feature = "intl-datetime")]
 pub(super) mod datetime;
+#[cfg(feature = "intl-datetime")]
+pub(crate) use datetime::LocalZoneNames;
 #[cfg(feature = "intl-displaynames")]
 mod display_names;
 #[cfg(feature = "intl-number")]
@@ -524,6 +526,7 @@ pub(crate) fn set_locale(runtime: &mut Runtime, text: &str) -> Result<(), Locale
         .map_err(|_| LocaleError::OutOfMemory)?;
     let locale = Locale::parse(text).map_err(|_| LocaleError::InvalidIdentifier)?;
     runtime.locale = Some(HostLocale(Charged(locale, charge)));
+    runtime.clear_local_zone_names();
     Ok(())
 }
 
@@ -680,12 +683,18 @@ pub(super) fn case_locale<'s>(
 }
 
 fn platform_locale() -> Option<Locale> {
+    platform_locale_name()
+        .as_deref()
+        .and_then(sandbolt_intl::posix_locale)
+}
+
+fn platform_locale_name() -> Option<String> {
     #[cfg(not(windows))]
     for key in ["LC_ALL", "LANG"] {
         if let Ok(name) = std::env::var(key)
             && !name.is_empty()
         {
-            return sandbolt_intl::posix_locale(&name);
+            return Some(name);
         }
     }
     None

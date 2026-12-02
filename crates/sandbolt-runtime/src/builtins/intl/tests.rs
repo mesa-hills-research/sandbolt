@@ -864,6 +864,61 @@ fn date_strings_localize_named_zones_and_still_parse() {
 
 #[test]
 #[cfg(feature = "intl-datetime")]
+fn local_date_names_follow_the_instant_and_host_settings() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("en-US").unwrap();
+    engine.set_time_zone("Asia/Aqtau").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+            [0,6,0].map(month => new Date(Date.UTC(2024,month,15)).toTimeString()).join('|');
+        "#
+        ),
+        "05:00:00 GMT+0500 (West Kazakhstan Time)|05:00:00 GMT+0500 (Kazakhstan Time)|05:00:00 GMT+0500 (West Kazakhstan Time)"
+    );
+    engine.set_time_zone("Europe/Madrid").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+            [0,6,0].map(month => new Date(Date.UTC(2024,month,15)).toTimeString()).join('|');
+        "#
+        ),
+        "01:00:00 GMT+0100 (Central European Standard Time)|02:00:00 GMT+0200 (Central European Summer Time)|01:00:00 GMT+0100 (Central European Standard Time)"
+    );
+    engine.set_locale("de").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(Date.UTC(2024,0,15)).toTimeString()"),
+        "01:00:00 GMT+0100 (Mitteleuropäische Normalzeit)"
+    );
+    engine.set_time_zone("+01:00").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(Date.UTC(2024,0,15)).toTimeString()"),
+        "01:00:00 GMT+0100"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
+fn local_date_zone_names_are_charged_until_the_zone_changes() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("en-US").unwrap();
+    engine.set_time_zone("UTC").unwrap();
+    assert!(engine.runtime().local_zone_names.is_none());
+    assert_eq!(
+        eval(&mut engine, "new Date(0).toTimeString()"),
+        "00:00:00 GMT+0000 (Coordinated Universal Time)"
+    );
+    assert!(engine.runtime().local_zone_names.is_some());
+    let with_cache = engine.runtime().heap.ledger.used_bytes();
+    engine.clear_time_zone();
+    assert!(engine.runtime().local_zone_names.is_none());
+    assert!(engine.runtime().heap.ledger.used_bytes() < with_cache);
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
 fn date_formatter_keeps_explicit_zone_aliases() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("Etc/UTC").unwrap();

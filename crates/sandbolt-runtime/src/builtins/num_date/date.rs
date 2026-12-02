@@ -550,7 +550,7 @@ fn format_string<'s>(
             && matches!(format, Format::Local)
             && let Some(zone) = &zone
             && let Some(name) =
-                crate::builtins::intl::datetime::local_zone_name(ctx, zone, epoch_seconds, offset)?
+                crate::builtins::intl::datetime::local_zone_name(ctx, zone, epoch_seconds, offset)
         {
             write!(text, " ({name})").unwrap();
         }

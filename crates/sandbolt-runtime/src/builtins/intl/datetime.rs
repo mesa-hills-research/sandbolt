@@ -1,7 +1,7 @@
 use sandbolt_intl::calendar::Calendar;
 use sandbolt_intl::datetime::{
-    Components, DateFields, DateLocale, Field, Format, FormatOptions, HourCycle, Source, Style,
-    Width, ZoneFields,
+    Components, DateFields, DateLocale, Field, Format, FormatOptions, HourCycle, Source,
+    SpecificZoneName, Style, Width, ZoneFields,
 };
 use sandbolt_intl::{NumberLocale, NumberingSystem};
 
@@ -1365,26 +1365,100 @@ fn temporal_fields<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct CachedZoneName {
+    offset: i32,
+    label: SpecificZoneName,
+}
+
+// Changing the engine's locale or zone drops the cache. The platform locale
+// also has a key because the process environment can change independently.
+pub(crate) struct LocalZoneNames {
+    platform: Option<Charged<String>>,
+    locale: DateLocale,
+    entries: [Option<CachedZoneName>; 2],
+}
+
+impl LocalZoneNames {
+    fn tracked(
+        ledger: &HeapLedger,
+        platform: Option<String>,
+        locale: DateLocale,
+        slot: usize,
+        entry: CachedZoneName,
+    ) -> AllocResult<TrackedBox<Self>> {
+        let platform = platform
+            .map(|name| {
+                let charge = Charge::reserve(ledger, name.capacity())?;
+                Ok(Charged(name, charge))
+            })
+            .transpose()?;
+        let mut entries = [None; 2];
+        entries[slot] = Some(entry);
+        TrackedBox::new(
+            ledger,
+            Self {
+                platform,
+                locale,
+                entries,
+            },
+        )
+    }
+}
+
 pub(in crate::builtins) fn local_zone_name(
     ctx: &mut ExecCtx<'_, '_>,
     zone: &time_zone::TimeZone,
     epoch_seconds: i64,
     offset: i32,
-) -> JsResult<Option<&'static str>> {
-    let id = match zone {
-        time_zone::TimeZone::Fixed(_) => return Ok(None),
-        time_zone::TimeZone::Utc(_) => None,
-        time_zone::TimeZone::Named(_) => Some(zone.id()),
+) -> Option<&'static str> {
+    if matches!(zone, time_zone::TimeZone::Fixed(_)) {
+        return None;
+    }
+    let platform = ctx
+        .runtime
+        .locale
+        .is_none()
+        .then(platform_locale_name)
+        .flatten();
+    let daylight = zone.is_daylight(epoch_seconds);
+    let slot = usize::from(daylight);
+    let lookup = |locale: DateLocale| {
+        let id = (!matches!(zone, time_zone::TimeZone::Utc(_))).then(|| zone.id());
+        let id = id.as_ref().map_or("Etc/UTC", |id| id.as_str());
+        let label = locale.specific_zone_name_span(id, epoch_seconds, offset, daylight, true);
+        CachedZoneName { offset, label }
     };
-    let locale = resolve_locale(ctx, &[], DateLocale::lookup, DateLocale::fallback)?;
-    let id = id.as_ref().map_or("Etc/UTC", |id| id.as_str());
-    Ok(locale.specific_zone_name(
-        id,
-        epoch_seconds,
-        offset,
-        zone.is_daylight(epoch_seconds),
-        true,
-    ))
+    if let Some(cache) =
+        ctx.runtime.local_zone_names.as_mut().filter(|cache| {
+            cache.platform.as_ref().map(|name| name.0.as_str()) == platform.as_deref()
+        })
+    {
+        if let Some(entry) = cache.entries[slot]
+            && entry.offset == offset
+            && entry.label.covers(epoch_seconds)
+        {
+            return entry.label.name();
+        }
+        let entry = lookup(cache.locale);
+        cache.entries[slot] = Some(entry);
+        return entry.label.name();
+    }
+    ctx.runtime.clear_local_zone_names();
+    let locale = if let Some(host) = &ctx.runtime.locale {
+        DateLocale::lookup(&host.0)
+    } else {
+        platform
+            .as_deref()
+            .and_then(sandbolt_intl::posix_locale)
+            .as_ref()
+            .and_then(DateLocale::lookup)
+    }
+    .unwrap_or_else(DateLocale::fallback);
+    let entry = lookup(locale);
+    ctx.runtime.local_zone_names =
+        LocalZoneNames::tracked(&ctx.heap().ledger, platform, locale, slot, entry).ok();
+    entry.label.name()
 }
 
 fn fields<'a>(

@@ -243,12 +243,14 @@ impl JsEngine {
         let zone =
             crate::builtins::time_zone::TimeZone::get(id, &self.runtime.heap.ledger, || Ok(()))?;
         self.runtime.time_zone = Some(zone);
+        self.runtime.clear_local_zone_names();
         Ok(())
     }
 
     /// Restores the platform time zone.
     pub fn clear_time_zone(&mut self) {
         self.runtime.time_zone = None;
+        self.runtime.clear_local_zone_names();
     }
 
     /// Sets the clock the engine reads the current time from, or the
@@ -343,6 +345,7 @@ impl JsEngine {
     #[cfg(feature = "_intl")]
     pub fn clear_locale(&mut self) {
         self.runtime.locale = None;
+        self.runtime.clear_local_zone_names();
     }
 
     pub fn runtime(&self) -> &Runtime {

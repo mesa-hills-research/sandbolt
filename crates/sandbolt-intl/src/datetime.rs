@@ -117,11 +117,25 @@ impl DateLocale {
         daylight: bool,
         long: bool,
     ) -> Option<&'static str> {
-        let meta = metazone(id, epoch_seconds);
+        self.specific_zone_name_span(id, epoch_seconds, offset, daylight, long)
+            .name()
+    }
+
+    pub fn specific_zone_name_span(
+        self,
+        id: &str,
+        epoch_seconds: i64,
+        offset: i32,
+        daylight: bool,
+        long: bool,
+    ) -> SpecificZoneName {
+        let (meta, span) = metazone_span(id, epoch_seconds);
         let daylight = zone_daylight(meta, offset, daylight);
         let variant = if daylight { "daylight" } else { "standard" };
-        self.zone_label("z", id, long, variant)
-            .or_else(|| self.zone_label("m", meta?.name, long, variant))
+        let name = self
+            .zone_label("z", id, long, variant)
+            .or_else(|| self.zone_label("m", meta?.name, long, variant));
+        SpecificZoneName { name, span }
     }
 
     fn entry(self) -> &'static [u8; 14] {
@@ -1919,6 +1933,25 @@ fn text_width(width: u8) -> Width {
     }
 }
 
+/// A specific name and the interval where the same offset and daylight state use it.
+#[derive(Clone, Copy, Debug)]
+pub struct SpecificZoneName {
+    name: Option<&'static str>,
+    span: [i64; 2],
+}
+
+impl SpecificZoneName {
+    #[inline]
+    pub fn name(self) -> Option<&'static str> {
+        self.name
+    }
+
+    #[inline]
+    pub fn covers(self, time: i64) -> bool {
+        (self.span[0]..=self.span[1]).contains(&time)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Metazone {
     name: &'static str,
@@ -1978,16 +2011,26 @@ fn write_zone_pattern(out: &mut impl Write, pattern: &str, location: &str, metaz
 }
 
 fn metazone(id: &str, time: i64) -> Option<Metazone> {
+    metazone_span(id, time).0
+}
+
+fn metazone_span(id: &str, time: i64) -> (Option<Metazone>, [i64; 2]) {
     let table = DateLocale::find("#zones").unwrap();
+    let mut gap_start = i64::MIN;
     for i in 0.. {
         let mut key = Text::<128>::default();
         write!(key, "{id}/{i}").unwrap();
-        let value = table.local_value(key.as_str())?;
+        let Some(value) = table.local_value(key.as_str()) else {
+            return (None, [gap_start, i64::MAX]);
+        };
         let (start, rest) = value.split_once('/').unwrap();
         let (end, rest) = rest.split_once('/').unwrap();
-        if start.parse().ok().is_none_or(|start: i64| time >= start)
-            && end.parse().ok().is_none_or(|end: i64| time < end)
-        {
+        let start = start.parse::<i64>().unwrap_or(i64::MIN);
+        let last = end.parse::<i64>().map_or(i64::MAX, |end| end - 1);
+        if time < start {
+            return (None, [gap_start, start - 1]);
+        }
+        if time <= last {
             let (name, offsets) = rest
                 .split_once('/')
                 .map_or((rest, None), |(name, offsets)| {
@@ -1997,8 +2040,9 @@ fn metazone(id: &str, time: i64) -> Option<Metazone> {
                         Some((standard.parse().unwrap(), daylight.parse().unwrap())),
                     )
                 });
-            return Some(Metazone { name, offsets });
+            return (Some(Metazone { name, offsets }), [start, last]);
         }
+        gap_start = last + 1;
     }
     unreachable!()
 }
@@ -2166,6 +2210,20 @@ mod tests {
         );
         assert_eq!(name("Asia/Calcutta", 0), name("Asia/Kolkata", 0));
         assert_eq!(name("Africa/Bissau", 0), None);
+    }
+
+    #[test]
+    fn metazone_gaps_bound_the_interval_without_a_name() {
+        let zone = "Africa/Casablanca";
+        let gap_start = 1_540_692_000;
+        let gap_end = 1_789_866_000;
+        assert!(metazone(zone, gap_start - 1).is_some());
+        assert!(metazone(zone, gap_end).is_some());
+        for time in [gap_start, gap_end - 1] {
+            let (meta, span) = metazone_span(zone, time);
+            assert!(meta.is_none());
+            assert_eq!(span, [gap_start, gap_end - 1]);
+        }
     }
 
     #[test]
