@@ -84,25 +84,6 @@
 //! assert_eq!(total, Ok(7.5));
 //! ```
 //!
-//! A `Vec` converts to and from an array. [`Scope::array_buffer_bytes`] and
-//! [`Scope::view_bytes`] borrow the bytes of an `ArrayBuffer` or a typed
-//! array without copying them, for as long as no JavaScript runs.
-//!
-//! [`Scope::new_promise`] gives a promise and a [`PromiseResolver`] that any
-//! thread can settle, which is how a host function returns the result of
-//! work done elsewhere. [`JsEngine::await_promise`] awaits a promise as a
-//! Rust future on any executor.
-//!
-//! A [`ModuleLoader`] returns source text, data, or a [`SyntheticModule`]
-//! whose exports the host makes from Rust values, and can add properties to
-//! `import.meta`.
-//!
-//! A [`CompiledScript`] is compiled once and run by many engines, which
-//! saves parsing the same source in each.
-//!
-//! [`JsEngine::set_clock`] and [`JsEngine::set_random_source`] replace the
-//! system clock and the random stream, beside the time zone and locale.
-//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -165,6 +146,62 @@
 //!
 //! ```compile_fail
 //! use sandbolt::internal;
+//! ```
+//!
+//! # The host API
+//!
+//! | To | Use |
+//! |---|---|
+//! | Convert between Rust and JavaScript values | [`Scope::to_js`], [`Scope::from_js`], [`Scope::arg`], and [`IntoJs`] and [`FromJs`] for your own types |
+//! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
+//! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
+//! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
+//! | Await a script's promise in Rust | [`JsEngine::await_promise`], a future for any executor |
+//! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
+//! | Compile once and run in many engines | [`CompiledScript`] and [`JsEngine::execute`] |
+//! | Make runs repeat | [`JsEngine::set_clock`], [`JsEngine::set_random_source`], [`JsEngine::set_time_zone`] |
+//!
+//! This host function returns a promise that a worker thread settles, and the
+//! host awaits the script's result:
+//!
+//! ```
+//! use std::future::Future;
+//! use std::sync::Arc;
+//! use std::task::{Context, Poll, Wake, Waker};
+//!
+//! use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+//!
+//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! engine.scope(|scope| {
+//!     let lookup = scope.new_function("lookup", 1, |scope, call| {
+//!         let key: String = scope.arg(call.args, 0)?;
+//!         let (promise, resolver) = scope.new_promise()?;
+//!         std::thread::spawn(move || resolver.resolve(vec![key.len() as u32, 7]));
+//!         Ok(promise)
+//!     })?;
+//!     scope.define_global("lookup", lookup)
+//! }).unwrap();
+//!
+//! let source = "(async () => (await lookup('abc')).reduce((a, b) => a + b))()";
+//! let result = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+//! let future = engine.await_promise(result, |scope, sum| scope.from_js::<u32>(sum));
+//!
+//! // Any executor drives the future. This one parks the thread between polls.
+//! struct Unpark(std::thread::Thread);
+//! impl Wake for Unpark {
+//!     fn wake(self: Arc<Self>) {
+//!         self.0.unpark();
+//!     }
+//! }
+//! let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+//! let mut future = std::pin::pin!(future);
+//! let sum = loop {
+//!     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+//!         Poll::Ready(sum) => break sum,
+//!         Poll::Pending => std::thread::park(),
+//!     }
+//! };
+//! assert_eq!(sum, Ok(10));
 //! ```
 //!
 //! # Intl features
