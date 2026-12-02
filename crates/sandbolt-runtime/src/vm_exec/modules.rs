@@ -1133,6 +1133,13 @@ fn ensure_capability(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<(Value, (
             (ctx.get(cap.resolve), ctx.get(cap.reject)),
         ))
     })?;
+    // A failure reaches whoever started the evaluation through their own promise or the
+    // module's recorded error, so this promise's rejection never counts as unhandled, even
+    // when the module fails before anything waits on it.
+    let promise = cap.0.as_object().expect("module promise");
+    if let ObjectData::Promise(data) = &mut ctx.runtime.heap.objects.write(promise).unwrap().data {
+        data.is_handled = true;
+    }
     record_mut(ctx, id).capability = Some(cap);
     Ok(cap)
 }
