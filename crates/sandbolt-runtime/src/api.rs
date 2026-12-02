@@ -735,6 +735,34 @@ impl JsEngine {
         self.entry(|engine| engine.runtime.collect());
     }
 
+    /// Keep rejected promises without handlers for the harness to check.
+    #[cfg(feature = "internal")]
+    pub fn track_promise_rejections(&mut self) {
+        self.runtime
+            .unhandled_rejections
+            .get_or_insert_with(Default::default);
+    }
+
+    /// Report the first remaining rejection after the host has run its tasks.
+    #[cfg(feature = "internal")]
+    pub fn check_unhandled_rejections(&mut self) -> Result<(), EngineError> {
+        self.scope(|ctx| {
+            let Some(&id) = ctx
+                .runtime
+                .unhandled_rejections
+                .as_ref()
+                .and_then(|pending| pending.first())
+            else {
+                return Ok(());
+            };
+            let ObjectData::Promise(data) = &ctx.heap().object(id).data else {
+                unreachable!();
+            };
+            let reason = ctx.root(data.result.expect("rejected promise"))?;
+            Err(ctx.throw(reason))
+        })
+    }
+
     /// Sets the engine's state of type `T`, dropping any it had. Host
     /// functions reach it with `ctx.state::<T>()` and `ctx.state_mut::<T>()`.
     /// The collector traces it at every collection, and it drops with the

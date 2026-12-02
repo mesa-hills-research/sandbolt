@@ -767,6 +767,8 @@ pub struct Runtime {
     pub vm: VmState,
     pub(crate) adapters: crate::host::Adapters,
     pub(crate) job_queue: TrackedVec<Job>,
+    #[cfg(feature = "internal")]
+    pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
@@ -819,6 +821,8 @@ impl Runtime {
             vm: VmState::new(limits),
             adapters: Default::default(),
             job_queue: TrackedVec::new(),
+            #[cfg(feature = "internal")]
+            unhandled_rejections: None,
             async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),

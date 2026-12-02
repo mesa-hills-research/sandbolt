@@ -403,9 +403,15 @@ fn settle<'s>(
     } else {
         data.reactions.len()
     };
+    #[cfg(feature = "internal")]
+    let unhandled = reject && !data.is_handled;
     ctx.allocate(|runtime| {
         if count > 0 {
             runtime.reserve_jobs(count)?;
+        }
+        #[cfg(feature = "internal")]
+        if unhandled && let Some(pending) = &mut runtime.unhandled_rejections {
+            pending.push(&runtime.heap.ledger, id)?;
         }
         let ObjectData::Promise(data) = &mut runtime.heap.objects.write(id).unwrap().data else {
             unreachable!()
@@ -477,6 +483,16 @@ pub(crate) fn perform_promise_then<'s>(
     let ObjectData::Promise(data) = &mut ctx.runtime.heap.objects.write(id).unwrap().data else {
         unreachable!()
     };
+    #[cfg(feature = "internal")]
+    if data.rejected
+        && !data.is_handled
+        && let Some(pending) = &mut ctx.runtime.unhandled_rejections
+    {
+        let index = pending.iter().position(|&promise| promise == id);
+        if let Some(index) = index {
+            pending.remove(index);
+        }
+    }
     data.is_handled = true;
     Ok(())
 }
