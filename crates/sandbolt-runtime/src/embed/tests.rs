@@ -506,8 +506,30 @@ fn primitives_box_where_javascript_boxes_them() {
         let message = thrown!(scope, scope.delete(text, 0));
         assert_eq!(message, "TypeError: cannot delete property '0'");
         let message = thrown!(scope, scope.set(text, "added", 1));
-        assert!(message.starts_with("TypeError"), "{message}");
+        assert_eq!(message, "TypeError: not an object");
         assert_eq!(scope.get::<u32>(text, "length")?, 2);
         Ok(())
     });
+}
+
+#[test]
+fn setting_on_a_primitive_runs_an_inherited_setter_with_it_as_this() {
+    let source = "'use strict'; const seen = []; \
+                  Object.defineProperty(String.prototype, 'tag', { set(v) { seen.push(typeof this, this + v); } }); \
+                  'ab'.tag = 1; seen";
+    eval(source, |scope, seen| {
+        let text = scope.to_js("cd")?;
+        scope.set(text, "tag", 2)?;
+        let seen: Vec<String> = scope.strings(seen)?;
+        assert_eq!(seen, ["string", "ab1", "string", "cd2"]);
+        Ok(())
+    });
+}
+
+impl<'s> Scope<'s> {
+    /// The strings of a short array, for tests.
+    fn strings(&mut self, array: Handle<'s>) -> JsResult<Vec<String>> {
+        let length: u32 = self.get(array, "length")?;
+        (0..length).map(|i| self.get(array, i)).collect()
+    }
 }

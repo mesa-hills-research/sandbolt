@@ -269,9 +269,20 @@ impl<'s> Scope<'s> {
         value: impl IntoJs<'s>,
     ) -> JsResult<()> {
         self.not_nullish(object, "set")?;
+        // A primitive is the receiver, so an inherited setter sees it as
+        // `this`, and its wrapper is where the lookup starts.
+        let target = self.boxed(object)?;
         let key = raw_key(self, key)?;
         let value = value.into_js(self)?;
-        property::set_property_strict(&mut self.0, object, key, value, true).map_err(JsError)
+        let set = property::set_property_with_receiver_strict(
+            &mut self.0,
+            target,
+            key,
+            value,
+            object,
+            true,
+        );
+        set.map_err(JsError)
     }
 
     /// Whether `object` has the property `key`, its own or inherited, as
