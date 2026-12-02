@@ -60,6 +60,8 @@ QuickJS-ng differs from Sandbolt and Node in these cases, which the `program-qui
 | Cause | Rule |
 |---|---|
 | Assigning an invalid length to an array whose `length` isn't writable throws RangeError. | `OrdinarySetWithOwnDescriptor` returns false for a non-writable `length` before `ArraySetLength` validates the value, so sloppy code ignores the assignment and strict code throws TypeError. |
+| Redefining a non-configurable, writable property through a proxy whose `defineProperty` trap forwards to the target throws TypeError, as does assigning to such a property. | Proxy `[[DefineOwnProperty]]` throws only when the descriptor makes a configurable target property non-configurable, or makes a non-configurable writable one read-only. |
+| In strict code, adding a property to a non-extensible proxy without a `set` trap succeeds. | The target's `[[Set]]` reaches `CreateDataProperty` on the proxy, whose forwarded define fails on the non-extensible target and returns false, so the assignment throws TypeError. |
 
 The generators leave out these cases, where Node 24 differs from ECMA-262 or from a stage 3 proposal that Sandbolt and QuickJS-ng follow.
 
