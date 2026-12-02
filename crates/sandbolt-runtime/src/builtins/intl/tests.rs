@@ -432,6 +432,55 @@ fn segment_keeps_dictionary_breaks_for_each_iterator() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn segment_containing_reuses_a_completed_dictionary_scan() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const segments = new Intl.Segmenter('ja', {granularity:'word'}).segment('日本語'.repeat(3000));
+        segments.containing(3).segment;
+    "#
+        ),
+        "日本語"
+    );
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 30
+    })));
+    assert_eq!(
+        engine.eval_to_string("segments.containing(2000).segment", EvalOptions::default()),
+        Ok("日本語".into())
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_containing_agrees_with_iteration_after_reentrant_lookup() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const thai = 'ภาษาไทยทดสอบการตัดคำ'.repeat(5);
+        const text = thai + ', 👩‍🚀 ' + thai;
+        const segments = new Intl.Segmenter('th', {granularity:'word'}).segment(text);
+        const entries = [...segments];
+        const match = i => {
+            const actual = segments.containing({valueOf() {segments.containing(text.length - i - 1); return i;}});
+            const expected = entries.find(part => part.index <= i && i < part.index + part.segment.length);
+            return JSON.stringify(actual) === JSON.stringify(expected);
+        };
+        [text.length-1, 0, thai.length+3, 8, thai.length-1, thai.length+9, 0].every(match);
+    "#
+        ),
+        "true"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_dictionary_work_respects_the_heap_limit() {
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 2 * 1024 * 1024,

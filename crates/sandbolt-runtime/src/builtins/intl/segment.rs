@@ -24,21 +24,33 @@ impl Trace for SegmenterData {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct SegmentsData {
+struct SegmentInput {
     input: StrId,
     granularity: Granularity,
     sentence_tailoring: SentenceTailoring,
 }
 
-impl Trace for SegmentsData {
+impl Trace for SegmentInput {
     fn trace(&self, tracer: &Tracer<'_>) {
         self.input.trace(tracer);
     }
 }
 
 #[derive(Debug)]
+pub struct SegmentsData {
+    source: SegmentInput,
+    containing: Option<TrackedBox<ContainingBatch>>,
+}
+
+impl Trace for SegmentsData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.source.trace(tracer);
+    }
+}
+
+#[derive(Debug)]
 pub struct SegmentIteratorData {
-    segments: SegmentsData,
+    segments: SegmentInput,
     index: u32,
     pending: Option<BoundaryBatch>,
     used: usize,
@@ -176,24 +188,33 @@ fn segment<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> J
     let ValueKind::String(input) = ctx.get(input).decode() else {
         unreachable!()
     };
-    let segments = new_object(ctx, None, family::SEGMENTS_PROTO)?;
-    initialize(
-        ctx,
-        segments,
-        SegmentsData {
-            input,
-            granularity: data.granularity,
-            sentence_tailoring: SentenceTailoring::for_locale(data.locale),
-        },
-        ObjectKind::Segments,
-    )
+    let source = SegmentInput {
+        input,
+        granularity: data.granularity,
+        sentence_tailoring: SentenceTailoring::for_locale(data.locale),
+    };
+    let prototype = ctx.intrinsic(family::SEGMENTS_PROTO)?;
+    let segments = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
+        TrackedBox::new(
+            ledger,
+            SegmentsData {
+                source,
+                containing: None,
+            },
+        )
+        .map(ObjectKind::Segments)
+    })?;
+    Ok(ctx.get(segments))
 }
 
-fn segments_receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResult<SegmentsData> {
+fn segments_receiver<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    this: Handle<'s>,
+) -> JsResult<(ObjId, SegmentInput)> {
     if let Some(id) = ctx.get(this).as_object()
         && let ObjectData::Segments(data) = &ctx.heap().object(id).data
     {
-        return Ok(***data);
+        return Ok((id, data.source));
     }
     Err(ctx.throw_type_error("Incompatible Segments receiver"))
 }
@@ -210,6 +231,24 @@ impl BoundaryBatch {
             end: self.cuts.get(i).copied().unwrap_or(self.tail.end),
             word_like: self.tail.word_like,
         }
+    }
+}
+
+#[derive(Debug)]
+struct ContainingBatch {
+    start: u32,
+    batch: BoundaryBatch,
+}
+
+impl ContainingBatch {
+    fn at(&self, index: u32) -> (u32, Boundary) {
+        let part = self.batch.cuts.partition_point(|&end| end <= index);
+        let start = if part == 0 {
+            self.start
+        } else {
+            self.batch.cuts[part - 1]
+        };
+        (start, self.batch.at(part))
     }
 }
 
@@ -277,7 +316,7 @@ impl WordSource for WordScan<'_> {
 
 fn following(
     ctx: &mut ExecCtx<'_, '_>,
-    data: SegmentsData,
+    data: SegmentInput,
     index: u32,
 ) -> JsResult<Option<BoundaryBatch>> {
     if data.granularity != Granularity::Word {
@@ -317,7 +356,7 @@ fn following(
 
 fn segment_data<'s>(
     ctx: &mut ExecCtx<'_, 's>,
-    data: SegmentsData,
+    data: SegmentInput,
     start: u32,
     boundary: Boundary,
 ) -> JsResult<Handle<'s>> {
@@ -336,28 +375,52 @@ fn segment_data<'s>(
 }
 
 fn containing<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
-    let data = segments_receiver(ctx, this)?;
+    let (id, data) = segments_receiver(ctx, this)?;
     let index = args_arg(ctx, args, 0)?;
     let index = convert::to_integer_or_infinity(ctx, index)?;
     if index < 0.0 || index >= f64::from(ctx.heap().string(data.input).len()) {
         return Ok(Value::UNDEFINED);
     }
+    let index = index as u32;
     let mut start = 0;
+    // Read the cache after coercion, which can call containing again.
+    let ObjectData::Segments(state) = &ctx.heap().object(id).data else {
+        unreachable!()
+    };
+    if let Some(cached) = &state.containing
+        && cached.start <= index
+    {
+        if index < cached.batch.tail.end {
+            let (start, boundary) = cached.at(index);
+            return segment_data(ctx, data, start, boundary).map(|result| ctx.get(result));
+        }
+        start = cached.batch.tail.end;
+    }
     loop {
         let batch = following(ctx, data, start)?.expect("index within input");
-        if index < f64::from(batch.tail.end) {
-            let part = batch.cuts.partition_point(|&end| f64::from(end) <= index);
-            if part > 0 {
-                start = batch.cuts[part - 1];
+        if index < batch.tail.end {
+            let located = ContainingBatch { start, batch };
+            let (start, boundary) = located.at(index);
+            let result = segment_data(ctx, data, start, boundary)?;
+            if data.granularity == Granularity::Word {
+                let heap = &mut ctx.runtime.heap;
+                let ObjectData::Segments(state) = &mut heap.objects.write(id).unwrap().data else {
+                    unreachable!()
+                };
+                if let Some(cache) = &mut state.containing {
+                    **cache = located;
+                } else {
+                    state.containing = TrackedBox::new(&heap.ledger, located).ok();
+                }
             }
-            return segment_data(ctx, data, start, batch.at(part)).map(|result| ctx.get(result));
+            return Ok(ctx.get(result));
         }
         start = batch.tail.end;
     }
 }
 
 fn iterator<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
-    let segments = segments_receiver(ctx, this)?;
+    let (_, segments) = segments_receiver(ctx, this)?;
     let prototype = ctx.intrinsic(family::SEGMENT_ITERATOR_PROTO)?;
     let iterator = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
         let data = TrackedBox::new(
