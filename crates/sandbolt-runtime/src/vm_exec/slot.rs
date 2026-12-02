@@ -1384,7 +1384,11 @@ impl<'a> Lowering<'a> {
             return Ok(());
         }
         if self.uses(home) {
+            // The value stays on the stack while the old one is saved, so
+            // the saved copy can't take the value's temporary.
+            self.vs.push(value);
             self.snapshot(home)?;
+            self.vs.pop();
         } else if let (Src::Slot(t), Some((ip, d))) = (value, self.last_def)
             && t == d
             && t >= self.floor
@@ -1739,9 +1743,15 @@ impl<'a> Lowering<'a> {
             (AddLoc, Operands::Local(n)) => {
                 let home = self.local(n)?;
                 let pre = self.vs.clone();
-                let b = self.materialize(self.top(1)?)?;
-                self.pop()?;
+                // Saving the old value of `home` first keeps the operand's
+                // temporary, and an operand that names `home` then reads the
+                // saved copy.
+                let top = self.top(1)?;
+                self.materialize(top)?;
                 self.snapshot(home)?;
+                let Src::Slot(b) = self.pop()? else {
+                    return Err(Reject);
+                };
                 self.guarded(
                     SlotOp::Add {
                         d: home,

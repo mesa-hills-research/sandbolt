@@ -452,3 +452,115 @@ fn a_swap_at_a_join_moves_in_parallel() {
     super::par(&mut r, &[], &swap);
     assert_eq!((r[10], r[11]), (Value::int32(20), Value::int32(10)));
 }
+
+/// Runs one function of verified bytecode, which throws its result, with and
+/// without the slot tier, and gives the result and the region runs.
+fn bytecode(
+    code: &[(sandbolt_bytecode::Opcode, sandbolt_bytecode::Operands)],
+    vars: u16,
+) -> String {
+    use sandbolt_bytecode::{FunctionBytecode, Instruction, ProgramImage, VarDef};
+    let bytes = code
+        .iter()
+        .flat_map(|&(opcode, operands)| {
+            Instruction { opcode, operands }
+                .encode()
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        })
+        .collect::<Vec<u8>>();
+    let mut func = FunctionBytecode {
+        var_count: vars,
+        vars: vec![VarDef::default(); usize::from(vars)],
+        code: bytes,
+        ..Default::default()
+    };
+    func.stack_size = sandbolt_bytecode::compute_stack_size(&func).unwrap();
+    let image = ProgramImage {
+        functions: vec![func],
+        ..Default::default()
+    };
+    sandbolt_bytecode::verify_image(&image).unwrap();
+    let mut results = Vec::new();
+    for tier in [true, false] {
+        OFF.set(!tier);
+        RUNS.set(0);
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let out = match engine.execute_image(&image, None) {
+            Err(crate::EngineError::Thrown { message, .. }) => message,
+            other => format!("{other:?}"),
+        };
+        OFF.set(false);
+        results.push((out, RUNS.get()));
+    }
+    assert_eq!(
+        results[0].0, results[1].0,
+        "the slot tier changed the result"
+    );
+    assert!(results[0].1 > 0, "no region ran");
+    results.swap_remove(0).0
+}
+
+/// `x = 1; for (i = 0; i < 3; i++) { <body>; s = old x + x }; throw s * 100 + x`,
+/// where the body leaves the old `x` on the stack under a computed value and
+/// writes `x` with `store`.
+fn store_under_alias(store: &[(sandbolt_bytecode::Opcode, sandbolt_bytecode::Operands)]) -> String {
+    use sandbolt_bytecode::{Opcode::*, Operands::*};
+    let mut code = vec![
+        (Push1, Signed(1)),
+        (PutLoc0, Local(0)),
+        (Push0, Signed(0)),
+        (PutLoc1, Local(1)),
+    ];
+    let head = code.len();
+    code.extend([(GetLoc1, Local(1)), (PushI8, Signed(3)), (Lt, None)]);
+    let exit_at = code.len();
+    code.push((IfFalse8, Jump(0)));
+    code.extend([
+        (GetLoc0, Local(0)),
+        (PushI8, Signed(5)),
+        (PushI8, Signed(2)),
+        (Add, None),
+    ]);
+    code.extend_from_slice(store);
+    code.extend([(GetLoc0, Local(0)), (Add, None), (PutLoc8, Local(2))]);
+    code.extend([(GetLoc1, Local(1)), (Inc, None), (PutLoc1, Local(1))]);
+    let back = code.len();
+    code.push((Goto8, Jump(0)));
+    let end = code.len();
+    code.extend([
+        (GetLoc8, Local(2)),
+        (PushI8, Signed(100)),
+        (Mul, None),
+        (GetLoc0, Local(0)),
+        (Add, None),
+        (Throw, None),
+    ]);
+    // Jump offsets count from the byte after the opcode.
+    let pcs: Vec<i32> = code
+        .iter()
+        .scan(0i32, |pc, &(op, _)| {
+            let at = *pc;
+            *pc += i32::from(op.info().size);
+            Some(at)
+        })
+        .collect();
+    code[exit_at].1 = Jump(pcs[end] - pcs[exit_at] - 1);
+    code[back].1 = Jump(pcs[head] - pcs[back] - 1);
+    bytecode(&code, 3)
+}
+
+#[test]
+fn a_store_under_a_live_copy_keeps_its_value() {
+    use sandbolt_bytecode::{Opcode::*, Operands::*};
+    // The old `x` stays on the stack while the sum is stored.
+    assert_eq!(store_under_alias(&[(PutLoc8, Local(0))]), "1407");
+    // `set_loc` leaves the new value on the stack instead.
+    assert_eq!(
+        store_under_alias(&[(SetLoc8, Local(0)), (Drop, None)]),
+        "1407"
+    );
+    // `add_loc` adds the sum to `x`, under the old `x`.
+    assert_eq!(store_under_alias(&[(AddLoc, Local(0))]), "3722");
+}
