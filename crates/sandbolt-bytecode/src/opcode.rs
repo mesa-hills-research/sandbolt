@@ -1,7 +1,9 @@
 //! Final VM instructions and their little-endian operand layouts.
 //!
 //! Several language features share instructions. `special_object` loads
-//! `import.meta` with selector 6. `import` performs dynamic import, and
+//! `import.meta` with selector 6. Unlike QuickJS-ng's, `eval` and
+//! `apply_eval` read the call reference's `this` below the callee, which a
+//! function other than %eval% receives. `import` performs dynamic import, and
 //! `phased_import` does so in the source (1) or defer (2) phase. `get_ref`
 //! reads a name that direct eval code resolves at run time as a call
 //! reference, pushing the `with` object that holds it, or `undefined`, and

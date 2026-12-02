@@ -138,16 +138,19 @@ fn rejects_stack_underflow_overflow_and_differing_join_heights() {
 
 #[test]
 fn counts_variable_call_pops_including_short_calls_and_eval() {
-    for call in [
-        &[Call as u8, 2, 0][..],
-        &[Call2 as u8][..],
-        &[Eval as u8, 2, 0, 0, 0][..],
+    // Direct eval reads the reference's `this` below the callee, which QuickJS-ng doesn't.
+    for (call, receiver) in [
+        (&[Call as u8, 2, 0][..], false),
+        (&[Call2 as u8][..], false),
+        (&[Eval as u8, 2, 0, 0, 0, Nip as u8][..], true),
     ] {
-        let mut func = function(&[Undefined as u8, Push1 as u8, Push2 as u8], 3);
+        let start = [Undefined as u8, Undefined as u8, Push1 as u8, Push2 as u8];
+        let start = &start[usize::from(!receiver)..];
+        let mut func = function(start, start.len() as u16);
         func.code.extend_from_slice(call);
         func.code.push(Return as u8);
-        assert_eq!(compute_stack_size(&func), Ok(3));
-        func.code.remove(2);
+        assert_eq!(compute_stack_size(&func), Ok(start.len() as u16));
+        func.code.remove(start.len() - 1);
         assert!(
             verify(&func)
                 .unwrap_err()
@@ -465,13 +468,6 @@ fn quickjs_stack_sizes_match_representative_compiled_functions() {
             3,
         ),
         (
-            "function f(a = eval(\"1\")) { return a }",
-            1,
-            7,
-            "0c03c80408d20c00c906c8050c05d00c05d1600000d711f8f01a0ecd733e0000000a00000000383e000000c4003201000700dfcf670600670000d728",
-            2,
-        ),
-        (
             "function f(a, ...[b]) { return [a,b] }",
             1,
             1,
@@ -497,4 +493,23 @@ fn quickjs_stack_sizes_match_representative_compiled_functions() {
         );
         assert_eq!(verify(&func), Ok(()));
     }
+    // QuickJS-ng's eval takes no `this` below the callee, so its code for
+    // `function f(a = eval("1")) { return a }` is short of a slot here.
+    let quickjs_eval = FunctionBytecode {
+        arg_count: 1,
+        var_count: 7,
+        code: hex(
+            "0c03c80408d20c00c906c8050c05d00c05d1600000d711f8f01a0ecd733e0000000a00000000383e000000c4003201000700dfcf670600670000d728",
+        ),
+        stack_size: 2,
+        atom_count: 500,
+        constants: vec![ConstEntry::Function(0); 4],
+        ..FunctionBytecode::default()
+    };
+    assert!(
+        verify(&quickjs_eval)
+            .unwrap_err()
+            .message
+            .contains("stack underflow: eval")
+    );
 }

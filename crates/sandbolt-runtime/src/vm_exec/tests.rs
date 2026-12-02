@@ -1952,6 +1952,24 @@ fn eval_code_calls_with_object_properties_with_the_object_as_this() {
 }
 
 #[test]
+fn an_eval_call_through_with_passes_the_object_to_other_functions() {
+    assert_eq!(
+        run(r#"
+        const o = { eval(...args) { return [this === o, args.length].join(':'); } };
+        const x = 'outer';
+        [(() => { with (o) return eval(); })(),
+         (() => { with (o) return eval(...[1, 2]); })(),
+         (() => { with (o) return eval('eval(3)'); })(),
+         (() => { var eval = function () { 'use strict'; return String(this); }; return eval(); })(),
+         (() => { const x = 'local'; with ({ eval }) return eval('x'); })(),
+         (() => { const x = 'local'; with ({}) return [eval('x'), eval(...['x'])].join(':'); })()]
+            .join(',')
+        "#),
+        "true:0,true:2,true:1,undefined,local,local:local"
+    );
+}
+
+#[test]
 fn direct_eval_sees_private_names_in_fields_methods_and_nested_eval() {
     assert_eq!(
         run(r#"

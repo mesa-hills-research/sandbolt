@@ -812,8 +812,9 @@ impl Emitter<'_> {
             self.plain(Dup);
             false
         } else if direct {
-            self.read(BuiltinAtom::Eval.id());
-            false
+            // A function other than %eval% runs as an ordinary call with the
+            // reference's `this`, which the eval instructions read below the callee.
+            self.callee(callee, chain)?
         } else {
             self.callee(callee, chain)?
         };
@@ -841,6 +842,8 @@ impl Emitter<'_> {
             }
             if tail {
                 self.plain(Return);
+            } else if direct {
+                self.plain(Nip);
             }
         } else {
             for &arg in args {
@@ -857,9 +860,7 @@ impl Emitter<'_> {
                     arguments: argc,
                     scope: self.f().scope,
                 });
-                if tail {
-                    self.plain(Return);
-                }
+                self.plain(if tail { Return } else { Nip });
             } else {
                 self.op(
                     if constructor || super_call {

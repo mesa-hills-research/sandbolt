@@ -725,6 +725,8 @@ impl Analysis<'_> {
         let needed = match op {
             // These opcodes can read more than the fixed stack signature.
             ForOfNext => pop + (immediate & !u32::from(FOR_OF_STEP)),
+            // The reference's `this` lies below the callee.
+            Eval | ApplyEval => pop + 1,
             IteratorGetValueDone => 4,
             CopyDataProperties => pop.max(
                 1 + (immediate & 3)
