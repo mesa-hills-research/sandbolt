@@ -2,6 +2,7 @@
 """Generate DateTimeFormat's tables from the pinned CLDR common archive."""
 
 import argparse
+from collections import defaultdict
 from datetime import datetime, timezone
 from functools import cache
 import hashlib
@@ -331,10 +332,13 @@ class Dates:
                 for i, interval in enumerate(intervals)}
 
     def generate(self):
+        return self.pack(self.locale, self.zones())
+
+    def pack(self, locale_rows, zone_rows):
         local = set(self.cldr.locales)
         locales = {ancestor for locale in local for ancestor in self.ancestors(locale)}
-        data = {locale: self.locale(locale) for locale in locales}
-        data["#zones"] = self.zones()
+        data = {locale: locale_rows(locale) for locale in locales}
+        data["#zones"] = zone_rows
         # Lookup can match a region without a script when CLDR supplies the
         # likely script's patterns. The alias inherits the target's records.
         aliases = {}
@@ -380,6 +384,59 @@ class Dates:
         return header + index + lists_bytes + references + packed.pool
 
 
+class ZoneLocations:
+    def __init__(self, dates):
+        self.dates = dates
+        self.cldr = dates.cldr
+        self.aliases = {}
+        countries = defaultdict(list)
+        self.zones = {}
+        for _, item in self.cldr.types("bcp47/timezone.xml"):
+            aliases = item.get("alias", "").split()
+            if not aliases or item.get("deprecated") == "true":
+                continue
+            canonical = aliases[0]
+            self.aliases.update(dict.fromkeys(aliases, canonical))
+            region = item.get("region") or (item["name"][:2].upper() if len(item["name"]) == 5 else None)
+            if region is not None:
+                countries[region].append(canonical)
+                self.zones[f"t/{canonical}"] = region
+        self.countries = set(countries)
+        meta = self.cldr.xml("supplemental/metaZones.xml")
+        primary = {e.attrib["iso3166"]: self.aliases[e.text] for e in meta.findall("primaryZones/primaryZone")}
+        for region, zones in countries.items():
+            # A territory with only one zone needs no explicit primary mapping.
+            zone = zones[0] if len(zones) == 1 else primary.get(region)
+            if zone is not None:
+                self.zones[f"p/{zone}"] = region
+        for alias, canonical in self.aliases.items():
+            if alias != canonical:
+                self.zones[f"a/{alias}"] = canonical
+        for entry in meta.findall("metaZones/mapTimezones/mapZone"):
+            name, region, zone = (entry.attrib[key] for key in ("other", "territory", "type"))
+            self.zones[f"m/{name}/{region}"] = self.aliases[zone]
+
+    def locale(self, locale):
+        result = {}
+        for key, text in self.dates.local(locale)[0].items():
+            if len(key) == 3 and key[0][0] == "timeZoneNames" and key[1][0] == "zone" and key[2][0] == "exemplarCity":
+                name = dict(key[1][1])["type"]
+                if name == self.aliases.get(name):
+                    result[f"c/{name}"] = text
+            elif key == path("timeZoneNames/fallbackFormat"):
+                result["#fallback"] = text
+        if locale in self.cldr.main:
+            for name in self.cldr.xml(f"main/{locale}.xml").findall("localeDisplayNames/territories/territory"):
+                region = name.attrib["type"]
+                if (region in self.countries and "alt" not in name.attrib and
+                        name.get("draft") not in ("unconfirmed", "provisional") and name.text not in (None, "↑↑↑", "∅∅∅")):
+                    result[f"t/{region}"] = name.text
+        return result
+
+    def generate(self):
+        return self.dates.pack(self.locale, self.zones)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -390,13 +447,15 @@ def main():
     if digest != SHA256:
         parser.error(f"CLDR {VERSION} SHA-256 mismatch: {digest}")
     with ZipFile(args.archive) as archive:
-        content = Dates(Cldr(archive)).generate()
-    output = Path(__file__).resolve().parent.parent / "data/datetime.bin"
-    if args.check:
-        if output.read_bytes() != content:
-            parser.error(f"{output.name} differs from the generated table")
-    else:
-        output.write_bytes(content)
+        dates = Dates(Cldr(archive))
+        files = {"datetime.bin": dates.generate(), "zone-locations.bin": ZoneLocations(dates).generate()}
+    for name, content in files.items():
+        output = Path(__file__).resolve().parent.parent / "data" / name
+        if args.check:
+            if output.read_bytes() != content:
+                parser.error(f"{output.name} differs from the generated table")
+        else:
+            output.write_bytes(content)
 
 
 if __name__ == "__main__":
