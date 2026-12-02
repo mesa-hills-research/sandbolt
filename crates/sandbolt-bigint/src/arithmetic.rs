@@ -1,3 +1,4 @@
+use super::storage::CHUNK;
 use super::{
     BigInt, BigIntError, BigIntHost, Buffer, MAX_BITS, Magnitude, Scope, TOO_LARGE, WORD_BITS,
     extend, negative, normalize, sign_word,
@@ -289,7 +290,10 @@ pub(super) fn left_words<'s, 'h>(
     let part = amount % WORD_BITS;
     let len = a.len() + whole;
     let mut result = scope.filled(len, 0)?;
-    result[whole..].copy_from_slice(a);
+    for (out, chunk) in result[whole..].chunks_mut(CHUNK).zip(a.chunks(CHUNK)) {
+        scope.steps(chunk.len())?;
+        out.copy_from_slice(chunk);
+    }
     if part != 0 {
         let high = shift_words(&mut result[whole..], part as u32, scope)?;
         let extra = high | (sign_word(a) << part);

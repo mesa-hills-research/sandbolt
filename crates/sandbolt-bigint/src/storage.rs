@@ -4,6 +4,9 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 
 const POLL_INTERVAL: usize = 256;
+/// Elements a fill or copy stores at a time. Past the first chunk, each
+/// element counts as a step, as in a loop over limbs.
+pub(super) const CHUNK: usize = 256;
 
 pub(super) struct Scope<'h> {
     host: RefCell<&'h mut dyn BigIntHost>,
@@ -35,6 +38,16 @@ impl<'h> Scope<'h> {
         Ok(())
     }
 
+    /// Counts `n` steps at once.
+    pub(super) fn steps(&self, n: usize) -> Result<(), BigIntError> {
+        let ticks = self.ticks.get() + n;
+        self.ticks.set(ticks % POLL_INTERVAL);
+        if ticks >= POLL_INTERVAL {
+            self.poll()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn buffer<T>(&self, capacity: usize) -> Result<Buffer<'_, 'h, T>, BigIntError> {
         let mut buffer = Buffer {
             scope: self,
@@ -50,13 +63,23 @@ impl<'h> Scope<'h> {
         value: T,
     ) -> Result<Buffer<'_, 'h, T>, BigIntError> {
         let mut buffer = self.buffer(len)?;
-        buffer.vec.resize(len, value);
+        buffer.vec.resize(len.min(CHUNK), value);
+        while buffer.vec.len() < len {
+            let next = len.min(buffer.vec.len() + CHUNK);
+            self.steps(next - buffer.vec.len())?;
+            buffer.vec.resize(next, value);
+        }
         Ok(buffer)
     }
 
     pub(super) fn copy<T: Copy>(&self, values: &[T]) -> Result<Buffer<'_, 'h, T>, BigIntError> {
         let mut buffer = self.buffer(values.len())?;
-        buffer.vec.extend_from_slice(values);
+        for (i, chunk) in values.chunks(CHUNK).enumerate() {
+            if i != 0 {
+                self.steps(chunk.len())?;
+            }
+            buffer.vec.extend_from_slice(chunk);
+        }
         Ok(buffer)
     }
 }

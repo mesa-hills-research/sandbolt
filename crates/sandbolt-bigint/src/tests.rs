@@ -638,6 +638,11 @@ fn host_interrupts_inner_loops_and_releases_scratch() {
     check(1, |h| big.bitnot(h));
     check(1, |h| big.sar(&int(3), h));
     check(1, |h| negative.as_uint_n(64 * 1500, h));
+    // So do the fills and copies of large results.
+    let power = power_of_two(262_144);
+    check(1, |h| power.shl(&int(64 * 4096), h));
+    check(1, |h| power.as_int_n(1 << 20, h));
+    check(1, |h| power.as_uint_n(1 << 20, h));
     let mut host = TestHost {
         interrupt_at: Some(1),
         ..TestHost::default()
