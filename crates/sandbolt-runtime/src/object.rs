@@ -243,9 +243,12 @@ fn fits(len: usize, additional: usize, capacity: usize) -> bool {
         .is_some_and(|required| required <= capacity)
 }
 
+// The growth helpers are always inlined. Out of line, the buffer they make came back through
+// memory as three words and was reloaded as wider ones, which can't forward from the stores.
+
 /// Copies `values` into a new buffer of `target` slots, charged to `ledger`. The caller's old
 /// buffer stays charged until it releases it, so both count while the copy is made.
-#[inline]
+#[inline(always)]
 fn heap_buffer(
     ledger: &HeapLedger,
     values: &[Value],
@@ -272,7 +275,7 @@ fn heap_buffer(
 /// A larger buffer for `values`, which sit in room for `capacity`, when `additional` more don't
 /// fit. It holds at least `grow_to`, or exactly as many as needed without one, and what the heap
 /// has left when `grow_to` would pass its limit.
-#[inline]
+#[inline(always)]
 fn grown_buffer(
     ledger: &HeapLedger,
     values: &[Value],
