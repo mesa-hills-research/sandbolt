@@ -157,10 +157,8 @@ fn discard_unused_hidden_locals(draft: &Draft, instructions: &mut [Option<Instru
 }
 
 pub(crate) fn assemble(mut draft: Draft, preserve_hidden_locals: bool) -> Result<FunctionBytecode> {
-    let ir: Vec<_> = std::mem::take(&mut draft.prologue)
-        .into_iter()
-        .chain(std::mem::take(&mut draft.ir))
-        .collect();
+    // Name resolution put the prologue at the start of the code.
+    let ir = std::mem::take(&mut draft.ir);
     let mut instructions = ir
         .iter()
         .copied()
@@ -244,6 +242,10 @@ pub(crate) fn assemble(mut draft: Draft, preserve_hidden_locals: bool) -> Result
                 .extend_from_slice(instruction.encode().map_err(bad)?.as_bytes());
         }
     }
+    // The stack-size check keeps tables of its own for every instruction. Free
+    // these first, since a function can have millions of instructions.
+    drop((instructions, positions, labels));
+    f.debug.pc_map.shrink_to_fit();
     f.scopes = draft.scopes.into_iter().map(|scope| scope.info).collect();
     f.stack_size = compute_stack_size(f).map_err(|err| {
         if err.message.starts_with("stack overflow:") {

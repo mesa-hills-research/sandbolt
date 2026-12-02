@@ -583,8 +583,9 @@ impl Emitter<'_> {
                     prologue.push(resolved(DefineVar, Operands::AtomU8(atom, attributes)));
                 }
             }
-            self.fm().prologue = prologue;
             let mut out = Vec::new();
+            out.try_reserve(original.len())
+                .map_err(|_| CompileError::OutOfMemory)?;
             for op in original {
                 match op {
                     IrOp::ScopeGetVar(n) => self.name_op(n, Access::Read, &mut out)?,
@@ -729,9 +730,21 @@ impl Emitter<'_> {
                 }
             }
             let f = self.fm();
+            let reset = |op: &IrOp| match *op {
+                IrOp::Resolved(Instruction {
+                    opcode: SetLocUninitialized,
+                    operands: Operands::Local(n),
+                }) => f.local(n).captured,
+                _ => false,
+            };
+            // The function's code is the prologue and then its body, with a
+            // CloseLoc before each reset of a captured slot.
             let mut ir = Vec::new();
-            ir.try_reserve_exact(out.len())
-                .map_err(|_| CompileError::OutOfMemory)?;
+            ir.try_reserve_exact(
+                prologue.len() + out.len() + out.iter().filter(|op| reset(op)).count(),
+            )
+            .map_err(|_| CompileError::OutOfMemory)?;
+            ir.append(&mut prologue);
             for op in out {
                 match op {
                     IrOp::Resolved(Instruction {

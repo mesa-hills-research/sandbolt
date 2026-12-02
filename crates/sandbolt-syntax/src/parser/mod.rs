@@ -77,6 +77,7 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn program(mut self) -> Result<ParsedProgram> {
         let (body, _) = self.stmt_list(false, true)?;
+        self.arena.shrink_to_fit();
         Ok(ParsedProgram {
             strict: self.ctx.strict,
             span: Span::new(0, self.current.span.end),
@@ -117,6 +118,7 @@ impl<'a> Parser<'a> {
         let expression = self.expr_at(function.span, Expr::Function(function))?;
         self.end = end;
         let statement = self.stmt(0, Stmt::Expression(expression))?;
+        self.arena.shrink_to_fit();
         Ok(ParsedProgram {
             strict,
             span: Span::new(0, end),
