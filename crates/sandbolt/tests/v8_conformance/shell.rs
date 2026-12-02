@@ -708,6 +708,11 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
                 }
             }
         }
+        // Report rejections already recorded without running the cancelled jobs
+        // or invoking JavaScript to format a thrown value.
+        if shell.engine.has_unhandled_rejections() {
+            return Outcome::Fail("unhandled promise rejection before d8 termination".into());
+        }
     } else if helper_failed {
         return Outcome::broken(reason(result.unwrap_err(), file));
     }

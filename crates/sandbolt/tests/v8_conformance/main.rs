@@ -523,7 +523,7 @@ fn d8_termination_respects_execution_stage() {
     fs::create_dir_all(temp.join("test/mjsunit")).unwrap();
     fs::create_dir_all(temp.join("test/webkit/resources")).unwrap();
     let root = Arc::new(Checkout::open(&temp).unwrap());
-    let write = |file: &str, source| fs::write(temp.join(file), source).unwrap();
+    let write = |file: &str, source: &str| fs::write(temp.join(file), source).unwrap();
     let run = |suite, file| shell::run(&root, suite, file, Duration::from_secs(1));
     write("test/mjsunit/mjsunit.js", "");
     let script = "test/mjsunit/stop.js";
@@ -541,6 +541,31 @@ fn d8_termination_respects_execution_stage() {
     }
     assert_eq!(run(Suite::Mjsunit, script), checkpoint);
     assert_eq!(run(Suite::Mjsunit, module), Outcome::Pass);
+    for stop in [
+        "d8.terminateNow();",
+        "setTimeout(() => { d8.terminate(); (() => {})(); });",
+    ] {
+        write(
+            script,
+            &format!("Promise.reject(Error('unhandled')); {stop}"),
+        );
+        assert!(
+            matches!(run(Suite::Mjsunit, script), Outcome::Fail(reason) if reason.contains("unhandled promise rejection"))
+        );
+        write(
+            script,
+            &format!("// Flags: --ignore-unhandled-promises\nPromise.reject(1); {stop}"),
+        );
+        assert_eq!(run(Suite::Mjsunit, script), Outcome::Pass);
+    }
+    write(
+        script,
+        "setTimeout(() => {\n\
+           Promise.resolve().then(() => { throw Error('queued job'); });\n\
+           d8.terminateNow();\n\
+         });",
+    );
+    assert_eq!(run(Suite::Mjsunit, script), Outcome::Pass);
     write(
         script,
         "setTimeout(() => { throw Error('earlier timer'); });\n\

@@ -765,6 +765,15 @@ impl JsEngine {
             .get_or_insert_with(Default::default);
     }
 
+    /// Checks for an unhandled rejection without running JavaScript to format it.
+    #[cfg(feature = "internal")]
+    pub fn has_unhandled_rejections(&self) -> bool {
+        self.runtime
+            .unhandled_rejections
+            .as_ref()
+            .is_some_and(|pending| !pending.is_empty())
+    }
+
     /// Report the first remaining rejection after the host has run its tasks.
     #[cfg(feature = "internal")]
     pub fn check_unhandled_rejections(&mut self) -> Result<(), EngineError> {
