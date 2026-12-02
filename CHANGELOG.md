@@ -50,7 +50,7 @@
 - Added decorators and auto-accessors, proper tail calls, legacy RegExp static properties, `Promise.allKeyed`, `Promise.allSettledKeyed`, `Atomics.waitAsync`, `ShadowRealm` and `Error.captureStackTrace`. Sloppy ordinary functions expose legacy `caller` and `arguments`.
 - `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.
 - `import source` and `import.source()` load a module's source object without evaluating it.
-- The conformance checks now cover the pinned Test262 suite, V8's Intl, mjsunit, Mozilla and WebKit suites, and ICU's Unicode and formatting fixtures. See [Conformance](README.md#conformance) for results and commands.
+- The conformance checks now cover the pinned Test262 suite, V8's Intl, mjsunit, Mozilla and WebKit suites, and ICU's Unicode and formatting fixtures. See [Conformance](docs/differences.md#conformance) for results and commands.
 
 ### Engine limits
 
