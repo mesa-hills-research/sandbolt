@@ -1,6 +1,6 @@
-//! Pure-Rust ECMAScript runtime targeting QuickJS-ng v0.17.0 parity.
+//! Sandbolt's ECMAScript runtime and interpreter.
 //!
-//! Architecture overview (see `DESIGN.md`):
+//! The runtime provides:
 //! - Safe 8-byte NaN-boxed `Value(u64)` with generational arena handles.
 //! - Precise stop-the-world tracing Mark-and-Sweep GC with ephemeron `WeakMap`,
 //!   ECMA `KeepDuringJob` `WeakRef`, queued `FinalizationRegistry`, and `gc_stress`.

@@ -1,4 +1,4 @@
-//! BigInt arithmetic and conversions for QuickJS-ng values.
+//! ECMAScript BigInt arithmetic and conversions for Sandbolt.
 
 #![deny(unsafe_code)]
 

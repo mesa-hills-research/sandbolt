@@ -1,6 +1,8 @@
 # Sandbolt
 
-Sandbolt is a pure-Rust port of [QuickJS-ng](https://github.com/quickjs-ng/quickjs) v0.17.0, a small embeddable JavaScript engine. Every crate builds under `#![deny(unsafe_code)]` with no external dependencies, so a Rust host can run JavaScript without linking a C runtime or carrying a heavy engine. For untrusted scripts, it enforces hard heap and stack caps before allocation, stops execution through an uncatchable interrupt handler, and exposes only the globals and callbacks the host allows.
+Sandbolt is an embeddable JavaScript engine from Mesa Hills Research. It is written in Rust with no unsafe code or external dependencies. Intl is on by default.
+
+To sandbox a script, set a heap cap and a stack budget. An exact heap ledger charges owned capacity before allocation. The host can interrupt a script from another thread and choose which functions, objects and modules it can use.
 
 ## Install
 
@@ -120,4 +122,6 @@ Sandbolt also runs V8's Intl, mjsunit, Mozilla and WebKit suites. The [V8 runner
 
 ## License
 
-Sandbolt is licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mesa Hills Research. As a port of [QuickJS-ng](https://github.com/quickjs-ng/quickjs), the parts derived from it carry QuickJS-ng's MIT notice ([LICENSE-QUICKJS](LICENSE-QUICKJS)), crediting Fabrice Bellard, Charlie Gordon, Ben Noordhuis, Saúl Ibarra Corretgé and the QuickJS-ng contributors. See [NOTICE](NOTICE) for those attributions and for the Unicode Character Database tables in `sandbolt-unicode`, which are under the Unicode License v3.
+Sandbolt is licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mesa Hills Research.
+
+Sandbolt began as a Rust port of [QuickJS-ng](https://github.com/quickjs-ng/quickjs) v0.17.0. The parts derived from QuickJS-ng retain [its MIT notice](LICENSE-QUICKJS). See [NOTICE](NOTICE) for all attributions.

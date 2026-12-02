@@ -1,4 +1,4 @@
-//! QuickJS-ng v0.17.0 number parsing and formatting in safe Rust.
+//! ECMAScript number parsing and formatting in safe Rust.
 
 #![deny(unsafe_code)]
 

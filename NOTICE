@@ -3,7 +3,7 @@ Copyright (c) 2026 Mesa Hills Research
 
 Sandbolt is licensed under the MIT License, in LICENSE.
 
-Sandbolt is a Rust port of QuickJS-ng. The parts derived from it are under
+Sandbolt began as a Rust port of QuickJS-ng. The parts derived from it are under
 QuickJS-ng's MIT License, whose copyright notices follow. Its full license
 text is in LICENSE-QUICKJS, and in each crate that ports its code.
 

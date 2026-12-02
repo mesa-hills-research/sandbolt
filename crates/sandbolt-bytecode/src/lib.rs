@@ -1,4 +1,4 @@
-//! Bytecode and compiled images for the QuickJS-ng v0.17.0 instruction set.
+//! Sandbolt bytecode, compiled images and verification.
 
 #![deny(unsafe_code)]
 
