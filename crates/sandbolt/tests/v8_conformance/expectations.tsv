@@ -41,7 +41,7 @@ test/intl/regress-9912.js	fail	Expects ordinary spaces around the range dash. CL
 test/mjsunit/arguments-indirect.js	fail	Sloppy functions have implementation-defined legacy arguments and caller properties. V8 expects the original argument value through f.arguments and omits these properties from the function's own keys.
 test/mjsunit/array-concat.js	skip	exceeds the isolated test timeout
 test/mjsunit/array-isarray.js	fail	IsArray follows each live proxy to the target array. V8 expects its stack limit to trigger a RangeError along the way.
-test/mjsunit/array-join-nesting.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mjsunit/array-join-nesting.js	fail	The fixture joins 128 nested arrays. Their ToString calls reach Sandbolt’s re-entry limit of 64.
 test/mjsunit/array-join.js	skip	Joining an array with length 2^32−1 crosses the isolated test deadline.
 test/mjsunit/array-tolocalestring.js	fail	Compares V8-specific exception message wording.
 test/mjsunit/bugs/bug-1344252.js	fail	Expects an inherited setter to run even while an own data property shadows it. OrdinarySet updates the own property.
@@ -52,7 +52,7 @@ test/mjsunit/bugs/bug-proto.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/call-cross-realm.js	fail	Expects a cross-origin sloppy call to return the access-checked global proxy rather than the realm’s actual global.
 test/mjsunit/compiler/conditional-chain.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/compiler/regress-445907.js	skip64	the requested string fits the 64-bit length limit and exceeds the parallel memory budget
-test/mjsunit/compiler/regress-625966.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mjsunit/compiler/regress-625966.js	fail	The generated script declares more locals than a 16-bit bytecode slot count can represent.
 test/mjsunit/compiler/regress-815392.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/contextual-calls.js	fail	Expects sloppy calls to use d8’s access-checked global proxy as their global receiver.
 test/mjsunit/cross-realm-callsite.js	fail	Requires the d8 Realm shell API.
@@ -349,7 +349,7 @@ test/mjsunit/regress/regress-437956096.js	fail	These tests require the Worker gl
 test/mjsunit/regress/regress-438523582.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-439522866.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-450328966.js	fail	Expects V8’s Error.stack getter to accept a primitive receiver. Sandbolt’s stack getter requires an object.
-test/mjsunit/regress/regress-4595.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mjsunit/regress/regress-4595.js	fail	Giving each of 10,001 functions its own copy of the script’s atom table and line offsets exceeds the heap limit.
 test/mjsunit/regress/regress-4815.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-484904778.js	fail	Sandbolt rejects the deeply nested pattern in the RegExp constructor. V8 can reach its regexp compiler's size limit in RegExp.prototype.test.
 test/mjsunit/regress/regress-490446682.js	fail	d8.profiler.setOnProfileEndListener registers a callback for the CPU profile produced by console.profileEnd.
@@ -390,7 +390,7 @@ test/mjsunit/regress/regress-578775.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-580533679.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
 test/mjsunit/regress/regress-581.js	skip	Concatenating sparse arrays with indices near 2^31 crosses the isolated test deadline.
 test/mjsunit/regress/regress-583020789.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
-test/mjsunit/regress/regress-584005343.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mjsunit/regress/regress-584005343.js	fail	The chain of additions and subtractions in a class field exceeds the syntax tree depth limit.
 test/mjsunit/regress/regress-596718.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-599414-array-concat-fast-path.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-6142.js	skip	compares V8-specific exception message wording
@@ -405,12 +405,12 @@ test/mjsunit/regress/regress-821368.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-852258.js	skip	memory-intensive test marked HEAVY by V8
 test/mjsunit/regress/regress-852765.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-862433.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-903874.js	fail	Deep function nesting reaches the parser’s depth limit before it can report the fixture’s SyntaxError.
+test/mjsunit/regress/regress-903874.js	fail	The malformed nested parameter pattern reaches the parser’s depth limit before it can report the expected SyntaxError.
 test/mjsunit/regress/regress-944945.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-948307.js	skip	requires a major collection to promote a WeakSet and its key to old space
 test/mjsunit/regress/regress-980891.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
 test/mjsunit/regress/regress-chromium-1194026.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/regress/regress-class-reindex-stack-overflow.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mjsunit/regress/regress-class-reindex-stack-overflow.js	fail	The generated class extends expression exceeds the syntax tree depth limit before the recursion runs.
 test/mjsunit/regress/regress-crbug-1057653.js	fail	This test uses d8.constants.maxFixedArrayCapacity and expects key enumeration to throw RangeError above V8's fixed-array capacity.
 test/mjsunit/regress/regress-crbug-109362.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-crbug-1105383.js	fail	Object Environment Record HasBinding includes inherited properties. Sandbolt's strict assignment to the inherited writable binding creates an own global property. d8 throws ReferenceError and leaves the property inherited.
@@ -488,7 +488,7 @@ test/mjsunit/third_party/regexp-pcre/regexp-pcre.js	fail	The pattern exceeds San
 test/mjsunit/tools/tickprocessor-test-large.js	skip	fixture excluded by mjsunit.status
 test/mjsunit/typedarray-constructor-mixed-bigint.js	skip	compares V8-specific exception message wording
 test/mjsunit/typedarray-helpers.js	skip	fixture excluded by mjsunit.status
-test/mjsunit/unicode-test.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mjsunit/unicode-test.js	fail	The long chain of string concatenations exceeds the syntax tree depth limit.
 test/mjsunit/value-serializer.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/wasm/	skip	Sandbolt has no WebAssembly runtime
 test/mjsunit/weakrefs/basics.js	skip	compares V8-specific exception message wording
@@ -549,7 +549,7 @@ test/mozilla/data/ecma_3/RegExp/regress-330684.js	skip	mozilla.status excludes t
 test/mozilla/data/ecma_3/RegExp/regress-375711.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/regress-375715-04.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Statements/regress-121744.js	skip	upstream disables the test body on every host with quit() or a commented-out call
-test/mozilla/data/ecma_3/Statements/regress-444979.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mozilla/data/ecma_3/Statements/regress-444979.js	fail	The generated eval’s postfix updates exhaust the 16-bit local slot count for temporary references and values.
 test/mozilla/data/ecma_3/Unicode/regress-352044-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Unicode/uc-001.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Unicode/uc-003.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -602,7 +602,7 @@ test/mozilla/data/js1_5/Exceptions/regress-123002.js	fail	These remaining legacy
 test/mozilla/data/js1_5/Exceptions/regress-257751.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-315147.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-332472.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Expressions/regress-394673.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mozilla/data/js1_5/Expressions/regress-394673.js	fail	The generated chain of 70,000 logical operators exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Expressions/regress-96526-delelem.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Function/10.1.6-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Function/regress-338001.js	skip	builds strings or function sources hundreds of megabytes long
@@ -664,7 +664,7 @@ test/mozilla/data/js1_5/Regress/regress-319391.js	skip	mozilla.status excludes t
 test/mozilla/data/js1_5/Regress/regress-320032.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-320119.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-321874.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-321971.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mozilla/data/js1_5/Regress/regress-321971.js	fail	The generated eval’s 65,536 assignments exhaust the 16-bit local slot count for temporary references.
 test/mozilla/data/js1_5/Regress/regress-323314-1.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-325925.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-326453.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -691,7 +691,7 @@ test/mozilla/data/js1_5/Regress/regress-361467.js	fail	These tests expect Spider
 test/mozilla/data/js1_5/Regress/regress-361617.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-362583.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-3649-n.js	skip	repeatedly doubles a string until the engine exhausts its string limit
-test/mozilla/data/js1_5/Regress/regress-367561-03.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mozilla/data/js1_5/Regress/regress-367561-03.js	fail	The generated eval assigns 32,768 regexps and as many strings, exhausting 16-bit local slots for temporary references.
 test/mozilla/data/js1_5/Regress/regress-372364.js	skip	compares SpiderMonkey-specific TypeError message wording
 test/mozilla/data/js1_5/Regress/regress-383674.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-385393-06.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
@@ -711,10 +711,10 @@ test/mozilla/data/js1_5/Regress/regress-475645-02.js	skip	requires browser globa
 test/mozilla/data/js1_5/Regress/regress-476049.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-506567.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-58116.js	skip	assumes the August UTC offsets in 1900, 1965, and 1970 all match the 2005 offset
-test/mozilla/data/js1_5/Regress/regress-89443.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mozilla/data/js1_5/Regress/regress-89443.js	fail	The fixture’s long chain of logical ORs exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Regress/regress-89474.js	skip	requires the SpiderMonkey shell's it object
-test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
-test/mozilla/data/js1_5/Regress/regress-98901.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
+test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The fixture’s deeply nested else-if chain exceeds the parser’s syntax nesting limit.
+test/mozilla/data/js1_5/Regress/regress-98901.js	fail	The fixture’s long form-data concatenation exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Scope/regress-185485.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/String/regress-56940-01.js	skip	Estimates string concatenation complexity from millisecond wall-clock samples. Repeat runs can return different estimates.
 test/mozilla/data/js1_5/decompilation/regress-344120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
