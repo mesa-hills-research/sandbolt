@@ -9,6 +9,7 @@
 - Function calls build frames in place and can pass `arguments` to `apply` without building the arguments object. Default array sort compares strings directly, and repeated string joins can reuse an earlier result.
 - Built-ins initialize on first use, so a new engine starts with less heap. Functions share their script's atom and line tables. The parser, assembler and verifier use less temporary memory on large scripts.
 - Regular expressions use a faster matcher and native paths for common methods. Multiplication and squaring use Karatsuba for large BigInts.
+- A `delete` from an object with more than eight properties keeps its shape immutable until the fourth delete or attribute change. One delete from `Object.prototype` or a class prototype used to turn off construction layouts and add caches for every constructor below it.
 - `Date.prototype.toString` caches localized time-zone names and reads the offset and daylight status in one lookup. `Intl.Segmenter` reuses word scans across `containing()` calls.
 
 ### Host API
