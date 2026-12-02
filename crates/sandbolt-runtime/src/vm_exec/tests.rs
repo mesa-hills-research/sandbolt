@@ -369,6 +369,23 @@ fn captured_stack_filters_frames_and_honors_own_stack() {
 }
 
 #[test]
+fn captured_stack_throws_when_the_target_rejects_the_property() {
+    assert_eq!(
+        run(r#"
+        const capture = target => {
+            try { Error.captureStackTrace(target); return typeof target.stack; }
+            catch (error) { return error.name; }
+        };
+        const fixed = {};
+        Object.defineProperty(fixed, 'stack', { value: 1, writable: true });
+        [capture({}), capture(Object.preventExtensions({})), capture(Object.seal({ stack: 1 })),
+         capture(fixed), capture(new Proxy({}, { defineProperty: () => false }))].join()
+        "#),
+        "string,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
 fn syntax_and_iterator_frames_keep_the_source_location() {
     assert_eq!(
         run(r#"
