@@ -1,46 +1,76 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
 
 ### Speed
 
-- A loop that calls nothing and works on numbers, locals, arguments and array elements runs as instructions that name their operands in the frame, one dispatch per operation. On fixed inputs this halves the interpreter's dispatches on the V8 suite's Crypto and NavierStokes. Build `sandbolt-runtime` without its default `slot-tier` feature to leave it out.
-
-### Internationalization
-
-- `sandbolt` enables `intl` by default. Set `default-features = false` in small sandbox builds. Then add individual `intl-*` features for the services you need.
-- `Intl.DisplayNames`, `Intl.ListFormat` and `Intl.Segmenter` use the region's likely script when the tag omits it. For example, `zh-TW` uses Traditional Chinese.
-
-### Modules
-
-- `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.
-- `import source` and `import.source()` load a module's source object without evaluating it.
-
-### Conformance
-
-- A regular expression with a group name rejects `\k` in a character class too, as Annex B requires, so `/[\k](?<a>)/` throws a SyntaxError.
-- `Date.parse` reads the formats outside the standard one as V8 does in two more ways. A comment in parentheses that isn't closed runs to the end of the text. Whole minutes or seconds must be followed by a space, a zone letter `Z` or an offset sign, so strings such as `"Dec 25 1995 1:30PM"` and `"1:30GMT"`, which used to parse, now give `NaN`, as in Node.
-
-### Embedding
-
-- **Breaking:** Import `JsEngine`, `EvalOptions`, `EngineLimits` and the rest of the embedding API from `sandbolt`, not from `sandbolt::api` or the runtime modules. Pass options with builders such as `EvalOptions::default().with_filename("script.js").with_strict(true)` rather than struct literals.
-- **Breaking:** `JsEngine::scope` now passes a `Scope`. Use its constructors and readers with `Handle` instead of constructing or reading a raw `Value`. Use `define_method` instead of `ExecCtx::define`, and `eval_with` to read an evaluation result before the scope closes. Runtime access, custom native dispatch tables, a ledger shared by engines, and direct execution of compiler images are not part of the facade. Test and diagnostic tools can use `sandbolt-runtime` with the `internal` feature; its interfaces can change without notice.
-- **Breaking:** Implement `ModuleLoader::resolve(&self, ModuleRequest<'_>)` and register the loader in an `Arc`. Read the referrer, specifier and module type from the request. A loader must be `Send + Sync` and may be shared by engines. `ResolvedModule` is non-exhaustive; return `SourceObject` for a source-only module. `ShadowRealm.prototype.importValue` uses the loader with `<ShadowRealm>` as the referrer.
-- `install_host_bridge`, `set_print_callback` and `call_global` still work for hosts that exchange strings with a sandbox. Install ordinary Rust functions with `Scope::new_function` and `define_global`. The opt-in `print` and `__host` adapters are themselves host functions; `__host` still checks for a stop as soon as the Rust callback returns.
-- Use `Scope::new_host_object`, `new_function_with_data` or `new_instance` to attach Rust data (`HostData`), and `host_data` and `host_data_mut` to read or change it. Trace JavaScript edges as `Stored` values inside that data; a dead or foreign edge cannot be loaded. A `Persistent` instead keeps a value rooted until it is dropped. Its release takes effect at the next collection, even if dropped on another thread. `Scope::charge_bytes` counts host-owned memory against the heap cap until the returned `HeapCharge` drops. `JsEngine::set_state` keeps one traced host state per Rust type for callbacks to share.
-- An engine can move between threads, but it is not `Sync`. A thread can stop it via `InterruptHandle` until `JsEngine::clear_interrupt` disarms older handles. A stop cannot be swallowed by JavaScript or a host callback. A panic in a host callback or finalizer stops the script and resumes in Rust after engine cleanup.
-- Call `JsEngine::run_jobs` to deliver `Atomics.waitAsync` notifications and timeouts. It returns without waiting. Keep polling while `JsEngine::has_pending_async_waits` is true if your program needs those results.
+- In numeric loops, instructions can name locals, arguments and array operands directly, with one dispatch per operation. On fixed inputs this halves interpreter dispatches on the V8 suite's Crypto and NavierStokes. The slot tier also handles property and global reads and some loops with calls. To turn it off, build `sandbolt-runtime` without `slot-tier`.
+- Constructors can reuse layouts and initial values from earlier calls. Ordinary objects keep up to six property values inline (five on 32-bit WebAssembly). Array literals allocate their elements together, and property reads can cache a hit on the second prototype.
+- Function calls build frames in place and can pass `arguments` to `apply` without building the arguments object. Default array sort compares strings directly, and repeated string joins can reuse an earlier result.
+- Built-ins initialize on first use, so a new engine starts with less heap. Functions share their script's atom and line tables. The parser, assembler and verifier use less temporary memory on large scripts.
+- Regular expressions use a faster matcher and native paths for common methods. Multiplication and squaring use Karatsuba for large BigInts.
+- `Date.prototype.toString` caches localized time-zone names and reads the offset and daylight status in one lookup. `Intl.Segmenter` reuses word scans across `containing()` calls.
 
 ### Host API
 
-- `Scope::to_js` and `Scope::from_js` convert between Rust and JavaScript values through the `IntoJs` and `FromJs` traits, which cover `bool`, numbers, strings, `Option`, `()`, `Vec` and `Handle`, and which hosts can implement for their own types. Reading is strict, so a number never reads as a string, and an integer must be exact and in range. `Scope::arg` reads a host function's argument the same way, and `Scope::type_of` gives a value's `ValueType`.
-- `Scope::get`, `set`, `has`, `has_own`, `delete`, `define_property`, `own_property_descriptor`, `own_keys` and `keys` work with properties from Rust, with a string, an index or a handle as the key. They check the receiver as JavaScript does, and a failed `set`, `delete` or `define_property` throws a TypeError, as in strict-mode code. `Scope::construct` calls a constructor with `new`, and `Scope::throw_range_error` throws a RangeError.
-- `Scope::new_array`, `new_array_from` and `is_array` make and test arrays. `Scope::new_array_buffer` copies bytes into an `ArrayBuffer`, and `new_typed_array` and `new_typed_array_from` make typed arrays. `array_buffer_bytes`, `view_bytes` and their `_mut` forms borrow a buffer's or a view's bytes for as long as no JavaScript runs, and `typed_array_to_vec` copies a typed array's elements. Everything these make counts toward the heap cap.
-- `Scope::new_promise` makes a promise and a `PromiseResolver`. Settle it in a scope with `Scope::resolve` or `Scope::reject`, or from any thread without the engine with `PromiseResolver::resolve`, `reject`, `resolve_with` and `reject_with`, which take effect at the next `JsEngine::run_jobs`. `Scope::promise_state` reads a promise, and `Scope::new_error` makes an `Error` without throwing it.
-- `JsEngine::await_promise` returns a future that drives the engine until a promise settles and then reads its value, on any executor and with no async runtime. A resolver settling from another thread wakes it, and so does `InterruptHandle::interrupt`. A promise that nothing can settle any more ends it with `EngineError::Failed`.
-- A module loader can return `ResolvedModule::Synthetic` with a `SyntheticModule`, whose closure makes the module's exports from Rust values in each engine that imports it. `ModuleLoader::import_meta`, a defaulted method, adds properties to a module's `import.meta`.
-- `CompiledScript::compile` compiles a script or module once, without an engine, and `JsEngine::execute` and `execute_with` run it in any number of engines on any threads. Each engine loads it into its own heap.
-- `JsEngine::set_time_zone` overrides the default zone for Date and Temporal.Now with an IANA identifier or fixed offset, and `clear_time_zone` restores it. An invalid or unavailable zone leaves the current choice in place. `JsEngine::set_clock` sets the clock that `Date`, the default date of `Intl.DateTimeFormat` and `Temporal.Now` read, and `JsEngine::set_random_source` the bits `Math.random` draws from, so a host can fix both and make runs repeat. Without one, each engine draws from its own `Math.random` stream.
+#### Upgrading from 0.1.1
+
+- Import `JsEngine`, `EvalOptions`, `EngineLimits` and the rest of the embedding API from `sandbolt`, not from `sandbolt::api` or the runtime modules. Pass options with builders such as `EvalOptions::default().with_filename("script.js").with_strict(true)` rather than struct literals.
+- `JsEngine::scope` now passes a `Scope`. Use its constructors and readers with `Handle` instead of constructing or reading a raw `Value`. Use `define_method` instead of `ExecCtx::define`, and `eval_with` to read an evaluation result before the scope closes. Runtime access, custom native dispatch tables, a ledger shared by engines and direct execution of compiler images are not part of the facade. Test and diagnostic tools can use `sandbolt-runtime` with the `internal` feature. Those interfaces can change without notice.
+- Implement `ModuleLoader::resolve(&self, ModuleRequest<'_>)` and register the loader in an `Arc`. Read the referrer, specifier and module type from the request. A loader must be `Send + Sync` and may be shared by engines. `ResolvedModule` is non-exhaustive. Return `SourceObject` for a source-only module. `ShadowRealm.prototype.importValue` uses the loader with `<ShadowRealm>` as the referrer.
+
+#### Embedding and sandboxing
+
+- `install_host_bridge`, `set_print_callback` and `call_global` still work for hosts that exchange strings with a sandbox. Install ordinary Rust functions with `Scope::new_function` and `define_global`. The opt-in `print` and `__host` adapters are themselves host functions. `__host` still checks for a stop as soon as the Rust callback returns.
+- Use `Scope::new_host_object`, `new_function_with_data` or `new_instance` to attach Rust data (`HostData`), and `host_data` and `host_data_mut` to read or change it. Trace JavaScript edges as `Stored` values inside that data. A dead or foreign edge cannot be loaded. A `Persistent` instead keeps a value rooted until it is dropped. Its release takes effect at the next collection, even if dropped on another thread. `Scope::charge_bytes` counts host-owned memory against the heap cap until the returned `HeapCharge` drops. `JsEngine::set_state` keeps one traced host state per Rust type for callbacks to share.
+- An engine can move between threads but is not `Sync`. A thread can stop it via `InterruptHandle` until `JsEngine::clear_interrupt` disarms older handles. A stop cannot be swallowed by JavaScript or a host callback. A panic in a host callback or finalizer stops the script and resumes in Rust after engine cleanup.
+- Call `JsEngine::run_jobs` to deliver `Atomics.waitAsync` notifications and timeouts. It returns without waiting. Keep polling while `JsEngine::has_pending_async_waits` is true if your program needs those results.
+
+#### Working with scripts and values
+
+- `Scope::to_js` and `Scope::from_js` convert between Rust and JavaScript values through the `IntoJs` and `FromJs` traits. They cover `bool`, numbers, strings, `Option`, `()`, `Vec` and `Handle`. Implement them for your own types. Reading is strict, so a number never reads as a string and an integer must be exact and in range. `Scope::arg` reads a host function's argument the same way, and `Scope::type_of` gives a value's `ValueType`.
+- `Scope::get`, `set`, `has`, `has_own`, `delete`, `define_property`, `own_property_descriptor`, `own_keys` and `keys` work with properties from Rust, with a string, an index or a handle as the key. They check the receiver as JavaScript does. A failed `set`, `delete` or `define_property` throws a TypeError, as in strict-mode code. `Scope::construct` calls a constructor with `new`, and `Scope::throw_range_error` throws a RangeError.
+- `Scope::new_array`, `new_array_from` and `is_array` make and test arrays. `Scope::new_array_buffer` copies bytes into an `ArrayBuffer`, and `new_typed_array` and `new_typed_array_from` make typed arrays. `array_buffer_bytes`, `view_bytes` and their `_mut` forms borrow a buffer's or view's bytes while no JavaScript runs. `typed_array_to_vec` copies a typed array's elements. Everything these make counts toward the heap cap.
+- `Scope::new_promise` makes a promise and a `PromiseResolver`. Settle it in a scope with `Scope::resolve` or `Scope::reject`, or from any thread with `PromiseResolver::resolve`, `reject`, `resolve_with` and `reject_with`. Settling through a resolver takes effect at the next `JsEngine::run_jobs`. `Scope::promise_state` reads a promise, and `Scope::new_error` makes an `Error` without throwing it.
+- `JsEngine::await_promise` returns a future that drives the engine until a promise settles and then reads its value. It works on any executor and needs no async runtime. A resolver settling from another thread wakes it, and so does `InterruptHandle::interrupt`. If nothing can settle the promise any more, the future returns `EngineError::Failed`.
+- A module loader can return `ResolvedModule::Synthetic` with a `SyntheticModule`. Its closure makes the module's exports from Rust values in each engine that imports it. Override `ModuleLoader::import_meta` to add properties to a module's `import.meta`.
+- `CompiledScript::compile` compiles a script or module once without an engine. `JsEngine::execute` and `execute_with` run it in any number of engines on any threads. Each engine loads it into its own heap.
+- `JsEngine::set_time_zone` overrides the default zone for Date and `Temporal.Now` with an IANA identifier or fixed offset. `clear_time_zone` restores the default. An invalid or unavailable zone leaves the current choice in place. `JsEngine::set_clock` sets the clock that Date, the default date of `Intl.DateTimeFormat` and `Temporal.Now` read. `JsEngine::set_random_source` sets the bits `Math.random` draws from. Set both to get repeatable dates and random values. By default, each engine has its own random stream.
+
+### Intl
+
+- `sandbolt` enables `intl` by default. Set `default-features = false` for a build without Intl, then add individual `intl-*` features for the services you need.
+- Intl provides `Locale`, `getCanonicalLocales`, `supportedValuesOf`, `ListFormat`, `DisplayNames`, `Segmenter`, `Collator`, `NumberFormat`, `PluralRules`, `RelativeTimeFormat`, `DateTimeFormat` and `DurationFormat`. Locale-aware formatting and comparison cover numbers, BigInts, strings, arrays, dates and Temporal types where applicable.
+- Generic time-zone names use local names such as "Los Angeles time" where ICU uses them. Word segmentation uses dictionaries for Chinese, Japanese, Thai, Khmer and Burmese.
+- When building from source, [generate locale data with only the locales you need](crates/sandbolt-intl/README.md#locale-subsets). Formatters can still read inherited data without exposing extra locales through `supportedLocalesOf`.
+
+### Conformance
+
+- Temporal adds instants, plain dates and times, durations, year-months, month-days and zoned date-times. The Intl build supports non-ISO calendars and localized formatting.
+- Added decorators and auto-accessors, proper tail calls, legacy RegExp static properties, `Promise.allKeyed`, `Promise.allSettledKeyed`, `Atomics.waitAsync`, `ShadowRealm` and `Error.captureStackTrace`. Sloppy ordinary functions expose legacy `caller` and `arguments`.
+- `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.
+- `import source` and `import.source()` load a module's source object without evaluating it.
+- The conformance checks now cover the pinned Test262 suite, V8's Intl, mjsunit, Mozilla and WebKit suites, and ICU's Unicode and formatting fixtures. See [Conformance](README.md#conformance) for results and commands.
+
+### Engine limits
+
+- RegExp patterns can have 32,767 capture groups, up from 254. A BigInt can hold 1,073,741,760 bits, up from 1,048,576. Both limits match V8. Scratch space still counts against the heap cap, and long operations poll for interrupts.
+- A function can contain more than 65,535 lexical scopes.
+
+### Behaviour changes
+
+- `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment runs to the end of the text. Whole minutes or seconds must be followed by a space, `Z` or an offset sign. Strings such as `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"`, which used to parse, now give `NaN`.
+- `Intl.DisplayNames`, `Intl.ListFormat` and `Intl.Segmenter` use the region's likely script when a locale tag omits it. For example, `zh-TW` uses Traditional Chinese.
+- `Date.prototype.getTimezoneOffset` preserves fractional minutes for historical offsets that include seconds.
+
+### Fixes
+
+- A regular expression with a named group rejects `\k` in a character class, as Annex B requires. For example, `/[\k](?<a>)/` throws a SyntaxError. Named backreferences can see later groups in lookbehind.
+- Property caches respect own `length` and index properties on arrays, string objects, typed arrays and `arguments` even when their prototypes change. Indexed setters also work across live ShadowRealms.
+- Assignments keep the binding they resolved before a direct `eval` on the right-hand side. Computed class names and heritage run in strict mode, and a constructor's `this` can be initialized by `super()` in a direct `eval`.
+- Fixed `await using` disposal timing, stepping over array elisions and `this` in calls through a `with` object inside `eval`.
+- Number formatting no longer returns a string collected during heap allocation. Powers of two use the shortest decimal spelling, and `Math.atanh` is more accurate for small inputs and near minus one.
+- Fixed Intl number ranges, week-based years, Greek uppercase, Chinese calendar day names and daylight labels.
 
 ## 0.1.1 (2026-11-25)
 
