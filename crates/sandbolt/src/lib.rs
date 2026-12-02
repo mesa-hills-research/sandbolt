@@ -84,6 +84,10 @@
 //! assert_eq!(total, Ok(7.5));
 //! ```
 //!
+//! A `Vec` converts to and from an array. [`Scope::array_buffer_bytes`] and
+//! [`Scope::view_bytes`] borrow the bytes of an `ArrayBuffer` or a typed
+//! array without copying them, for as long as no JavaScript runs.
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -185,5 +189,6 @@ pub use sandbolt_runtime::embed::{
     Args, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle, HeapCharge,
     HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, IntoJs,
     IntoKey, JsEngine, JsError, JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback,
-    PropertyDescriptor, ResolvedModule, Scope, Stored, TimeZoneError, Tracer, ValueType,
+    PropertyDescriptor, ResolvedModule, Scope, Stored, TimeZoneError, Tracer, TypedArrayElement,
+    TypedArrayKind, ValueType,
 };

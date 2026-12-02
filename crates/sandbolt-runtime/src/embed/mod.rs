@@ -1,5 +1,6 @@
 //! Types for embedding Sandbolt without using the runtime directly.
 
+mod buffers;
 mod engine;
 mod property;
 mod scope;
@@ -7,6 +8,7 @@ mod scope;
 mod tests;
 mod value;
 
+pub use buffers::{TypedArrayElement, TypedArrayKind};
 pub use engine::{EvalOptions, JsEngine};
 pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
