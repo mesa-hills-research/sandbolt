@@ -523,6 +523,13 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
     }
     let negative_mozilla = suite == Suite::Mozilla && file.ends_with("-n.js");
     if let Some(Exit::Quit(code)) = exit {
+        if directives.throws {
+            return if code != 0 {
+                Outcome::Pass
+            } else {
+                Outcome::Fail("expected a failing exit, but quit(0) succeeded".into())
+            };
+        }
         if code != 0 {
             return if negative_mozilla {
                 Outcome::Pass

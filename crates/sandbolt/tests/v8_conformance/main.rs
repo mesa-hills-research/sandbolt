@@ -362,6 +362,10 @@ fn shell_results_follow_v8() {
         "try { quit(0); } catch (_) { throw Error('quit was caught'); }",
     );
     assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    write(js, "// Flags: --throws\nquit(0);");
+    assert!(matches!(run(Suite::Mjsunit, js), Outcome::Fail(_)));
+    write(js, "// Flags: --throws\nquit(1);");
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
     write(
         js,
         r#"
