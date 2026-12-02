@@ -357,24 +357,55 @@ fn a_stop_request_ends_a_construction_loop() {
     assert!(made > 0);
 }
 
-/// Warm constructions of a pair and of RayTrace's Vector and Color, and the
-/// adds the control's cache made across an inherited property or a second
-/// prototype.
-#[cfg(all(feature = "inherited-adds", not(feature = "gc_stress")))]
-#[test]
-fn the_control_caches_adds_across_inherited_and_absent_keys() {
-    use super::fixed_ctor::CONTROL_HITS;
-    CONTROL_HITS.set(0);
+/// Warm constructions of a pair, of RayTrace's Vector and Color, and of an
+/// IntersectionInfo whose field is a new Color, and the counts of each
+/// fixed-layout path they took.
+#[cfg(all(
+    any(feature = "inherited-adds", feature = "ctor-templates"),
+    not(feature = "gc_stress")
+))]
+fn warm_hits() -> [usize; 3] {
+    use super::fixed_ctor::{CONTROL_HITS, NESTED_HITS, TEMPLATE_HITS};
+    let counters = [&CONTROL_HITS, &TEMPLATE_HITS, &NESTED_HITS];
+    for counter in counters {
+        counter.set(0);
+    }
     let result = run(r#"
         function P(a, b) { this.a = a; this.b = b; }
+        var NS = { C: C };
+        var I = Class.create();
+        I.prototype = { color: null, initialize: function () { this.color = new NS.C(0, 0, 4); } };
         var s = 0;
-        for (var i = 0; i < 100; i++) { s += new P(i, 1).b + new V(i, 1, 2).z + new C(i, 0, 3).blue; }
+        for (var i = 0; i < 100; i++) {
+            s += new P(i, 1).b + new V(i, 1, 2).z + new C(i, 0, 3).blue + new I().color.blue;
+        }
         s
     "#);
-    assert_eq!(result, "600");
+    assert_eq!(result, "1000");
+    counters.map(|counter| counter.get())
+}
+
+// The templates take these adds first when they're built too. Collecting
+// after every few allocations can drop the learned final shapes, so the
+// stress build doesn't count hits.
+#[cfg(all(
+    feature = "inherited-adds",
+    not(feature = "ctor-templates"),
+    not(feature = "gc_stress")
+))]
+#[test]
+fn the_control_caches_adds_across_inherited_and_absent_keys() {
     // The pair's adds past Object.prototype on every warm round, and a fill
     // for each of the adds that shadow an inherited default.
-    assert!(CONTROL_HITS.get() >= 2 * 95 + 6);
+    assert!(warm_hits()[0] >= 2 * 95 + 6);
+}
+
+#[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
+#[test]
+fn warm_new_sites_build_objects_without_entering_constructors() {
+    let [_, templates, nested] = warm_hits();
+    assert!(templates >= 4 * 95, "{templates}");
+    assert!(nested >= 95, "{nested}");
 }
 
 /// The depths and places of the overflows below, as main has them. Collecting
@@ -439,6 +470,8 @@ fn constructions_overflow_where_their_frames_would() {
 #[test]
 fn constructions_count_their_ticks_while_interrupts_are_on() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "ctor-templates")]
+    super::fixed_ctor::TEMPLATE_HITS.set(0);
     let polls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let seen = polls.clone();
     engine.set_interrupt_handler(Some(Box::new(move || {
@@ -461,6 +494,8 @@ fn constructions_count_their_ticks_while_interrupts_are_on() {
     engine.set_interrupt_handler(None);
     assert_eq!(result, "1800000");
     assert_eq!(polls.load(std::sync::atomic::Ordering::Relaxed), POLLS);
+    #[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
+    assert!(super::fixed_ctor::TEMPLATE_HITS.get() > 500_000);
 }
 
 /// The polls the test above makes, as main's frames count them.
@@ -469,6 +504,8 @@ const POLLS: u32 = 301_802;
 /// Constructions that need a collection first build their objects after it.
 #[test]
 fn constructions_build_after_a_collection() {
+    #[cfg(feature = "ctor-templates")]
+    super::fixed_ctor::COLD_HITS.set(0);
     let mut engine = JsEngine::new(EngineLimits {
         heap_bytes: 8 << 20,
         ..EngineLimits::default()
@@ -493,4 +530,6 @@ fn constructions_build_after_a_collection() {
         )
         .unwrap();
     assert_eq!(result, "1400000|147|red,green,blue");
+    #[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
+    assert!(super::fixed_ctor::COLD_HITS.get() > 0);
 }

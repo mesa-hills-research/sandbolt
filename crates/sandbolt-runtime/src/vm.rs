@@ -724,6 +724,22 @@ impl Interrupts {
     /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
     /// tick polls too.
     #[inline]
+    /// Whether `weight` ticks can be counted without reaching a poll.
+    #[cfg(feature = "ctor-templates")]
+    pub(crate) fn can_tick(&self, weight: u32) -> bool {
+        !self.active || self.ticks > weight
+    }
+
+    /// Counts `weight` ticks that `can_tick` allowed, as `tick` would
+    /// without polling.
+    #[cfg(feature = "ctor-templates")]
+    pub(crate) fn consume(&mut self, weight: u32) {
+        if self.active {
+            debug_assert!(self.ticks > weight);
+            self.ticks -= weight;
+        }
+    }
+
     pub(crate) fn tick(&mut self, weight: u32) -> bool {
         if !self.active {
             return false;

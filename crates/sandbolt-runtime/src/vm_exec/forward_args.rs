@@ -20,6 +20,14 @@ pub(crate) struct ForwardArguments {
     call_pc: u8,
 }
 
+impl ForwardArguments {
+    /// The atom of the method the wrapper forwards to.
+    #[cfg(feature = "ctor-templates")]
+    pub(super) fn target(&self) -> UnitAtom {
+        self.target
+    }
+}
+
 fn take(code: &mut &[u8]) -> Option<Instruction> {
     let op = Instruction::decode(code, 0).ok()?;
     *code = code.get(usize::from(op.opcode.info().size)..)?;

@@ -6,7 +6,7 @@ pub(crate) mod decorators;
 pub(crate) mod dispatch_count;
 pub(crate) mod eval;
 mod fast;
-#[cfg(feature = "inherited-adds")]
+#[cfg(any(feature = "inherited-adds", feature = "ctor-templates"))]
 mod fixed_ctor;
 mod forward_args;
 mod iterators;
@@ -265,6 +265,16 @@ enum FastBreak {
         key: PropKey,
         value: Value,
         truncate_to: usize,
+        at: u32,
+        next_pc: u32,
+        next_ip: usize,
+    },
+    /// A template hit whose objects need a collection first.
+    #[cfg(feature = "ctor-templates")]
+    TemplateCold {
+        site: u16,
+        base: usize,
+        argc: usize,
         at: u32,
         next_pc: u32,
         next_ip: usize,
@@ -2554,6 +2564,109 @@ pub(crate) fn run_frame(
                                 next_ip: ip,
                             };
                         }
+                        #[cfg(feature = "ctor-templates")]
+                        FastOp::NewTemplate {
+                            count,
+                            site: site_index,
+                        } => {
+                            use fixed_ctor::templates::{self, Outcome};
+                            let argc = usize::from(count);
+                            let base = sp - argc - 2;
+                            let site = &fast.sites[usize::from(site_index)];
+                            if site.live() {
+                                let budget = templates::Budget {
+                                    frames: vm.frames.len(),
+                                    frame_capacity: vm.frames.capacity(),
+                                    stack_capacity: stack_cap,
+                                    reentry_depth: vm.reentry_depth,
+                                    stack_bytes: stack_bytes_limit,
+                                };
+                                let mut outcome = Outcome::Stale;
+                                for refilled in [false, true] {
+                                    if refilled {
+                                        templates::refill(
+                                            heap,
+                                            modules,
+                                            site,
+                                            stack[base],
+                                            argc,
+                                            vm.global_lexical_epoch,
+                                        );
+                                        if !site.live() {
+                                            break;
+                                        }
+                                    }
+                                    let parts = templates::Parts {
+                                        objects: &mut heap.objects,
+                                        shapes: &heap.shapes,
+                                        bytecode: &heap.bytecode,
+                                        strings: &heap.strings,
+                                        bigints: &heap.bigints,
+                                        ledger: &heap.ledger,
+                                        building_shapes: heap.building_shapes,
+                                        lexical_epoch: vm.global_lexical_epoch,
+                                    };
+                                    outcome = templates::construct(
+                                        parts,
+                                        site,
+                                        stack,
+                                        base,
+                                        argc,
+                                        &budget,
+                                        &mut vm.interrupts,
+                                    );
+                                    if !matches!(outcome, Outcome::Stale) {
+                                        break;
+                                    }
+                                }
+                                match outcome {
+                                    Outcome::Built(id) => {
+                                        #[cfg(test)]
+                                        fixed_ctor::bump(&fixed_ctor::TEMPLATE_HITS);
+                                        #[cfg(feature = "ctor-counts")]
+                                        crate::ctor_count::note(
+                                            crate::ctor_count::Event::TemplateHit,
+                                        );
+                                        stack[base] = Value::object(id);
+                                        sp = base + 1;
+                                        continue;
+                                    }
+                                    Outcome::Cold => {
+                                        break FastBreak::TemplateCold {
+                                            site: site_index,
+                                            base,
+                                            argc,
+                                            at: orig_pcs[cur_ip],
+                                            next_pc: orig_pcs[cur_ip + 1],
+                                            next_ip: ip,
+                                        };
+                                    }
+                                    Outcome::Stale | Outcome::Decline => {}
+                                }
+                            }
+                            #[cfg(feature = "ctor-counts")]
+                            crate::ctor_count::note(crate::ctor_count::Event::TemplateMiss);
+                            if argc == 0 {
+                                let callee_val = stack[base];
+                                if callee_val == stack[base + 1]
+                                    && let Some(callee_id) = callee_val.as_object()
+                                    && let ObjectData::NativeFunction(native) =
+                                        &heap.object(callee_id).data
+                                    && native.function.0 == FN_OBJECT_CTOR
+                                    && callee_id == heap.realm(native.realm).object_ctor
+                                {
+                                    break FastBreak::NewObject {
+                                        realm: native.realm,
+                                        dest: base,
+                                        truncate_to: base + 1,
+                                        at: orig_pcs[cur_ip],
+                                        next_pc: orig_pcs[cur_ip + 1],
+                                        next_ip: ip,
+                                    };
+                                }
+                            }
+                            break FastBreak::Slow(orig_pcs[cur_ip]);
+                        }
                         FastOp::CallConstructor(count) => {
                             if count == 0 {
                                 let start = sp - 2;
@@ -3703,6 +3816,68 @@ fn handle_fast_break(
             Ok(BreakOutcome::Resume {
                 next_pc,
                 next_ip: Some(next_ip),
+            })
+        }
+        #[cfg(feature = "ctor-templates")]
+        FastBreak::TemplateCold {
+            site,
+            base,
+            argc,
+            at,
+            next_pc,
+            next_ip,
+        } => {
+            use fixed_ctor::templates;
+            ctx.runtime.vm.stack.truncate(*sp);
+            let built = ctx.runtime.allocate(|rt| {
+                let heap = &mut rt.heap;
+                let vm = &mut rt.vm;
+                let fast = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
+                let site = &fast.fast.as_deref().unwrap().sites[usize::from(site)];
+                let parts = templates::Parts {
+                    objects: &mut heap.objects,
+                    shapes: &heap.shapes,
+                    bytecode: &heap.bytecode,
+                    strings: &heap.strings,
+                    bigints: &heap.bigints,
+                    ledger: &heap.ledger,
+                    building_shapes: heap.building_shapes,
+                    lexical_epoch: vm.global_lexical_epoch,
+                };
+                let budget = templates::Budget::of(vm);
+                templates::construct_cold(
+                    parts,
+                    site,
+                    &vm.stack,
+                    base,
+                    argc,
+                    &budget,
+                    &mut vm.interrupts,
+                )
+            });
+            if let Ok(Some(id)) = built {
+                #[cfg(test)]
+                fixed_ctor::bump(&fixed_ctor::COLD_HITS);
+                #[cfg(feature = "ctor-counts")]
+                crate::ctor_count::note(crate::ctor_count::Event::TemplateCold);
+                ctx.runtime.vm.stack[base] = Value::object(id);
+                ctx.runtime.vm.stack.truncate(base + 1);
+                *sp = base + 1;
+                ctx.runtime.vm.frames[index].last_pc = at;
+                ctx.runtime.vm.frames[index].pc = next_pc;
+                return Ok(BreakOutcome::Resume {
+                    next_pc,
+                    next_ip: Some(next_ip),
+                });
+            }
+            let result = run_raw_step(ctx, index, code, at)?;
+            if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
+                return Ok(BreakOutcome::Return(result));
+            }
+            *sp = ctx.runtime.vm.stack.len();
+            Ok(BreakOutcome::Resume {
+                next_pc: ctx.runtime.vm.frames[index].pc,
+                next_ip: None,
             })
         }
         FastBreak::PutFieldTransitionGrow {

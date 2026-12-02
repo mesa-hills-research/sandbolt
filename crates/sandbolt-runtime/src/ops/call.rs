@@ -183,6 +183,15 @@ impl FrameLayout {
     }
 }
 
+/// Where the frame `enter_call` lays out for `function` with `count`
+/// arguments puts its floor, past the call's base, and how many values it
+/// checks for past the arguments.
+#[cfg(feature = "ctor-templates")]
+pub(crate) fn frame_extent(count: usize, function: &CompiledFunc) -> (usize, usize) {
+    let layout = FrameLayout::new(0, count, Some(function));
+    (layout.floor, layout.needed())
+}
+
 pub(crate) struct PlainCall {
     layout: FrameLayout,
     callee: ObjId,
