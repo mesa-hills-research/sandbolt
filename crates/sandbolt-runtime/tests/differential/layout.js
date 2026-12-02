@@ -67,7 +67,7 @@ function layoutProgram() {
         case 5: case 6: return 'o[' + key() + '] = ' + value() + ';';
         case 7: case 8: case 9: return 'delete o.' + name() + ';';
         case 10: return 'delete o[' + key() + '];';
-        case 11: return 'Object.defineProperty(o, ' + key() + ', { value: ' + value() + ', writable: ' + flag()
+        case 11: return 'Object.defineProperty(o, ' + (fixed ? JSON.stringify(name()) : key()) + ', { value: ' + value() + ', writable: ' + flag()
             + ', enumerable: ' + flag() + ', configurable: ' + flag() + ' });';
         case 12: {
             const k = name();
@@ -76,7 +76,14 @@ function layoutProgram() {
         }
         case 13: return 'Object.assign(o, { ' + name() + ': ' + value() + ', ' + name() + ': ' + value() + ' });';
         case 14: return 'o = { ...o, ' + name() + ': ' + value() + ' };';
-        case 15: return pick(['Object.freeze(o);', 'Object.seal(o);', 'Object.preventExtensions(o);', 'o.' + name() + ' = 1;']);
+        case 15: {
+            // V8 mishandles a second integrity change, and index properties
+            // redefined after one, so a program makes one and then leaves
+            // index keys alone in defineProperty.
+            if (fixed) return 'o.' + name() + ' = 1;';
+            fixed = true;
+            return pick(['Object.freeze(o);', 'Object.seal(o);', 'Object.preventExtensions(o);']);
+        }
         case 16: return pick(['Object.setPrototypeOf(o, ' + pick(['proto', 'setters', 'null', 'Object.prototype']) + ');',
             'o.__proto__ = ' + pick(['proto', 'setters', 'null', '5']) + ';']);
         case 17: case 18: case 19: return 'w' + int(sites.length) + '(o, ' + value() + ');';
@@ -93,6 +100,7 @@ function layoutProgram() {
         }
     }
     const ops = [];
+    let fixed = false;
     for (let n = 6 + int(26); n > 0; n--) ops.push(int(4) === 0 ? 'snaps.push(snap(o));' : op());
     ops.push('snaps.push(snap(o));');
     const kinds = [];

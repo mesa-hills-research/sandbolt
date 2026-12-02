@@ -45,6 +45,7 @@ function ctorProgram(i) {
     let defs = '';
     const n = 1 + int(3);
     const keysOf = [];
+    let privates = false;
     // A field-storing body: optional `if (!a) a = n;` lines, then distinct
     // `this.key = rhs` stores.
     function fieldBody(name, params, nested, exact) {
@@ -112,7 +113,10 @@ function ctorProgram(i) {
                 body += '    ' + key + ' = ' + pick(['1', '"f"', 'this.' + pick(ctorKeys), '++counter', 'mode',
                     'this.constructor === ' + name, '(note("init ' + key + '"), 2)']) + ';\n';
             }
-            if (int(2)) body += '    #p = ++counter;\n    static peek(o) { return #p in o ? "#" + o.#p : ""; }\n';
+            if (int(2)) {
+                body += '    #p = ++counter;\n    static peek(o) { return #p in o ? "#" + o.#p : ""; }\n';
+                privates = true;
+            }
             if (int(3) === 0) body += '    static { note("static ' + name + '"); }\n';
             if (int(2)) body += '    get ' + pick(ctorKeys) + '() { note("get"); return 4; }\n';
             if (int(2)) body += '    set ' + pick(ctorKeys) + '(v) { note("set " + scalar(v)); }\n';
@@ -167,7 +171,14 @@ function ctorProgram(i) {
         case 6: return 'Object.setPrototypeOf(' + c + '.prototype, gp); Object.defineProperty(gp, "' + k
             + '", { get() { return 3; }, configurable: true });';
         case 7: return 'for (let g = 0; g < 3000; g++) junk.push([g, { g }]); junk = [];';
-        case 8: return 'mode = ' + int(4) + ';';
+        case 8: {
+            // Base returns a frozen object in mode 1. Node adds private
+            // fields to it, and Sandbolt and QuickJS-ng follow the stage 3
+            // proposal that makes that throw, so programs with private
+            // fields leave mode 1 out.
+            const mode = int(4);
+            return 'mode = ' + (privates && mode === 1 ? 2 : mode) + ';';
+        }
         case 9: return c + '.prototype.' + k + ' = ' + pick(ctorArgs) + ';';
         case 10: return 'Object.defineProperty(' + c + '.prototype, "' + k + '", { get() { note("getter"); return 2; }, configurable: true });';
         case 11: return 'Object.setPrototypeOf(gp, ' + pick(['null', 'Object.prototype', target() + '.prototype']) + ');';

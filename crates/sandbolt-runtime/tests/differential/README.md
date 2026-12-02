@@ -53,8 +53,17 @@ The Unicode suite checks all four normalization forms and upper/lower case mappi
 
 Writing a Number NaN may select an implementation-specific payload. The harness compares the NaN value, and separately checks that copies between arrays of the same element type preserve the bytes already stored in the buffer.
 
-## QuickJS-ng in generated programs
+## Generated programs
+
+QuickJS-ng differs from Sandbolt and Node in these cases, which the `program-quickjs-differs` key counts.
 
 | Cause | Rule |
 |---|---|
 | Assigning an invalid length to an array whose `length` isn't writable throws RangeError. | `OrdinarySetWithOwnDescriptor` returns false for a non-writable `length` before `ArraySetLength` validates the value, so sloppy code ignores the assignment and strict code throws TypeError. |
+
+The generators leave out these cases, where Node 24 differs from ECMA-262 or from a stage 3 proposal that Sandbolt and QuickJS-ng follow.
+
+| Case | Why |
+|---|---|
+| A second `Object.freeze`, `Object.seal` or `Object.preventExtensions` on one object, and `Object.defineProperty` of an index key after the first. | Node leaves `length` writable when it freezes a non-extensible empty array, seals a non-extensible typed array with elements instead of throwing TypeError, and makes a sealed object's other indices configurable when one index is redefined. `SetIntegrityLevel` and TypedArray `[[DefineOwnProperty]]` require the opposite. |
+| A base constructor that returns a frozen object to a class with private fields. | Sandbolt and QuickJS-ng follow the stage 3 proposal [Non-extensible Applies to Private](https://github.com/tc39/proposal-nonextensible-applies-to-private), which test262 covers, and throw TypeError. Node adds the field, as ECMA-262 2026 does. |
