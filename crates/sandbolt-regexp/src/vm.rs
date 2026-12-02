@@ -15,11 +15,11 @@ const MISSING: usize = usize::MAX;
 const INLINE_SLOTS: usize = 16;
 const INLINE_FRAMES: usize = 16;
 const INLINE_UNDO: usize = 16;
-/// Slots a `SaveReset` clears, or captures a `BackRef` looks through, per
-/// tick. Below 255 captures one instruction stays one tick, and above it no
-/// instruction does more work per tick than one could there.
-const SLOTS_PER_TICK: u32 = 512;
-const REFS_PER_TICK: usize = 256;
+/// Slots a `SaveReset` clears, or captures a `BackRef` looks through, between
+/// polls of the host. Instructions over fewer than 255 captures never reach
+/// them.
+const SLOTS_PER_POLL: u32 = 512;
+const REFS_PER_POLL: usize = 256;
 
 // The matching state counts against the host's stack as libregexp's layout
 // would take it: a slot is a word, a choice point five and an undo entry two.
@@ -600,12 +600,20 @@ impl Vm<'_, '_> {
     fn tick(&mut self) -> Result<()> {
         self.remaining -= 1;
         if self.remaining == 0 {
-            self.remaining = POLL_INTERVAL;
-            if self.budget.host.poll_interrupt() {
-                return Err(RegExpError::Interrupted);
-            }
+            return self.poll();
         }
         Ok(())
+    }
+
+    /// Asks the host whether to stop, and starts the next interval of ticks.
+    #[cold]
+    fn poll(&mut self) -> Result<()> {
+        self.remaining = POLL_INTERVAL;
+        if self.budget.host.poll_interrupt() {
+            Err(RegExpError::Interrupted)
+        } else {
+            Ok(())
+        }
     }
 
     #[inline]
@@ -1037,7 +1045,7 @@ impl Vm<'_, '_> {
                 Inst::SaveReset { from, to } => {
                     let mut at = from;
                     loop {
-                        let end = to.min(at.saturating_add(SLOTS_PER_TICK));
+                        let end = to.min(at.saturating_add(SLOTS_PER_POLL));
                         for i in at..end {
                             self.write(i as usize, MISSING, false)?;
                         }
@@ -1045,7 +1053,7 @@ impl Vm<'_, '_> {
                             break;
                         }
                         at = end;
-                        self.tick()?;
+                        self.poll()?;
                     }
                     true
                 }
@@ -1180,8 +1188,8 @@ impl Vm<'_, '_> {
     ) -> Result<Option<usize>> {
         let unicode = self.program.unicode;
         for (k, &capture) in refs.iter().enumerate() {
-            if k != 0 && k % REFS_PER_TICK == 0 {
-                self.tick()?;
+            if k != 0 && k.is_multiple_of(REFS_PER_POLL) {
+                self.poll()?;
             }
             let i = usize::from(capture) * 2;
             let slots = self.slots.as_slice();

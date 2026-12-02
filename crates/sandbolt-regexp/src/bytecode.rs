@@ -346,7 +346,12 @@ pub(crate) fn validate<'a>(
                         .all(|&i| usize::from(i) < h.captures)
             }
             BackRef16 | BackRefI16 | BackwardRef16 | BackwardRefI16 => {
-                wide(pc + 1) > 0 && (pc + 3..end).step_by(2).all(|at| wide(at) < h.captures)
+                let mut valid = wide(pc + 1) > 0;
+                for at in (pc + 3..end).step_by(2) {
+                    budget.step()?;
+                    valid &= wide(at) < h.captures;
+                }
+                valid
             }
             Range | RangeI | Range32 | Range32I => {
                 check_ranges(h.body, pc + 3, end, matches!(op, Range32 | Range32I))

@@ -709,25 +709,27 @@ fn captures_past_254_save_reset_and_refer_back() {
 }
 
 #[test]
-fn long_capture_resets_poll_the_host() {
-    // Each repetition clears 65,534 slots in one instruction.
-    let pattern = format!("^(?:(?:{}){{0}}a)*$", groups(32_767));
-    let re = compiled(pattern.as_bytes(), 0);
-    let subject = "a".repeat(16);
-    let input = RegExpInput::Latin1(subject.as_bytes());
-    let mut host = Host::default();
-    assert!(exec(&re, input, 0, &mut host).unwrap().is_some());
-    // 127 ticks a repetition, and a poll every 512.
-    assert!(host.polls >= 3, "{} polls", host.polls);
-    let mut host = Host {
-        interrupt: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        exec(&re, input, 0, &mut host),
-        Err(RegExpError::Interrupted)
-    );
-    assert_eq!(host.bytes, 0);
+fn long_capture_resets_and_reference_lists_poll_the_host() {
+    // One instruction each: a reset of 65,534 slots, and a reference to
+    // 32,767 groups that are all unset.
+    let reset = format!("(?:{}){{0}}", groups(32_767));
+    let refs = format!(r"(?:{}(?<x>b)){{0}}\k<x>", "(?<x>a)|".repeat(32_766));
+    for pattern in [reset, refs] {
+        let re = compiled(pattern.as_bytes(), F::STICKY);
+        let input = RegExpInput::Latin1(b"");
+        let mut host = Host::default();
+        assert!(exec(&re, input, 0, &mut host).unwrap().is_some());
+        assert!(host.polls >= 100, "{} polls", host.polls);
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            exec(&re, input, 0, &mut host),
+            Err(RegExpError::Interrupted)
+        );
+        assert_eq!((host.polls, host.bytes), (1, 0));
+    }
 }
 
 #[test]
@@ -761,6 +763,21 @@ fn compiling_and_loading_poll_the_host() {
         assert_eq!(host.polls, 1);
         assert_eq!(host.bytes, 0);
     }
+    // References to many groups count a step for each.
+    let refs = format!(
+        "(?:{}(?<x>b)){}",
+        "(?<x>a)|".repeat(4095),
+        r"\k<x>".repeat(500)
+    );
+    let mut host = Host::default();
+    let bytecode = compile(refs.as_bytes(), F(0), &mut host)
+        .unwrap()
+        .bytecode()
+        .to_vec();
+    assert!(host.polls > 2000, "{} polls", host.polls);
+    let mut host = Host::default();
+    CompiledRegExp::from_bytecode(bytecode, &mut host).unwrap();
+    assert!(host.polls > 2000, "{} polls", host.polls);
     let mut host = Host {
         interrupt: true,
         ..Default::default()

@@ -648,9 +648,10 @@ impl Lowering<'_> {
                 let count = read16(body, pc + 1);
                 let at = self.program.refs.len() as u32;
                 budget.reserve(&mut self.program.refs, usize::from(count))?;
-                self.program
-                    .refs
-                    .extend((0..usize::from(count)).map(|k| read16(body, pc + 3 + 2 * k)));
+                for k in 0..usize::from(count) {
+                    budget.step()?;
+                    self.program.refs.push(read16(body, pc + 3 + 2 * k));
+                }
                 Inst::BackRef {
                     at,
                     count,

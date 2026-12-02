@@ -880,6 +880,7 @@ impl Compiler<'_, '_> {
     fn named_refs(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
         // The groups before the reference, as parsed.
         for capture in self.name_index.all(&self.names, name) {
+            self.budget.step()?;
             self.budget.push(refs, capture)?;
         }
         // And those after it, which a lookbehind sets before it reads them.
@@ -895,6 +896,7 @@ impl Compiler<'_, '_> {
         }
         let later = self.pattern_names.as_ref().expect("scanned names");
         for capture in later.index.all(&later.names, name) {
+            self.budget.step()?;
             if capture >= self.captures {
                 self.budget.push(refs, capture)?;
             }
@@ -931,6 +933,7 @@ impl Compiler<'_, '_> {
         // A pattern has at most 32,767 groups, so the count fits.
         self.emit(&(refs.len() as u16).to_ne_bytes())?;
         for &i in refs {
+            self.budget.step()?;
             self.emit(&i.to_ne_bytes())?;
         }
         Ok(())
