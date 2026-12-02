@@ -50,6 +50,26 @@ fn alternation_and_empty_alternatives() {
 }
 
 #[test]
+fn group_names_make_a_class_k_escape_an_error() {
+    assert_eq!(ascii(r"[\k]", "k"), Some(vec![Some((0, 1))]));
+    assert_eq!(ascii(r"\k<a>[\k]", "k<a>k"), Some(vec![Some((0, 5))]));
+    for pattern in [
+        r"[\k](?<a>)",
+        r"(?<a>)[\k]",
+        r"(?<a>x)[a-\k]",
+        r"[\k<a>](?<a>)",
+    ] {
+        assert!(
+            matches!(
+                compile(pattern.as_bytes(), F(0), &mut UnlimitedRegExpHost),
+                Err(RegExpError::Syntax(_))
+            ),
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
 fn repeated_capture_names_require_distinct_alternatives_of_one_disjunction() {
     for pattern in [
         "(?<a>x)(?:y|(?<a>z))",

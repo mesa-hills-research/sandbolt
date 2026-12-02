@@ -15,6 +15,10 @@
 - `import defer` and `import.defer()` link the module graph and run its asynchronous dependencies. Synchronous modules wait until the deferred namespace is inspected.
 - `import source` and `import.source()` load a module's source object without evaluating it.
 
+### Conformance
+
+- A regular expression with a group name rejects `\k` in a character class too, as Annex B requires, so `/[\k](?<a>)/` throws a SyntaxError.
+
 ### Embedding
 
 - **Breaking:** Import `JsEngine`, `EvalOptions`, `EngineLimits` and the rest of the embedding API from `sandbolt`, not from `sandbolt::api` or the runtime modules. Pass options with builders such as `EvalOptions::default().with_filename("script.js").with_strict(true)` rather than struct literals.
