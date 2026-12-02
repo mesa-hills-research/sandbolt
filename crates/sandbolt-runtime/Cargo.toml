@@ -11,7 +11,7 @@ keywords = ["javascript", "ecmascript", "quickjs", "sandbox", "interpreter"]
 categories = ["compilers", "development-tools"]
 
 [features]
-default = ["slot-tier"]
+default = ["slot-tier", "inherited-adds", "ctor-templates"]
 gc_stress = []
 internal = []
 # Runs numeric loops in a tier of three-operand instructions over the
@@ -28,6 +28,15 @@ intl-displaynames = ["_intl", "sandbolt-intl/intl-displaynames"]
 intl-segmenter = ["_intl", "sandbolt-intl/intl-segmenter"]
 intl-calendars = ["_intl", "sandbolt-intl/intl-calendars"]
 _intl = ["dep:sandbolt-intl", "sandbolt-intl/_intl"]
+# Adds that shadow an inherited writable property, or whose key is missing
+# two prototypes up, hit the add cache.
+inherited-adds = []
+# A `new` site builds a recognized constructor's object without entering
+# its frame (`vm_exec/fixed_ctor.rs`).
+ctor-templates = []
+# Counts construction work for fixed-work comparisons. A build with it is
+# for counting, never for timing.
+ctor-counts = []
 
 [dependencies]
 sandbolt-unicode.workspace = true

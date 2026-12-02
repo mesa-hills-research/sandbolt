@@ -193,6 +193,20 @@ pub(crate) enum InlineCache {
         holder_shape: ShapeId,
         slot: u32,
     },
+    // Last, so the other entries keep their tags.
+    /// An add whose key is missing from the receiver's prototype `middle`.
+    /// The next prototype, `middle_shape`'s, ends the chain or holds the key
+    /// as writable data. Its identity follows from `middle_shape`, which is
+    /// immutable, so only its shape is kept.
+    #[cfg(feature = "inherited-adds")]
+    TransitionChain {
+        from_shape: ShapeId,
+        to_shape: ShapeId,
+        slot: u32,
+        middle: ObjId,
+        middle_shape: ShapeId,
+        holder_shape: ShapeId,
+    },
 }
 
 impl CompiledFunc {
@@ -710,6 +724,22 @@ impl Interrupts {
     /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
     /// tick polls too.
     #[inline]
+    /// Whether `weight` ticks can be counted without reaching a poll.
+    #[cfg(feature = "ctor-templates")]
+    pub(crate) fn can_tick(&self, weight: u32) -> bool {
+        !self.active || self.ticks > weight
+    }
+
+    /// Counts `weight` ticks that `can_tick` allowed, as `tick` would
+    /// without polling.
+    #[cfg(feature = "ctor-templates")]
+    pub(crate) fn consume(&mut self, weight: u32) {
+        if self.active {
+            debug_assert!(self.ticks > weight);
+            self.ticks -= weight;
+        }
+    }
+
     pub(crate) fn tick(&mut self, weight: u32) -> bool {
         if !self.active {
             return false;

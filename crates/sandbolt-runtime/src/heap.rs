@@ -454,6 +454,18 @@ impl Heap {
         Ok(id)
     }
 
+    /// The live empty shape objects with this prototype share, if there is one.
+    #[cfg(feature = "ctor-templates")]
+    pub(crate) fn existing_empty_shape(&self, proto: ObjId) -> Option<ShapeId> {
+        let cache = &self.empty_shapes;
+        let hash = cache.seed.hash_one(proto);
+        let row = cache
+            .index
+            .find(hash, |row| cache.entries[row].proto == proto)?;
+        let id = cache.entries[row].id;
+        self.shapes.get_weak(id).is_some().then_some(id)
+    }
+
     pub(crate) fn prune_empty_shapes(&mut self) {
         let cache = &mut self.empty_shapes;
         if cache.null.is_some_and(|id| !self.shapes.is_marked(id)) {

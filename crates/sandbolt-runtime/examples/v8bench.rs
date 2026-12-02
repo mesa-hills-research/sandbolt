@@ -27,4 +27,9 @@ fn main() {
             fast + raw + slot
         );
     }
+    #[cfg(feature = "ctor-counts")]
+    {
+        drop(engine);
+        sandbolt_runtime::ctor_count::write(std::io::stderr().lock()).unwrap();
+    }
 }

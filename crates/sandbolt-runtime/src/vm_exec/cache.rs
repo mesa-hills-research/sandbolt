@@ -405,6 +405,8 @@ pub(super) fn put_field(
                     if object.props.len() < object.props.capacity() {
                         object.props.push_reserved(value);
                         object.shape = to_shape;
+                        #[cfg(feature = "ctor-counts")]
+                        crate::ctor_count::pend(crate::ctor_count::Event::AddCacheHit);
                         return PutFieldResult::Done;
                     }
                     return PutFieldResult::TransitionGrow { id, to_shape };
@@ -462,6 +464,11 @@ fn fill_put_field(
     id: ObjId,
     value: Value,
 ) -> PutFieldResult {
+    // A two-link add entry hits here, so put_field's own hits keep their code.
+    #[cfg(feature = "inherited-adds")]
+    if let Some(result) = chain_add(objects, shapes, building_shapes, cell.get(), id, value) {
+        return result;
+    }
     if atom.raw() == BuiltinAtom::Length as u32
         && matches!(objects.get(id).unwrap().data, ObjectData::Array(_))
     {
@@ -511,6 +518,40 @@ fn fill_put_field(
             if let Some(to_shape) =
                 shape.find_transition(change, |target| shapes.get_weak(target).is_some())
             {
+                #[cfg(feature = "inherited-adds")]
+                let proto_ok = match add_links(objects, shapes, shape.proto, key) {
+                    Some(AddLinks::Null) => Some((None, shape_id)),
+                    Some(AddLinks::One(proto, proto_shape)) => Some((Some(proto), proto_shape)),
+                    Some(AddLinks::Two {
+                        middle,
+                        middle_shape,
+                        holder_shape,
+                    }) => {
+                        let slot = shape.props.len() as u32;
+                        cell.set(InlineCache::TransitionChain {
+                            from_shape: shape_id,
+                            to_shape,
+                            slot,
+                            middle,
+                            middle_shape,
+                            holder_shape,
+                        });
+                        let obj = objects.write(id).unwrap();
+                        if obj.props.len() == slot as usize {
+                            if obj.props.len() < obj.props.capacity() {
+                                obj.props.push_reserved(value);
+                                obj.shape = to_shape;
+                                #[cfg(feature = "ctor-counts")]
+                                crate::ctor_count::pend(crate::ctor_count::Event::AddCacheFill);
+                                return PutFieldResult::Done;
+                            }
+                            return PutFieldResult::TransitionGrow { id, to_shape };
+                        }
+                        return PutFieldResult::Slow;
+                    }
+                    None => None,
+                };
+                #[cfg(not(feature = "inherited-adds"))]
                 let proto_ok = match shape.proto {
                     None => Some((None, shape_id)),
                     Some(p_id) => {
@@ -543,6 +584,8 @@ fn fill_put_field(
                         if obj.props.len() < obj.props.capacity() {
                             obj.props.push_reserved(value);
                             obj.shape = to_shape;
+                            #[cfg(feature = "ctor-counts")]
+                            crate::ctor_count::pend(crate::ctor_count::Event::AddCacheFill);
                             return PutFieldResult::Done;
                         }
                         return PutFieldResult::TransitionGrow { id, to_shape };
@@ -566,6 +609,133 @@ fn fill_put_field(
     }
     objects.write(id).unwrap().props[slot] = value;
     PutFieldResult::Done
+}
+
+/// A `TransitionChain` hit: the receiver still has the entry's source
+/// shape and room, the first prototype its immutable shape, and the second
+/// prototype, which that shape names, its own.
+#[cfg(feature = "inherited-adds")]
+fn chain_add(
+    objects: &mut Arena<JsObject>,
+    shapes: &Arena<Shape>,
+    building_shapes: bool,
+    entry: InlineCache,
+    id: ObjId,
+    value: Value,
+) -> Option<PutFieldResult> {
+    let InlineCache::TransitionChain {
+        from_shape,
+        to_shape,
+        slot,
+        middle,
+        middle_shape,
+        holder_shape,
+    } = entry
+    else {
+        return None;
+    };
+    if building_shapes || shapes.get_weak(to_shape).is_none() {
+        return None;
+    }
+    let object = objects.get(id).unwrap();
+    let receiver_ok = object.shape == from_shape
+        && object.flags.contains(ObjectFlags::EXTENSIBLE)
+        && !object.flags.contains(ObjectFlags::IS_PROTOTYPE)
+        && ordinary_cache_object(object)
+        && object.props.len() == slot as usize;
+    if !receiver_ok
+        || objects
+            .get_weak(middle)
+            .is_none_or(|p| p.shape != middle_shape)
+    {
+        return None;
+    }
+    let holder = shapes.get_weak(middle_shape)?.proto?;
+    if objects
+        .get_weak(holder)
+        .is_none_or(|h| h.shape != holder_shape)
+    {
+        return None;
+    }
+    #[cfg(test)]
+    super::fixed_ctor::bump(&super::fixed_ctor::CONTROL_HITS);
+    let object = objects.write(id).unwrap();
+    if object.props.len() < object.props.capacity() {
+        object.props.push_reserved(value);
+        object.shape = to_shape;
+        #[cfg(feature = "ctor-counts")]
+        crate::ctor_count::pend(crate::ctor_count::Event::AddCacheHit);
+        return Some(PutFieldResult::Done);
+    }
+    Some(PutFieldResult::TransitionGrow { id, to_shape })
+}
+
+/// The prototypes an add cache checks when it hits.
+#[cfg(feature = "inherited-adds")]
+enum AddLinks {
+    /// The receiver has no prototype.
+    Null,
+    /// The prototype holds the key as writable data, or ends the chain.
+    One(ObjId, ShapeId),
+    /// The prototype lacks the key, and its prototype, the holder, holds it
+    /// as writable data or ends the chain.
+    Two {
+        middle: ObjId,
+        middle_shape: ShapeId,
+        holder_shape: ShapeId,
+    },
+}
+
+/// Proves that an ordinary [[Set]] of `key` on an extensible ordinary
+/// receiver whose prototype is `proto` adds an own data property, by finding
+/// the first descriptor on the chain to be writable data, or the chain to end,
+/// within two ordinary prototypes with immutable shapes. A setter, a read-only
+/// property, an exotic object or a third prototype rejects. An inherited
+/// value isn't read: the add shadows it whatever it is.
+#[cfg(feature = "inherited-adds")]
+fn add_links(
+    objects: &Arena<JsObject>,
+    shapes: &Arena<Shape>,
+    proto: Option<ObjId>,
+    key: crate::atom::PropKey,
+) -> Option<AddLinks> {
+    // `Some((shape, None))`: the key is writable data here. `Some((shape,
+    // Some(next)))`: it's missing here, and the chain continues at `next`.
+    let link = |id: ObjId| -> Option<(ShapeId, Option<Option<ObjId>>)> {
+        let object = objects.get(id)?;
+        if !ordinary_cache_object(object) {
+            return None;
+        }
+        let shape = shapes.get(object.shape)?;
+        if shape.is_mutable() {
+            return None;
+        }
+        match shape.find(key) {
+            Some((_, flags)) => {
+                let writable =
+                    !flags.contains(PropFlags::ACCESSOR) && flags.contains(PropFlags::WRITABLE);
+                #[cfg(test)]
+                if writable {
+                    super::fixed_ctor::bump(&super::fixed_ctor::CONTROL_HITS);
+                }
+                writable.then_some((object.shape, None))
+            }
+            None => Some((object.shape, Some(shape.proto))),
+        }
+    };
+    let Some(middle) = proto else {
+        return Some(AddLinks::Null);
+    };
+    let (middle_shape, next) = link(middle)?;
+    let Some(Some(holder)) = next else {
+        return Some(AddLinks::One(middle, middle_shape));
+    };
+    let (holder_shape, after) = link(holder)?;
+    matches!(after, None | Some(None)).then_some(AddLinks::Two {
+        middle,
+        middle_shape,
+        holder_shape,
+    })
 }
 
 /// Where a global name's binding is.

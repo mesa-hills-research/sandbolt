@@ -243,6 +243,11 @@ pub(crate) enum FastOp {
     CallMethod(u16),
     CallConstructor(u16),
     GetField2CallMethod0(u16),
+    #[cfg(feature = "ctor-templates")]
+    NewTemplate {
+        count: u16,
+        site: u16,
+    },
     Return,
     ReturnUndef,
     ReturnAsync,
@@ -275,6 +280,9 @@ pub(crate) struct FastProgram {
     /// The loops that run in the slot tier.
     #[cfg(feature = "slot-tier")]
     pub slot: Option<crate::ledger::TrackedBox<super::slot::SlotProgram>>,
+    /// The template caches of `FastOp::NewTemplate`.
+    #[cfg(feature = "ctor-templates")]
+    pub sites: TrackedVec<super::fixed_ctor::Site>,
 }
 
 #[derive(Clone, Copy)]
@@ -583,6 +591,8 @@ impl FastProgram {
         if !is_target.is_empty() {
             is_target[0] = true;
         }
+        #[cfg(feature = "ctor-templates")]
+        let mut sites: u16 = 0;
         let mark_pc = |target_pc: u32, is_target: &mut [bool]| {
             if let Ok(idx) = raw.binary_search_by_key(&target_pc, |&(p, _)| p) {
                 is_target[idx] = true;
@@ -1571,6 +1581,14 @@ impl FastProgram {
                     (ArrayFrom, Operands::Call(0)) => FastOp::NewArrayEmpty,
                     (Call | Call0 | Call1 | Call2 | Call3, Operands::Call(n)) => FastOp::Call(n),
                     (CallMethod, Operands::Call(n)) => FastOp::CallMethod(n),
+                    #[cfg(feature = "ctor-templates")]
+                    (CallConstructor, Operands::Call(n)) if sites < u16::MAX => {
+                        sites += 1;
+                        FastOp::NewTemplate {
+                            count: n,
+                            site: sites - 1,
+                        }
+                    }
                     (CallConstructor, Operands::Call(n)) => FastOp::CallConstructor(n),
                     (Return, _) => FastOp::Return,
                     (ReturnUndef, _) => FastOp::ReturnUndef,
@@ -1632,6 +1650,16 @@ impl FastProgram {
             }
         }
 
+        #[cfg(feature = "ctor-templates")]
+        let sites = {
+            let mut caches = TrackedVec::new();
+            caches.try_reserve_exact(ledger, usize::from(sites))?;
+            for _ in 0..sites {
+                caches.push_reserved(super::fixed_ctor::Site::new());
+            }
+            caches
+        };
+
         Ok(Self {
             ops: tracked_ops,
             orig_pcs: tracked_pcs,
@@ -1639,6 +1667,8 @@ impl FastProgram {
             caches,
             #[cfg(feature = "slot-tier")]
             slot: None,
+            #[cfg(feature = "ctor-templates")]
+            sites,
         })
     }
 }
