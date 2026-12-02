@@ -55,6 +55,11 @@ pub enum ResolvedModule {
     Bytes { name: String, bytes: Vec<u8> },
     /// A source object with the given `Symbol.toStringTag` and no evaluation phase.
     SourceObject { name: String, class_name: String },
+    /// Exports the host makes from Rust values in the importing engine.
+    Synthetic {
+        name: String,
+        module: crate::embed::SyntheticModule,
+    },
 }
 
 /// A module import presented to the host's loader.
@@ -94,6 +99,49 @@ impl<'a> ModuleRequest<'a> {
 pub trait ModuleLoader: Send + Sync {
     /// Returns the module, or a message for the import's `ReferenceError`.
     fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String>;
+
+    /// Adds properties to a module's `import.meta`, which already holds
+    /// `url`, the module's name. It runs once per module, in the engine that
+    /// evaluates it, the first time the module reads `import.meta`. A throw
+    /// propagates from that read and the next read tries again, and a panic
+    /// stops the script and resumes in the host. The default adds nothing.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use sandbolt_runtime::embed::{
+    ///     EngineLimits, EvalOptions, Handle, JsEngine, JsResult, ModuleLoader, ModuleRequest,
+    ///     ResolvedModule, Scope,
+    /// };
+    ///
+    /// struct Files;
+    ///
+    /// impl ModuleLoader for Files {
+    ///     fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+    ///         Err(format!("no module {}", request.specifier()))
+    ///     }
+    ///
+    ///     fn import_meta<'s>(&self, scope: &mut Scope<'s>, module: &str, meta: Handle<'s>) -> JsResult<()> {
+    ///         let main = module == "main.js";
+    ///         scope.set(meta, "main", main)
+    ///     }
+    /// }
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// engine.set_module_loader(Arc::new(Files));
+    /// let options = EvalOptions::default().with_module(true).with_filename("main.js");
+    /// engine.eval("globalThis.meta = import.meta.url + ' ' + import.meta.main", options).unwrap();
+    /// assert_eq!(engine.eval_to_string("meta", EvalOptions::default()).unwrap(), "main.js true");
+    /// ```
+    fn import_meta<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        module: &str,
+        meta: Handle<'s>,
+    ) -> ScopedResult<()> {
+        let _ = (scope, module, meta);
+        Ok(())
+    }
 }
 
 /// The Rust callback behind the `__host` string bridge.
