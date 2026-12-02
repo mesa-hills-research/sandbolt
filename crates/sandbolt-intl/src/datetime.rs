@@ -100,6 +100,31 @@ impl DateLocale {
         DATES.name(self.entry())
     }
 
+    fn zone_label(self, kind: &str, id: &str, long: bool, variant: &str) -> Option<&'static str> {
+        let size = if long { "long" } else { "short" };
+        let mut key = Text::<160>::default();
+        write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
+        self.value(key.as_str()).filter(|name| !name.is_empty())
+    }
+
+    /// Looks up a standard or daylight name for a named zone at an instant.
+    pub fn specific_zone_name(
+        self,
+        id: &str,
+        epoch_seconds: i64,
+        offset: i32,
+        daylight: bool,
+        long: bool,
+    ) -> Option<&'static str> {
+        let meta = metazone(id, epoch_seconds);
+        let daylight = meta
+            .and_then(|meta| meta.daylight(offset))
+            .unwrap_or(daylight);
+        let variant = if daylight { "daylight" } else { "standard" };
+        self.zone_label("z", id, long, variant)
+            .or_else(|| self.zone_label("m", meta?.name, long, variant))
+    }
+
     fn entry(self) -> &'static [u8; 14] {
         &DATES.index[usize::from(self.0)]
     }
@@ -1000,12 +1025,15 @@ impl Format {
     ) -> Option<&'static str> {
         let long = self.generic_zone_length()?;
         let meta = metazone(zone.id, zone.epoch_seconds)?;
-        if self.zone_label("z", zone.id, long, "generic").is_some()
+        if self
+            .locale
+            .zone_label("z", zone.id, long, "generic")
+            .is_some()
             || self.stable_zone_name(zone, zone.id, meta, long).is_some()
         {
             return None;
         }
-        self.zone_label("m", meta.name, long, "generic")?;
+        self.locale.zone_label("m", meta.name, long, "generic")?;
         metazone_reference(meta.name, region)
             .filter(|reference| *reference != canonical_zone(zone.id))
     }
@@ -1640,15 +1668,6 @@ impl Format {
         }
     }
 
-    fn zone_label(self, kind: &str, id: &str, long: bool, variant: &str) -> Option<&'static str> {
-        let size = if long { "long" } else { "short" };
-        let mut key = Text::<160>::default();
-        write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
-        self.locale
-            .value(key.as_str())
-            .filter(|name| !name.is_empty())
-    }
-
     fn stable_zone_name(
         self,
         zone: ZoneFields<'_>,
@@ -1659,8 +1678,9 @@ impl Format {
         if !zone.stable_standard || meta.daylight(zone.offset).unwrap_or(zone.daylight) {
             return None;
         }
-        self.zone_label("z", id, long, "standard")
-            .or_else(|| self.zone_label("m", meta.name, long, "standard"))
+        self.locale
+            .zone_label("z", id, long, "standard")
+            .or_else(|| self.locale.zone_label("m", meta.name, long, "standard"))
     }
 
     fn write_generic_location(self, id: &str, buf: &mut Text<384>) -> bool {
@@ -1717,35 +1737,33 @@ impl Format {
             } else {
                 date.zone.id
             };
-            let meta = metazone(id, date.zone.epoch_seconds);
-            let daylight = meta
-                .and_then(|meta| meta.daylight(date.zone.offset))
-                .unwrap_or(date.zone.daylight);
-            let generic = matches!(letter, b'v' | b'V');
-            let variant = if generic {
-                "generic"
-            } else if daylight {
-                "daylight"
-            } else {
-                "standard"
-            };
-            if let Some(name) = self.zone_label("z", id, long, variant) {
-                return name;
-            }
-            if let Some(meta) = meta {
-                if generic && let Some(name) = self.stable_zone_name(date.zone, id, meta, long) {
+            if matches!(letter, b'v' | b'V') {
+                if let Some(name) = self.locale.zone_label("z", id, long, "generic") {
                     return name;
                 }
-                if let Some(name) = self.zone_label("m", meta.name, long, variant) {
-                    return if generic && date.zone.partial_location {
-                        self.partial_location(id, meta, name, buf)
-                    } else {
-                        name
-                    };
+                if let Some(meta) = metazone(id, date.zone.epoch_seconds) {
+                    if let Some(name) = self.stable_zone_name(date.zone, id, meta, long) {
+                        return name;
+                    }
+                    if let Some(name) = self.locale.zone_label("m", meta.name, long, "generic") {
+                        return if date.zone.partial_location {
+                            self.partial_location(id, meta, name, buf)
+                        } else {
+                            name
+                        };
+                    }
                 }
-            }
-            if generic && self.write_generic_location(id, buf) {
-                return buf.as_str();
+                if self.write_generic_location(id, buf) {
+                    return buf.as_str();
+                }
+            } else if let Some(name) = self.locale.specific_zone_name(
+                id,
+                date.zone.epoch_seconds,
+                date.zone.offset,
+                date.zone.daylight,
+                long,
+            ) {
+                return name;
             }
         }
         let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");

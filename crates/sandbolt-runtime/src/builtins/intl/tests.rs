@@ -806,6 +806,30 @@ fn date_option_storage_obeys_the_heap_limit() {
 
 #[test]
 #[cfg(feature = "intl-datetime")]
+fn date_strings_localize_named_zones_and_still_parse() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_locale("de").unwrap();
+    engine.set_time_zone("Europe/Madrid").unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const d = new Date(1990, 0, 0), s = d.toString();
+        [s, Date.parse(s) === +d, d.toTimeString(), d.toDateString()].join('|')
+    "#
+        ),
+        "Sun Dec 31 1989 00:00:00 GMT+0100 (Mitteleuropäische Normalzeit)|true|00:00:00 GMT+0100 (Mitteleuropäische Normalzeit)|Sun Dec 31 1989"
+    );
+    engine.set_locale("uk").unwrap();
+    engine.set_time_zone("Indian/Kerguelen").unwrap();
+    assert_eq!(
+        eval(&mut engine, "new Date(2019, 1, 1).toTimeString()"),
+        "00:00:00 GMT+0500 (за часом на Французьких Південних і Антарктичних територіях)"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-datetime")]
 fn date_formatter_keeps_explicit_zone_aliases() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_time_zone("Etc/UTC").unwrap();

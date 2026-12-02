@@ -1275,6 +1275,28 @@ fn temporal_fields<'a>(
     }
 }
 
+pub(in crate::builtins) fn local_zone_name(
+    ctx: &mut ExecCtx<'_, '_>,
+    zone: &time_zone::TimeZone,
+    epoch_seconds: i64,
+    offset: i32,
+) -> JsResult<Option<&'static str>> {
+    let id = match zone {
+        time_zone::TimeZone::Fixed(_) => return Ok(None),
+        time_zone::TimeZone::Utc(_) => None,
+        time_zone::TimeZone::Named(_) => Some(zone.id()),
+    };
+    let locale = resolve_locale(ctx, &[], DateLocale::lookup, DateLocale::fallback)?;
+    let id = id.as_ref().map_or("Etc/UTC", |id| id.as_str());
+    Ok(locale.specific_zone_name(
+        id,
+        epoch_seconds,
+        offset,
+        zone.is_daylight(epoch_seconds),
+        true,
+    ))
+}
+
 fn fields<'a>(
     ctx: &mut ExecCtx<'_, '_>,
     format: Format,
