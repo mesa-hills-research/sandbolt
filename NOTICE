@@ -26,3 +26,12 @@ Unicode Common Locale Data Repository 49, Unicode License v3
   crates/sandbolt-intl
   Copyright (c) 1991-2026 Unicode, Inc.
   License text in crates/sandbolt-intl/LICENSE-UNICODE.
+
+ICU4C 79.1 word break dictionaries, Unicode License v3
+  crates/sandbolt-intl
+  Copyright (c) 1991-2026 Unicode, Inc.
+  License and upstream notices in crates/sandbolt-intl/LICENSE-ICU-DICTIONARIES.
+
+Ekuma 0.2.0, BSD Zero Clause License
+  The word break algorithms in crates/sandbolt-intl draw on Ekuma.
+  Copyright (c) 2026 Hajime Hoshi.

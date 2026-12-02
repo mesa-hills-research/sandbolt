@@ -27,7 +27,9 @@ List, number and date formatting use the modern coverage locales and their CLDR 
 
 Generate the `Intl.Segmenter` tables with `python3 -I tools/generate_segmenter.py UCD.zip cldr-common-49.zip`. Use the [Unicode 17.0.0 archive](https://www.unicode.org/Public/17.0.0/ucd/UCD.zip). The generator checks both archives and packs the Unicode boundary tests alongside the property data. Use `--check` to compare the output with the checked-in files.
 
-Segmentation follows Unicode grapheme, word and sentence rules. Greek uses CLDR sentence breaks at both forms of its question mark. Word breaks do not use dictionaries for Thai, Lao or other scripts that require them.
+Segmentation follows Unicode grapheme, word and sentence rules. Greek uses CLDR sentence breaks at both forms of its question mark. Word segmentation uses dictionaries for Chinese, Japanese, Thai, Khmer and Burmese, selected by the text's script.
+
+Run `python3 -I tools/generate_word_dictionaries.py <ICU-79.1-checkout>` to pack the word dictionaries from the checkout made by `tools/fetch-icu.sh`. The generator verifies the SHA-256 of each input. Use `--check` to compare the dictionaries and `LICENSE-ICU-DICTIONARIES` with the checked-in files. Cargo uses the packed data when `intl-segmenter` is enabled.
 
 Generate the `Intl.DisplayNames` tables and the currency names shared with `Intl.NumberFormat` with `python3 -I tools/generate_display_names.py cldr-common-49.zip`. The tables store local names and follow CLDR parent locales for inherited names.
 

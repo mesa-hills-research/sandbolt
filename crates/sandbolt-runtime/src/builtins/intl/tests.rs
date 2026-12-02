@@ -310,6 +310,142 @@ fn segment_iterator_keeps_input_alive_and_counts_utf16_units() {
 
 #[test]
 #[cfg(feature = "intl-segmenter")]
+fn segment_word_dictionaries_follow_the_script() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const s = new Intl.Segmenter('en', {granularity: 'word'});
+        const show = input => Array.from(s.segment(input), part => part.segment).join('/');
+        [show('中だるみ蔵王の森'), show('芽キャベツ芽キャﾍﾞツ'), show('หนึ่งคำไทย'),
+         show('តើលោកមកពីប្រទេសណា'), show('အလောင္မင္တရား')].join('|')
+    "#
+        ),
+        "中だるみ/蔵王の森|芽キャベツ/芽キャﾍﾞツ|หนึ่ง/คำ/ไทย|តើ/លោក/មក/ពី/ប្រទេស/ណា|အ/လော/င္/မ/င္/တရား"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_continuations_do_not_start_dictionary_runs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const s = new Intl.Segmenter('ja', {granularity:'word'});
+        const words = text => Array.from(s.segment(text), x => x.segment).join('/');
+        ['_ﾞﾋ', 'カ\u3099ﾞー', 'ヿ\u309aﾟエ', '〱ーセヌ', 'エヶ゠ﾞヹ'].map(words).join('|')
+    "#
+        ),
+        "_ﾞﾋ|カ\u{3099}ﾞー|ヿ\u{309a}ﾟエ|〱ーセ/ヌ|エヶ゠ﾞヹ"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_hangul_syllables_stay_separate_from_other_letters() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const s = new Intl.Segmenter('ko', {granularity:'word'});
+        const words = text => Array.from(s.segment(text), x => x.segment + ':' + (+x.isWordLike)).join('/');
+        ['ก가', 'ក한', '가나a', '가나\u0301'].map(words).join('|')
+    "#
+        ),
+        "ก:1/가:1|ក:1/한:1|가나:1/a:1|가나\u{0301}:0"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_keeps_dictionary_breaks_for_each_iterator() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        const segments = new Intl.Segmenter('ja', {granularity:'word'}).segment('𠀩㌀𬐀今日');
+        const a = segments[Symbol.iterator](), b = segments[Symbol.iterator]();
+        [a.next().value.index, a.next().value.index, b.next().value.index].join('|')
+    "#
+        ),
+        "0|2|0"
+    );
+    engine.collect_garbage();
+    assert_eq!(
+        eval(
+            &mut engine,
+            r#"
+        [segments.containing(4).index, segments.containing(2).segment,
+         a.next().value.index, b.next().value.index, a.next().value.segment, a.next().done].join('|')
+    "#
+        ),
+        "3|㌀|3|2|今日|true"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_dictionary_work_respects_the_heap_limit() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    eval(
+        &mut engine,
+        r#"
+        const word = new Intl.Segmenter('ja', {granularity:'word'});
+        const input = word.segment('中'.repeat(160000));
+        const iter = input[Symbol.iterator]();
+        'ready'
+    "#,
+    );
+    for source in ["iter.next()", "input.containing(0)", "iter.next()"] {
+        let result = engine.eval_to_string(source, EvalOptions::default());
+        assert!(
+            matches!(result, Err(EngineError::OutOfMemory)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        eval(&mut engine, "word.segment('今日').containing(1).segment"),
+        "今日"
+    );
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
+fn segment_dictionary_runs_can_be_interrupted() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    eval(
+        &mut engine,
+        r#"
+        const word = new Intl.Segmenter('ja', {granularity:'word'});
+        const input = word.segment('日本語'.repeat(3000));
+        const iter = input[Symbol.iterator]();
+        'ready'
+    "#,
+    );
+    let mut polls = 0;
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        polls += 1;
+        polls == 30
+    })));
+    assert_eq!(
+        engine.eval_to_string("iter.next()", EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+    engine.set_interrupt_handler(None);
+    assert_eq!(eval(&mut engine, "iter.next().value.segment"), "日本語");
+}
+
+#[test]
+#[cfg(feature = "intl-segmenter")]
 fn segment_scans_and_lookahead_can_be_interrupted() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     eval(
