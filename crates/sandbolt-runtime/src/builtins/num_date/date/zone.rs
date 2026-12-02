@@ -13,6 +13,8 @@ mod service;
 pub use service::TimeZoneError;
 #[cfg(feature = "_intl")]
 pub(crate) use service::primary_identifiers;
+#[cfg(feature = "intl-datetime")]
+pub(crate) use service::reference_offset;
 pub(crate) use service::{
     Disambiguation, TimeZone, ZoneId, default_zone, load_name, poll, write_offset, zone_error,
 };
