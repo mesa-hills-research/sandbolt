@@ -4,6 +4,7 @@ mod buffers;
 mod engine;
 mod property;
 mod scope;
+mod sealed;
 #[cfg(test)]
 mod tests;
 mod value;

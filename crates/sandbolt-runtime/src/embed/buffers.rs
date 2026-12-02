@@ -3,6 +3,7 @@
 use crate::builtins::family::{self, Intrinsic};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{ArrayBufferData, ObjectData, ObjectFlags};
+use crate::ops::convert;
 use crate::payloads::TypedArrayKind as Kind;
 use crate::root::Handle;
 use crate::value::{ObjId, Value};
@@ -118,17 +119,29 @@ impl TypedArrayKind {
 }
 
 mod sealed {
+    pub(super) use crate::embed::sealed::Token;
+
     pub trait Element: Copy {
         const KIND: super::TypedArrayKind;
         const SIZE: usize;
-        fn read(bytes: &[u8]) -> Self;
-        fn write(self, out: &mut Vec<u8>);
+        fn read(bytes: &[u8], token: Token) -> Self;
+        fn write(self, out: &mut [u8], token: Token);
     }
 }
 
+use sealed::Token;
+
 /// A Rust number type that typed arrays store: `i8`, `u8`, `i16`, `u16`,
 /// `i32`, `u32`, `i64`, `u64`, `f32` and `f64`. `i64` and `u64` are the
-/// elements of `BigInt64Array` and `BigUint64Array`. The trait is sealed.
+/// elements of `BigInt64Array` and `BigUint64Array`. The trait is sealed,
+/// so a host can name it in bounds but can't call its methods:
+///
+/// ```compile_fail
+/// use sandbolt_runtime::embed::TypedArrayElement;
+/// fn read<T: TypedArrayElement>(bytes: &[u8]) -> T {
+///     T::read(bytes)
+/// }
+/// ```
 pub trait TypedArrayElement: sealed::Element {}
 
 macro_rules! elements {
@@ -136,11 +149,11 @@ macro_rules! elements {
         impl sealed::Element for $t {
             const KIND: TypedArrayKind = TypedArrayKind::$kind;
             const SIZE: usize = size_of::<$t>();
-            fn read(bytes: &[u8]) -> Self {
+            fn read(bytes: &[u8], _: Token) -> Self {
                 <$t>::from_le_bytes(bytes.try_into().expect("one element's bytes"))
             }
-            fn write(self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&self.to_le_bytes());
+            fn write(self, out: &mut [u8], _: Token) {
+                out.copy_from_slice(&self.to_le_bytes());
             }
         }
         impl TypedArrayElement for $t {}
@@ -250,7 +263,18 @@ impl<'s> Scope<'s> {
     /// assert_eq!(sum.unwrap(), "6");
     /// ```
     pub fn new_array_buffer(&mut self, bytes: &[u8]) -> JsResult<Handle<'s>> {
-        if bytes.len() > MAX_BUFFER_LEN {
+        self.make_array_buffer(bytes.len(), |data| data.extend_from_slice_reserved(bytes))
+    }
+
+    /// Makes an `ArrayBuffer` of `len` bytes, which `fill` appends to the
+    /// reserved buffer. The heap charges the bytes before they're made, and
+    /// `fill` runs again if a collection retries the allocation.
+    fn make_array_buffer(
+        &mut self,
+        len: usize,
+        fill: impl Fn(&mut TrackedVec<u8>),
+    ) -> JsResult<Handle<'s>> {
+        if len > MAX_BUFFER_LEN {
             return Err(self.throw_range_error("ArrayBuffer length is too large"));
         }
         // An intrinsic stays alive with its realm.
@@ -261,10 +285,14 @@ impl<'s> Scope<'s> {
         let buffer = self
             .0
             .make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
+                let mut bytes = TrackedVec::new();
+                bytes.try_reserve_exact(ledger, len)?;
+                fill(&mut bytes);
+                debug_assert_eq!(bytes.len(), len);
                 Ok(ObjectData::ArrayBuffer(TrackedBox::new(
                     ledger,
                     ArrayBufferData {
-                        bytes: TrackedVec::from_slice(ledger, bytes)?,
+                        bytes,
                         ..Default::default()
                     },
                 )?))
@@ -338,9 +366,10 @@ impl<'s> Scope<'s> {
     /// Makes a typed array of `kind` over `buffer`, as
     /// `new Uint8Array(buffer, byteOffset, length)` does. With no length it
     /// covers the rest of the buffer, and follows a resizable buffer's
-    /// length. The buffer can be an `ArrayBuffer` or a `SharedArrayBuffer`.
-    /// An offset that isn't a multiple of the element size, or a view past
-    /// the buffer's end, throws a RangeError.
+    /// length. The buffer must be an `ArrayBuffer` or a `SharedArrayBuffer`,
+    /// not a proxy of one, or it throws a TypeError. An offset that isn't a
+    /// multiple of the element size, or a view past the buffer's end, throws
+    /// a RangeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, JsEngine, TypedArrayKind};
@@ -360,6 +389,18 @@ impl<'s> Scope<'s> {
         byte_offset: usize,
         length: Option<usize>,
     ) -> JsResult<Handle<'s>> {
+        // The constructor also takes lengths, iterables and array-likes, so
+        // anything else is refused before it can pick another overload.
+        let id = self.0.get(buffer).as_object();
+        let is_buffer = id.is_some_and(|id| {
+            matches!(
+                self.0.heap().object(id).data,
+                ObjectData::ArrayBuffer(_) | ObjectData::SharedArrayBuffer(_)
+            )
+        });
+        if !is_buffer {
+            return Err(self.expected("an ArrayBuffer or SharedArrayBuffer", buffer));
+        }
         let constructor = self.0.intrinsic(kind.constructor()).map_err(JsError)?;
         let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
         let offset = self.to_js(byte_offset)?;
@@ -384,14 +425,17 @@ impl<'s> Scope<'s> {
         &mut self,
         elements: &[T],
     ) -> JsResult<Handle<'s>> {
-        let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(size_of_val(elements)).is_err() {
-            return Err(JsError(self.0.throw_oom()));
-        }
-        for &element in elements {
-            element.write(&mut bytes);
-        }
-        let buffer = self.new_array_buffer(&bytes)?;
+        // Encoded a block at a time straight into the charged buffer.
+        let buffer = self.make_array_buffer(size_of_val(elements), |data| {
+            let mut block = [0; 256];
+            for chunk in elements.chunks(block.len() / T::SIZE) {
+                let encoded = &mut block[..chunk.len() * T::SIZE];
+                for (&element, out) in chunk.iter().zip(encoded.chunks_exact_mut(T::SIZE)) {
+                    element.write(out, Token(()));
+                }
+                data.extend_from_slice_reserved(encoded);
+            }
+        })?;
         self.new_typed_array(T::KIND, buffer, 0, None)
     }
 
@@ -511,7 +555,11 @@ impl<'s> Scope<'s> {
             }
             _ => unreachable!("a view of a buffer"),
         };
-        copied.extend(bytes.chunks_exact(T::SIZE).map(T::read));
+        copied.extend(
+            bytes
+                .chunks_exact(T::SIZE)
+                .map(|bytes| T::read(bytes, Token(()))),
+        );
         Ok(copied)
     }
 
@@ -617,8 +665,9 @@ fn element_descriptor(value: Handle<'_>) -> PropertyDescriptor<'_> {
 }
 
 /// An array, or a proxy of one, reads as a `Vec` of its elements. It reads
-/// `length` once and each element with Get, so getters and proxy traps run
-/// as they would for `Array.from`. Holes read as `undefined`. The `Vec`
+/// `length` once, converting it as `Array.from` does for an array-like, and
+/// each element with Get, so getters and proxy traps run as they would for
+/// `Array.from` with iteration left out. Holes read as `undefined`. The `Vec`
 /// counts toward the heap cap while it fills, so a sparse array with a vast
 /// length throws the out-of-memory error rather than exhaust the host. Each
 /// element converts in a scope of its own, so the elements are Rust values
@@ -629,8 +678,9 @@ impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
         if !scope.is_array(value)? {
             return Err(scope.expected("an array", value));
         }
-        let length: u32 = scope.get(value, "length")?;
-        let length = length as usize;
+        let length = scope.get(value, "length")?;
+        let length = convert::to_length(&mut scope.0, length).map_err(JsError)?;
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
         let bytes = length.saturating_mul(size_of::<T>().max(1));
         let _charge = scope.charge_bytes(bytes)?;
         let mut elements = Vec::new();
@@ -642,7 +692,10 @@ impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
                 scope.check_interrupt()?;
             }
             let element = scope.with_scope([value], |scope, [array]| {
-                let element = scope.get(array, index as u32)?;
+                let element = match u32::try_from(index) {
+                    Ok(index) => scope.get(array, index)?,
+                    Err(_) => scope.get(array, index.to_string())?,
+                };
                 T::from_js(scope, element)
             });
             elements.push(element?);

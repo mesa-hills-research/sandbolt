@@ -565,7 +565,8 @@ fn vecs_read_arrays_and_proxies_of_arrays() {
     let source = "(() => { const seen = []; const p = new Proxy([1, 2], { \
                   get(t, k) { seen.push(String(k)); return Reflect.get(t, k); } }); \
                   const revocable = Proxy.revocable([], {}); revocable.revoke(); \
-                  return [p, seen, [1, , 3], { length: 1, 0: 1 }, revocable.proxy]; })()";
+                  const text = new Proxy([8, 9], { get: (t, k) => k === 'length' ? '2' : t[k] }); \
+                  return [p, seen, [1, , 3], { length: 1, 0: 1 }, revocable.proxy, text]; })()";
     eval(source, |scope, list| {
         let proxy = scope.get(list, 0)?;
         let seen = scope.get(list, 1)?;
@@ -581,6 +582,8 @@ fn vecs_read_arrays_and_proxies_of_arrays() {
         let like = scope.get(list, 3)?;
         let message = thrown!(scope, scope.from_js::<Vec<u8>>(like));
         assert_eq!(message, "TypeError: expected an array, got object");
+        let lengths = scope.get(list, 5)?;
+        assert_eq!(scope.from_js::<Vec<u8>>(lengths)?, [8, 9]);
         let revoked = scope.get(list, 4)?;
         let message = thrown!(scope, scope.is_array(revoked));
         assert_eq!(message, "TypeError: Proxy is revoked");
@@ -811,6 +814,27 @@ fn new_typed_array_validates_like_the_constructor() {
             scope.new_typed_array(TypedArrayKind::Uint8, buffer, 4, Some(5))
         );
         assert!(message.starts_with("RangeError"), "{message}");
+        for source in [
+            "4",
+            "[1, 2]",
+            "({ length: 1 })",
+            "new Proxy(new ArrayBuffer(4), {})",
+        ] {
+            let value = scope.with_scope_escape([], |scope, []| {
+                let global = scope.global()?;
+                let eval: Handle<'_> = scope.get(global, "eval")?;
+                let source = scope.to_js(source)?;
+                scope.call(eval, global, &[source])
+            })?;
+            let message = thrown!(
+                scope,
+                scope.new_typed_array(TypedArrayKind::Uint8, value, 0, None)
+            );
+            assert!(
+                message.starts_with("TypeError: expected an ArrayBuffer or SharedArrayBuffer"),
+                "{message}"
+            );
+        }
         let global = scope.global()?;
         let float: Handle<'_> = scope.get(global, "Float64Array")?;
         let other = scope.to_js("replaced")?;
@@ -820,4 +844,25 @@ fn new_typed_array_validates_like_the_constructor() {
         scope.set(global, "Float64Array", float)?;
         Ok(())
     });
+}
+
+#[test]
+fn buffers_over_the_heap_cap_throw_the_out_of_memory_error() {
+    let limits = EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let samples = vec![0.5_f64; 1024 * 1024];
+    let bytes = vec![7_u8; 4 * 1024 * 1024];
+    let result = engine.scope(|scope| {
+        let message = thrown!(scope, scope.new_typed_array_from(&samples));
+        assert_eq!(message, "InternalError: out of memory");
+        let message = thrown!(scope, scope.new_array_buffer(&bytes));
+        assert_eq!(message, "InternalError: out of memory");
+        let small = scope.new_typed_array_from(&samples[..1000])?;
+        assert_eq!(scope.typed_array_to_vec::<f64>(small)?, &samples[..1000]);
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
 }
