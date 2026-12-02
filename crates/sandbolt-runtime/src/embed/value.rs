@@ -197,7 +197,7 @@ impl<'s> Scope<'s> {
     }
 
     /// Throws the TypeError for a value of the wrong type.
-    fn expected(&mut self, what: &str, value: Handle<'s>) -> JsError {
+    pub(super) fn expected(&mut self, what: &str, value: Handle<'s>) -> JsError {
         let found = self.type_of(value).name();
         self.throw_type_error(&format!("expected {what}, got {found}"))
     }

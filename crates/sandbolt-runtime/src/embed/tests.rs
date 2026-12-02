@@ -180,10 +180,7 @@ fn get_reads_primitives_getters_and_proxies() {
         assert_eq!(scope.get::<Option<String>>(text, 3)?, None);
         let missing = scope.undefined()?;
         let message = thrown!(scope, scope.get::<Handle<'_>>(missing, "x"));
-        assert!(
-            message.starts_with("TypeError: cannot read property"),
-            "{message}"
-        );
+        assert_eq!(message, "TypeError: cannot read a property of undefined");
         Ok(())
     });
 }
@@ -380,10 +377,14 @@ fn own_keys_and_keys_list_in_property_order() {
             .collect::<JsResult<_>>()?;
         assert_eq!(keys, ["2", "10", "b", "a"]);
 
-        let array = scope.to_js("ab")?;
-        let string_keys = scope.own_keys(array);
-        let message = thrown!(scope, string_keys);
-        assert_eq!(message, "TypeError: expected an object");
+        let text = scope.to_js("ab")?;
+        let own: Vec<String> = scope
+            .own_keys(text)?
+            .into_iter()
+            .map(|key| scope.from_js(key))
+            .collect::<JsResult<_>>()?;
+        assert_eq!(own, ["0", "1", "length"]);
+        assert_eq!(scope.keys(text)?.len(), 2);
         Ok(())
     });
 }
@@ -454,4 +455,59 @@ fn values_from_conversions_survive_collection() {
         result,
         Ok((0..64).map(|i| format!("value {i}").len()).sum())
     );
+}
+
+#[test]
+fn a_nullish_receiver_throws_before_the_key_converts() {
+    let source = "(() => { const seen = []; \
+                  const key = { [Symbol.toPrimitive]() { seen.push('key'); throw 'key ran'; } }; \
+                  return [key, seen]; })()";
+    eval(source, |scope, list| {
+        let key: Handle<'_> = scope.get(list, 0)?;
+        let seen = scope.get(list, 1)?;
+        for receiver in [scope.null()?, scope.undefined()?] {
+            let messages = [
+                thrown!(scope, scope.get::<Handle<'_>>(receiver, key)),
+                thrown!(scope, scope.set(receiver, key, 1)),
+                thrown!(scope, scope.has(receiver, key)),
+                thrown!(scope, scope.has_own(receiver, key)),
+                thrown!(scope, scope.delete(receiver, key)),
+                thrown!(
+                    scope,
+                    scope.define_property(receiver, key, PropertyDescriptor::new())
+                ),
+                thrown!(scope, scope.own_property_descriptor(receiver, key)),
+                thrown!(scope, scope.own_keys(receiver)),
+                thrown!(scope, scope.keys(receiver)),
+            ];
+            for message in messages {
+                assert!(message.starts_with("TypeError: "), "{message}");
+            }
+        }
+        let number = scope.number(1.0)?;
+        thrown!(scope, scope.has(number, key));
+        thrown!(
+            scope,
+            scope.define_property(number, key, PropertyDescriptor::new())
+        );
+        assert_eq!(scope.get::<u32>(seen, "length")?, 0);
+        Ok(())
+    });
+}
+
+#[test]
+fn primitives_box_where_javascript_boxes_them() {
+    eval("'xy'", |scope, text| {
+        assert!(scope.has_own(text, 0)?);
+        assert!(!scope.has_own(text, "toString")?);
+        let first = scope.own_property_descriptor(text, 0)?.unwrap();
+        assert_eq!(scope.from_js::<String>(first.value().unwrap())?, "x");
+        scope.delete(text, "absent")?;
+        let message = thrown!(scope, scope.delete(text, 0));
+        assert_eq!(message, "TypeError: cannot delete property '0'");
+        let message = thrown!(scope, scope.set(text, "added", 1));
+        assert!(message.starts_with("TypeError"), "{message}");
+        assert_eq!(scope.get::<u32>(text, "length")?, 2);
+        Ok(())
+    });
 }

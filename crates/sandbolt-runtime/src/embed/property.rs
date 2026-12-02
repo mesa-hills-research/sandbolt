@@ -6,48 +6,60 @@ use crate::ops::{call, convert};
 use crate::root::{ExecCtx, Handle};
 use crate::value::{JsResult as RawResult, Value};
 
-use super::value::{FromJs, IntoJs};
+use super::value::{FromJs, IntoJs, ValueType};
 use super::{JsError, JsResult, Scope};
 
 mod sealed {
     use super::*;
 
+    /// Only this crate can make one, so only this crate can convert a key.
+    pub struct Token(pub(super) ());
+
+    /// A key in the engine's own form, opaque outside this crate.
+    pub struct RawKey(pub(super) PropKey);
+
     pub trait Key<'s> {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey>;
+        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey>;
     }
 
     impl<'s> Key<'s> for &str {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey> {
-            scope.0.intern_str(self).map_err(JsError)
+        fn key(self, scope: &mut Scope<'s>, _: Token) -> JsResult<RawKey> {
+            scope.0.intern_str(self).map(RawKey).map_err(JsError)
         }
     }
 
     impl<'s> Key<'s> for &String {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey> {
-            self.as_str().key(scope)
+        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
+            self.as_str().key(scope, token)
         }
     }
 
     impl<'s> Key<'s> for String {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey> {
-            self.as_str().key(scope)
+        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
+            self.as_str().key(scope, token)
         }
     }
 
     impl<'s> Key<'s> for u32 {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey> {
+        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
             match PropKey::index(self) {
-                Some(key) => Ok(key),
-                None => self.to_string().key(scope),
+                Some(key) => Ok(RawKey(key)),
+                None => self.to_string().key(scope, token),
             }
         }
     }
 
     impl<'s> Key<'s> for Handle<'s> {
-        fn key(self, scope: &mut Scope<'s>) -> JsResult<PropKey> {
-            convert::to_property_key(&mut scope.0, self).map_err(JsError)
+        fn key(self, scope: &mut Scope<'s>, _: Token) -> JsResult<RawKey> {
+            let key = convert::to_property_key(&mut scope.0, self);
+            key.map(RawKey).map_err(JsError)
         }
     }
+}
+
+/// The engine's form of `key`.
+fn raw_key<'s>(scope: &mut Scope<'s>, key: impl IntoKey<'s>) -> JsResult<PropKey> {
+    key.key(scope, sealed::Token(())).map(|key| key.0)
 }
 
 /// A property key: a string, an array index or a [`Handle`].
@@ -56,12 +68,31 @@ mod sealed {
 /// 2<sup>32</sup> − 2 is an array index, and a larger one is its decimal
 /// string, as in JavaScript. A handle converts with ToPropertyKey, so a
 /// symbol is itself, a number is its string, and an object's `toString` or
-/// `Symbol.toPrimitive` may run. The trait is sealed.
+/// `Symbol.toPrimitive` may run. The trait is sealed, so a host can take
+/// keys generically but can't implement it or convert a key itself:
 ///
 /// ```compile_fail
 /// use sandbolt_runtime::embed::{IntoKey, Scope};
 /// struct Name;
 /// impl<'s> IntoKey<'s> for Name {}
+/// ```
+///
+/// ```compile_fail
+/// use sandbolt_runtime::embed::{IntoKey, Scope};
+/// fn convert<'s>(scope: &mut Scope<'s>, key: impl IntoKey<'s>) {
+///     let _ = key.key(scope);
+/// }
+/// ```
+///
+/// ```
+/// use sandbolt_runtime::embed::{FromJs, IntoKey, JsResult, Handle, Scope};
+/// fn read_twice<'s, T: FromJs<'s>>(
+///     scope: &mut Scope<'s>,
+///     object: Handle<'s>,
+///     key: impl IntoKey<'s> + Copy,
+/// ) -> JsResult<(T, T)> {
+///     Ok((scope.get(object, key)?, scope.get(object, key)?))
+/// }
 /// ```
 pub trait IntoKey<'s>: sealed::Key<'s> {}
 
@@ -190,7 +221,8 @@ impl<'s> PropertyDescriptor<'s> {
 impl<'s> Scope<'s> {
     /// Reads `object[key]` as a Rust value, running a getter or a proxy trap
     /// if there is one. Primitives read through their prototype, so a
-    /// string's `length` reads. `null` and `undefined` throw a TypeError.
+    /// string's `length` reads. `null` and `undefined` throw a TypeError
+    /// before the key converts.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, Handle, JsEngine};
@@ -205,7 +237,8 @@ impl<'s> Scope<'s> {
     /// assert_eq!(found, Ok((4.0, 2)));
     /// ```
     pub fn get<T: FromJs<'s>>(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<T> {
-        let key = key.key(self)?;
+        self.not_nullish(object, "read")?;
+        let key = raw_key(self, key)?;
         let value = property::get_property(&mut self.0, object, key).map_err(JsError)?;
         let value = self.0.root(value).map_err(JsError)?;
         T::from_js(self, value)
@@ -213,7 +246,8 @@ impl<'s> Scope<'s> {
 
     /// Assigns `object[key] = value`, running a setter or a proxy trap if
     /// there is one. An assignment strict-mode code couldn't make, such as to
-    /// a read-only property, throws a TypeError.
+    /// a read-only property or a new property of a primitive, throws a
+    /// TypeError. `null` and `undefined` throw before the key converts.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
@@ -234,19 +268,24 @@ impl<'s> Scope<'s> {
         key: impl IntoKey<'s>,
         value: impl IntoJs<'s>,
     ) -> JsResult<()> {
-        let key = key.key(self)?;
+        self.not_nullish(object, "set")?;
+        let key = raw_key(self, key)?;
         let value = value.into_js(self)?;
         property::set_property_strict(&mut self.0, object, key, value, true).map_err(JsError)
     }
 
     /// Whether `object` has the property `key`, its own or inherited, as
-    /// JavaScript's `in` tests. A value that isn't an object throws a TypeError.
+    /// JavaScript's `in` tests. A value that isn't an object throws a
+    /// TypeError, as `in` does, before the key converts.
     pub fn has(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<bool> {
-        let key = key.key(self)?;
+        self.require_object(object)?;
+        let key = raw_key(self, key)?;
         property::has_property(&mut self.0, object, key).map_err(JsError)
     }
 
     /// Whether `object` has its own property `key`, as `Object.hasOwn` tests.
+    /// A primitive converts to its wrapper object first, so a string has its
+    /// indices, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
@@ -262,14 +301,16 @@ impl<'s> Scope<'s> {
     /// }).unwrap();
     /// ```
     pub fn has_own(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<bool> {
-        let key = key.key(self)?;
+        let object = self.boxed(object)?;
+        let key = raw_key(self, key)?;
         let attributes = property::get_own_property_attributes(&mut self.0, object, key);
         Ok(attributes.map_err(JsError)?.is_some())
     }
 
     /// Deletes `object[key]`. Deleting a property that isn't there succeeds,
     /// and a property that can't be deleted throws a TypeError, as in
-    /// strict-mode code.
+    /// strict-mode code. A primitive converts to its wrapper object first, as
+    /// for `delete`, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
@@ -287,7 +328,8 @@ impl<'s> Scope<'s> {
     /// }).unwrap();
     /// ```
     pub fn delete(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<()> {
-        let key = key.key(self)?;
+        let object = self.boxed(object)?;
+        let key = raw_key(self, key)?;
         if property::delete_property(&mut self.0, object, key).map_err(JsError)? {
             return Ok(());
         }
@@ -296,9 +338,10 @@ impl<'s> Scope<'s> {
     }
 
     /// Defines or changes `object`'s own property `key`, as
-    /// `Object.defineProperty` does. A descriptor that mixes data and accessor
-    /// attributes, a getter or setter that isn't a function or `undefined`,
-    /// and a change the property doesn't allow throw a TypeError.
+    /// `Object.defineProperty` does. A value that isn't an object, a
+    /// descriptor that mixes data and accessor attributes, a getter or setter
+    /// that isn't a function or `undefined`, and a change the property doesn't
+    /// allow throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, PropertyDescriptor};
@@ -319,7 +362,8 @@ impl<'s> Scope<'s> {
         key: impl IntoKey<'s>,
         descriptor: PropertyDescriptor<'s>,
     ) -> JsResult<()> {
-        let key = key.key(self)?;
+        self.require_object(object)?;
+        let key = raw_key(self, key)?;
         if descriptor.is_accessor() && descriptor.is_data() {
             return Err(self.throw_type_error(
                 "a property descriptor can't have both a value and an accessor",
@@ -346,7 +390,8 @@ impl<'s> Scope<'s> {
     }
 
     /// `object`'s own property `key` with all its attributes, or `None`, as
-    /// `Object.getOwnPropertyDescriptor` reads it.
+    /// `Object.getOwnPropertyDescriptor` reads it. A primitive converts to
+    /// its wrapper object first, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
@@ -364,7 +409,8 @@ impl<'s> Scope<'s> {
         object: Handle<'s>,
         key: impl IntoKey<'s>,
     ) -> JsResult<Option<PropertyDescriptor<'s>>> {
-        let key = key.key(self)?;
+        let object = self.boxed(object)?;
+        let key = raw_key(self, key)?;
         let object = self.0.get(object);
         // Room for the three values, so rooting them can't collect one
         // that's not rooted yet.
@@ -388,7 +434,9 @@ impl<'s> Scope<'s> {
 
     /// Every own property key of `object`, strings and symbols, in
     /// property order, as `Reflect.ownKeys` lists them. Array indices come
-    /// as strings.
+    /// as strings. A primitive converts to its wrapper object first, as for
+    /// `Object.getOwnPropertyNames`, and `null` and `undefined` throw a
+    /// TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
@@ -415,6 +463,7 @@ impl<'s> Scope<'s> {
     /// });
     /// ```
     pub fn own_keys(&mut self, object: Handle<'s>) -> JsResult<Vec<Handle<'s>>> {
+        let object = self.boxed(object)?;
         let keys = property::own_property_keys(&mut self.0, object).map_err(JsError)?;
         let mut handles = Vec::with_capacity(keys.len());
         for key in keys.iter() {
@@ -424,7 +473,8 @@ impl<'s> Scope<'s> {
     }
 
     /// `object`'s own enumerable string keys, in property order, as
-    /// `Object.keys` lists them.
+    /// `Object.keys` lists them, with a primitive converted to its wrapper
+    /// object first.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
@@ -438,6 +488,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(keys, Ok(vec!["x".to_string(), "y".to_string()]));
     /// ```
     pub fn keys(&mut self, object: Handle<'s>) -> JsResult<Vec<Handle<'s>>> {
+        let object = self.boxed(object)?;
         let keys = property::own_property_keys(&mut self.0, object).map_err(JsError)?;
         let mut handles = Vec::new();
         for &key in keys.iter() {
@@ -483,8 +534,30 @@ impl<'s> Scope<'s> {
         self.0.root(value).map_err(JsError)
     }
 
+    /// `value`, or its wrapper object for a primitive. `null` and
+    /// `undefined` throw a TypeError.
+    fn boxed(&mut self, value: Handle<'s>) -> JsResult<Handle<'s>> {
+        convert::to_object(&mut self.0, value).map_err(JsError)
+    }
+
+    /// A TypeError unless `value` is an object.
+    fn require_object(&mut self, value: Handle<'s>) -> JsResult<()> {
+        self.0.object_id(value).map(|_| ()).map_err(JsError)
+    }
+
+    /// A TypeError when `value` is `null` or `undefined`, for a property
+    /// access that would `action` it.
+    fn not_nullish(&mut self, value: Handle<'s>, action: &str) -> JsResult<()> {
+        let kind = match self.type_of(value) {
+            ValueType::Null => "null",
+            ValueType::Undefined => "undefined",
+            _ => return Ok(()),
+        };
+        Err(self.throw_type_error(&format!("cannot {action} a property of {kind}")))
+    }
+
     /// Whether `value` can be called.
-    fn is_callable(&self, value: Handle<'s>) -> bool {
+    pub(super) fn is_callable(&self, value: Handle<'s>) -> bool {
         let heap = self.0.heap();
         let value = self.0.get(value);
         value
