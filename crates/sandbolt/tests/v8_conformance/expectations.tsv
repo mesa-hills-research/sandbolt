@@ -50,12 +50,12 @@ test/mjsunit/bugs/bug-222.js	fail	V8 marks its historical bugs directory FAIL in
 test/mjsunit/bugs/bug-617.js	fail	V8 marks its historical bugs directory FAIL in mjsunit.status.
 test/mjsunit/bugs/bug-941049.js	fail	V8 marks its historical bugs directory FAIL in mjsunit.status.
 test/mjsunit/bugs/bug-proto.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/call-cross-realm.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/call-cross-realm.js	fail	Expects a cross-origin sloppy call to return the access-checked global proxy rather than the realm’s actual global.
 test/mjsunit/compiler/conditional-chain.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/compiler/regress-445907.js	skip64	the requested string fits the 64-bit length limit and exceeds the parallel memory budget
 test/mjsunit/compiler/regress-625966.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mjsunit/compiler/regress-815392.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/contextual-calls.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/contextual-calls.js	fail	Expects sloppy calls to use d8’s access-checked global proxy as their global receiver.
 test/mjsunit/cross-realm-callsite.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/d8/d8-fuzzable-worker.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/d8/d8-realm-microtask-queue.js	fail	Requires the d8 Realm shell API.
@@ -294,7 +294,6 @@ test/mjsunit/object-define-properties.js	fail	Matches “called on non-object”
 test/mjsunit/object-define-property-length.js	skip	compares V8-specific exception message wording
 test/mjsunit/object-get-own-property-names.js	skip	compares V8-specific exception message wording
 test/mjsunit/parser/array-literal-fast-path.js	skip	compares V8-specific exception message wording
-test/mjsunit/queue-microtask-cross-realm-callback-report-exception.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/rab-gsab-transfer-to-worker.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regexp-capture-3.js	skip	exceeds the isolated test timeout
 test/mjsunit/regexp-global.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
@@ -387,7 +386,6 @@ test/mjsunit/regress/regress-566974863.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-567827593.js	fail	V8 expects TypeError above its ICU formatting input limit. ECMA-402 ToIntlMathematicalValue accepts these BigInt and decimal string inputs. It also rounds the string "1e-400" to zero. V8 expects "1E-400".
 test/mjsunit/regress/regress-573263262.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-574438306.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/regress/regress-575524702.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-576225189.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-576644328.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-576897250.js	skip	exceeds the isolated test timeout
@@ -429,13 +427,13 @@ test/mjsunit/regress/regress-crbug-1235182.js	skip	requires a large allocation o
 test/mjsunit/regress/regress-crbug-1237153.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-crbug-1259950.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-crbug-1278086.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1321899-1.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/regress/regress-crbug-1321899-1.js	fail	Expects a detached d8 global proxy to block private field operations on old references.
 test/mjsunit/regress/regress-crbug-1321899-3.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1321899-5.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/regress/regress-crbug-1321899-5.js	fail	Expects d8’s cross-origin global proxy to block private field operations.
 test/mjsunit/regress/regress-crbug-1339722-3.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1339722-5.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/regress/regress-crbug-1339722-5.js	fail	Expects d8’s cross-origin global proxy to block private field initialization and access.
 test/mjsunit/regress/regress-crbug-1339722-7.js	skip	compares V8-specific exception message wording
-test/mjsunit/regress/regress-crbug-1339722.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/regress/regress-crbug-1339722.js	fail	Expects d8’s cross-origin global proxy to block private field operations.
 test/mjsunit/regress/regress-crbug-1381404.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/regress/regress-crbug-1402139.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/regress/regress-crbug-1412487.js	fail	Requires the d8 Worker shell API.
@@ -458,7 +456,7 @@ test/mjsunit/regress/regress-crbug-516592.js	skip	Concatenating sparse arrays wi
 test/mjsunit/regress/regress-crbug-592340.js	skip	Concatenating sparse arrays with indices near 2^31 into an Array subclass crosses the isolated test deadline.
 test/mjsunit/regress/regress-crbug-614727.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/regress/regress-crbug-627934.js	skip	exceeds the memory budget for parallel tests
-test/mjsunit/regress/regress-crbug-702798.js	fail	Requires the d8 Realm shell API.
+test/mjsunit/regress/regress-crbug-702798.js	fail	Uses d8’s access-checked global proxy as another realm’s global prototype.
 test/mjsunit/regress/regress-crbug-714696.js	fail	These tests require Intl.v8BreakIterator.
 test/mjsunit/regress/regress-crbug-722871.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-crbug-808192.js	fail	The test exceeds the conformance runner’s heap limit.

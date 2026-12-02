@@ -888,6 +888,13 @@ impl<'s> ExecCtx<'_, 's> {
             .map_or(self.realm, |frame| frame.caller_realm)
     }
 
+    /// The realm used when this callable is entered.
+    #[cfg(feature = "internal")]
+    pub fn host_function_realm(&self, value: Handle<'s>) -> Option<RealmId> {
+        let id = self.get(value).as_object()?;
+        call::function_realm(self.heap(), id)
+    }
+
     /// Stops rooting a realm that the host created. Live values still keep it alive.
     #[cfg(feature = "internal")]
     pub fn unroot_host_realm(&mut self, realm: RealmId) {

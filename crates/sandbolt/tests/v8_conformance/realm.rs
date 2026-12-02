@@ -16,6 +16,7 @@ struct Entry {
     realm: RealmId,
     domain: usize,
     denied_factory: Stored,
+    reporter: Stored,
     detached: bool,
 }
 
@@ -42,6 +43,7 @@ impl Realms {
         }
         for entry in self.entries.iter().flatten() {
             entry.denied_factory.trace(tracer);
+            entry.reporter.trace(tracer);
         }
         for view in &self.denied_views {
             view.object.trace(tracer);
@@ -63,6 +65,50 @@ impl Realms {
         self.next_domain += 1;
         domain
     }
+}
+
+pub(super) fn reporter<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    callback: Handle<'s>,
+) -> JsResult<Handle<'s>> {
+    let reporter = ctx.host_function_realm(callback).and_then(|realm| {
+        let realms = &state(ctx).realms;
+        realms
+            .index(realm)
+            .and_then(|index| realms.entry(index))
+            .map(|entry| entry.reporter)
+    });
+    if let Some(reporter) = reporter {
+        ctx.load(reporter)
+    } else {
+        ctx.root(Value::UNDEFINED)
+    }
+}
+
+pub(super) fn can_access<'s>(ctx: &mut ExecCtx<'_, 's>, receiver: Handle<'s>) -> JsResult<bool> {
+    let requester = caller(ctx).and_then(|index| state(ctx).realms.entry(index));
+    let Some(requester) = requester.filter(|entry| !entry.detached) else {
+        return Ok(false);
+    };
+    let value = ctx.get(receiver);
+    if value.as_object().is_none() {
+        return Ok(true);
+    }
+    for i in 0..state(ctx).realms.entries.len() {
+        if let Some(entry) = state(ctx).realms.entry(i)
+            && value == raw_global(ctx, entry)
+        {
+            return Ok(!entry.detached && entry.domain == requester.domain);
+        }
+    }
+    for i in 0..state(ctx).realms.denied_views.len() {
+        let view = state(ctx).realms.denied_views[i];
+        let object = ctx.load(view.object)?;
+        if value == ctx.get(object) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn caller(ctx: &mut ExecCtx<'_, '_>) -> Option<usize> {
@@ -161,7 +207,7 @@ impl Host {
         ctx: &mut ExecCtx<'_, '_>,
         domain: usize,
     ) -> JsResult<Entry> {
-        self.install_shell(ctx)?;
+        let reporter = self.install_shell(ctx)?.expect("full shell reporter");
         install(ctx, self)?;
         let denied = eval_script(ctx, include_str!("realm.js"), options("v8-realm.js", false))?;
         let denied = ctx.root(denied)?;
@@ -169,6 +215,7 @@ impl Host {
             realm: ctx.realm_id(),
             domain,
             denied_factory: ctx.store(denied),
+            reporter,
             detached: false,
         })
     }

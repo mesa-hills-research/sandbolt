@@ -432,6 +432,25 @@ fn shell_results_follow_v8() {
         "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
     );
     assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    write(
+        js,
+        r#"
+        // Flags: --enable-queue-microtask
+        const peer = Realm.createAllowCrossRealmAccess();
+        const foreignError = Realm.eval(peer, 'TypeError');
+        const foreignVersion = Realm.eval(peer, 'version');
+        if (foreignVersion() !== version()) throw Error('version');
+        Realm.eval(peer, `onerror = message => { Realm.shared = message; };`);
+        queueMicrotask(Realm.eval(peer, '() => { throw Error("peer microtask"); }'));
+        setTimeout(() => {
+            if (Realm.shared !== 'Uncaught Error: peer microtask') throw Error('microtask reporting');
+            Realm.navigate(peer);
+            try { foreignVersion(); throw Error('version allowed a retired realm'); }
+            catch (error) { if (!(error instanceof foreignError)) throw error; }
+        });
+    "#,
+    );
+    assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
     let module = "test/mjsunit/entry.mjs";
     write(module, "await new Promise(resolve => setTimeout(resolve));");
     assert_eq!(run(Suite::Mjsunit, module), Outcome::Pass);

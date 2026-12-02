@@ -190,10 +190,11 @@ pub(super) struct Host {
     interrupt: InterruptHandle,
     full: bool,
     gc: bool,
+    microtasks: bool,
 }
 
 impl Host {
-    pub(super) fn install_shell(&self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    pub(super) fn install_shell(&self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<Option<Stored>> {
         let interrupt = self.interrupt.clone();
         let stop = interrupt.clone();
         let read = self.root.clone();
@@ -256,7 +257,20 @@ impl Host {
             ctx.check_interrupt()?;
             unreachable!()
         })?;
+        let reporter = ctx.new_function("findExceptionReporter", 1, |ctx, call| {
+            let callback = call
+                .args
+                .get(0)
+                .expect("queueMicrotask passes the callback");
+            realm::reporter(ctx, callback)
+        })?;
+        let access = ctx.new_function("canAccessReceiver", 1, |ctx, call| {
+            let receiver = call.args.get(0).expect("version passes the receiver");
+            let allowed = realm::can_access(ctx, receiver)?;
+            ctx.root(Value::bool(allowed))
+        })?;
         let full = ctx.root(Value::bool(self.full))?;
+        let microtasks = ctx.root(Value::bool(self.microtasks))?;
         let os_name = ctx.new_string(os_name)?;
         let path = ctx.new_string(&path.to_string_lossy())?;
         let scheduler = if let Some(scheduler) = state(ctx).scheduler {
@@ -271,6 +285,9 @@ impl Host {
             ("__v8_read_bytes", read_bytes),
             ("__v8_exit", quit),
             ("__v8_full_shell", full),
+            ("__v8_find_reporter", reporter),
+            ("__v8_access", access),
+            ("__v8_microtasks", microtasks),
             ("__v8_os", os_name),
             ("__v8_path", path),
             ("__v8_scheduler", scheduler),
@@ -305,17 +322,28 @@ impl Host {
             })?;
             ctx.define_global("gc", gc)?;
         }
-        let scheduler = eval_script(ctx, include_str!("shell.js"), options("v8-shell.js", false))?;
-        if self.full && state(ctx).scheduler.is_none() {
-            let scheduler = ctx.root(scheduler)?;
-            state(ctx).scheduler = Some(ctx.store(scheduler));
-        }
+        let shell = eval_script(ctx, include_str!("shell.js"), options("v8-shell.js", false))?;
+        let reporter = if self.full {
+            let shell = ctx.root(shell)?;
+            if state(ctx).scheduler.is_none() {
+                let key = ctx.intern_str("queue")?;
+                let scheduler = property::get_property(ctx, shell, key)?;
+                let scheduler = ctx.root(scheduler)?;
+                state(ctx).scheduler = Some(ctx.store(scheduler));
+            }
+            let key = ctx.intern_str("reportException")?;
+            let reporter = property::get_property(ctx, shell, key)?;
+            let reporter = ctx.root(reporter)?;
+            Some(ctx.store(reporter))
+        } else {
+            None
+        };
         eval_script(
             ctx,
-            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_read_bytes; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
+            "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_read_bytes; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_find_reporter; delete globalThis.__v8_access; delete globalThis.__v8_microtasks; delete globalThis.__v8_os; delete globalThis.__v8_path; delete globalThis.__v8_scheduler;",
             options("v8-shell.js", false),
         )?;
-        Ok(())
+        Ok(reporter)
     }
 }
 
@@ -371,12 +399,13 @@ impl Shell {
             interrupt: engine.interrupt_handle(),
             full: suite != Suite::Intl,
             gc: directives.gc,
+            microtasks: directives.microtasks,
         });
         engine.scope(|ctx| {
             if host.full {
                 realm::install_initial(ctx, &host)
             } else {
-                host.install_shell(ctx)
+                host.install_shell(ctx).map(|_| ())
             }
         })?;
         let mut shell = Self { engine };

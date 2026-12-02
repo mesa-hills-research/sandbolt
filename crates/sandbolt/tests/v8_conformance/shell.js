@@ -1,5 +1,5 @@
 // The print and timer conventions follow Ekuma's d8 shell (0BSD).
-(function (write, execute, exists, readBytes, exit, fullShell, osName, shellPath, scheduler) {
+(function (write, execute, exists, readBytes, exit, fullShell, findReporter, canAccess, microtasks, osName, shellPath, scheduler) {
   'use strict';
   const global = globalThis;
   const {apply} = Reflect;
@@ -65,6 +65,19 @@
       if (typeof handler === 'function') apply(handler, global, [`Uncaught ${error}`, undefined, 0, 0, error]);
     } catch (_) {}
   }
+  if (microtasks) {
+    const enqueue = global.queueMicrotask;
+    global.queueMicrotask = function queueMicrotask(callback) {
+      if (typeof callback !== 'function') return enqueue(callback);
+      const report = findReporter(callback) || reportException;
+      return enqueue(() => {
+        try { apply(callback, undefined, []); }
+        catch (error) { report(error); }
+      });
+    };
+  } else {
+    delete global.queueMicrotask;
+  }
   global.setTimeout = function setTimeout(callback) { return queue.add(callback, reportException); };
   global.clearTimeout = function clearTimeout(id) { queue.clear(id); };
   global.quit = function quit(code = 0) {
@@ -106,7 +119,10 @@
     return bufferOf(view);
   };
   global.printErr = printErr;
-  global.version = function version() { return '16.0.0 (candidate)'; };
+  global.version = function version() {
+    if (!canAccess(this)) throw new TypeError('no access');
+    return '16.0.0 (candidate)';
+  };
   global.os = {};
   defineProperty(os, 'name', {value: osName, enumerable: true, configurable: true});
   defineProperty(os, 'd8Path', {value: shellPath, enumerable: true, configurable: true});
@@ -178,5 +194,6 @@
   global[Symbol.toStringTag] = 'global';
   global.onerror = null;
 
-  return queue;
-})(__v8_write, __v8_execute, __v8_exists, __v8_read_bytes, __v8_exit, __v8_full_shell, __v8_os, __v8_path, __v8_scheduler)
+  return {queue, reportException};
+})(__v8_write, __v8_execute, __v8_exists, __v8_read_bytes, __v8_exit, __v8_full_shell,
+   __v8_find_reporter, __v8_access, __v8_microtasks, __v8_os, __v8_path, __v8_scheduler)
