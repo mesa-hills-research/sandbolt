@@ -959,6 +959,30 @@ fn generic_metazone_names_use_the_requested_region_to_disambiguate() {
 
 #[cfg(test)]
 #[test]
+fn buddhist_week_year_follows_the_local_week() {
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let actual = engine
+        .eval_to_string(
+            r#"
+        const f = new Intl.DateTimeFormat('te-u-ca-buddhist', {
+            year:'numeric', month:'long', timeZone:'UTC', numberingSystem:'latn'
+        });
+        const a = Date.UTC(2026, 11, 26), b = Date.UTC(2026, 11, 27);
+        const years = parts => parts.filter(p => p.type === 'year').map(p => p.value).join(',');
+        [f.resolvedOptions().year, years(f.formatToParts(a)), years(f.formatToParts(b)),
+         years(f.formatRangeToParts(a, b))].join('|')
+    "#,
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(actual, "numeric|2026|2027|2026,2027");
+}
+
+#[cfg(test)]
+#[test]
 fn japanese_textual_era_years_use_their_cldr_numbering() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(crate::EngineLimits::default()).unwrap();
@@ -1289,6 +1313,7 @@ fn local_fields(calendar: Calendar, timestamp: i128, zone: ZoneFields<'_>) -> Da
     let sec = (time / 1_000_000_000) as u32;
     let date = calendar.fields(day);
     DateFields {
+        epoch_day: day,
         era: date.era,
         year: i64::from(date.era_year.unwrap_or(date.year)),
         month: u32::from(date.month_code.number),

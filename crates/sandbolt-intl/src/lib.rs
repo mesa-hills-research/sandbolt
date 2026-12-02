@@ -300,28 +300,45 @@ impl Locale {
         Some(lookup(tables::ZONES, &region).unwrap_or_default())
     }
 
-    pub fn week(&self) -> (u8, impl Iterator<Item = u8>) {
-        let region = self.effective_region(|region| {
+    fn week_region(&self) -> String {
+        self.effective_region(|region| {
             [tables::FIRSTDAY, tables::WEEKENDSTART, tables::WEEKENDEND]
                 .into_iter()
                 .any(|table| lookup(table, region).is_some())
-        });
-        let day = |table| {
-            lookup(table, &region)
-                .or_else(|| lookup(table, "001"))
-                .unwrap()
-        };
-        let first = self
-            .keyword("fw")
+        })
+    }
+
+    fn first_day_of_week(&self, region: &str) -> u8 {
+        self.keyword("fw")
             .and_then(|s| {
                 ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
                     .iter()
                     .position(|&v| v == s)
                     .map(|i| i as u8 + 1)
             })
-            .unwrap_or_else(|| day(tables::FIRSTDAY));
-        let start = day(tables::WEEKENDSTART);
-        let end = day(tables::WEEKENDEND);
+            .unwrap_or_else(|| self.week_data(tables::FIRSTDAY, region))
+    }
+
+    fn week_data(&self, table: &[(&str, u8)], region: &str) -> u8 {
+        lookup(table, region)
+            .or_else(|| lookup(table, "001"))
+            .unwrap()
+    }
+
+    #[cfg(feature = "intl-datetime")]
+    fn week_rules(&self) -> (u8, u8) {
+        let region = self.week_region();
+        (
+            self.first_day_of_week(&region),
+            self.week_data(tables::MINDAYS, &region),
+        )
+    }
+
+    pub fn week(&self) -> (u8, impl Iterator<Item = u8>) {
+        let region = self.week_region();
+        let first = self.first_day_of_week(&region);
+        let start = self.week_data(tables::WEEKENDSTART, &region);
+        let end = self.week_data(tables::WEEKENDEND, &region);
         let weekend = (1..=7).filter(move |day| {
             if start <= end {
                 (start..=end).contains(day)

@@ -468,7 +468,7 @@ impl Field {
         Some(match letter {
             b'E' | b'e' | b'c' => Self::Weekday,
             b'G' => Self::Era,
-            b'y' | b'f' | b'r' | b'U' => Self::Year,
+            b'y' | b'Y' | b'f' | b'r' | b'U' => Self::Year,
             b'M' | b'L' => Self::Month,
             b'd' => Self::Day,
             b'a' | b'b' | b'B' => Self::DayPeriod,
@@ -669,12 +669,14 @@ fn score(
     ))
 }
 
+const WEEK_YEAR_SLOT: u16 = 1 << (Field::ALL.len() + 2);
+
 fn interval_slot(letter: u8) -> Option<u16> {
-    // All three year fields rank as years when choosing the greatest
-    // difference, but they occupy different slots in the emitted parts.
+    // Year fields have the same rank but occupy different slots.
     match letter {
         b'r' => Some(1 << Field::ALL.len()),
         b'U' => Some(1 << (Field::ALL.len() + 1)),
+        b'Y' => Some(WEEK_YEAR_SLOT),
         _ => Field::of(letter).map(Field::bit),
     }
 }
@@ -809,6 +811,7 @@ pub struct Format {
     date: Layout,
     time: Layout,
     join: Pattern,
+    week_rules: (u8, u8),
 }
 
 impl Format {
@@ -907,6 +910,19 @@ impl Format {
             }
             _ => Style::Medium,
         });
+        let week_rules = if calendar == Calendar::Iso {
+            (1, 4)
+        } else if date
+            .pattern
+            .ops()
+            .any(|op| matches!(op, Op::Field(b'Y', _)))
+        {
+            Locale::parse(locale.name())
+                .expect("CLDR locale")
+                .week_rules()
+        } else {
+            (1, 1)
+        };
         Ok(Self {
             locale,
             calendar,
@@ -917,6 +933,7 @@ impl Format {
             date,
             time,
             join: locale.style(Calendar::Gregorian, "join", join_style),
+            week_rules,
         })
     }
 
@@ -935,7 +952,7 @@ impl Format {
             match field {
                 Field::Weekday => width = length,
                 Field::Era if letter == b'G' => width = length,
-                Field::Year if matches!(letter, b'y' | b'f') => width = length,
+                Field::Year if matches!(letter, b'y' | b'Y' | b'f') => width = length,
                 Field::Month if width >= 3 && length >= 3 => width = length,
                 Field::Month | Field::Day | Field::Hour | Field::Minute | Field::Second
                     if length == 2 =>
@@ -1152,6 +1169,7 @@ impl Format {
                 }
                 let differs = match field {
                     Field::Era => start.era != end.era,
+                    Field::Year if letter == b'Y' => self.week_year(start) != self.week_year(end),
                     Field::Year => start.year != end.year,
                     Field::Month => (start.month, start.month_leap) != (end.month, end.month_leap),
                     Field::Day => start.day != end.day,
@@ -1186,7 +1204,9 @@ impl Format {
         // field can repeat after an unreported hour, minute or second changes.
         let clock_changed =
             smallest_clock.is_some_and(|field| start.clock_at(field) != end.clock_at(field));
-        let date_changed = if used & (Field::Day.bit() | Field::Weekday.bit()) != 0 {
+        let date_changed = if changed_slots & WEEK_YEAR_SLOT != 0 {
+            true
+        } else if used & (Field::Day.bit() | Field::Weekday.bit()) != 0 {
             !start.same_day(end)
         } else if used & Field::Month.bit() != 0 {
             (start.era, start.year, start.month, start.month_leap)
@@ -1523,6 +1543,8 @@ impl Format {
                 let value = match letter {
                     b'y' if width == 2 => date.year.unsigned_abs() as i64 % 100,
                     b'y' | b'r' => date.year,
+                    b'Y' if width == 2 => self.week_year(date) % 100,
+                    b'Y' => self.week_year(date),
                     b'd' => i64::from(date.day),
                     b'H' | b'h' | b'K' | b'k' => i64::from(self.cycle.hour(date.hour)),
                     b'm' => i64::from(date.minute),
@@ -1594,6 +1616,18 @@ impl Format {
         }
         self.write_month(date.month, None, width, buf);
         buf.as_str()
+    }
+
+    fn week_year(self, date: DateFields) -> i64 {
+        let (first, minimum) = self.week_rules;
+        let days_since_start = (i64::from(date.weekday) - i64::from(first)).rem_euclid(7);
+        // Use the day that gives the first week enough days in its new year.
+        let day = date.epoch_day + 7 - i64::from(minimum) - days_since_start;
+        let calendar = match self.calendar {
+            Calendar::Buddhist | Calendar::Roc => Calendar::Gregorian,
+            calendar => calendar,
+        };
+        i64::from(calendar.fields(day).year)
     }
 
     fn write_month(self, number: u32, name: Option<&str>, width: u8, buf: &mut impl Write) {
@@ -1762,6 +1796,7 @@ pub struct FormatOptions {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DateFields<'a> {
+    pub epoch_day: i64,
     pub era: Option<&'static str>,
     pub year: i64,
     pub month: u32,
@@ -1955,6 +1990,7 @@ mod tests {
 
     fn example() -> DateFields<'static> {
         DateFields {
+            epoch_day: Calendar::Iso.date(2024, 3, 17, false).unwrap(),
             year: 2024,
             era: Some("ce"),
             month: 3,
