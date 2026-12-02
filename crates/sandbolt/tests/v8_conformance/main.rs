@@ -170,7 +170,7 @@ fn run_parallel(root: &Arc<Checkout>, tests: &[Test<'_>], jobs: usize) -> Vec<Ou
         .collect()
 }
 
-fn unexpected<'a>(outcome: &'a Outcome, listed: bool) -> Option<&'a str> {
+fn unexpected(outcome: &Outcome, listed: bool) -> Option<&str> {
     match outcome {
         Outcome::Pass if listed => Some("newly passing test"),
         Outcome::Skip(_) if listed => Some("listed failure was skipped"),
