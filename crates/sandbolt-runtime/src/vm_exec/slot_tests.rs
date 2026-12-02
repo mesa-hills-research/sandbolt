@@ -728,22 +728,23 @@ fn calls_inside_loops_leave_and_come_back() {
         function Point(x) { this.x = x; }
         function boom(i) { if (i == 7) throw new Error('at ' + i); return i; }
         function f(a, n) {
-            var s = 0, t = 0;
+            var s = 0, t = 0, w = 0;
             for (var i = 0; i < n; i++) {
-                s = s + sq(a[i & 3]) - (i & 1);
+                w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); 
+                s = s + sq(a[i & 3]) - (i & 1) + (w & 1);
                 t += new Point(i).x + Math.max(i, 3);
                 a[i & 3] = a[i & 3] + 1;
             }
             return [s, t, a.join()].join(':');
         }
         function g(n) {
-            var i = 0, s = 0;
-            try { for (i = 0; i < n; i++) s += boom(i) * 2; } catch (e) { return e.message + ' i=' + i + ' s=' + s; }
+            var i = 0, s = 0, w = 0;
+            try { for (i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += boom(i) * 2 + (w & 0); } } catch (e) { return e.message + ' i=' + i + ' s=' + s; }
             return s;
         }
         function h(o, n) {
-            var s = 0;
-            for (var i = 0; i < n; i++) s += o.get(i) + o.k;
+            var s = 0, w = 0;
+            for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += o.get(i) + o.k + (w & 0); }
             return s;
         }
         var o = { k: 1, get(i) { if (i == 4) this.k = 10; return i; } };
@@ -757,8 +758,8 @@ fn calls_inside_loops_leave_and_come_back() {
 fn recursion_inside_a_loop() {
     tiered(
         r#"
-        function fib(n) { var s = 0; for (var i = 0; i < 2; i++) s += n < 2 ? n : fib(n - 1 - i); return s; }
-        function sum(n) { var s = 0; for (var i = 0; i < n; i++) s += fib(i % 12); return s; }
+        function fib(n) { var s = 0, w = 0; for (var i = 0; i < 2; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += (n < 2 ? n : fib(n - 1 - i)) + (w & 0); } return s; }
+        function sum(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += fib(i % 12) + (w & 0); } return s; }
         sum(40)
         "#,
     );
@@ -788,7 +789,7 @@ fn a_miss_after_a_call_runs_on_without_reentering() {
     let (out, runs) = both(
         r#"
         function g(i) { return i == 0 ? 'a' : i; }
-        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += g(i); return s; }
+        function f(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += g(i); } return s + (w & 0); }
         f(100)
         "#,
     );
@@ -799,7 +800,7 @@ fn a_miss_after_a_call_runs_on_without_reentering() {
     let (out, runs) = both(
         r#"
         function h(i) { return function () { return i * 2; }; }
-        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += h(i)(); return s; }
+        function f(n) { var s = 0, w = 0; for (var i = 0; i < n; i++) { w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023); w = (w * 31 + i) % 65521; w = (w ^ (w >> 3)) + (w & 255) - (i | 1); w = (w * 7 + 3) & 0xffff; w = w + (w >>> 5) - (w << 1 & 1023);  s += h(i)(); } return s + (w & 0); }
         f(100)
         "#,
     );

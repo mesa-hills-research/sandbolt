@@ -47,6 +47,9 @@ const SHORT_STREAK: u32 = 16;
 /// Runs in each window in which at most half may end before going round the
 /// loop, which costs more to enter and leave than it saves.
 const WINDOW: u32 = 256;
+/// The fewest slot instructions per call for a loop with calls to pay for
+/// leaving and entering the slot tier at each call.
+const OPS_PER_CALL: usize = 24;
 /// Refusals after which an entry is given back.
 const MAX_REFUSALS: u32 = 16;
 
@@ -1263,6 +1266,8 @@ struct Lowering<'a> {
     /// The depth after a call just lowered, when the next instruction starts
     /// an entry.
     resume: Option<u8>,
+    /// Calls in the region being lowered.
+    calls: usize,
     ops: Vec<SlotOp>,
     exit_of: Vec<u16>,
     exits: Vec<ExitRec>,
@@ -1341,6 +1346,7 @@ impl<'a> Lowering<'a> {
             sites: Vec::new(),
             resumes: Vec::new(),
             resume: None,
+            calls: 0,
             ops: Vec::new(),
             exit_of: Vec::new(),
             exits: Vec::new(),
@@ -1610,6 +1616,7 @@ impl<'a> Lowering<'a> {
         self.stubs.clear();
         self.resumes.clear();
         self.resume = None;
+        self.calls = 0;
         self.last_def = None;
         if self.depths(head, latch).is_err() {
             return None;
@@ -1617,6 +1624,9 @@ impl<'a> Lowering<'a> {
         let entry = self.ops.len() as u16;
         let first_exit = self.exits.len();
         self.body(head, latch).ok()?;
+        if self.calls > 0 && self.ops.len() - usize::from(entry) < OPS_PER_CALL * self.calls {
+            return None;
+        }
         // An edge continues in the fast program at its target, and so does a
         // miss, which runs the missed instruction there. The fast ops at the
         // entries become EnterSlot, so a miss at one runs the raw instruction
@@ -2100,6 +2110,7 @@ impl<'a> Lowering<'a> {
                     self.vs.push(Src::Slot(self.floor + k as u8));
                 }
                 self.resume = Some(u8::try_from(after).map_err(|_| Reject)?);
+                self.calls += 1;
             }
             (GetLength, _) | (GetField, Operands::Atom(_)) => {
                 let pre = self.vs.clone();
