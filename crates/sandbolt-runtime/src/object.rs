@@ -162,7 +162,9 @@ impl PropSlots {
         additional: usize,
     ) -> AllocResult<()> {
         self.check_account(ledger);
-        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, false)? {
+        let doubled = self.capacity().saturating_mul(2);
+        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, Some(doubled))?
+        {
             self.replace_buffer(ledger, next);
         }
         Ok(())
@@ -174,7 +176,7 @@ impl PropSlots {
         additional: usize,
     ) -> AllocResult<()> {
         self.check_account(ledger);
-        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, true)? {
+        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, None)? {
             self.replace_buffer(ledger, next);
         }
         Ok(())
@@ -253,14 +255,14 @@ fn heap_buffer(
 }
 
 /// A larger buffer for `values`, which sit in room for `capacity`, when `additional` more don't
-/// fit. It holds exactly as many as needed when `exact` is set. Otherwise it doubles, or takes
-/// what the heap has left when doubling would pass its limit.
+/// fit. It holds at least `grow_to`, or exactly as many as needed without one, and what the heap
+/// has left when `grow_to` would pass its limit.
 fn grown_buffer(
     ledger: &HeapLedger,
     values: &[Value],
     capacity: usize,
     additional: usize,
-    exact: bool,
+    grow_to: Option<usize>,
 ) -> AllocResult<Option<Vec<Value>>> {
     let required = values
         .len()
@@ -269,11 +271,7 @@ fn grown_buffer(
     if required <= capacity {
         return Ok(None);
     }
-    let target = if exact {
-        required
-    } else {
-        required.max(capacity.saturating_mul(2))
-    };
+    let target = grow_to.map_or(required, |grow_to| required.max(grow_to));
     match heap_buffer(ledger, values, target, false) {
         Err(AllocError::Limit) if target != required => {
             let available =
@@ -322,6 +320,10 @@ impl Drop for PropSlots {
 /// many as fit in the room a special object's slots and payload take beside the tag. That is six
 /// on 64-bit targets and five on 32-bit ones.
 pub const ORDINARY_INLINE_PROPS: usize = size_of::<Special<NativeFunctionData>>() / SLOT_BYTES;
+
+/// The room an ordinary object's first heap buffer has, the power of two past its inline values,
+/// so that later growth doubles through the sizes slots with two inline values reach.
+const SPILL_CAPACITY: usize = (ORDINARY_INLINE_PROPS + 1).next_power_of_two();
 
 /// The size of an object, which holding ordinary values in place of a payload must not change.
 #[cfg(target_pointer_width = "64")]
@@ -522,7 +524,7 @@ impl PropsMut<'_> {
                 &slots[..usize::from(*len)],
                 ORDINARY_INLINE_PROPS,
                 additional,
-                exact,
+                (!exact).then_some(SPILL_CAPACITY),
             )?,
             Backing::Slots(slots) if exact => return slots.try_reserve_exact(ledger, additional),
             Backing::Slots(slots) => return slots.try_reserve(ledger, additional),
@@ -809,8 +811,8 @@ mod tests {
         assert!(matches!(object.data, ObjectData::OrdinarySpilled(_)));
         assert!(object.data.is_ordinary());
         assert_eq!(object.props(), ints(0..n as i32 + 1));
-        assert_eq!(object.props_heap_capacity(), 2 * n);
-        assert_eq!(ledger.used_bytes(), base + 2 * n * SLOT_BYTES);
+        assert_eq!(object.props_heap_capacity(), SPILL_CAPACITY);
+        assert_eq!(ledger.used_bytes(), base + SPILL_CAPACITY * SLOT_BYTES);
 
         // Once they fit again, shrinking moves them back and releases the buffer.
         assert_eq!(object.props_mut().remove(0), Value::int32(0));
