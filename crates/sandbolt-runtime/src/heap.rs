@@ -194,14 +194,15 @@ impl HeapBudget {
     pub(crate) fn after_collection(&self, slack: usize) {
         // A shared account's byte count includes other heaps. Pace this heap
         // from its arena churn; a failed charge still requests collection.
-        let used = if self.dedicated {
-            self.ledger.used_bytes()
+        let (used, min_growth) = if self.dedicated {
+            // A small live heap still needs enough work to amortize a full trace.
+            (self.ledger.used_bytes(), 1024 * 1024)
         } else {
-            0
+            (0, 512 * 1024)
         };
         let live = used.saturating_sub(slack);
         self.gc_threshold
-            .set(used.saturating_add(live.max(512 * 1024)).min(self.ceiling));
+            .set(used.saturating_add(live.max(min_growth)).min(self.ceiling));
         self.gc_allocated.set(used);
     }
 }
@@ -542,6 +543,25 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::{EngineLimits, Runtime};
+
+    #[test]
+    fn dedicated_heaps_allow_one_mib_of_small_heap_growth_between_collections() {
+        const MIB: usize = 1024 * 1024;
+        let dedicated = HeapLedger::new_local(8 * MIB, 4096).unwrap();
+        let shared = HeapLedger::new(8 * MIB, 4096).unwrap();
+        for (ledger, min_growth) in [(dedicated, MIB), (shared, MIB / 2)] {
+            let budget = HeapBudget::new(ledger);
+            budget.after_collection(0);
+            budget.note_slot_allocation(min_growth - 1);
+            assert!(!budget.should_collect());
+            budget.note_slot_allocation(1);
+            assert!(budget.should_collect());
+        }
+
+        let budget = HeapBudget::new(HeapLedger::new_local(MIB / 2, 4096).unwrap());
+        budget.after_collection(0);
+        assert_eq!(budget.gc_threshold.get(), MIB / 2 - 4096);
+    }
 
     #[test]
     fn empty_shape_cache_shares_live_shapes_without_rooting_them() {
