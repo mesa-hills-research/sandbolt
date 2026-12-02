@@ -88,6 +88,10 @@ The default build passes all ECMA-262 tests and 53,792 of 53,795 files overall i
 
 On `tc39/test262` (`5ef1e57`) using QuickJS-ng's `test262.conf` (`-a -m --phase-strict`), with the same 4,802 excluded and 5,736 skipped tests as upstream, Sandbolt passes all 82,224 executed variants with 0 errors. Upstream C QuickJS-ng v0.17.0 reports 49 errors on the same configuration without `--phase-strict`. Its runner executes 82,220 variants, because it treats files whose names differ only in leading zeros, such as `escaped-hash-u0023.js` and `escaped-hash-u23.js`, as one file.
 
+## V8 conformance
+
+Sandbolt also runs V8's Intl, mjsunit, Mozilla and WebKit suites. The [V8 runner](crates/sandbolt/tests/v8_conformance/README.md) documents the pinned checkout and how to run it.
+
 ## License
 
 Sandbolt is licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mesa Hills Research. As a port of [QuickJS-ng](https://github.com/quickjs-ng/quickjs), the parts derived from it carry QuickJS-ng's MIT notice ([LICENSE-QUICKJS](LICENSE-QUICKJS)), crediting Fabrice Bellard, Charlie Gordon, Ben Noordhuis, Saúl Ibarra Corretgé and the QuickJS-ng contributors. See [NOTICE](NOTICE) for those attributions and for the Unicode Character Database tables in `sandbolt-unicode`, which are under the Unicode License v3.

@@ -169,6 +169,8 @@ impl Runtime {
             self.realms.trace(&tracer);
             self.active_coroutines.trace(&tracer);
             self.job_queue.trace(&tracer);
+            #[cfg(feature = "internal")]
+            self.unhandled_rejections.trace(&tracer);
             self.async_waits.trace(&tracer);
             heap.symbol_registry.trace(&tracer);
             heap.state.trace(&tracer);

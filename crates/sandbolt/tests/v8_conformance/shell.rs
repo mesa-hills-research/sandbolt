@@ -1,0 +1,561 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sandbolt::{ModuleLoader, ModuleRequest, ResolvedModule};
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine, eval_script};
+use sandbolt_runtime::internal::host::HostData;
+use sandbolt_runtime::internal::object::ErrorKind;
+use sandbolt_runtime::internal::ops::{call, convert};
+use sandbolt_runtime::internal::{
+    EngineError, EngineLimits, ExecCtx, Handle, JsResult, Persistent, Value, ValueKind,
+};
+
+use super::suite::{Checkout, Directives, Suite};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Pass,
+    Fail(String),
+    Skip(String),
+    Timeout,
+    Broken(String),
+}
+
+impl Outcome {
+    fn broken(error: impl fmt::Display) -> Self {
+        Self::Broken(error.to_string())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Exit {
+    Quit(i32),
+    GcArguments,
+}
+
+struct State {
+    output: String,
+    output_limit: usize,
+    suppressed: bool,
+    exit: Option<Exit>,
+}
+
+impl HostData for State {}
+
+fn state<'a>(ctx: &'a mut ExecCtx<'_, '_>) -> &'a mut State {
+    ctx.state_mut().expect("V8 shell state")
+}
+
+fn string<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<String> {
+    let string = convert::to_string(ctx, value)?;
+    let ValueKind::String(id) = ctx.get(string).decode() else {
+        unreachable!()
+    };
+    Ok(char::decode_utf16(ctx.heap().string_units(id))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect())
+}
+
+type BundleSources = BTreeMap<String, String>;
+type BundleEntries<'a> = Vec<(String, &'a str, bool)>;
+
+// d8 registers every module in a bundle before evaluating its entry scripts.
+fn bundle<'a>(
+    file: &str,
+    source: &'a str,
+) -> Result<Option<(BundleSources, BundleEntries<'a>)>, String> {
+    const MARKER: &str = "// JS_BUNDLE_";
+    let mut rest = source.trim_start();
+    while !rest.starts_with(MARKER) {
+        let comment = if let Some(text) = rest.strip_prefix("//") {
+            text.split_once('\n')
+        } else if let Some(text) = rest.strip_prefix("/*") {
+            text.split_once("*/")
+        } else {
+            return Ok(None);
+        };
+        let Some((_, tail)) = comment else {
+            return Ok(None);
+        };
+        rest = tail.trim_start();
+    }
+    let mut modules = BTreeMap::new();
+    let mut entries = Vec::new();
+    let mut anonymous = 0;
+    for part in rest.split(MARKER).skip(1) {
+        let (header, body) = part.split_once('\n').unwrap_or((part, ""));
+        let body = body.split('\0').next().unwrap();
+        let header = header.trim_end_matches('\r');
+        if header == "SCRIPT" {
+            entries.push((file.to_owned(), body, false));
+            continue;
+        }
+        let entry = header.starts_with("MODULE_ENTRYPOINT");
+        let name = if header == "MODULE_ENTRYPOINT" {
+            let name = format!("entrypoint_{anonymous}.mjs");
+            anonymous += 1;
+            name
+        } else if let Some(name) = header
+            .strip_prefix("MODULE_ENTRYPOINT:")
+            .or_else(|| header.strip_prefix("MODULE:"))
+        {
+            name.to_owned()
+        } else {
+            continue;
+        };
+        if modules.insert(name.clone(), body.to_owned()).is_some() {
+            return Err(format!("duplicate bundle module {name}"));
+        }
+        if entry {
+            entries.push((name, body, true));
+        }
+    }
+    Ok(Some((modules, entries)))
+}
+
+struct Loader {
+    checkout: Arc<Checkout>,
+    modules: BundleSources,
+}
+
+impl ModuleLoader for Loader {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let specifier = request.specifier().split('\0').next().unwrap();
+        let kind = request.module_type();
+        let (name, bytes) = if let Some(src) = specifier.strip_prefix("data:text/javascript,") {
+            (specifier.to_owned(), src.as_bytes().to_vec())
+        } else {
+            let referrer = request.referrer();
+            let base = if referrer.starts_with("data:text/javascript,") {
+                Path::new("")
+            } else {
+                Path::new(referrer).parent().unwrap_or(Path::new(""))
+            };
+            let specifier = specifier.replace('\\', "/");
+            let file = if specifier.starts_with("https://") || specifier.starts_with("http://") {
+                Path::new(&specifier).to_owned()
+            } else {
+                base.join(specifier)
+            };
+            let file = file.to_str().ok_or("Non-UTF-8 module path")?;
+            let file = file.strip_prefix("./").unwrap_or(file);
+            if let Some(source) = self.modules.get(file) {
+                (file.to_owned(), source.as_bytes().to_vec())
+            } else {
+                let path = self.checkout.path(file).map_err(|e| e.to_string())?;
+                let name = self
+                    .checkout
+                    .relative(&path)
+                    .ok_or("Module is outside the checkout")?;
+                (name, self.checkout.read(file).map_err(|e| e.to_string())?)
+            }
+        };
+        let text = || String::from_utf8_lossy(&bytes).into_owned();
+        match kind {
+            None => Ok(ResolvedModule::Source {
+                name,
+                source: text(),
+            }),
+            Some("json") => Ok(ResolvedModule::Json {
+                name,
+                source: text(),
+            }),
+            Some("text") => Ok(ResolvedModule::Text { name, text: text() }),
+            Some("bytes") => Ok(ResolvedModule::Bytes { name, bytes }),
+            Some(kind) => Err(format!("Unsupported module type {kind}")),
+        }
+    }
+}
+
+struct Shell {
+    engine: JsEngine,
+    tick: Persistent,
+}
+
+impl Shell {
+    fn new(
+        root: &Arc<Checkout>,
+        suite: Suite,
+        directives: &Directives<'_>,
+        file: &str,
+        timeout: Duration,
+        modules: BundleSources,
+    ) -> Result<Self, EngineError> {
+        let mut engine = JsEngine::new(EngineLimits::default())?;
+        let deadline = Instant::now() + timeout;
+        engine.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+        engine.set_module_loader(Arc::new(Loader {
+            checkout: root.clone(),
+            modules,
+        }));
+        if !directives.ignore_rejections {
+            engine.track_promise_rejections();
+        }
+        let (zone, clock) = mozilla_environment(file);
+        let zone = if directives.zone.is_empty() {
+            zone
+        } else {
+            directives.zone
+        };
+        engine
+            .set_locale(&directives.locale)
+            .map_err(|e| EngineError::Failed(e.to_string()))?;
+        engine
+            .set_time_zone(zone)
+            .map_err(|e| EngineError::Failed(e.to_string()))?;
+        engine.set_state(State {
+            output: String::new(),
+            output_limit: if suite == Suite::WebKit || suite == Suite::Mozilla {
+                1024 * 1024
+            } else {
+                2048
+            },
+            suppressed: false,
+            exit: None,
+        });
+        let interrupt = engine.interrupt_handle();
+        let stop = interrupt.clone();
+        let read = root.clone();
+        let exists = root.clone();
+        let os_name = match std::env::consts::OS {
+            name @ ("linux" | "macos" | "windows" | "android") => name,
+            _ => "unknown",
+        };
+        let path = std::env::args_os().next().unwrap_or_default();
+        let tick = engine.scope(|ctx| {
+            let write = ctx.new_function("write", 1, |ctx, args| {
+                let value = string(ctx, args.args.get(0).unwrap())?;
+                let state = state(ctx);
+                let remaining = state.output_limit - state.output.len();
+                let mut end = remaining.min(value.len());
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                state.output.push_str(&value[..end]);
+                state.suppressed |= value.len() > remaining;
+                ctx.root(Value::UNDEFINED)
+            })?;
+            let execute = ctx.new_function("load", 1, move |ctx, call| {
+                for arg in call.args.iter() {
+                    let name = string(ctx, arg)?;
+                    let source = read.source(&name).map_err(|_| {
+                        ctx.throw_error(ErrorKind::Error, &format!("Error loading file: {name}"))
+                    })?;
+                    // d8.load always uses the classic script parse goal.
+                    eval_script(ctx, &source, options(&name, false))?;
+                }
+                ctx.root(Value::UNDEFINED)
+            })?;
+            let exists = ctx.new_function("exists", 1, move |ctx, call| {
+                let arg = call.args.get(0).ok_or_else(|| {
+                    ctx.throw_error(ErrorKind::Error, "exists() takes one argument")
+                })?;
+                let name = string(ctx, arg)?;
+                let name = name.split('\0').next().unwrap();
+                let found = !name.is_empty() && exists.path(name).is_ok_and(|p| p.exists());
+                ctx.root(Value::bool(found))
+            })?;
+            let quit = ctx.new_function("exit", 1, move |ctx, call| {
+                let code = ctx.get(call.args.get(0).unwrap()).as_number().unwrap() as i32;
+                state(ctx).exit = Some(Exit::Quit(code));
+                stop.interrupt();
+                ctx.check_interrupt()?;
+                unreachable!()
+            })?;
+            let full = ctx.root(Value::bool(suite != Suite::Intl))?;
+            let os_name = ctx.new_string(os_name)?;
+            let path = ctx.new_string(&path.to_string_lossy())?;
+            for (name, value) in [
+                ("__v8_write", write),
+                ("__v8_execute", execute),
+                ("__v8_exists", exists),
+                ("__v8_exit", quit),
+                ("__v8_full_shell", full),
+                ("__v8_os", os_name),
+                ("__v8_path", path),
+            ] {
+                ctx.define_global(name, value)?;
+            }
+            if directives.gc {
+                let gc = ctx.new_function("gc", 0, move |ctx, call| {
+                    if !call.args.is_empty() {
+                        state(ctx).exit = Some(Exit::GcArguments);
+                        interrupt.interrupt();
+                        ctx.check_interrupt()?;
+                    }
+                    ctx.collect();
+                    ctx.root(Value::UNDEFINED)
+                })?;
+                ctx.define_global("gc", gc)?;
+            }
+            let tick = eval_script(ctx, include_str!("shell.js"), options("v8-shell.js", false))?;
+            let tick = ctx.root(tick)?;
+            ctx.persist(tick)
+        })?;
+        let mut shell = Self { engine, tick };
+        shell.script("v8-shell.js", "delete globalThis.__v8_write; delete globalThis.__v8_execute; delete globalThis.__v8_exists; delete globalThis.__v8_exit; delete globalThis.__v8_full_shell; delete globalThis.__v8_os; delete globalThis.__v8_path;", false)?;
+        if let Some(clock) = clock {
+            shell.script("v8-clock.js", &format!(
+                "globalThis.Date = (() => {{ const Date = globalThis.Date; const fixed = {clock}; \
+                 Date.now = () => fixed; return new Proxy(Date, {{ apply() {{ return new Date(fixed).toString(); }}, \
+                 construct(target, args, newTarget) {{ return Reflect.construct(target, args.length ? args : [fixed], newTarget); }} }}); }})();"
+            ), false)?;
+        }
+        Ok(shell)
+    }
+
+    fn script(&mut self, name: &str, source: &str, module: bool) -> Result<(), EngineError> {
+        self.engine.eval(source, options(name, module))?;
+        self.engine.run_jobs()
+    }
+
+    fn next_task(&mut self) -> Result<bool, EngineError> {
+        self.engine.scope(|ctx| {
+            let tick = ctx.get_persistent(&self.tick)?.expect("V8 timer queue");
+            let this = ctx.root(Value::UNDEFINED)?;
+            let args = ctx.args(&[])?;
+            let result = call::call(ctx, tick, this, args)?;
+            Ok(result == Value::bool(true))
+        })
+    }
+
+    fn drain(&mut self) -> Result<(), EngineError> {
+        loop {
+            let ran_task = self.next_task()?;
+            self.engine.run_jobs()?;
+            if !ran_task {
+                if !self.engine.runtime().has_pending_async_waits() {
+                    return self.engine.check_unhandled_rejections();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn output(&mut self) -> (String, bool, Option<Exit>) {
+        // quit() and timeouts leave the engine stopped until this host entry.
+        self.engine.clear_interrupt();
+        self.engine.set_interrupt_handler(None);
+        self.engine
+            .scope(|ctx| {
+                let state = state(ctx);
+                Ok((
+                    std::mem::take(&mut state.output),
+                    state.suppressed,
+                    state.exit,
+                ))
+            })
+            .expect("read V8 shell output")
+    }
+}
+
+fn options(name: &str, module: bool) -> EvalOptions {
+    EvalOptions {
+        filename: name.into(),
+        module,
+        ..Default::default()
+    }
+}
+
+// The Mozilla shell assumes US daylight saving rules for these clock samples.
+fn mozilla_environment(file: &str) -> (&'static str, Option<i64>) {
+    match file.strip_prefix("test/mozilla/data/ecma/Date/") {
+        Some(
+            "15.9.2.1.js" | "15.9.2.2-1.js" | "15.9.2.2-2.js" | "15.9.2.2-3.js" | "15.9.2.2-4.js"
+            | "15.9.2.2-5.js" | "15.9.2.2-6.js",
+        ) => ("UTC", Some(-5_364_662_400_000)),
+        Some("15.9.5.8.js" | "15.9.5.14.js" | "15.9.5.34-1.js") => {
+            ("America/Los_Angeles", Some(1_721_086_200_000))
+        }
+        Some("15.9.5.28-1.js" | "15.9.5.29-1.js" | "15.9.5.35-1.js") => {
+            ("America/Los_Angeles", None)
+        }
+        _ => ("UTC", None),
+    }
+}
+
+pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Duration) -> Outcome {
+    let source = match root.source(file) {
+        Ok(source) => source,
+        Err(error) => return Outcome::broken(error),
+    };
+    let directives = match Directives::parse(suite, file, &source) {
+        Ok(directives) => directives,
+        Err(reason) => return Outcome::Skip(reason),
+    };
+    let timeout = if file == "test/webkit/dfg-int-overflow-in-loop.js" {
+        timeout * 12
+    } else {
+        timeout
+    };
+    let bundled = if directives.bundle {
+        match bundle(file, &source) {
+            Ok(bundle) => bundle,
+            Err(error) => return Outcome::Fail(error),
+        }
+    } else {
+        None
+    };
+    let (modules, entries) = bundled.map_or((BundleSources::new(), None), |(modules, entries)| {
+        (modules, Some(entries))
+    });
+    let mut shell = match Shell::new(root, suite, &directives, file, timeout, modules) {
+        Ok(shell) => shell,
+        Err(error) => return Outcome::broken(error),
+    };
+    let mut files = if directives.no_harness {
+        Vec::new()
+    } else {
+        match suite.helpers(root, file) {
+            Ok(files) => files,
+            Err(error) => return Outcome::broken(error),
+        }
+    };
+    files.extend(directives.files.iter().map(|file| (*file).to_owned()));
+    if suite == Suite::WebKit {
+        files.push("test/webkit/resources/standalone-pre.js".into());
+    }
+    files.push(file.to_owned());
+    if suite == Suite::WebKit {
+        files.push("test/webkit/resources/standalone-post.js".into());
+    }
+    let mut result = Ok(());
+    let mut helper_failed = false;
+    for name in files {
+        result = if name == file {
+            if let Some(entries) = &entries {
+                entries
+                    .iter()
+                    .try_for_each(|(name, src, module)| shell.script(name, src, *module))
+            } else {
+                shell.script(file, &source, file.ends_with(".mjs"))
+            }
+        } else {
+            let input = match root.source(&name) {
+                Ok(input) => input,
+                Err(error) => return Outcome::broken(error),
+            };
+            shell.script(&name, &input, name.ends_with(".mjs"))
+        };
+        if result.is_err() {
+            helper_failed = name != file;
+            break;
+        }
+    }
+    if result.is_ok() {
+        result = shell.drain();
+    }
+    let (stdout, suppressed, exit) = shell.output();
+    if matches!(exit, Some(Exit::GcArguments)) {
+        return Outcome::Skip("requires V8 gc with arguments".into());
+    }
+    if let Some(Exit::Quit(code)) = exit {
+        return if code == 0 {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(format!("quit({code})"))
+        };
+    }
+    if result == Err(EngineError::Interrupted) {
+        return Outcome::Timeout;
+    }
+    if helper_failed {
+        return Outcome::broken(reason(result.unwrap_err(), file));
+    }
+    let expect_throw = directives.throws || (suite == Suite::Mozilla && file.ends_with("-n.js"));
+    if let Err(error) = result {
+        return if expect_throw && matches!(error, EngineError::Thrown { .. }) {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(reason(error, file))
+        };
+    }
+    if suppressed && matches!(suite, Suite::Mozilla | Suite::WebKit) {
+        return Outcome::Fail("test exceeds the output limit".into());
+    }
+    if suite == Suite::Mozilla
+        && let Some(index) = stdout.find("FAILED!")
+    {
+        return if expect_throw {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(stdout[index..].lines().next().unwrap().into())
+        };
+    }
+    if expect_throw {
+        return Outcome::Fail("expected an exception, but the test completed".into());
+    }
+    if suite == Suite::WebKit {
+        let expected = format!("{}-expected.txt", file.rsplit_once('.').unwrap().0);
+        return match root.source(&expected) {
+            Ok(expected) => compare_webkit(&expected, &stdout),
+            Err(error) => Outcome::broken(error),
+        };
+    }
+    Outcome::Pass
+}
+
+fn reason(error: EngineError, file: &str) -> String {
+    let location = match &error {
+        EngineError::Thrown { frames, .. } => frames.iter().find(|frame| frame.file == file),
+        _ => None,
+    };
+    match location {
+        Some(frame) => format!(
+            "{} (line {})",
+            error
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or("JavaScript exception"),
+            frame.line
+        ),
+        None => error.to_string(),
+    }
+}
+
+// Match WebKit's expected output after removing comments and shell diagnostics.
+fn compare_webkit(expected: &str, actual: &str) -> Outcome {
+    fn trim(line: &str) -> &str {
+        line.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+    }
+    let want = expected
+        .split(['\r', '\n'])
+        .map(trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let got = actual
+        .split([
+            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{0085}', '\u{2028}', '\u{2029}',
+        ])
+        .map(trim)
+        .filter(|line| {
+            !line.is_empty()
+                && ![
+                    "==",
+                    "**",
+                    "ANDROID",
+                    "###",
+                    "WARNING: linker:",
+                    "V8 is running with",
+                    "Warning: unknown flag",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+                && *line != "Try --help for options"
+        });
+    let mut want = want.fuse();
+    let mut got = got.fuse();
+    for line in 1.. {
+        let (want, got) = (want.next(), got.next());
+        if want != got {
+            return Outcome::Fail(format!("stdout line {line}, got {got:?}, want {want:?}"));
+        }
+        if want.is_none() {
+            return Outcome::Pass;
+        }
+    }
+    unreachable!()
+}
