@@ -367,7 +367,6 @@ fn assign<'s>(ctx: &mut ExecCtx<'_, 's>, target: Handle<'s>, args: Args<'s>) -> 
             let source = ctx.root(source)?;
             let source = convert::to_object(ctx, source)?;
             let keys = property::own_property_keys(ctx, source)?;
-            root_keys(ctx, &keys)?;
             let source = ctx.get(source);
             for &key in keys.iter() {
                 ctx.with_scope(|ctx| {
@@ -480,7 +479,6 @@ fn define_properties<'s>(
 ) -> JsResult<()> {
     let props = convert::to_object(ctx, properties)?;
     let keys = property::own_property_keys(ctx, props)?;
-    root_keys(ctx, &keys)?;
     let mut pending = TrackedVec::new();
     for &key in keys.iter() {
         if is_enumerable(ctx, props, key)? {
@@ -502,7 +500,6 @@ fn collect_properties<'s>(
 ) -> JsResult<Value> {
     let source = convert::to_object(ctx, input)?;
     let keys = property::own_property_keys(ctx, source)?;
-    root_keys(ctx, &keys)?;
     let out = if op == GET_DESCS {
         ctx.new_object()?
     } else {
@@ -567,7 +564,6 @@ fn set_integrity<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, op: u16) -> 
         return Ok(value);
     }
     let keys = property::own_property_keys(ctx, object)?;
-    root_keys(ctx, &keys)?;
     for &key in keys.iter() {
         ctx.with_scope(|ctx| {
             let object = ctx.root(value)?;
@@ -598,7 +594,6 @@ fn test_integrity<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, op: u16) ->
         return Ok(Value::bool(false));
     }
     let keys = property::own_property_keys(ctx, object)?;
-    root_keys(ctx, &keys)?;
     for &key in keys.iter() {
         let attributes = ctx.with_scope(|ctx| {
             let object = ctx.root(value)?;

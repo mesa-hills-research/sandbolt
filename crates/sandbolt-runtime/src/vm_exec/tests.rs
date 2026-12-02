@@ -1443,6 +1443,59 @@ fn deleting_an_index_from_an_exotic_object_in_dictionary_mode() {
     );
 }
 
+/// Key lists of large objects fit a stack budget too small to hold a slot
+/// per key, since that budget bounds calls rather than the heap. (Stress
+/// builds collect too often to build the object in reasonable time.)
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn key_lists_of_large_objects_fit_a_small_stack() {
+    let mut engine = JsEngine::new(EngineLimits {
+        stack_bytes: 64 * 1024,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let script = r#"
+        const o = {};
+        for (let i = 0; i < 20000; i++) o['k' + i] = i;
+        const lengths = [
+            Object.keys(o), Object.getOwnPropertyNames(o), Reflect.ownKeys(o),
+            Object.values(o), Object.entries(o),
+            Object.keys(Object.getOwnPropertyDescriptors(o)),
+            Object.keys(Object.assign({}, o)),
+        ].map(list => list.length);
+        const proxy = new Proxy(o, { ownKeys(target) { return Reflect.ownKeys(target); } });
+        Object.freeze(o);
+        [...lengths, Object.keys(proxy).length, Object.isFrozen(o)].join()
+    "#;
+    assert_eq!(
+        engine
+            .eval_to_string(script, EvalOptions::default())
+            .unwrap(),
+        "20000,20000,20000,20000,20000,20000,20000,20000,true"
+    );
+}
+
+/// A proxy's keys stay in the atom table while a key list holds them, even
+/// when nothing else does and the heap collects.
+#[test]
+fn proxy_key_lists_keep_their_keys_through_a_collection() {
+    assert_eq!(
+        run(r#"
+        const proxy = new Proxy({}, {
+            ownKeys() { return Array.from({ length: 64 }, (_, i) => 'fresh key ' + i); },
+            getOwnPropertyDescriptor(target, key) {
+                for (let i = 0; i < 200; i++) new Array(64).fill(key + i);
+                return { value: key, enumerable: true, configurable: true };
+            },
+            get(target, key) { return key; },
+        });
+        const values = Object.values(proxy);
+        [values.length, values[0], values[63]].join()
+    "#),
+        "64,fresh key 0,fresh key 63"
+    );
+}
+
 #[test]
 fn string_typed_array_and_arguments_exotic_properties() {
     assert_eq!(

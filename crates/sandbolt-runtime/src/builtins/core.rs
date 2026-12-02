@@ -155,20 +155,6 @@ fn set_or_throw<'s>(
 }
 
 // The snapshot survives getters or traps deleting keys from the original object.
-fn root_keys(ctx: &mut ExecCtx<'_, '_>, keys: &[PropKey]) -> JsResult<()> {
-    let dynamic = keys
-        .iter()
-        .filter(|&&key| ctx.heap().dynamic_key_value(key).is_some())
-        .count();
-    ctx.reserve_stack(dynamic)?;
-    for &key in keys {
-        if let Some(value) = ctx.heap().dynamic_key_value(key) {
-            ctx.runtime.vm.stack.push_reserved(value);
-        }
-    }
-    Ok(())
-}
-
 fn get<'s>(ctx: &mut ExecCtx<'_, 's>, object: Handle<'s>, key: PropKey) -> JsResult<Handle<'s>> {
     let value = property::get_property(ctx, object, key)?;
     ctx.root(value)

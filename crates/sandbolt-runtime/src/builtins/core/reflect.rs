@@ -104,7 +104,6 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         IS_EXTENSIBLE => Ok(Value::bool(property::is_extensible(ctx, target)?)),
         OWN_KEYS => {
             let keys = property::own_property_keys(ctx, target)?;
-            root_keys(ctx, &keys)?;
             let out = ctx.new_array()?;
             let raw = ctx.get(out);
             for (index, &key) in keys.iter().enumerate() {

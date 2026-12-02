@@ -166,6 +166,7 @@ impl Runtime {
                 panic: Cell::new(None),
             };
             self.vm.stack.trace(&tracer);
+            self.vm.key_roots.trace(&tracer);
             self.vm.frames.trace(&tracer);
             for (_, result) in self.vm.construction_results.iter() {
                 result.trace(&tracer);

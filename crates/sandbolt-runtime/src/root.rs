@@ -157,6 +157,7 @@ impl Drop for Persistent {
 pub(crate) struct RootScope<'rt> {
     runtime: &'rt mut Runtime,
     base: usize,
+    key_roots: usize,
     frames: usize,
     reentry_depth: usize,
     realm: RealmId,
@@ -166,6 +167,7 @@ impl<'rt> RootScope<'rt> {
     pub(crate) fn new(runtime: &'rt mut Runtime, realm: RealmId) -> Self {
         Self {
             base: runtime.vm.stack.len(),
+            key_roots: runtime.vm.key_roots.len(),
             frames: runtime.vm.frames.len(),
             reentry_depth: runtime.vm.reentry_depth,
             runtime,
@@ -211,6 +213,7 @@ impl<'rt> RootScope<'rt> {
 impl Drop for RootScope<'_> {
     fn drop(&mut self) {
         self.runtime.vm.stack.truncate(self.base);
+        self.runtime.vm.key_roots.truncate(self.key_roots);
         self.runtime.vm.frames.truncate(self.frames);
         self.runtime.vm.reentry_depth = self.reentry_depth;
     }
@@ -336,6 +339,42 @@ impl<'s> ExecCtx<'_, 's> {
             self.runtime.vm.stack.push_reserved(value);
         }
         Ok(Args::new(start, handles.len()))
+    }
+
+    /// Keeps the dynamic keys among `keys` until this scope ends, at a cost
+    /// to the heap rather than to the stack's budget. A collection while it
+    /// makes room keeps them only if something else holds them, such as the
+    /// object they're the keys of.
+    pub(crate) fn root_keys(&mut self, keys: &[PropKey]) -> JsResult<()> {
+        self.reserve_key_roots(keys)?;
+        self.push_key_roots(keys);
+        Ok(())
+    }
+
+    /// Makes room for [`Self::push_key_roots`] of `keys`, which then can't
+    /// collect.
+    pub(crate) fn reserve_key_roots(&mut self, keys: &[PropKey]) -> JsResult<()> {
+        let heap = &self.runtime.heap;
+        let count = keys
+            .iter()
+            .filter(|&&key| heap.dynamic_key_value(key).is_some())
+            .count();
+        self.allocate(|runtime| {
+            runtime
+                .vm
+                .key_roots
+                .try_reserve(&runtime.heap.ledger, count)
+        })
+    }
+
+    /// Keeps the dynamic keys among `keys` until this scope ends, in room
+    /// [`Self::reserve_key_roots`] made.
+    pub(crate) fn push_key_roots(&mut self, keys: &[PropKey]) {
+        for &key in keys {
+            if let Some(value) = self.runtime.heap.dynamic_key_value(key) {
+                self.runtime.vm.key_roots.push_reserved(value);
+            }
+        }
     }
 
     pub(crate) fn reserve_stack(&mut self, additional: usize) -> JsResult<()> {
