@@ -7,41 +7,76 @@ use crate::NumberingSystem;
 use crate::calendar::Calendar;
 use crate::packed::{read_u32, text};
 
-const DATA: &[u8] = include_bytes!("../data/datetime.bin");
-
-const fn length(i: usize) -> usize {
-    u32::from_le_bytes([DATA[i], DATA[i + 1], DATA[i + 2], DATA[i + 3]]) as usize
-}
-
-const INDEX_END: usize = 12 + length(0);
-const ROW_END: usize = INDEX_END + length(4);
-const REF_END: usize = ROW_END + length(8);
+// Both tables share locale IDs and parent links but use separate string pools.
+static DATES: DateTable = DateTable::new(include_bytes!("../data/datetime.bin"));
+static LOCATIONS: DateTable = DateTable::new(include_bytes!("../data/zone-locations.bin"));
 
 const PARENT_ONLY: u16 = 0x8000;
 const NO_PARENT: u16 = 0x7fff;
 
-fn locales() -> &'static [[u8; 14]] {
-    DATA[12..INDEX_END].as_chunks().0
+struct DateTable {
+    index: &'static [[u8; 14]],
+    rows: &'static [u8],
+    references: &'static [[u8; 4]],
+    pool: &'static [u8],
 }
 
-fn locale_name(row: &[u8; 14]) -> &'static str {
-    text(&DATA[REF_END..], &row[..4])
-}
+impl DateTable {
+    const fn new(data: &'static [u8]) -> Self {
+        const fn length(bytes: &[u8], i: usize) -> usize {
+            u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize
+        }
+        let (header, data) = data.split_at(12);
+        let (index, data) = data.split_at(length(header, 0));
+        let (rows, data) = data.split_at(length(header, 4));
+        let (references, pool) = data.split_at(length(header, 8));
+        Self {
+            index: index.as_chunks().0,
+            rows,
+            references: references.as_chunks().0,
+            pool,
+        }
+    }
 
-fn indexed_text(id: [u8; 2]) -> &'static str {
-    let references = DATA[ROW_END..REF_END].as_chunks::<4>().0;
-    text(
-        &DATA[REF_END..],
-        &references[usize::from(u16::from_le_bytes(id))],
-    )
-}
+    fn name(&self, row: &[u8; 14]) -> &'static str {
+        text(self.pool, &row[..4])
+    }
 
-fn key(&[a, b, ..]: &[u8; 4]) -> &'static str {
-    indexed_text([a, b])
-}
+    fn find(&self, name: &str) -> Option<DateLocale> {
+        let row = self
+            .index
+            .binary_search_by(|r| self.name(r).cmp(name))
+            .ok()?;
+        Some(DateLocale(u16::try_from(row).expect("date locale index")))
+    }
 
-fn value(&[.., a, b]: &[u8; 4]) -> &'static str {
-    indexed_text([a, b])
+    fn rows(&self, locale: DateLocale) -> &'static [[u8; 4]] {
+        let row = &self.index[usize::from(locale.0)];
+        let start = read_u32(&row[4..8]) as usize;
+        let end = read_u32(&row[8..12]) as usize;
+        self.rows[start..end].as_chunks().0
+    }
+
+    fn indexed_text(&self, id: [u8; 2]) -> &'static str {
+        text(
+            self.pool,
+            &self.references[usize::from(u16::from_le_bytes(id))],
+        )
+    }
+
+    fn key(&self, &[a, b, ..]: &[u8; 4]) -> &'static str {
+        self.indexed_text([a, b])
+    }
+
+    fn value(&self, &[.., a, b]: &[u8; 4]) -> &'static str {
+        self.indexed_text([a, b])
+    }
+
+    fn local_value(&self, locale: DateLocale, name: &str) -> Option<&'static str> {
+        let rows = self.rows(locale);
+        let i = rows.binary_search_by(|r| self.key(r).cmp(name)).ok()?;
+        Some(self.value(&rows[i]))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,10 +84,7 @@ pub struct DateLocale(u16);
 
 impl DateLocale {
     fn find(name: &str) -> Option<Self> {
-        let row = locales()
-            .binary_search_by(|r| locale_name(r).cmp(name))
-            .ok()?;
-        Some(Self(u16::try_from(row).expect("date locale index")))
+        DATES.find(name)
     }
 
     pub fn lookup(locale: &Locale) -> Option<Self> {
@@ -66,11 +98,11 @@ impl DateLocale {
     }
 
     pub fn name(self) -> &'static str {
-        locale_name(self.entry())
+        DATES.name(self.entry())
     }
 
     fn entry(self) -> &'static [u8; 14] {
-        &locales()[usize::from(self.0)]
+        &DATES.index[usize::from(self.0)]
     }
 
     fn parent_field(self) -> u16 {
@@ -83,16 +115,11 @@ impl DateLocale {
     }
 
     fn rows(self) -> &'static [[u8; 4]] {
-        let row = self.entry();
-        let start = read_u32(&row[4..8]) as usize;
-        let end = read_u32(&row[8..12]) as usize;
-        DATA[INDEX_END..ROW_END][start..end].as_chunks().0
+        DATES.rows(self)
     }
 
     fn local_value(self, name: &str) -> Option<&'static str> {
-        let rows = self.rows();
-        let i = rows.binary_search_by(|r| key(r).cmp(name)).ok()?;
-        Some(value(&rows[i]))
+        DATES.local_value(self, name)
     }
 
     fn ancestors(self) -> impl Iterator<Item = Self> {
@@ -106,14 +133,43 @@ impl DateLocale {
         self.ancestors().find_map(|l| l.local_value(key))
     }
 
+    fn location_value(self, key: &str) -> Option<&'static str> {
+        self.ancestors().find_map(|l| LOCATIONS.local_value(l, key))
+    }
+
+    fn territory_name(self, region: &str) -> &str {
+        let mut key = Text::<8>::default();
+        write!(key, "t/{region}").unwrap();
+        self.location_value(key.as_str()).unwrap_or(region)
+    }
+
+    fn city_name<'a>(self, id: &'a str, buf: &'a mut Text<128>) -> &'a str {
+        let mut key = Text::<132>::default();
+        write!(key, "c/{id}").unwrap();
+        if let Some(name) = self.location_value(key.as_str()) {
+            return name;
+        }
+        let city = id.rsplit('/').next().unwrap();
+        for (i, word) in city.split('_').enumerate() {
+            if i > 0 {
+                buf.write_char(' ').unwrap();
+            }
+            buf.write_str(word).unwrap();
+        }
+        buf.as_str()
+    }
+
     fn patterns(self, calendar: Calendar) -> impl Iterator<Item = (&'static str, Pattern)> {
         self.ancestors().flat_map(move |l| {
             let rows = l.rows();
             let mut prefix = Text::<32>::default();
             write!(prefix, "{}p/", calendar_prefix(calendar)).unwrap();
-            let start = rows.partition_point(|r| key(r) < prefix.as_str());
+            let start = rows.partition_point(|r| DATES.key(r) < prefix.as_str());
             rows[start..].iter().map_while(move |row| {
-                Some((key(row).strip_prefix(prefix.as_str())?, Pattern(value(row))))
+                Some((
+                    DATES.key(row).strip_prefix(prefix.as_str())?,
+                    Pattern(DATES.value(row)),
+                ))
             })
         })
     }
@@ -186,13 +242,13 @@ impl DateLocale {
             let rows = locale.rows();
             let mut prefix = Text::<32>::default();
             write!(prefix, "{}r/", calendar_prefix(calendar)).unwrap();
-            let start = rows.partition_point(|row| key(row) < prefix.as_str());
+            let start = rows.partition_point(|row| DATES.key(row) < prefix.as_str());
             rows[start..]
                 .iter()
                 .map_while(move |row| {
-                    let name = key(row).strip_prefix(prefix.as_str())?;
+                    let name = DATES.key(row).strip_prefix(prefix.as_str())?;
                     let (skeleton, field) = name.rsplit_once('/').unwrap();
-                    Some((skeleton, field.as_bytes(), Pattern(value(row))))
+                    Some((skeleton, field.as_bytes(), Pattern(DATES.value(row))))
                 })
                 .filter_map(move |(skeleton, field, pattern)| match field {
                     [field] if *field == difference => Some((skeleton, pattern, false)),
@@ -899,16 +955,43 @@ impl Format {
         Op::Field(letter, width)
     }
 
-    pub fn uses_generic_zone(self) -> bool {
-        !self.time.omit_zone
-            && (matches!(
-                self.request.get(Field::Zone),
-                Some(Width::ShortGeneric | Width::LongGeneric)
-            ) || self
+    fn generic_zone_length(self) -> Option<bool> {
+        if self.time.omit_zone {
+            return None;
+        }
+        match self.request.get(Field::Zone) {
+            Some(Width::ShortGeneric) => Some(false),
+            Some(Width::LongGeneric) => Some(true),
+            _ => self
                 .time
                 .pattern
                 .ops()
-                .any(|op| matches!(op, Op::Field(b'v' | b'V', _))))
+                .find_map(|op| match self.adjust(op, self.time) {
+                    Op::Field(b'v' | b'V', width) => Some(width >= 4),
+                    _ => None,
+                }),
+        }
+    }
+
+    pub fn uses_generic_zone(self) -> bool {
+        self.generic_zone_length().is_some()
+    }
+
+    pub fn generic_zone_reference(
+        self,
+        zone: ZoneFields<'_>,
+        region: &str,
+    ) -> Option<&'static str> {
+        let long = self.generic_zone_length()?;
+        let meta = metazone(zone.id, zone.epoch_seconds)?;
+        if self.zone_label("z", zone.id, long, "generic").is_some()
+            || self.stable_zone_name(zone, zone.id, meta, long).is_some()
+        {
+            return None;
+        }
+        self.zone_label("m", meta.name, long, "generic")?;
+        metazone_reference(meta.name, region)
+            .filter(|reference| *reference != canonical_zone(zone.id))
     }
 
     pub fn without_zone(mut self) -> Self {
@@ -1524,6 +1607,80 @@ impl Format {
         }
     }
 
+    fn zone_label(self, kind: &str, id: &str, long: bool, variant: &str) -> Option<&'static str> {
+        let size = if long { "long" } else { "short" };
+        let mut key = Text::<160>::default();
+        write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
+        self.locale
+            .value(key.as_str())
+            .filter(|name| !name.is_empty())
+    }
+
+    fn stable_zone_name(
+        self,
+        zone: ZoneFields<'_>,
+        id: &str,
+        meta: Metazone,
+        long: bool,
+    ) -> Option<&'static str> {
+        if !zone.stable_standard || zone_daylight(Some(meta), zone.offset, zone.daylight) {
+            return None;
+        }
+        let standard = self
+            .zone_label("z", id, long, "standard")
+            .or_else(|| self.zone_label("m", meta.name, long, "standard"))?;
+        // A shared label still needs the metazone's regional reference check.
+        let shared = self
+            .zone_label("m", meta.name, long, "generic")
+            .is_some_and(|generic| {
+                standard
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .eq(generic.chars().flat_map(char::to_lowercase))
+            });
+        (!shared).then_some(standard)
+    }
+
+    fn write_generic_location(self, id: &str, buf: &mut Text<384>) -> bool {
+        let id = canonical_zone(id);
+        if zone_location_row("t", id).is_none() {
+            return false;
+        }
+        let mut city = Text::<128>::default();
+        let place = if let Some(region) = zone_location_row("p", id) {
+            self.locale.territory_name(region)
+        } else {
+            self.locale.city_name(id, &mut city)
+        };
+        let pattern = self.locale.value("z/regionFormat").unwrap_or("{0}");
+        write_zone_pattern(buf, pattern, place, "");
+        true
+    }
+
+    fn partial_location<'a>(
+        self,
+        id: &str,
+        meta: Metazone,
+        name: &str,
+        buf: &'a mut Text<384>,
+    ) -> &'a str {
+        let id = canonical_zone(id);
+        let mut city = Text::<128>::default();
+        let place = if let Some(region) = zone_location_row("t", id)
+            && metazone_reference(meta.name, region) == Some(id)
+        {
+            self.locale.territory_name(region)
+        } else {
+            self.locale.city_name(id, &mut city)
+        };
+        let pattern = self
+            .locale
+            .location_value("#fallback")
+            .expect("CLDR zone fallback pattern");
+        write_zone_pattern(buf, pattern, place, name);
+        buf.as_str()
+    }
+
     fn zone_name<'a>(
         self,
         date: DateFields,
@@ -1532,7 +1689,6 @@ impl Format {
         buf: &'a mut Text<384>,
     ) -> &'a str {
         let long = width >= 4;
-        let size = if long { "long" } else { "short" };
         if letter != b'O' && !date.zone.id.is_empty() {
             let id = if date.zone.utc {
                 "Etc/UTC"
@@ -1540,39 +1696,32 @@ impl Format {
                 date.zone.id
             };
             let meta = metazone(id, date.zone.epoch_seconds);
-            let daylight = meta
-                .and_then(|meta| meta.daylight(date.zone.offset))
-                .unwrap_or(date.zone.daylight);
-            let variant = if matches!(letter, b'v' | b'V') {
+            let daylight = zone_daylight(meta, date.zone.offset, date.zone.daylight);
+            let generic = matches!(letter, b'v' | b'V');
+            let variant = if generic {
                 "generic"
             } else if daylight {
                 "daylight"
             } else {
                 "standard"
             };
-            let mut key = Text::<128>::default();
-            let mut label = |kind, id, variant| {
-                key.clear();
-                write!(key, "{kind}/{id}/{size}/{variant}").unwrap();
-                self.locale
-                    .value(key.as_str())
-                    .filter(|name| !name.is_empty())
-            };
-            if let Some(name) = label("z", id, variant) {
+            if let Some(name) = self.zone_label("z", id, long, variant) {
                 return name;
             }
             if let Some(meta) = meta {
-                if variant == "generic"
-                    && !daylight
-                    && date.zone.stable_standard
-                    && let Some(name) =
-                        label("z", id, "standard").or_else(|| label("m", meta.name, "standard"))
-                {
+                if generic && let Some(name) = self.stable_zone_name(date.zone, id, meta, long) {
                     return name;
                 }
-                if let Some(name) = label("m", meta.name, variant) {
-                    return name;
+                if let Some(name) = self.zone_label("m", meta.name, long, variant) {
+                    return if generic && date.zone.partial_location {
+                        self.partial_location(id, meta, name, buf)
+                    } else {
+                        name
+                    };
                 }
+            }
+            if generic && self.write_generic_location(id, buf) {
+                return buf.as_str();
             }
         }
         let template = self.locale.value("z/gmtFormat").unwrap_or("GMT{0}");
@@ -1667,7 +1816,19 @@ pub struct ZoneFields<'a> {
     pub offset: i32,
     pub daylight: bool,
     pub stable_standard: bool,
+    pub partial_location: bool,
     pub epoch_seconds: i64,
+}
+
+impl ZoneFields<'_> {
+    pub fn reference_differs(self, id: &str, time: i64, offset: i32, daylight: bool) -> bool {
+        self.offset != offset
+            || zone_daylight(
+                metazone(self.id, self.epoch_seconds),
+                self.offset,
+                self.daylight,
+            ) != zone_daylight(metazone(id, time), offset, daylight)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1710,6 +1871,45 @@ impl Metazone {
             Some(true)
         } else {
             None
+        }
+    }
+}
+
+fn zone_daylight(meta: Option<Metazone>, offset: i32, daylight: bool) -> bool {
+    meta.and_then(|meta| meta.daylight(offset))
+        .unwrap_or(daylight)
+}
+
+fn zone_location_row(kind: &str, id: &str) -> Option<&'static str> {
+    let table = LOCATIONS.find("#zones").unwrap();
+    let mut key = Text::<132>::default();
+    write!(key, "{kind}/{id}").unwrap();
+    LOCATIONS.local_value(table, key.as_str())
+}
+
+fn canonical_zone(id: &str) -> &str {
+    zone_location_row("a", id).unwrap_or(id)
+}
+
+fn metazone_reference(name: &str, region: &str) -> Option<&'static str> {
+    let table = LOCATIONS.find("#zones").unwrap();
+    let mut key = Text::<64>::default();
+    write!(key, "m/{name}/{region}").unwrap();
+    LOCATIONS.local_value(table, key.as_str()).or_else(|| {
+        key.clear();
+        write!(key, "m/{name}/001").unwrap();
+        LOCATIONS.local_value(table, key.as_str())
+    })
+}
+
+fn write_zone_pattern(out: &mut impl Write, pattern: &str, location: &str, metazone: &str) {
+    for part in pattern.split_inclusive('}') {
+        if let Some(prefix) = part.strip_suffix("{0}") {
+            write!(out, "{prefix}{location}").unwrap();
+        } else if let Some(prefix) = part.strip_suffix("{1}") {
+            write!(out, "{prefix}{metazone}").unwrap();
+        } else {
+            out.write_str(part).unwrap();
         }
     }
 }
@@ -1798,6 +1998,7 @@ mod tests {
                 offset: -5 * 3600 - 30 * 60,
                 daylight: false,
                 stable_standard: false,
+                partial_location: false,
                 epoch_seconds: 0,
             },
         }
@@ -1805,11 +2006,17 @@ mod tests {
 
     #[test]
     fn date_rows_have_sorted_keys_and_valid_strings() {
-        for (i, _) in locales().iter().enumerate() {
-            let rows = DateLocale(u16::try_from(i).unwrap()).rows();
-            assert!(rows.is_sorted_by_key(key));
-            for row in rows {
-                value(row);
+        assert_eq!(DATES.index.len(), LOCATIONS.index.len());
+        for (i, (date, location)) in DATES.index.iter().zip(LOCATIONS.index).enumerate() {
+            assert_eq!(DATES.name(date), LOCATIONS.name(location));
+            assert_eq!(date[12..], location[12..]);
+            let locale = DateLocale(u16::try_from(i).unwrap());
+            for table in [&DATES, &LOCATIONS] {
+                let rows = table.rows(locale);
+                assert!(rows.is_sorted_by_key(|row| table.key(row)));
+                for row in rows {
+                    table.value(row);
+                }
             }
         }
     }
@@ -1841,8 +2048,8 @@ mod tests {
 
     #[test]
     fn formats_styles_for_every_covered_locale() {
-        for row in locales() {
-            let name = locale_name(row);
+        for row in DATES.index {
+            let name = DATES.name(row);
             if name.starts_with('#') || name == "root" {
                 continue;
             }
