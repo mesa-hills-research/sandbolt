@@ -782,6 +782,32 @@ fn a_loop_that_misses_at_once_is_given_back_quickly() {
 }
 
 #[test]
+fn a_miss_after_a_call_runs_on_without_reentering() {
+    // One string from the call makes the addition after it miss once. The
+    // loop keeps its entries: about one run per call.
+    let (out, runs) = both(
+        r#"
+        function g(i) { return i == 0 ? 'a' : i; }
+        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += g(i); return s; }
+        f(100)
+        "#,
+    );
+    assert!(out.starts_with("0a"), "{out}");
+    assert!(runs >= 99, "{runs} runs");
+    // A call of a call's result leaves at once; the first call's resume
+    // point isn't an entry.
+    let (out, runs) = both(
+        r#"
+        function h(i) { return function () { return i * 2; }; }
+        function f(n) { var s = 0; for (var i = 0; i < n; i++) s += h(i)(); return s; }
+        f(100)
+        "#,
+    );
+    assert_eq!(out, "9900");
+    assert!(runs >= 99, "{runs} runs");
+}
+
+#[test]
 fn a_loop_first_run_short_keeps_its_entry() {
     // Calls that go round only once leave by the loop's end, which doesn't
     // count against the entry.

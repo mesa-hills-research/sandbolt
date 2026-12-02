@@ -787,7 +787,7 @@ pub(super) fn run(
             }
             SlotOp::GetField { d, o, ic } => {
                 let ic = usize::from(ic);
-                let value = super::cache::get_field(
+                let value = read_field(
                     heap,
                     function,
                     &caches[ic],
@@ -799,31 +799,16 @@ pub(super) fn run(
             }
             SlotOp::GetVar { d, ic } => {
                 let ic = usize::from(ic);
-                let object = heap.object(global);
-                let binding = super::cache::global_slot(
+                let value = read_global(
                     heap,
                     function,
                     &caches[ic],
                     atoms[ic],
-                    object,
-                    false,
-                    false,
+                    global,
                     epoch,
                     modules,
                     frame.realm,
                 );
-                let value = match binding {
-                    Some(super::cache::GlobalBinding::Property { slot, .. }) => {
-                        Some(object.props[slot])
-                    }
-                    Some(super::cache::GlobalBinding::Lexical { binding, .. }) => {
-                        match heap.var_refs.get(binding).map(|v| v.state) {
-                            Some(VarRefState::Closed(v)) if v != Value::UNINITIALIZED => Some(v),
-                            _ => None,
-                        }
-                    }
-                    None => None,
-                };
                 set!(d, value, cur);
             }
             SlotOp::This { d } => {
@@ -936,6 +921,48 @@ pub(super) fn run(
         ip: (rec.fast_ip != u32::MAX).then_some(rec.fast_ip as usize),
         raw: missed && rec.fast_ip == u32::MAX,
     })
+}
+
+/// A property read through a fast program's read cache, kept out of the
+/// dispatch loop.
+#[inline(never)]
+fn read_field(
+    heap: &crate::heap::Heap,
+    function: &CompiledFunc,
+    cell: &Cell<crate::vm::InlineCache>,
+    atom: UnitAtom,
+    object: Value,
+    realm: RealmId,
+) -> Option<Value> {
+    super::cache::get_field(heap, function, cell, atom, object, realm)
+}
+
+/// A global variable read through a fast program's global cache, kept out
+/// of the dispatch loop.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn read_global(
+    heap: &crate::heap::Heap,
+    function: &CompiledFunc,
+    cell: &Cell<crate::vm::InlineCache>,
+    atom: UnitAtom,
+    global: ObjId,
+    epoch: usize,
+    modules: &[ModId],
+    realm: RealmId,
+) -> Option<Value> {
+    let object = heap.object(global);
+    match super::cache::global_slot(
+        heap, function, cell, atom, object, false, false, epoch, modules, realm,
+    )? {
+        super::cache::GlobalBinding::Property { slot, .. } => Some(object.props[slot]),
+        super::cache::GlobalBinding::Lexical { binding, .. } => {
+            match heap.var_refs.get(binding)?.state {
+                VarRefState::Closed(v) if v != Value::UNINITIALIZED => Some(v),
+                _ => None,
+            }
+        }
+    }
 }
 
 /// An element of a dense array or a typed array, as the fast loop's
@@ -1591,13 +1618,17 @@ impl<'a> Lowering<'a> {
         let first_exit = self.exits.len();
         self.body(head, latch).ok()?;
         // An edge continues in the fast program at its target, and so does a
-        // miss at a fast instruction other than the head, which runs the
-        // missed instruction.
+        // miss, which runs the missed instruction there. The fast ops at the
+        // entries become EnterSlot, so a miss at one runs the raw instruction
+        // instead, and an edge there would come straight back.
         let head_pc = self.raw[head].0;
+        let entry_pc = |pc: u32| pc == head_pc || self.resumes.iter().any(|&(_, at, _)| at == pc);
         for rec in &mut self.exits[first_exit..] {
-            if (rec.edge || rec.pc != head_pc)
-                && let Ok(ip) = fast.orig_pcs.binary_search(&rec.pc)
-            {
+            if entry_pc(rec.pc) {
+                if rec.edge {
+                    return None;
+                }
+            } else if let Ok(ip) = fast.orig_pcs.binary_search(&rec.pc) {
                 rec.fast_ip = ip as u32;
             }
         }
@@ -1679,8 +1710,11 @@ impl<'a> Lowering<'a> {
             }
             let step = self.lower(head + i)?;
             live = falls_through(self.raw[head + i + step - 1].1.opcode);
+            // A call right after a call leaves the slot program at once, so
+            // it isn't an entry.
             if let Some(depth) = self.resume.take()
                 && i + step < n
+                && !is_call(self.raw[head + i + step].1.opcode)
             {
                 let ip = u16::try_from(self.ops.len()).map_err(|_| Reject)?;
                 self.resumes.push((ip, self.raw[head + i + step].0, depth));
@@ -2718,6 +2752,14 @@ fn ic_sites(raw: &[(u32, Instruction)], fast: &FastProgram) -> Vec<(u32, u16)> {
     }
     sites.sort_unstable();
     sites
+}
+
+fn is_call(op: Opcode) -> bool {
+    use Opcode::*;
+    matches!(
+        op,
+        Call | Call0 | Call1 | Call2 | Call3 | CallMethod | CallConstructor
+    )
 }
 
 /// Whether `inst` reads property `length`.
