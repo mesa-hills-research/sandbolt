@@ -361,6 +361,17 @@ fn shell_results_follow_v8() {
         "try { quit(0); } catch (_) { throw Error('quit was caught'); }",
     );
     assert_eq!(run(Suite::Mjsunit, js), Outcome::Pass);
+    let module = "test/mjsunit/entry.mjs";
+    write(module, "await new Promise(resolve => setTimeout(resolve));");
+    assert_eq!(run(Suite::Mjsunit, module), Outcome::Pass);
+    write(
+        module,
+        "await new Promise(() => {}); throw Error('unreachable');",
+    );
+    assert_eq!(
+        run(Suite::Mjsunit, module),
+        Outcome::Fail("module evaluation is still pending".into())
+    );
 
     let moz = "test/mozilla/data/ecma/case-n.js";
     write(
@@ -374,6 +385,14 @@ fn shell_results_follow_v8() {
         "if (order === 'MDE') print('FAILED! negative assertion');",
     );
     assert_eq!(run(Suite::Mozilla, moz), Outcome::Pass);
+    write(moz, "quit();");
+    assert!(matches!(run(Suite::Mozilla, moz), Outcome::Fail(_)));
+    let moz = "test/mozilla/data/ecma/case.js";
+    write(moz, "print('FAILED! assertion'); quit();");
+    assert_eq!(
+        run(Suite::Mozilla, moz),
+        Outcome::Fail("FAILED! assertion".into())
+    );
 
     let webkit = "test/webkit/case.js";
     write("test/webkit/resources/standalone-pre.js", "print('PRE');");
@@ -384,7 +403,7 @@ fn shell_results_follow_v8() {
     );
     write(webkit, "print('PASS', 42);");
     assert_eq!(run(Suite::WebKit, webkit), Outcome::Pass);
-    write(webkit, "print('FAIL', 42);");
+    write(webkit, "print('FAIL', 42); quit(0);");
     assert!(matches!(run(Suite::WebKit, webkit), Outcome::Fail(_)));
     write(
         js,

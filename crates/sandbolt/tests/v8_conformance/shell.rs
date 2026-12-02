@@ -309,7 +309,16 @@ impl Shell {
 
     fn script(&mut self, name: &str, source: &str, module: bool) -> Result<(), EngineError> {
         self.engine.eval(source, options(name, module))?;
-        self.engine.run_jobs()
+        self.engine.run_jobs()?;
+        if module {
+            self.pump_tasks()?;
+            if self.engine.has_pending_module_evaluations() {
+                return Err(EngineError::Failed(
+                    "module evaluation is still pending".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn next_task(&mut self) -> Result<bool, EngineError> {
@@ -323,12 +332,17 @@ impl Shell {
     }
 
     fn drain(&mut self) -> Result<(), EngineError> {
+        self.pump_tasks()?;
+        self.engine.check_unhandled_rejections()
+    }
+
+    fn pump_tasks(&mut self) -> Result<(), EngineError> {
         loop {
             let ran_task = self.next_task()?;
             self.engine.run_jobs()?;
             if !ran_task {
                 if !self.engine.runtime().has_pending_async_waits() {
-                    return self.engine.check_unhandled_rejections();
+                    return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -452,20 +466,26 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
     if matches!(exit, Some(Exit::GcArguments)) {
         return Outcome::Skip("requires V8 gc with arguments".into());
     }
+    let negative_mozilla = suite == Suite::Mozilla && file.ends_with("-n.js");
     if let Some(Exit::Quit(code)) = exit {
-        return if code == 0 {
-            Outcome::Pass
-        } else {
-            Outcome::Fail(format!("quit({code})"))
-        };
-    }
-    if result == Err(EngineError::Interrupted) {
+        if code != 0 {
+            return if negative_mozilla {
+                Outcome::Pass
+            } else {
+                Outcome::Fail(format!("quit({code})"))
+            };
+        }
+        if suite == Suite::Mjsunit {
+            return Outcome::Pass;
+        }
+        // A successful exit still has stdout to check in Mozilla and WebKit.
+        result = Ok(());
+    } else if result == Err(EngineError::Interrupted) {
         return Outcome::Timeout;
-    }
-    if helper_failed {
+    } else if helper_failed {
         return Outcome::broken(reason(result.unwrap_err(), file));
     }
-    let expect_throw = directives.throws || (suite == Suite::Mozilla && file.ends_with("-n.js"));
+    let expect_throw = directives.throws || negative_mozilla;
     if let Err(error) = result {
         return if expect_throw && matches!(error, EngineError::Thrown { .. }) {
             Outcome::Pass

@@ -537,6 +537,19 @@ impl JsEngine {
         self.run_jobs_detailed().map_err(|e| e.error)
     }
 
+    /// Whether a module started by the host is still evaluating.
+    #[cfg(feature = "internal")]
+    pub fn has_pending_module_evaluations(&self) -> bool {
+        self.runtime.modules.iter().any(|&id| {
+            let record = self.runtime.heap.modules.get(id).expect("rooted module");
+            record.waiting_host
+                && !matches!(
+                    record.status,
+                    crate::vm::ModuleStatus::Evaluated | crate::vm::ModuleStatus::Error
+                )
+        })
+    }
+
     pub fn run_jobs_detailed(&mut self) -> Result<(), EvalFailure> {
         self.entry(|engine| {
             engine.begin_eval()?;
