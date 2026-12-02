@@ -1,5 +1,8 @@
 use crate::alloc::Budget;
-use crate::bytecode::{CompiledPlan, HEADER, Header, Op, atom_effects, read32, register_count};
+use crate::bytecode::{
+    BYTE_CAPTURE_MAX, CompiledPlan, HEADER, Header, MAX_CAPTURES, Op, atom_effects, read32,
+    register_count,
+};
 use crate::class::{Atom, Set};
 use crate::escape::{is_high, is_low, join_surrogates, parse_escape, wtf8};
 use crate::{CompiledRegExp, RegExpError, RegExpFlags, RegExpHost, canonicalize};
@@ -18,10 +21,11 @@ pub(crate) struct Compiler<'p, 'h> {
     pub(crate) budget: Budget<'h>,
     code: Vec<u8>,
     names: Vec<u8>,
-    name_positions: Vec<usize>,
-    captures: u8,
+    name_index: NameIndex,
+    /// Captures so far, capture zero included.
+    captures: u16,
     name_table_scope: u8,
-    total: Option<(u8, bool)>,
+    total: Option<(u16, bool)>,
     named: bool,
     flags: RegExpFlags,
     mods: u16,
@@ -31,7 +35,7 @@ pub(crate) struct Compiler<'p, 'h> {
 #[derive(Clone, Copy)]
 struct Term {
     start: usize,
-    capture: u8,
+    capture: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +77,7 @@ pub(crate) fn compile(
         budget: Budget::new(host),
         code: Vec::new(),
         names: Vec::new(),
-        name_positions: Vec::new(),
+        name_index: NameIndex::default(),
         captures: 1,
         name_table_scope: 0,
         total: None,
@@ -90,20 +94,25 @@ pub(crate) fn compile(
         c.branch(Op::Goto, loop_at)?;
         c.patch(split, c.code.len());
     }
-    c.arg8(Op::SaveStart, 0)?;
+    c.save(Op::SaveStart, 0)?;
     c.parse()?;
-    c.budget.free(std::mem::take(&mut c.name_positions));
-    c.arg8(Op::SaveEnd, 0)?;
+    c.name_index.free(&mut c.budget);
+    c.save(Op::SaveEnd, 0)?;
     c.op(Op::Match)?;
     if c.at(0) != 0 {
         return Err(syntax("extraneous characters at the end"));
     }
     let registers = register_count(&mut c.code[HEADER..])
         .ok_or_else(|| syntax("too many imbricated quantifiers"))?;
-    c.code[2] = c.captures;
     c.code[3] = registers;
     let body_len = (c.code.len() - HEADER) as u32;
     c.code[4..8].copy_from_slice(&body_len.to_ne_bytes());
+    if let Ok(count) = u8::try_from(c.captures) {
+        c.code[2] = count;
+    } else {
+        // Jumps are relative to the body, so it can move.
+        c.insert(HEADER, &c.captures.to_ne_bytes())?;
+    }
     if c.named {
         c.check_size(c.names.len())?;
         c.budget.extend(&mut c.code, &c.names)?;
@@ -116,10 +125,115 @@ pub(crate) fn compile(
     Ok(CompiledRegExp {
         bytecode: c.code,
         flags: c.flags,
-        capture_count: u16::from(c.captures),
+        capture_count: c.captures,
         group_names,
         plan,
     })
+}
+
+/// A named group, as the index keeps it.
+#[derive(Clone, Copy, Default)]
+struct NamedGroup {
+    capture: u16,
+    /// Where its name starts in the names table.
+    name: u32,
+    /// Where its name starts in the pattern.
+    position: usize,
+}
+
+/// The named groups so far, found by name in constant time. Open addressing
+/// over the distinct names holds the latest group with each name, 0 marking
+/// a free slot, and each group links to the one before it with its name.
+#[derive(Default)]
+struct NameIndex {
+    slots: Vec<u16>,
+    distinct: usize,
+    /// By capture number, with the capture of the previous group of the
+    /// same name, 0 for none.
+    groups: Vec<(NamedGroup, u16)>,
+}
+
+impl NameIndex {
+    fn start(&self, name: &[u8]) -> usize {
+        // FNV-1a.
+        let hash = name.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        hash as usize & (self.slots.len() - 1)
+    }
+
+    fn name<'a>(&self, names: &'a [u8], capture: u16) -> &'a [u8] {
+        name_at(names, self.groups[usize::from(capture)].0.name as usize)
+    }
+
+    /// The slot that holds `name`, or the free slot where it would go.
+    fn slot(&self, names: &[u8], name: &[u8]) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut i = self.start(name);
+        while self.slots[i] != 0 && self.name(names, self.slots[i]) != name {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+
+    /// The latest group named `name`.
+    fn latest(&self, names: &[u8], name: &[u8]) -> Option<NamedGroup> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let capture = self.slots[self.slot(names, name)];
+        (capture != 0).then(|| self.groups[usize::from(capture)].0)
+    }
+
+    /// The captures of the groups named `name`, latest first.
+    fn all<'a>(&'a self, names: &[u8], name: &[u8]) -> impl Iterator<Item = u16> + 'a {
+        let mut capture = self.latest(names, name).map_or(0, |group| group.capture);
+        std::iter::from_fn(move || {
+            let current = capture;
+            capture = self.groups.get(usize::from(current))?.1;
+            (current != 0).then_some(current)
+        })
+    }
+
+    fn insert(&mut self, budget: &mut Budget<'_>, names: &[u8], group: NamedGroup) -> Result<()> {
+        let capture = usize::from(group.capture);
+        if self.groups.len() <= capture {
+            let more = capture + 1 - self.groups.len();
+            budget.reserve(&mut self.groups, more)?;
+            self.groups.resize(capture + 1, (NamedGroup::default(), 0));
+        }
+        if (self.distinct + 1) * 2 > self.slots.len() {
+            let mut slots = Vec::new();
+            let size = (self.slots.len() * 2).max(16);
+            budget.reserve(&mut slots, size)?;
+            slots.resize(size, 0);
+            let old = std::mem::replace(&mut self.slots, slots);
+            for &latest in old.iter().filter(|&&latest| latest != 0) {
+                let i = self.slot(names, self.name(names, latest));
+                self.slots[i] = latest;
+            }
+            budget.free(old);
+        }
+        let i = self.slot(names, name_at(names, group.name as usize));
+        let previous = self.slots[i];
+        if previous == 0 {
+            self.distinct += 1;
+        }
+        self.groups[capture] = (group, previous);
+        self.slots[i] = group.capture;
+        Ok(())
+    }
+
+    fn free(&mut self, budget: &mut Budget<'_>) {
+        budget.free(std::mem::take(&mut self.slots));
+        budget.free(std::mem::take(&mut self.groups));
+    }
+}
+
+/// The name starting at `offset` in the names table.
+fn name_at(names: &[u8], offset: usize) -> &[u8] {
+    let tail = &names[offset..];
+    &tail[..tail.iter().position(|&b| b == 0).expect("terminated name")]
 }
 
 pub(crate) fn collect_names(
@@ -222,6 +336,22 @@ impl Compiler<'_, '_> {
 
     fn arg8(&mut self, op: Op, arg: u8) -> Result<()> {
         self.emit(&[op as u8, arg])
+    }
+
+    /// `SaveStart` or `SaveEnd`, in the `u16` form if the capture needs it.
+    fn save(&mut self, op: Op, capture: u16) -> Result<()> {
+        match u8::try_from(capture) {
+            Ok(byte) if usize::from(byte) <= BYTE_CAPTURE_MAX => self.arg8(op, byte),
+            _ => {
+                let wide = if op == Op::SaveStart {
+                    Op::SaveStart16
+                } else {
+                    Op::SaveEnd16
+                };
+                let [lo, hi] = capture.to_ne_bytes();
+                self.emit(&[wide as u8, lo, hi])
+            }
+        }
     }
 
     fn arg32(&mut self, op: Op, arg: u32) -> Result<usize> {
@@ -402,7 +532,7 @@ impl Compiler<'_, '_> {
                         Some(term)
                     }
                     Group::Capture { term, backward } => {
-                        self.arg8(
+                        self.save(
                             if backward { Op::SaveStart } else { Op::SaveEnd },
                             term.capture,
                         )?;
@@ -460,6 +590,7 @@ impl Compiler<'_, '_> {
     fn group(&mut self, term: Term, frames: &[Frame]) -> Result<(Group, bool)> {
         let backward = frames.last().expect("group frame").backward;
         let mut name = [0; 128];
+        let mut position = 0;
         let len = if !self.eat(b'?') {
             0
         } else {
@@ -495,21 +626,22 @@ impl Compiler<'_, '_> {
                     let (end, len) = group_name(self.pattern, self.pos, &mut name)
                         .ok_or_else(|| syntax("invalid group name"))?;
                     // Two captures are exclusive only if an enclosing disjunction
-                    // contains the earlier name in a different alternative.
+                    // contains the earlier name in a different alternative. The
+                    // earlier groups with this name are exclusive with each other,
+                    // so if the latest is exclusive with this one, all of them are.
                     let overlaps = self
-                        .known_names()
-                        .filter(|name| !name.is_empty())
-                        .zip(&self.name_positions)
-                        .any(|(prior_name, &pos)| {
-                            prior_name == &name[..len]
-                                && !frames.iter().any(|frame| {
-                                    (frame.pattern_start..frame.alternative_start).contains(&pos)
-                                })
+                        .name_index
+                        .latest(&self.names, &name[..len])
+                        .is_some_and(|latest| {
+                            !frames.iter().any(|frame| {
+                                (frame.pattern_start..frame.alternative_start)
+                                    .contains(&latest.position)
+                            })
                         });
                     if overlaps {
                         return Err(syntax("duplicate group name"));
                     }
-                    self.budget.push(&mut self.name_positions, self.pos)?;
+                    position = self.pos;
                     self.pos = end;
                     self.named = true;
                     len
@@ -517,14 +649,26 @@ impl Compiler<'_, '_> {
                 _ => return Err(syntax("invalid group")),
             }
         };
-        if self.captures == u8::MAX {
+        if usize::from(self.captures) == MAX_CAPTURES {
             return Err(syntax("too many captures"));
         }
+        let offset = self.names.len();
         self.budget.extend(&mut self.names, &name[..len])?;
         // Keep libregexp’s byte format without using this counter to validate names.
         let scope = if len != 0 { self.name_table_scope } else { 0 };
         self.budget.extend(&mut self.names, &[0, scope])?;
-        self.arg8(
+        if len != 0 {
+            self.name_index.insert(
+                &mut self.budget,
+                &self.names,
+                NamedGroup {
+                    capture: self.captures,
+                    name: offset as u32,
+                    position,
+                },
+            )?;
+        }
+        self.save(
             if backward { Op::SaveEnd } else { Op::SaveStart },
             self.captures,
         )?;
@@ -629,10 +773,10 @@ impl Compiler<'_, '_> {
                 b'1'..=b'9' => {
                     self.pos += 1;
                     if let Some((c, next)) = digits(self.pattern, self.pos, false)
-                        && (c < u32::from(self.captures) || c < u32::from(self.total().0))
+                        && (c < u32::from(self.captures) || c < u32::from(self.total()?.0))
                     {
                         self.pos = next;
-                        self.ref_op(backward, &[c as u8])?;
+                        self.ref_op(backward, &[c as u16])?;
                         return Ok(true);
                     }
                     if self.unicode() {
@@ -675,16 +819,6 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    fn known_names(&self) -> impl Iterator<Item = &[u8]> {
-        let mut names = self.names.as_slice();
-        std::iter::from_fn(move || {
-            let len = names.iter().position(|&b| b == 0)?;
-            let name = &names[..len];
-            names = &names[len + 2..];
-            Some(name)
-        })
-    }
-
     fn named_ref(&mut self, backward: bool) -> Result<bool> {
         let mut name = [0; 128];
         let parsed = if self.at(2) == b'<' {
@@ -692,58 +826,102 @@ impl Compiler<'_, '_> {
         } else {
             Err("expecting group name")
         };
-        let mut refs = [0; 254];
-        let mut count = 0;
         let error = match parsed {
             Ok((pos, len)) => {
-                let name = &name[..len];
-                for (i, known) in self.known_names().enumerate() {
-                    if known == name {
-                        refs[count] = (i + 1) as u8;
-                        count += 1;
+                let mut refs = Vec::new();
+                let result = match self.named_refs(&name[..len], &mut refs) {
+                    Ok(()) if refs.is_empty() => Ok(false),
+                    Ok(()) => {
+                        self.pos = pos;
+                        self.ref_op(backward, &refs).map(|()| true)
                     }
-                }
-                if count == 0 {
-                    count = scan_captures(self.pattern, Some((name, &mut refs))).2;
-                }
-                if count != 0 {
-                    self.pos = pos;
-                    self.ref_op(backward, &refs[..count])?;
+                    Err(error) => Err(error),
+                };
+                self.budget.free(refs);
+                if result? {
                     return Ok(true);
                 }
                 "group name not defined"
             }
             Err(error) => error,
         };
-        if self.unicode() || self.has_named() {
+        if self.unicode() || self.has_named()? {
             Err(syntax(error))
         } else {
             Ok(false)
         }
     }
 
-    fn ref_op(&mut self, backward: bool, refs: &[u8]) -> Result<()> {
-        self.arg8(
-            match (backward, self.ignore_case()) {
-                (false, false) => Op::BackRef,
-                (false, true) => Op::BackRefI,
-                (true, false) => Op::BackwardRef,
-                (true, true) => Op::BackwardRefI,
-            },
-            refs.len() as u8,
-        )?;
-        self.emit(refs)
+    /// Adds the numbers of the groups named `name` to `refs`, in order.
+    fn named_refs(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
+        for capture in self.name_index.all(&self.names, name) {
+            self.budget.push(refs, capture)?;
+        }
+        if refs.is_empty() {
+            // Groups later in the pattern.
+            scan_captures(self.pattern, Some((name, refs, &mut self.budget)))?;
+        }
+        // libregexp lists them in order.
+        refs.sort_unstable();
+        Ok(())
     }
 
-    fn total(&mut self) -> (u8, bool) {
-        *self.total.get_or_insert_with(|| {
-            let (count, named, _) = scan_captures(self.pattern, None);
-            (count, named)
-        })
+    /// A backreference to the first of `refs` that is set, in the `u16` form
+    /// if a capture needs it.
+    fn ref_op(&mut self, backward: bool, refs: &[u16]) -> Result<()> {
+        let op = match (backward, self.ignore_case()) {
+            (false, false) => Op::BackRef,
+            (false, true) => Op::BackRefI,
+            (true, false) => Op::BackwardRef,
+            (true, true) => Op::BackwardRefI,
+        };
+        if refs.iter().all(|&i| usize::from(i) <= BYTE_CAPTURE_MAX) {
+            // At most 254 captures can share a name here.
+            self.arg8(op, refs.len() as u8)?;
+            for &i in refs {
+                self.emit(&[i as u8])?;
+            }
+            return Ok(());
+        }
+        let wide = match op {
+            Op::BackRef => Op::BackRef16,
+            Op::BackRefI => Op::BackRefI16,
+            Op::BackwardRef => Op::BackwardRef16,
+            _ => Op::BackwardRefI16,
+        };
+        self.op(wide)?;
+        // A pattern has at most 32,767 groups, so the count fits.
+        self.emit(&(refs.len() as u16).to_ne_bytes())?;
+        for &i in refs {
+            self.emit(&i.to_ne_bytes())?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn has_named(&mut self) -> bool {
-        self.named || self.total().1
+    /// `SaveReset` of captures `from..=to`, in the `u16` form if `to` needs it.
+    fn reset_op(from: u16, to: u16) -> ([u8; 5], usize) {
+        match u8::try_from(to) {
+            Ok(to) if usize::from(to) <= BYTE_CAPTURE_MAX => {
+                ([Op::SaveReset as u8, from as u8, to, 0, 0], 3)
+            }
+            _ => {
+                let ([a, b], [c, d]) = (from.to_ne_bytes(), to.to_ne_bytes());
+                ([Op::SaveReset16 as u8, a, b, c, d], 5)
+            }
+        }
+    }
+
+    fn total(&mut self) -> Result<(u16, bool)> {
+        if let Some(total) = self.total {
+            return Ok(total);
+        }
+        let total = scan_captures(self.pattern, None)?;
+        self.total = Some(total);
+        Ok(total)
+    }
+
+    pub(crate) fn has_named(&mut self) -> Result<bool> {
+        Ok(self.named || self.total()?.1)
     }
 
     fn looks_like_repeat(&self) -> bool {
@@ -805,13 +983,14 @@ impl Compiler<'_, '_> {
         let mut start = term.start;
         let (mut check, reset_each) = atom_effects(&self.code[start..]);
         let has_captures = term.capture != self.captures;
-        let reset = [Op::SaveReset as u8, term.capture, self.captures - 1];
+        let (reset, reset_len) = Self::reset_op(term.capture, self.captures - 1);
+        let reset = &reset[..reset_len];
         if reset_each && has_captures {
-            self.insert(start, &reset)?;
+            self.insert(start, reset)?;
         }
         if min == 0 {
             if !reset_each && has_captures {
-                self.insert(start, &reset)?;
+                self.insert(start, reset)?;
                 start += reset.len();
             }
             if max == 0 {
@@ -932,25 +1111,29 @@ fn group_name(bytes: &[u8], mut pos: usize, name: &mut [u8; 128]) -> Option<(usi
     }
 }
 
-fn scan_captures(pattern: &[u8], mut lookup: Option<(&[u8], &mut [u8; 254])>) -> (u8, bool, usize) {
+/// Counts the captures in the whole pattern, capture zero included, up to
+/// the limit, and says whether any group is named. With `lookup`, also adds
+/// the number of each group with the given name to the list.
+fn scan_captures(
+    pattern: &[u8],
+    mut lookup: Option<(&[u8], &mut Vec<u16>, &mut Budget<'_>)>,
+) -> Result<(u16, bool)> {
     let at = |i| pattern.get(i).copied().unwrap_or(0);
     let mut pos = 0;
-    let mut capture = 1;
+    let mut capture = 1u16;
     let mut named = false;
-    let mut found = 0;
     let mut name = [0; 128];
     while pos < pattern.len() {
         match at(pos) {
             b'(' if at(pos + 1) != b'?' => capture += 1,
             b'(' if at(pos + 2) == b'<' && !matches!(at(pos + 3), b'=' | b'!') => {
                 named = true;
-                if let Some((target, refs)) = &mut lookup {
+                if let Some((target, refs, budget)) = &mut lookup {
                     pos += 3;
                     if let Some((end, len)) = group_name(pattern, pos, &mut name) {
                         pos = end;
                         if *target == &name[..len] {
-                            refs[found] = capture;
-                            found += 1;
+                            budget.push(refs, capture)?;
                         }
                     }
                 }
@@ -968,12 +1151,12 @@ fn scan_captures(pattern: &[u8], mut lookup: Option<(&[u8], &mut [u8; 254])>) ->
             }
             _ => {}
         }
-        if capture == u8::MAX {
+        if usize::from(capture) == MAX_CAPTURES {
             break;
         }
         pos += 1;
     }
-    (capture, named, found)
+    Ok((capture, named))
 }
 
 fn sort_by_length(tab: &mut [&[u32]]) {

@@ -3,6 +3,15 @@ use crate::program::{self, Program};
 use crate::{RegExpError, RegExpFlags};
 
 pub(crate) const HEADER: usize = 8;
+/// A count of more than 255 captures follows the header as a `u16`, and the
+/// header's count byte is 0.
+pub(crate) const WIDE_COUNT: usize = 2;
+/// The most captures a pattern can have, capture zero included. V8 allows
+/// 32,767 groups (`RegExpMacroAssembler::kMaxCaptures`).
+pub(crate) const MAX_CAPTURES: usize = 32_768;
+/// The highest capture number an instruction's one-byte form holds. Higher
+/// numbers use the `u16` forms (`SaveStart16` and the rest).
+pub(crate) const BYTE_CAPTURE_MAX: usize = 254;
 pub(crate) const FAST_LITERAL_MAX: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +185,8 @@ opcodes! {
     BackRef = 2, BackRefI = 2, BackwardRef = 2, BackwardRefI = 2,
     Range = 3, RangeI = 3, Range32 = 3, Range32I = 3,
     Look = 5, NegLook = 5, SetCharPos = 2, CheckAdvance = 2, Prev = 1,
+    SaveStart16 = 3, SaveEnd16 = 3, SaveReset16 = 5,
+    BackRef16 = 3, BackRefI16 = 3, BackwardRef16 = 3, BackwardRefI16 = 3,
 }
 
 impl Op {
@@ -189,6 +200,9 @@ impl Op {
             Self::Range32 | Self::Range32I => usize::from(read16(bytes, pc + 1)) * 8,
             Self::BackRef | Self::BackRefI | Self::BackwardRef | Self::BackwardRefI => {
                 usize::from(bytes[pc + 1])
+            }
+            Self::BackRef16 | Self::BackRefI16 | Self::BackwardRef16 | Self::BackwardRefI16 => {
+                usize::from(read16(bytes, pc + 1)) * 2
             }
             _ => 0,
         };
@@ -235,11 +249,21 @@ impl<'a> Header<'a> {
         if bytes.len() < HEADER {
             return None;
         }
-        let end = HEADER.checked_add(read32(bytes, 4) as usize)?;
-        let body = bytes.get(HEADER..end)?;
+        let (captures, start) = if bytes[2] != 0 {
+            (usize::from(bytes[2]), HEADER)
+        } else {
+            let count = usize::from(read16(bytes.get(..HEADER + WIDE_COUNT)?, HEADER));
+            // Only a count a byte can't hold takes this form.
+            if count <= usize::from(u8::MAX) {
+                return None;
+            }
+            (count, HEADER + WIDE_COUNT)
+        };
+        let end = start.checked_add(read32(bytes, 4) as usize)?;
+        let body = bytes.get(start..end)?;
         Some(Self {
             flags: RegExpFlags(read16(bytes, 0)),
-            captures: usize::from(bytes[2]),
+            captures,
             registers: usize::from(bytes[3]),
             body,
             names: &bytes[end..],
@@ -274,7 +298,7 @@ pub(crate) fn validate<'a>(
     use Op::*;
     let invalid = RegExpError::InvalidBytecode;
     let h = Header::parse(bytes).ok_or(invalid.clone())?;
-    if h.captures == 0 || h.body.last() != Some(&(Match as u8)) {
+    if h.captures == 0 || h.captures > MAX_CAPTURES || h.body.last() != Some(&(Match as u8)) {
         return Err(invalid);
     }
     if h.flags.contains(RegExpFlags::NAMED_GROUPS) {
@@ -300,12 +324,15 @@ pub(crate) fn validate<'a>(
         let end = op.end(h.body, pc).ok_or(invalid.clone())?;
         boundaries[pc / 8] |= 1 << (pc % 8);
         let argument = || usize::from(h.body[pc + 1]);
+        let wide = |at| usize::from(read16(h.body, at));
         let valid = match op {
             SaveStart | SaveEnd => argument() < h.captures,
+            SaveStart16 | SaveEnd16 => wide(pc + 1) < h.captures,
             SaveReset => {
                 argument() <= usize::from(h.body[pc + 2])
                     && usize::from(h.body[pc + 2]) < h.captures
             }
+            SaveReset16 => wide(pc + 1) <= wide(pc + 3) && wide(pc + 3) < h.captures,
             SetI32 | SetCharPos | CheckAdvance | Loop | LoopSplitGoto | LoopSplitNext => {
                 argument() < h.registers
             }
@@ -315,6 +342,9 @@ pub(crate) fn validate<'a>(
                     && h.body[pc + 2..end]
                         .iter()
                         .all(|&i| usize::from(i) < h.captures)
+            }
+            BackRef16 | BackRefI16 | BackwardRef16 | BackwardRefI16 => {
+                wide(pc + 1) > 0 && (pc + 3..end).step_by(2).all(|at| wide(at) < h.captures)
             }
             Range | RangeI | Range32 | Range32I => {
                 check_ranges(h.body, pc + 3, end, matches!(op, Range32 | Range32I))
@@ -411,8 +441,9 @@ pub(crate) fn atom_effects(bytes: &[u8]) -> (bool, bool) {
             | Space | NotSpace => advance_check = false,
             LineStart | LineStartM | LineEnd | LineEndM | SetI32 | SetCharPos | WordBoundary
             | WordBoundaryI | NotWordBoundary | NotWordBoundaryI | Prev | SaveStart | SaveEnd
-            | SaveReset => {}
-            BackRef | BackRefI | BackwardRef | BackwardRefI => reset_captures = true,
+            | SaveReset | SaveStart16 | SaveEnd16 | SaveReset16 => {}
+            BackRef | BackRefI | BackwardRef | BackwardRefI | BackRef16 | BackRefI16
+            | BackwardRef16 | BackwardRefI16 => reset_captures = true,
             _ => return (advance_check, true),
         }
         pc = op.end(bytes, pc).expect("emitted operands");

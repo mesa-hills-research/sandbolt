@@ -15,6 +15,11 @@ const MISSING: usize = usize::MAX;
 const INLINE_SLOTS: usize = 16;
 const INLINE_FRAMES: usize = 16;
 const INLINE_UNDO: usize = 16;
+/// Slots a `SaveReset` clears, or captures a `BackRef` looks through, per
+/// tick. Below 255 captures one instruction stays one tick, and above it no
+/// instruction does more work per tick than one could there.
+const SLOTS_PER_TICK: u32 = 512;
+const REFS_PER_TICK: usize = 256;
 
 // The matching state counts against the host's stack as libregexp's layout
 // would take it: a slot is a word, a choice point five and an undo entry two.
@@ -1030,8 +1035,17 @@ impl Vm<'_, '_> {
                     true
                 }
                 Inst::SaveReset { from, to } => {
-                    for i in from..to {
-                        self.write(i as usize, MISSING, false)?;
+                    let mut at = from;
+                    loop {
+                        let end = to.min(at.saturating_add(SLOTS_PER_TICK));
+                        for i in at..end {
+                            self.write(i as usize, MISSING, false)?;
+                        }
+                        if end == to {
+                            break;
+                        }
+                        at = end;
+                        self.tick()?;
                     }
                     true
                 }
@@ -1159,13 +1173,16 @@ impl Vm<'_, '_> {
     fn backrefs<T: Text>(
         &mut self,
         text: T,
-        refs: &[u8],
+        refs: &[u16],
         mut pos: usize,
         backward: bool,
         ignore: bool,
     ) -> Result<Option<usize>> {
         let unicode = self.program.unicode;
-        for &capture in refs {
+        for (k, &capture) in refs.iter().enumerate() {
+            if k != 0 && k % REFS_PER_TICK == 0 {
+                self.tick()?;
+            }
             let i = usize::from(capture) * 2;
             let slots = self.slots.as_slice();
             let lo = slots[i];
