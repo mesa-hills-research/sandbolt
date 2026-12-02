@@ -46,9 +46,9 @@ test/mjsunit/array-join-nesting.js	fail	The test crosses Sandbolt’s stack limi
 test/mjsunit/array-join.js	skip	Joining an array with length 2^32−1 crosses the isolated test deadline.
 test/mjsunit/array-tolocalestring.js	fail	Compares V8-specific exception message wording.
 test/mjsunit/bugs/bug-1344252.js	fail	Expects an inherited setter to run even while an own data property shadows it. OrdinarySet updates the own property.
-test/mjsunit/bugs/bug-222.js	fail	Failure: expected <true> found <false> (line 34)
-test/mjsunit/bugs/bug-617.js	fail	TypeError: not a function (line 42)
-test/mjsunit/bugs/bug-941049.js	fail	Failure: expected <"kallevip"> found <undefined> (line 42)
+test/mjsunit/bugs/bug-222.js	fail	V8 marks its historical bugs directory FAIL in mjsunit.status.
+test/mjsunit/bugs/bug-617.js	fail	V8 marks its historical bugs directory FAIL in mjsunit.status.
+test/mjsunit/bugs/bug-941049.js	fail	V8 marks its historical bugs directory FAIL in mjsunit.status.
 test/mjsunit/bugs/bug-proto.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/call-cross-realm.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/compiler/conditional-chain.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
@@ -76,10 +76,10 @@ test/mjsunit/duplicate-parameters.js	skip	compares V8-specific exception message
 test/mjsunit/error-constructors.js	fail	These tests require V8's stack trace API.
 test/mjsunit/error-tostring-omit.js	skip	compares V8-specific exception message wording
 test/mjsunit/es6/block-sloppy-function.js	fail	Annex B.3.2.1 preserves the arguments binding outside a block declaring a function named arguments. V8 expects the function to replace the arguments object.
-test/mjsunit/es6/catch-parameter-redeclaration.js	fail	Failure: expected <true> found <false> (line 16)
-test/mjsunit/es6/for-each-in-catch.js	fail	Failure: expected <true> found <false> (line 16)
+test/mjsunit/es6/catch-parameter-redeclaration.js	fail	Requires a SyntaxError message containing “has already been declared”. ECMAScript specifies the error type, not its message.
+test/mjsunit/es6/for-each-in-catch.js	fail	Requires a SyntaxError message containing “has already been declared”. ECMAScript specifies the error type, not its message.
 test/mjsunit/es6/iteration-semantics.js	skip	compares V8-specific exception message wording
-test/mjsunit/es6/iterator-prototype.js	fail	Iterator.prototype has 16 own string keys in Sandbolt. V8 expects 14.
+test/mjsunit/es6/iterator-prototype.js	fail	V8 keeps Iterator.prototype.includes and join behind staging flags at this pin. Sandbolt exposes both iterator proposals by default.
 test/mjsunit/es6/proxies-for.js	fail	EnumerateObjectProperties collects enumerable keys from the proxy's prototype. V8 rechecks their enumerability through the proxy's descriptor trap.
 test/mjsunit/es6/proxies-json.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/es6/proxies-ownkeys.js	fail	CreateListFromArrayLike reads the ownKeys result in order. Index 3 is missing, so undefined triggers a TypeError. V8 expects its allocation limit to trigger a RangeError first because length is 2**33.
@@ -131,11 +131,11 @@ test/mjsunit/harmony/atomics-waitasync-1thread-2timeout.js	fail	Requires the d8 
 test/mjsunit/harmony/atomics-waitasync-1thread-buffer-out-of-scope-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeouts-and-no-timeouts.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/harmony/await-using-with-sync-async-null-undefined-tick-count.js	fail	Failure: expected <"0,44,43,1,42,2"> found <"0,44,1,43,2,3,42,4"> Stack: undefined
-test/mjsunit/harmony/await-using-with-sync-null-undefined-tick-count.js	fail	Failure: expected <"0,44,1,42,2"> found <"0,44,1,2,42,3"> Stack: undefined
-test/mjsunit/harmony/bigint/misc.js	fail	RangeError: BigInt is too large (line 7)
-test/mjsunit/harmony/bigint/regress-fftmul-2.js	fail	RangeError: BigInt is too large (line 17)
-test/mjsunit/harmony/bigint/regressions.js	fail	RangeError: BigInt is too large (line 23)
+test/mjsunit/harmony/await-using-with-sync-async-null-undefined-tick-count.js	fail	Async disposal requires a different number of promise turns for synchronous and nullish resources.
+test/mjsunit/harmony/await-using-with-sync-null-undefined-tick-count.js	fail	Async disposal requires a different number of promise turns for synchronous and nullish resources.
+test/mjsunit/harmony/bigint/misc.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
+test/mjsunit/harmony/bigint/regress-fftmul-2.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
+test/mjsunit/harmony/bigint/regressions.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/harmony/bigint/tostring-toolong.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/dataview-accessors.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/error-cause.js	fail	Requires the d8 Worker shell API.
@@ -237,9 +237,9 @@ test/mjsunit/harmony/shadowrealm-wrapped-function-props-stack.js	fail	The test e
 test/mjsunit/harmony/shadowrealm-wrapped-function.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/sharedarraybuffer-worker-gc-stress.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/huge-typedarrays-helpers.js	skip	fixture excluded by mjsunit.status
-test/mjsunit/icu-date-lord-howe.js	fail	Failure: (line 10)
-test/mjsunit/icu-date-to-string.js	fail	Failure: (line 10)
-test/mjsunit/instanceof-2.js	fail	Failure: expected <true> found <false> (line 299)
+test/mjsunit/icu-date-lord-howe.js	fail	Expects Date.toString to include ICU’s localized time zone display name.
+test/mjsunit/icu-date-to-string.js	fail	Expects Date.toString to include ICU’s localized time zone display name.
+test/mjsunit/instanceof-2.js	fail	Matches “prototype” in a V8 instanceof TypeError message. ECMAScript does not prescribe its wording.
 test/mjsunit/json-errors.js	skip	compares V8-specific exception message wording
 test/mjsunit/keyed-load-null-receiver.js	fail	Expects two key conversions per compound assignment. ECMA-262 GetValue and PutValue share the converted key.
 test/mjsunit/lower_limits_mode/regress/regress-580241084.js	skip	requires V8's lower_limits_mode build
@@ -290,7 +290,7 @@ test/mjsunit/modules-skip-star-exports-indirect-cycle-c.mjs	skip	fixture exclude
 test/mjsunit/modules-skip-star-exports-indirect-cycle-d.mjs	skip	fixture excluded by mjsunit.status
 test/mjsunit/number-tostring-big-integer.js	fail	Number::toString uses the shortest significand that rounds to the original Number. V8's expected base-5 string rounds to a different Number.
 test/mjsunit/object-create.js	skip	compares V8-specific exception message wording
-test/mjsunit/object-define-properties.js	fail	Failure: expected <true> found <false> (line 46)
+test/mjsunit/object-define-properties.js	fail	Matches “called on non-object” in a V8 TypeError message. ECMAScript specifies the error type, not its message.
 test/mjsunit/object-define-property-length.js	skip	compares V8-specific exception message wording
 test/mjsunit/object-get-own-property-names.js	skip	compares V8-specific exception message wording
 test/mjsunit/parser/array-literal-fast-path.js	skip	compares V8-specific exception message wording
@@ -331,12 +331,12 @@ test/mjsunit/regress/regress-1447343.js	skip	memory-intensive test marked HEAVY 
 test/mjsunit/regress/regress-1494164.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-1494681.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-1502014.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/regress/regress-1591.js	fail	Failure: expected <true> found <false> (line 46)
+test/mjsunit/regress/regress-1591.js	fail	Matches “called on non-object” in a V8 TypeError message. ECMAScript specifies the error type, not its message.
 test/mjsunit/regress/regress-1980.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-2073.js	skip	excluded by mjsunit.status
-test/mjsunit/regress/regress-237617.js	fail	Failure: expected <true> found <false> (line 41)
+test/mjsunit/regress/regress-237617.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-2564.js	fail	These tests require V8's stack trace API.
-test/mjsunit/regress/regress-3159.js	fail	Failure: (line 9)
+test/mjsunit/regress/regress-3159.js	fail	Compares V8-specific exception message wording.
 test/mjsunit/regress/regress-331074427.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-3404.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-344664770.js	fail	These tests expect V8's implementation limits on parameter or argument counts. Sandbolt accepts the generated function and arrow parameter lists, spread arguments to bind and ordinary calls, and the captures passed to a RegExp replacement function.
@@ -347,27 +347,27 @@ test/mjsunit/regress/regress-375748220.js	skip	compares V8-specific exception me
 test/mjsunit/regress/regress-380416869.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-390568195.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-40060821.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
-test/mjsunit/regress/regress-4214.js	fail	Failure: (line 6)
+test/mjsunit/regress/regress-4214.js	fail	A function named eval resolved through with is called without its with receiver.
 test/mjsunit/regress/regress-437956096.js	fail	These tests require the Worker global.
 test/mjsunit/regress/regress-438523582.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-439522866.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/regress/regress-450328966.js	fail	These tests require V8's stack trace API.
+test/mjsunit/regress/regress-450328966.js	fail	Expects V8’s Error.stack getter to accept a primitive receiver. Sandbolt’s stack getter requires an object.
 test/mjsunit/regress/regress-4595.js	fail	The test exceeds the conformance runner’s heap limit.
-test/mjsunit/regress/regress-4815.js	fail	Failure (at Object.toString): expected <true> found <false> (line 31)
+test/mjsunit/regress/regress-4815.js	fail	Compares V8-specific Error.stack formatting or native frame names.
 test/mjsunit/regress/regress-484904778.js	fail	Sandbolt rejects the deeply nested pattern in the RegExp constructor. V8 can reach its regexp compiler's size limit in RegExp.prototype.test.
 test/mjsunit/regress/regress-490446682.js	fail	d8.profiler.setOnProfileEndListener registers a callback for the CPU profile produced by console.profileEnd.
-test/mjsunit/regress/regress-493591676.mjs	fail	TypeError: not a function
-test/mjsunit/regress/regress-495503057.mjs	fail	TypeError: not a function
+test/mjsunit/regress/regress-493591676.mjs	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
+test/mjsunit/regress/regress-495503057.mjs	fail	Requires d8.terminateNow during dynamic import evaluation.
 test/mjsunit/regress/regress-500174491.js	fail	This test requires d8.test.verifySourcePositions on a wrapped function.
 test/mjsunit/regress/regress-500980.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-503097371.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-504697280.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-515494863.js	fail	Error: sync error
-test/mjsunit/regress/regress-5173.js	fail	Failure (at String.getDate): expected <true> found <false> (line 27)
-test/mjsunit/regress/regress-5216.js	fail	Failure: expected <false> found <true> (line 8)
-test/mjsunit/regress/regress-522126182.js	fail	Object <Error(InternalError: out of memory)> is not an instance of <RangeError> but of <InternalError> (line 9)
+test/mjsunit/regress/regress-515494863.js	fail	Reports a dependency’s handled evaluation rejection as unhandled when independent imports share an async child.
+test/mjsunit/regress/regress-5173.js	fail	Compares V8-specific Error.stack formatting or native frame names.
+test/mjsunit/regress/regress-5216.js	fail	Compares V8-specific Error.stack formatting or native frame names.
+test/mjsunit/regress/regress-522126182.js	fail	Expects the maximum string size to be reached before the fixture exhausts the engine heap.
 test/mjsunit/regress/regress-523431532.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/regress/regress-523435063.js	fail	{} (line 11)
+test/mjsunit/regress/regress-523435063.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-524.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-5245.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-547027738.js	fail	Requires the d8 Realm shell API.
@@ -379,26 +379,26 @@ test/mjsunit/regress/regress-558568713.js	skip64	the requested string fits the 6
 test/mjsunit/regress/regress-559408989.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-561672123.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-562529689.js	fail	These tests require d8.debugger to run with the debugger active.
-test/mjsunit/regress/regress-564880275-2.js	fail	TypeError: not a function
-test/mjsunit/regress/regress-564880275-3.js	fail	TypeError: not a function
-test/mjsunit/regress/regress-564880275-5.js	fail	TypeError: not a function
-test/mjsunit/regress/regress-564880275.js	fail	TypeError: not a function
+test/mjsunit/regress/regress-564880275-2.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
+test/mjsunit/regress/regress-564880275-3.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
+test/mjsunit/regress/regress-564880275-5.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
+test/mjsunit/regress/regress-564880275.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-566974863.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-567827593.js	fail	V8 expects TypeError above its ICU formatting input limit. ECMA-402 ToIntlMathematicalValue accepts these BigInt and decimal string inputs. It also rounds the string "1e-400" to zero. V8 expects "1E-400".
 test/mjsunit/regress/regress-573263262.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-574438306.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-575524702.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-576225189.js	fail	Requires the d8 Realm shell API.
-test/mjsunit/regress/regress-576644328.js	fail	TypeError: not a function (line 50)
+test/mjsunit/regress/regress-576644328.js	fail	Requires d8.terminate and V8’s termination handling across script, timer and module boundaries.
 test/mjsunit/regress/regress-576897250.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-577242074.js	fail	d8.test.createAccessCheckedInterceptorObject intercepts named reads when access is denied. setAccessPolicy changes the policy on existing instances.
 test/mjsunit/regress/regress-577255778.js	fail	These tests require d8.debugger to run with the debugger active.
-test/mjsunit/regress/regress-577601306.js	fail	Failure: expected <false> found <true> Stack: undefined
+test/mjsunit/regress/regress-577601306.js	fail	Expects a deferred module to stay pending while an async dependency is still evaluating.
 test/mjsunit/regress/regress-578481635.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-578775.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-580533679.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
 test/mjsunit/regress/regress-581.js	skip	Concatenating sparse arrays with indices near 2^31 crosses the isolated test deadline.
-test/mjsunit/regress/regress-583020789.js	fail	RangeError: BigInt is too large (line 12)
+test/mjsunit/regress/regress-583020789.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/regress/regress-584005343.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/regress/regress-596718.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-599414-array-concat-fast-path.js	skip	exceeds the memory budget for parallel tests
@@ -407,14 +407,14 @@ test/mjsunit/regress/regress-621869.js	skip	requires V8's young-generation colle
 test/mjsunit/regress/regress-633998.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-655573.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mjsunit/regress/regress-667603.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-693500.js	fail	These tests require V8's stack trace API.
+test/mjsunit/regress/regress-693500.js	fail	Expects V8’s Error.stack getter to accept a primitive receiver. Sandbolt’s stack getter requires an object.
 test/mjsunit/regress/regress-7558019.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-779407.js	skip	memory-intensive test marked HEAVY by V8
 test/mjsunit/regress/regress-821368.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-852258.js	skip	memory-intensive test marked HEAVY by V8
 test/mjsunit/regress/regress-852765.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-862433.js	skip	requires a large allocation or heap for a parallel conformance test
-test/mjsunit/regress/regress-903874.js	fail	Object <Error(RangeError: Maximum call stack size exceeded)> is not an instance of <SyntaxError> but of <RangeError> (line 6)
+test/mjsunit/regress/regress-903874.js	fail	Deep function nesting reaches the parser’s depth limit before it can report the fixture’s SyntaxError.
 test/mjsunit/regress/regress-944945.js	skip	requires a large allocation or heap for a parallel conformance test
 test/mjsunit/regress/regress-948307.js	skip	requires a major collection to promote a WeakSet and its key to old space
 test/mjsunit/regress/regress-980891.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
@@ -440,7 +440,7 @@ test/mjsunit/regress/regress-crbug-1381404.js	fail	These tests require d8.serial
 test/mjsunit/regress/regress-crbug-1402139.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/regress/regress-crbug-1412487.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-crbug-1421198.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/regress/regress-crbug-1440685.js	fail	These tests require V8's stack trace API.
+test/mjsunit/regress/regress-crbug-1440685.js	fail	Expects V8’s Error.stack getter to accept a primitive receiver. Sandbolt’s stack getter requires an object.
 test/mjsunit/regress/regress-crbug-1442801.js	skip	requires d8.debugger.enable() before the dynamic import
 test/mjsunit/regress/regress-crbug-1459172.js	fail	TypedArray.prototype.map writes the callback result with TypedArraySetElement. Shrinking the result buffer makes that index invalid and the write has no effect. V8 expects an exception when the species returns the source array.
 test/mjsunit/regress/regress-crbug-1467028.js	skip	compares V8-specific exception message wording
@@ -450,7 +450,7 @@ test/mjsunit/regress/regress-crbug-357137.js	skip	requires a large allocation or
 test/mjsunit/regress/regress-crbug-364374.js	fail	CreateDateTimeFormat as amended by Temporal preserves the supplied IANA identifier. V8 expects aliases for the same zone to resolve to one spelling.
 test/mjsunit/regress/regress-crbug-42213031.js	skip	requires an asynchronous major GC before observing the WeakRef target
 test/mjsunit/regress/regress-crbug-435825.js	fail	These tests require V8's stack trace API.
-test/mjsunit/regress/regress-crbug-478011.js	fail	Did not throw exception (line 7)
+test/mjsunit/regress/regress-crbug-478011.js	fail	Expects V8’s nonstandard Error.captureStackTrace to throw on a non-extensible target.
 test/mjsunit/regress/regress-crbug-482998.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-crbug-487322.js	fail	CreateDateTimeFormat as amended by Temporal preserves the supplied IANA identifier. V8 expects aliases for the same zone to resolve to one spelling.
 test/mjsunit/regress/regress-crbug-505370.js	fail	These tests require V8's stack trace API.
@@ -471,14 +471,14 @@ test/mjsunit/regress/regress-crbug-918301.js	skip64	the requested string fits th
 test/mjsunit/regress/regress-crbug-986187.js	skip	requires V8's young-generation collection
 test/mjsunit/regress/regress-declare-arguments-maybe-assigned.js	fail	Annex B.3.2.1 preserves the arguments binding outside a block declaring a function named arguments. V8 expects the function to replace the arguments object.
 test/mjsunit/regress/regress-regexp-construct-result.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
-test/mjsunit/regress/regress-v8-10602.js	fail	Did not throw exception (line 5)
-test/mjsunit/regress/regress-v8-10817.js	fail	Failure (Error message): (line 7)
+test/mjsunit/regress/regress-v8-10602.js	fail	Expects Annex B’s NamedCaptureGroups grammar to reject the identity escape k in a character class.
+test/mjsunit/regress/regress-v8-10817.js	fail	Compares V8-specific exception message wording.
 test/mjsunit/regress/regress-v8-11360.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12122.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12219.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-v8-12421.js	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12472.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
-test/mjsunit/regress/regress-v8-12595.js	fail	Failure: unreachable (line 10)
+test/mjsunit/regress/regress-v8-12595.js	fail	Destructuring elision reaches an iterator result’s value getter instead of only advancing the iterator.
 test/mjsunit/regress/regress-v8-12705.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-v8-12729-1.mjs	skip	compares V8-specific exception message wording
 test/mjsunit/regress/regress-v8-12729.mjs	skip	compares V8-specific exception message wording
@@ -507,7 +507,7 @@ test/mozilla/data/ecma/Array/15.4.4.4-2.js	fail	Expects a non-configurable built
 test/mozilla/data/ecma/Array/15.4.4.5-3.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma/Array/15.4.5.1-1.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/ecma/Date/15.9.5.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/ecma/ExecutionContexts/10.2.2-2.js	fail	FAILED! eval(new MyObject('hello').getClass()) = [object Undefined] expected: [object Object]
+test/mozilla/data/ecma/ExecutionContexts/10.2.2-2.js	fail	A method call evaluated inside with loses the with object as receiver.
 test/mozilla/data/ecma/GlobalObject/15.1.2.2-1.js	fail	Built-in function length properties are configurable and built-in functions do not expose the enumerable prototype properties these tests expect.
 test/mozilla/data/ecma/GlobalObject/15.1.2.2-2.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma/GlobalObject/15.1.2.3-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
@@ -516,7 +516,7 @@ test/mozilla/data/ecma/GlobalObject/15.1.2.5-1.js	fail	Expects a non-configurabl
 test/mozilla/data/ecma/GlobalObject/15.1.2.6.js	fail	Built-in function length properties are configurable and built-in functions do not expose the enumerable prototype properties these tests expect.
 test/mozilla/data/ecma/GlobalObject/15.1.2.7.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/LexicalConventions/7.7.4.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
-test/mozilla/data/ecma/Statements/12.6.3-2.js	fail	FAILED! Boolean.prototype.foo = 34; for ( j in Boolean ) Boolean[j] = undefined expected: 34
+test/mozilla/data/ecma/Statements/12.6.3-2.js	fail	Expects the built-in constructor’s prototype property to be enumerable.
 test/mozilla/data/ecma/String/15.5.4.10-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-2.js	fail	Unicode case mappings have changed since these tests were written.
@@ -545,9 +545,9 @@ test/mozilla/data/ecma_3/Array/regress-322135-03.js	skip	mozilla.status excludes
 test/mozilla/data/ecma_3/Array/regress-322135-04.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma_3/Array/regress-387501.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Date/15.9.3.2-1.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	fail	FAILED! [reported from test()] Date.prototype.toLocaleString should not clamp year: check toLocaleString : Expected value '-271821', Actual value 'null'
+test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	fail	Expects SpiderMonkey’s fixed Date.toLocaleString layout for six-digit years.
 test/mozilla/data/ecma_3/LexicalConventions/7.9.1.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/ecma_3/Number/15.7.4.3-02.js	fail	FAILED! num.toLocaleString should handle exponents: 1e-10 : Expected value '1e-10', Actual value '0'
+test/mozilla/data/ecma_3/Number/15.7.4.3-02.js	fail	Expects Number.toLocaleString to use scientific notation for 1e-10. Intl.NumberFormat defaults to standard notation and rounds it to zero.
 test/mozilla/data/ecma_3/Object/8.6.1-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/15.10.4.1-5-n.js	skip	expects a TypeError from new RegExp(regexp, flags) with valid flags
 test/mozilla/data/ecma_3/RegExp/15.10.4.1-6.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -640,7 +640,7 @@ test/mozilla/data/js1_5/Regress/regress-127243.js	skip	requires browser globals 
 test/mozilla/data/js1_5/Regress/regress-127557.js	skip	requires SpiderMonkey's clone function
 test/mozilla/data/js1_5/Regress/regress-159334.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-167328.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-169559.js	fail	FAILED! Global vars should not be more than 2.5 times slower than local, Ratio: Infinity : Expected value 'true', Actual value 'false'
+test/mozilla/data/js1_5/Regress/regress-169559.js	skip	Compares the speed of global and local accesses using millisecond clock samples. A zero sample makes the ratio infinite.
 test/mozilla/data/js1_5/Regress/regress-172699.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-173067.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-179524.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -660,9 +660,9 @@ test/mozilla/data/js1_5/Regress/regress-249211.js	fail	These cases use legacy Sp
 test/mozilla/data/js1_5/Regress/regress-252892.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-271716-n.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/Regress/regress-280769-1.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/js1_5/Regress/regress-280769-2.js	fail	FAILED! Do not overflow 64K boundary in treeDepth : Expected match to '/No Crash|InternalError: allocation size overflow|InternalError: script stack space quota is exhausted/', Actual value 'RangeError: Maximum call stack size exceeded'
+test/mozilla/data/js1_5/Regress/regress-280769-2.js	fail	Deep expression nesting reaches the stack limit. The fixture permits SpiderMonkey’s InternalError wording but not Sandbolt’s RangeError.
 test/mozilla/data/js1_5/Regress/regress-280769-5.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/js1_5/Regress/regress-290575.js	fail	FAILED! Syntax Error Function to string when more than 65536 arguments : Expected value 'SyntaxError', Actual value 'InternalError'
+test/mozilla/data/js1_5/Regress/regress-290575.js	fail	Expects SpiderMonkey to reject an oversized generated function with SyntaxError rather than Sandbolt’s stack limit error.
 test/mozilla/data/js1_5/Regress/regress-295052.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-303213.js	skip	builds strings or function sources hundreds of megabytes long
 test/mozilla/data/js1_5/Regress/regress-309242.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -732,44 +732,44 @@ test/mozilla/data/js1_5/Regress/regress-89474.js	skip	requires the SpiderMonkey 
 test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mozilla/data/js1_5/Regress/regress-98901.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mozilla/data/js1_5/Scope/regress-185485.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/decompilation/regress-344120.js	fail	FAILED! [reported from test()] function to source with numeric labels : Expected value ' function ( ) { x = { 1 : 1 } ; } ', Actual value ' function ( ) { x = { 1 : 1 } } '
-test/mozilla/data/js1_5/decompilation/regress-346892.js	fail	FAILED! [reported from test()] decompilation of new Function("3") : Expected value ' function anonymous ( ) { } ', Actual value ' function anonymous ( ) { 3 } '
-test/mozilla/data/js1_5/decompilation/regress-346902.js	fail	FAILED! [reported from test()] uneval expressions with object literals : Expected value ' function ( ) { ( { } [ alert ( 5 ) ] ) ; } ', Actual value ' function ( ) { 1 ? { } [ alert ( 5 ) ] : 0 ; } '
-test/mozilla/data/js1_5/decompilation/regress-346915.js	fail	FAILED! [reported from test()] Optimize decompilation of delete expressions : Expected value ' function ( ) { } ', Actual value ' function ( ) { delete 3 ; } '
-test/mozilla/data/js1_5/decompilation/regress-349484.js	fail	SyntaxError: Export declaration requires module top level (line 57)
-test/mozilla/data/js1_5/decompilation/regress-349491.js	fail	TypeError: 'z' is read-only (line 58)
-test/mozilla/data/js1_5/decompilation/regress-349596.js	fail	FAILED! [reported from test()] decompilation of labeled if(0)... : Expected value ' function ( ) { L : { } } ', Actual value ' function ( ) { L : if ( 0 ) return 5 } '
-test/mozilla/data/js1_5/decompilation/regress-349650.js	fail	SyntaxError: Unexpected identifier 'for' (line 58)
-test/mozilla/data/js1_5/decompilation/regress-349663.js	fail	SyntaxError: missing initializer for variable (line 58)
-test/mozilla/data/js1_5/decompilation/regress-350242.js	fail	FAILED! [reported from test()] decompilation of delete 0x11.x : Expected value ' function ( ) { delete ( 17 ) . x ; } ', Actual value ' function ( ) { delete 0x11 . x } '
-test/mozilla/data/js1_5/decompilation/regress-350263.js	fail	FAILED! [reported from test()] decompilation of labeled if(1); : Expected value ' function ( ) { L : { } } ', Actual value ' function ( ) { L : if ( 1 ) ; } '
-test/mozilla/data/js1_5/decompilation/regress-350271.js	fail	SyntaxError: Unexpected token '(' (line 58)
-test/mozilla/data/js1_5/decompilation/regress-350666.js	fail	SyntaxError: Unexpected token '(' (line 58)
-test/mozilla/data/js1_5/decompilation/regress-351104.js	fail	FAILED! [reported from test()] decompilation of for with ternary as initializer : Expected value ' function ( ) { for ( { } ;; ) { } } ', Actual value ' function ( ) { for ( ( 0 ? 2 : ( { } ) ) ; ; ) { } } '
-test/mozilla/data/js1_5/decompilation/regress-351219.js	fail	FAILED! [reported from test()] Decompilation of immutable infinity, NaN decompile Infinity as 1/0 : Expected value ' function ( ) { return 1 / 0 ; } ', Actual value ' function ( ) { return 2e308 } '
-test/mozilla/data/js1_5/decompilation/regress-351597.js	fail	FAILED! [reported from test()] decompilation of new expression with extra parens : Expected value ' function ( ) { new ( x = a ) ( y ) ; } ', Actual value ' function ( ) { new ( ( x = a ) ) ( y ) } '
-test/mozilla/data/js1_5/decompilation/regress-351693.js	fail	FAILED! [reported from test()] decompilation of ternary with parenthesized constant condition : Expected value ' function ( ) { y ; } ', Actual value ' function ( ) { ( 0 ) ? x : y } '
-test/mozilla/data/js1_5/decompilation/regress-351705.js	fail	FAILED! [reported from test()] decompilation of new unary expression : Expected value ' function ( ) { new ( - y ) ; x ; } ', Actual value ' function ( ) { new ( - y ) ; x } '
-test/mozilla/data/js1_5/decompilation/regress-351793.js	fail	FAILED! [reported from test()] decompilation of double parenthesized object literal : Expected value ' function ( ) { ( { a : b , c : 3 } ) ; } ', Actual value ' function ( ) { ( ( { a : b , c : 3 } ) ) ; } '
-test/mozilla/data/js1_5/decompilation/regress-352013.js	fail	FAILED! [reported from test()] decompilation of new parenthetic expressions : Expected value ' function ( ) { new ( x ( z ) ) ( w ) ; } ', Actual value ' function ( ) { new ( x ( z ) ) ( w ) } '
-test/mozilla/data/js1_5/decompilation/regress-352022.js	fail	FAILED! [reported from test()] decompilation old, bad bug dropping parenthesis : Expected value ' function ( ) { a [ b ] = ( c , d ) ; } ', Actual value ' function ( ) { a [ b ] = ( c , d ) } '
-test/mozilla/data/js1_5/decompilation/regress-352073.js	fail	FAILED! [reported from test()] decompilation of function expressions : Expected value ' function ( ) { return x ; } ', Actual value ' function ( ) { ( function x ( ) { } ) ; return x ; } '
-test/mozilla/data/js1_5/decompilation/regress-352202.js	fail	FAILED! [reported from test()] decompilation of for ((~x)["y"] in z) : Expected value ' function ( ) { for ( ( ~ x ) . y in z ) { } } ', Actual value ' function ( ) { for ( ( ~ x ) [ " y " ] in z ) { } } '
-test/mozilla/data/js1_5/decompilation/regress-352312.js	fail	FAILED! [reported from test()] decompilation of |new| with unary expression : Expected value ' function ( ) { new ( - 2 ) ; } ', Actual value ' function ( ) { new ( - 2 ) } '
-test/mozilla/data/js1_5/decompilation/regress-352360.js	fail	FAILED! [reported from test()] Decompilation of negative 0 : Expected value ' function ( ) { return - 0 ; } ', Actual value ' function ( ) { return - 0 } '
-test/mozilla/data/js1_5/decompilation/regress-352375.js	fail	FAILED! [reported from test()] decompilation of for (4..x in []) : Expected value ' function ( ) { for ( ( 4 ) . x in [ ] ) { } } ', Actual value ' function ( ) { for ( 4 . . x in [ ] ) { } } '
-test/mozilla/data/js1_5/decompilation/regress-352453.js	fail	FAILED! [reported from test()] Decompilation of function() { (eval)(x)-- } : Expected value ' function ( ) { eval ( x ) --; } ', Actual value ' function ( ) { ( eval ) ( x ) -- } '
-test/mozilla/data/js1_5/decompilation/regress-352649.js	fail	FAILED! [reported from test()] decompilation of RegExp literal after |if| block : Expected value ' function ( ) { if ( x ) { } / a / gi . z ; } ', Actual value ' function ( ) { if ( x ) { } ( / a / gi . z ) ; } '
-test/mozilla/data/js1_5/decompilation/regress-353000.js	fail	FAILED! [reported from test()] decompilation of RegExp literal after catch block : Expected value ' function ( ) { try { } catch ( e ) { } / g / . x ; } ', Actual value ' function ( ) { try { } catch ( e ) { } ( / g / . x ) } '
-test/mozilla/data/js1_5/decompilation/regress-353120.js	fail	FAILED! [reported from test()] decompilation of (new x)[y]++ : Expected value ' function ( ) { return ( new x ) [ y ] ++; } ', Actual value ' function ( ) { return ( new x ) [ y ] ++ } '
-test/mozilla/data/js1_5/decompilation/regress-353146.js	fail	FAILED! [reported from test()] Decompilation of new expressions revisited : Expected value ' function ( ) { return new ( p ( 2 ) [ 1 ] ) ; } ', Actual value ' function ( ) { return new ( p ( 2 ) ) [ 1 ] ; } '
-test/mozilla/data/js1_5/decompilation/regress-354878.js	fail	SyntaxError: Lexical declaration requires a statement list (line 56)
-test/mozilla/data/js1_5/decompilation/regress-355992.js	fail	SyntaxError: Unexpected identifier 'setter' (line 56)
-test/mozilla/data/js1_5/decompilation/regress-356083.js	fail	SyntaxError: Unexpected identifier 'setter' (line 56)
-test/mozilla/data/js1_5/decompilation/regress-356248.js	fail	SyntaxError: Unexpected identifier 'setter' (line 56)
+test/mozilla/data/js1_5/decompilation/regress-344120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-346892.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-346902.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-346915.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-349484.js	fail	Uses SpiderMonkey’s legacy script import and export syntax.
+test/mozilla/data/js1_5/decompilation/regress-349491.js	fail	Expects a write to const to continue. ECMAScript throws TypeError.
+test/mozilla/data/js1_5/decompilation/regress-349596.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-349650.js	fail	Uses SpiderMonkey’s array comprehension syntax.
+test/mozilla/data/js1_5/decompilation/regress-349663.js	fail	Uses a compound assignment as a const initializer.
+test/mozilla/data/js1_5/decompilation/regress-350242.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-350263.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-350271.js	fail	Uses SpiderMonkey’s legacy XML member syntax.
+test/mozilla/data/js1_5/decompilation/regress-350666.js	fail	Uses SpiderMonkey’s legacy XML member syntax.
+test/mozilla/data/js1_5/decompilation/regress-351104.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-351219.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-351597.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-351693.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-351705.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-351793.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352013.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352022.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352073.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352202.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352312.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352360.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352375.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352453.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-352649.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-353000.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-353120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-353146.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-354878.js	fail	Uses a labeled lexical declaration. ECMAScript allows labels only on statements.
+test/mozilla/data/js1_5/decompilation/regress-355992.js	fail	Uses SpiderMonkey’s legacy setter declaration syntax.
+test/mozilla/data/js1_5/decompilation/regress-356083.js	fail	Uses SpiderMonkey’s legacy setter declaration syntax.
+test/mozilla/data/js1_5/decompilation/regress-356248.js	fail	Uses SpiderMonkey’s legacy accessor declaration syntax.
 test/mozilla/data/js1_5/decompilation/regress-375639.js	fail	Requires SpiderMonkey’s uneval shell function.
-test/mozilla/data/js1_5/decompilation/regress-375882.js	fail	FAILED! [reported from test()] Decompilation of switch with case 0/0 : Expected value ' function ( ) { switch ( a ) { case 0 / 0 : a ; case 1 / 0 : b ; case 1 / - 0 : c ; case - 0 : d ; default : ; } } ', Actual value ' function ( ) { switch ( a ) { case 0 / 0 : a ; case 1 / 0 : b ; case - 1 / 0 : c ; case - 0 : d ; } } '
-test/mozilla/data/js1_5/decompilation/regress-376564.js	fail	FAILED! [reported from test()] Decompilation of new (eval()) : Expected value ' function ( ) { new ( eval ( ) ) ; } ', Actual value ' function ( ) { new ( eval ( ) ) } '
+test/mozilla/data/js1_5/decompilation/regress-375882.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-376564.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
 test/mozilla/data/js1_5/decompilation/regress-383721.js	fail	Requires SpiderMonkey’s uneval shell function.
 test/mozilla/data/js1_5/decompilation/regress-406555.js	fail	Requires SpiderMonkey’s uneval shell function.
 test/mozilla/data/js1_5/decompilation/regress-437288-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -780,7 +780,7 @@ test/mozilla/data/js1_5/decompilation/regress-460116-01.js	fail	These remaining 
 test/mozilla/data/js1_5/decompilation/regress-460116-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/decompilation/regress-460116-03.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/decompilation/regress-460501.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/decompilation/regress-460870.js	fail	FAILED! [reported from test()] Decompilation of (function() { if (a || 1 || 2) { } }) : Expected value ' function ( ) { if ( a || true ) { } } ', Actual value ' function ( ) { if ( a || 1 || 2 ) { } } '
+test/mozilla/data/js1_5/decompilation/regress-460870.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
 test/mozilla/data/js1_5/decompilation/regress-461110.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/extensions/catchguard-001.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/extensions/catchguard-002.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -1019,7 +1019,7 @@ test/webkit/fast/js/primitive-property-access-edge-cases.js	skip	compares V8-spe
 test/webkit/fast/js/read-modify-eval.js	skip	compares V8-specific exception message wording
 test/webkit/fast/js/regexp-no-extensions.js	skip	compares V8-specific exception message wording
 test/webkit/fast/js/regexp-range-out-of-order.js	skip	compares V8-specific exception message wording
-test/webkit/fast/js/regexp-stack-overflow.js	fail	The test crosses Sandbolt’s regexp stack limit before all assertions run.
+test/webkit/fast/js/regexp-stack-overflow.js	fail	Sandbolt’s stack budget includes regexp backtracking and undo records. QuickJS-ng bounds the same records only by heap.
 test/webkit/fast/js/string-anchor.js	fail	Compares implementation-specific exception message wording in WebKit output.
 test/webkit/fast/js/string-fontcolor.js	fail	Compares implementation-specific exception message wording in WebKit output.
 test/webkit/fast/js/string-fontsize.js	fail	Compares implementation-specific exception message wording in WebKit output.
