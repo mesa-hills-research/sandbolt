@@ -1698,3 +1698,96 @@ fn a_stop_ends_a_compiled_script() {
     assert_eq!(engine.execute(&script), Err(EngineError::Interrupted));
     watchdog.join().unwrap();
 }
+
+/// A clock that starts at `start` and moves one millisecond each read.
+fn ticking_clock(start: std::time::SystemTime) -> crate::api::Clock {
+    let mut ticks = 0;
+    Box::new(move || {
+        ticks += 1;
+        start + std::time::Duration::from_millis(ticks)
+    })
+}
+
+#[test]
+fn the_host_clock_drives_dates_and_temporal_now() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_clock(Some(ticking_clock(UNIX_EPOCH + Duration::from_secs(1_000))));
+    let options = EvalOptions::default;
+    let source = "[Date.now(), new Date().getTime(), Date().length > 0, \
+                  Temporal.Now.instant().epochMilliseconds].join()";
+    let read = engine.eval_to_string(source, options()).unwrap();
+    assert_eq!(read, "1000001,1000002,true,1000004");
+    // A loop the fast path runs reads the host clock too.
+    let source = "(function () { let first = Date.now(), last = first; \
+                  for (let i = 0; i < 5000; i++) last = Date.now(); return last - first; })()";
+    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "5000");
+
+    engine.set_clock(Some(Box::new(|| UNIX_EPOCH - Duration::from_micros(1500))));
+    assert_eq!(
+        engine.eval_to_string("Date.now()", options()).unwrap(),
+        "-2"
+    );
+
+    engine.set_clock(None);
+    let now = engine.eval_to_string("Date.now()", options()).unwrap();
+    assert!(now.parse::<f64>().unwrap() > 1.7e12, "{now}");
+}
+
+#[test]
+fn a_host_random_source_drives_math_random() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut next = 0_u64;
+    engine.set_random_source(Some(Box::new(move || {
+        next += 1 << 11;
+        next
+    })));
+    let options = EvalOptions::default;
+    let source = "[Math.random(), Math.random()].map(x => x * 2 ** 53).join()";
+    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "1,2");
+    let source = "(function () { let s = 0; for (let i = 0; i < 1000; i++) s += Math.random() * 2 ** 53; return s; })()";
+    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "502500");
+    engine.set_random_source(None);
+    let value: f64 = engine
+        .eval_to_string("Math.random()", options())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((0.0..1.0).contains(&value));
+}
+
+#[test]
+fn a_panicking_clock_or_random_source_resumes_in_the_host() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_clock(Some(Box::new(|| panic!("clock bug"))));
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.eval("try { Date.now(); } catch {}", EvalOptions::default())
+    }));
+    assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"clock bug"));
+    engine.set_clock(None);
+    engine.set_random_source(Some(Box::new(|| panic!("random bug"))));
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.eval("try { Math.random(); } catch {}", EvalOptions::default())
+    }));
+    assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"random bug"));
+    engine.set_random_source(None);
+    assert_eq!(
+        engine
+            .eval_to_string("typeof Date.now()", EvalOptions::default())
+            .unwrap(),
+        "number"
+    );
+}
+
+#[test]
+fn a_clock_moves_with_its_engine() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_clock(Some(ticking_clock(UNIX_EPOCH + Duration::from_secs(5))));
+    let read = std::thread::spawn(move || {
+        engine
+            .eval_to_string("Date.now()", EvalOptions::default())
+            .unwrap()
+    });
+    assert_eq!(read.join().unwrap(), "5001");
+}

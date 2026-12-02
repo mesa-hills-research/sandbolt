@@ -545,7 +545,7 @@ fn formattable<'s>(ctx: &mut ExecCtx<'_, 's>, arg: Option<Handle<'s>>) -> JsResu
             convert::to_number(ctx, arg).map(Formattable::Number)
         }
     } else {
-        Ok(Formattable::Number(date::now()))
+        Ok(Formattable::Number(date::now(ctx)?))
     }
 }
 

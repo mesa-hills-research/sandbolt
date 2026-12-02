@@ -2739,7 +2739,7 @@ pub(crate) fn run_frame(
                                                 false
                                             }
                                         }
-                                        FN_DATE_NOW if count == 0 => {
+                                        FN_DATE_NOW if count == 0 && vm.clock.is_none() => {
                                             stack[base] = Value::number(fast_date_now());
                                             sp = base + 1;
                                             true

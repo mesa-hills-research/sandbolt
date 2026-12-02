@@ -33,6 +33,7 @@
 - `JsEngine::await_promise` returns a future that drives the engine until a promise settles and then reads its value, with no async runtime required. A resolver settling from another thread wakes it, and so does `InterruptHandle::interrupt`. A promise that nothing can settle any more ends it with `EngineError::Failed`.
 - A module loader can return `ResolvedModule::Synthetic` with a `SyntheticModule`, whose closure makes the module's exports from Rust values in the engine that imports it, once per engine. `ModuleLoader::import_meta`, a defaulted method, adds properties to a module's `import.meta`.
 - `CompiledScript::compile` compiles a script or module once, without an engine, and `JsEngine::execute` and `execute_with` run it in any number of engines on any threads. Each engine loads it into its own heap.
+- `JsEngine::set_clock` sets the clock that `Date`, the default date of `Intl.DateTimeFormat` and `Temporal.Now` read, and `JsEngine::set_random_source` the bits `Math.random` draws from, so a host can fix both and make runs repeat. `None` restores the system clock and the engine's own stream.
 
 ## 0.1.1 (2026-11-25)
 
