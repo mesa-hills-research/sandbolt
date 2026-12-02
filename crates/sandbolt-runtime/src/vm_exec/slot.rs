@@ -2385,7 +2385,9 @@ fn key_only_indexes(raw: &[(u32, Instruction)], at: usize) -> bool {
                     }
                     break;
                 }
-                Catch | Gosub | Ret | ThrowError => return false,
+                // These read below what they pop, or take an unusual count.
+                Catch | Gosub | Ret | ThrowError | CopyDataProperties | ForOfNext
+                | IteratorGetValueDone | Eval | ApplyEval => return false,
                 _ => {
                     if stack[n - pops..].contains(&true) || inst.branch_target(pc).is_some() {
                         return false;

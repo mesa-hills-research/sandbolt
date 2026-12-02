@@ -600,3 +600,55 @@ fn an_index_key_read_by_anything_else_is_converted() {
     code[back].1 = Jump(pcs[head] - pcs[back] - 1);
     assert_eq!(bytecode(&code, 3).0, "01");
 }
+
+/// Decoded raw instructions with their byte offsets.
+fn decoded(
+    code: &[(sandbolt_bytecode::Opcode, sandbolt_bytecode::Operands)],
+) -> Vec<(u32, sandbolt_bytecode::Instruction)> {
+    let mut pc = 0u32;
+    code.iter()
+        .map(|&(opcode, operands)| {
+            let inst = sandbolt_bytecode::Instruction { opcode, operands };
+            let at = pc;
+            pc += u32::from(opcode.info().size);
+            (at, inst)
+        })
+        .collect()
+}
+
+#[test]
+fn only_element_operations_may_read_an_index_key() {
+    use sandbolt_bytecode::{Opcode::*, Operands::*};
+    // `a[i] += 1`, as the compiler emits it.
+    let update = decoded(&[
+        (ToPropkey2, None),
+        (Dup2, None),
+        (GetArrayEl, None),
+        (Push1, Signed(1)),
+        (Add, None),
+        (Insert3, None),
+        (PutArrayEl, None),
+        (Drop, None),
+        (ReturnUndef, None),
+    ]);
+    assert!(super::key_only_indexes(&update, 0));
+    // An addition reads the key itself.
+    let added = decoded(&[
+        (ToPropkey2, None),
+        (Push1, Signed(1)),
+        (Add, None),
+        (Drop, None),
+    ]);
+    assert!(!super::key_only_indexes(&added, 0));
+    // copy_data_properties pops three operands but reads its source, here
+    // the key, below them.
+    let copied = decoded(&[
+        (ToPropkey2, None),
+        (Object, None),
+        (Null, None),
+        (Push0, Signed(0)),
+        (CopyDataProperties, Unsigned(14)),
+        (ReturnUndef, None),
+    ]);
+    assert!(!super::key_only_indexes(&copied, 0));
+}
