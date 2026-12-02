@@ -84,16 +84,19 @@ function ctorProgram(i) {
     }
     const names = [];
     for (let c = 0; c < n; c++) names.push('C' + c);
+    const nestC0 = n >= 2 && int(2) === 0;
     const params = () => ['a', 'b', 'c', 'd'].slice(0, int(5));
     // Later constructors are defined first, so a class can extend them.
     for (let c = n - 1; c >= 0; c--) {
         const name = names[c];
-        const nested = c + 1 < n && int(3) === 0 ? names[c + 1] : null;
+        // Half the programs with two or more constructors have C0 build C1
+        // in a nested `new`, with C1 a plain field store so both have templates.
+        const nested = c === 0 && nestC0 ? 'C1' : c > 1 && c + 1 < n && int(3) === 0 ? names[c + 1] : null;
         const ps = params();
         // C0, which most sites build, and a constructor it builds in a
         // nested `new`, have bodies a template takes.
-        const exact = c === 0 || (c === 1 && int(2) === 0);
-        switch (exact ? int(13) : int(20)) {
+        const exact = c === 0 || (c === 1 && (nestC0 || int(2) === 0));
+        switch (c === 1 && nestC0 ? 0 : exact ? int(13) : int(20)) {
         case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8:
             defs += 'function ' + name + '(' + ps.join(', ') + ') {\n' + fieldBody(name, ps, nested, exact) + '}\n';
             if (int(2)) defs += name + '.prototype.' + pick(ctorKeys) + ' = ' + pick(ctorArgs) + ';\n';
@@ -218,6 +221,9 @@ function ctorProgram(i) {
     for (let s = 0; s < sites; s++) exprs.push(construct());
     const pickSite = exprs.slice(0, -1).map((e, k) => 'r % ' + sites + ' === ' + k + ' ? ' + e + ' : ').join('')
         + exprs[exprs.length - 1];
+    // Some programs allocate between constructions, so collections run while
+    // templates are live and a template build can need one first.
+    if (int(8) === 0) loop += '        junk = new Array(' + pick(['1 << 14', '1 << 16', '1 << 17']) + ').fill(r);\n';
     loop += '        let o;\n        try {\n            o = ' + pickSite + ';\n'
         + '            const d = describe(o);\n'
         + '            if (d !== last) { out.push(r + " " + d); last = d; }\n'
@@ -230,14 +236,25 @@ function ctorProgram(i) {
     ctors.forEach((c, k) => {
         makers += 'function make' + k + '(a, b, c, d) { return new ' + c + '(a, b, c, d); }\n';
     });
+    // A burst of constructions at one site allocates enough for collections to
+    // fall due while templates build, and may change the prototype half way.
+    let burst = '';
+    if (int(48) === 0) {
+        burst = '    let made;\n    for (let b = 0; b < 40000; b++) {\n'
+            + (int(2) ? '        if (b === 20000) {\n            try { ' + mutation() + ' } catch (e) { out.push("burst mutation throws " + e.name); }\n        }\n' : '')
+            + '        made = new C0(b, b & 1 ? "x" : 0, b % 3);\n    }\n    out.push("burst " + describe(made));\n';
+    }
     return (strict ? '"use strict";\n' : '') + programScalar + ctorHelpers
         + 'const gp = {};\nconst root = {};\nconst cleanup = [];\nconst Bound = function () {}.bind(null);\n' + base + defs + setup + makers
         + 'const out = [];\nlet last;\n'
         + 'try {\n'
         + '    for (let r = 0; r < ' + rounds + '; r++) {\n' + loop + '    }\n'
+        + burst
         + '} finally {\n'
         + '    for (const k of cleanup) delete Object.prototype[k];\n'
-        + '    delete globalThis.NS;\n'
+        // Deleting a global property turns the global object into a dictionary,
+        // after which nested templates never fill, so the name stays.
+        + '    globalThis.NS = undefined;\n'
         + '}\n'
         + 'return out.join("\\n") + "\\n" + log.join(",");\n';
 }
