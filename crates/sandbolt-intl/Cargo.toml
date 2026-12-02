@@ -17,7 +17,7 @@ intl-number = ["_intl"]
 intl-datetime = ["_intl"]
 intl-collator = ["_intl", "dep:sandbolt-unicode"]
 intl-displaynames = ["_intl"]
-intl-segmenter = ["_intl"]
+intl-segmenter = ["_intl", "dep:sandbolt-unicode"]
 intl-calendars = ["_intl"]
 _intl = []
 

@@ -1,9 +1,14 @@
 use sandbolt_intl::segment::{
-    Boundary, Granularity, SentenceTailoring, lookup_locale, next_boundary,
+    Boundary, DictionaryPoint, Granularity, SentenceTailoring, WordSource, lookup_locale,
+    next_boundary, word_boundaries,
 };
 
 use crate::gc::{Trace, Tracer};
+use crate::heap::Heap;
+use crate::ledger::AllocError;
 use crate::string::JsString;
+use crate::value::Abrupt;
+use crate::vm::Interrupts;
 
 use super::*;
 
@@ -30,10 +35,12 @@ impl Trace for SegmentsData {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct SegmentIteratorData {
     segments: SegmentsData,
     index: u32,
+    pending: Option<BoundaryBatch>,
+    used: usize,
 }
 
 impl Trace for SegmentIteratorData {
@@ -190,15 +197,121 @@ fn segments_receiver<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>) -> JsResul
     Err(ctx.throw_type_error("Incompatible Segments receiver"))
 }
 
+#[derive(Debug)]
+struct BoundaryBatch {
+    tail: Boundary,
+    cuts: TrackedVec<u32>,
+}
+
+impl BoundaryBatch {
+    fn at(&self, i: usize) -> Boundary {
+        Boundary {
+            end: self.cuts.get(i).copied().unwrap_or(self.tail.end),
+            word_like: self.tail.word_like,
+        }
+    }
+}
+
+struct WordScan<'a> {
+    heap: &'a Heap,
+    interrupts: &'a mut Interrupts,
+    input: StrId,
+    points: TrackedVec<DictionaryPoint>,
+    cuts: TrackedVec<u32>,
+}
+
+enum ScanError {
+    Interrupted,
+    Allocation(AllocError),
+}
+
+impl WordSource for WordScan<'_> {
+    type Error = ScanError;
+
+    fn unit(&mut self, i: u32) -> Result<Option<u16>, ScanError> {
+        self.tick()?;
+        Ok(JsString::unit_at(&self.heap.strings, self.input, i))
+    }
+
+    fn tick(&mut self) -> Result<(), ScanError> {
+        if self.interrupts.tick(1) {
+            Err(ScanError::Interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn push_point(&mut self, point: DictionaryPoint) -> Result<(), ScanError> {
+        self.points
+            .try_reserve(&self.heap.ledger, 1)
+            .map_err(ScanError::Allocation)?;
+        self.points.push_reserved(point);
+        Ok(())
+    }
+
+    fn points(&mut self) -> &mut [DictionaryPoint] {
+        &mut self.points
+    }
+
+    fn clear_points(&mut self) {
+        self.points.clear();
+    }
+
+    fn push_break(&mut self, end: u32) -> Result<(), ScanError> {
+        self.cuts
+            .try_reserve(&self.heap.ledger, 1)
+            .map_err(ScanError::Allocation)?;
+        self.cuts.push_reserved(end);
+        Ok(())
+    }
+
+    fn breaks(&mut self) -> &mut [u32] {
+        &mut self.cuts
+    }
+
+    fn out_of_memory(&self) -> ScanError {
+        ScanError::Allocation(AllocError::Allocator)
+    }
+}
+
 fn following(
     ctx: &mut ExecCtx<'_, '_>,
     data: SegmentsData,
     index: u32,
-) -> JsResult<Option<Boundary>> {
-    next_boundary(data.granularity, data.sentence_tailoring, index, |i| {
-        ctx.tick_interrupt(1)?;
-        Ok(JsString::unit_at(&ctx.heap().strings, data.input, i))
-    })
+) -> JsResult<Option<BoundaryBatch>> {
+    if data.granularity != Granularity::Word {
+        return next_boundary(data.granularity, data.sentence_tailoring, index, |i| {
+            ctx.tick_interrupt(1)?;
+            Ok(JsString::unit_at(&ctx.heap().strings, data.input, i))
+        })
+        .map(|boundary| {
+            boundary.map(|tail| BoundaryBatch {
+                tail,
+                cuts: TrackedVec::new(),
+            })
+        });
+    }
+    let result = ctx.allocate(|rt| {
+        let mut source = WordScan {
+            heap: &rt.heap,
+            interrupts: &mut rt.vm.interrupts,
+            input: data.input,
+            points: TrackedVec::new(),
+            cuts: TrackedVec::new(),
+        };
+        match word_boundaries(&mut source, index) {
+            Ok(boundary) => Ok(Ok(boundary.map(|tail| BoundaryBatch {
+                tail,
+                cuts: source.cuts,
+            }))),
+            Err(ScanError::Interrupted) => Ok(Err(Abrupt::Interrupted)),
+            Err(ScanError::Allocation(error)) => Err(error),
+        }
+    })?;
+    if result.is_err() {
+        ctx.take_exception();
+    }
+    result
 }
 
 fn segment_data<'s>(
@@ -230,23 +343,34 @@ fn containing<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -
     }
     let mut start = 0;
     loop {
-        let boundary = following(ctx, data, start)?.expect("index within input");
-        if index < f64::from(boundary.end) {
-            return segment_data(ctx, data, start, boundary).map(|result| ctx.get(result));
+        let batch = following(ctx, data, start)?.expect("index within input");
+        if index < f64::from(batch.tail.end) {
+            let part = batch.cuts.partition_point(|&end| f64::from(end) <= index);
+            if part > 0 {
+                start = batch.cuts[part - 1];
+            }
+            return segment_data(ctx, data, start, batch.at(part)).map(|result| ctx.get(result));
         }
-        start = boundary.end;
+        start = batch.tail.end;
     }
 }
 
 fn iterator<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
     let segments = segments_receiver(ctx, this)?;
-    let iterator = new_object(ctx, None, family::SEGMENT_ITERATOR_PROTO)?;
-    initialize(
-        ctx,
-        iterator,
-        SegmentIteratorData { segments, index: 0 },
-        ObjectData::SegmentIterator,
-    )
+    let prototype = ctx.intrinsic(family::SEGMENT_ITERATOR_PROTO)?;
+    let iterator = ctx.make_object(Some(prototype), ObjectFlags::EXTENSIBLE, |ledger| {
+        let data = TrackedBox::new(
+            ledger,
+            SegmentIteratorData {
+                segments,
+                index: 0,
+                pending: None,
+                used: 0,
+            },
+        )?;
+        Ok(ObjectData::SegmentIterator(data))
+    })?;
+    Ok(ctx.get(iterator))
 }
 
 fn next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
@@ -254,20 +378,35 @@ fn next<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, _: Args<'s>) -> JsResul
     let ObjectData::SegmentIterator(data) = &ctx.heap().object(id).data else {
         return Err(ctx.throw_type_error("Incompatible Segmenter String Iterator receiver"));
     };
-    let data = **data;
-    if let Some(boundary) = following(ctx, data.segments, data.index)? {
-        let ObjectData::SegmentIterator(state) =
-            &mut ctx.runtime.heap.objects.write(id).unwrap().data
-        else {
-            unreachable!()
-        };
-        state.index = boundary.end;
-        let value = segment_data(ctx, data.segments, data.index, boundary)?;
-        iterator_result(ctx, value, false)
+    let (segments, index) = (data.segments, data.index);
+    let (boundary, pending) = if let Some(batch) = &data.pending {
+        (batch.at(data.used), None)
+    } else if let Some(batch) = following(ctx, segments, index)? {
+        (batch.at(0), Some(batch))
     } else {
         let value = ctx.root(Value::UNDEFINED)?;
-        iterator_result(ctx, value, true)
+        return iterator_result(ctx, value, true);
+    };
+    let value = segment_data(ctx, segments, index, boundary)?;
+    let result = iterator_result(ctx, value, false)?;
+    let ObjectData::SegmentIterator(state) = &mut ctx.runtime.heap.objects.write(id).unwrap().data
+    else {
+        unreachable!()
+    };
+    state.index = boundary.end;
+    if let Some(batch) = pending {
+        if !batch.cuts.is_empty() {
+            state.pending = Some(batch);
+            state.used = 1;
+        }
+    } else if let Some(batch) = &state.pending {
+        if state.used == batch.cuts.len() {
+            state.pending = None;
+        } else {
+            state.used += 1;
+        }
     }
+    Ok(result)
 }
 
 fn iterator_result<'s>(
