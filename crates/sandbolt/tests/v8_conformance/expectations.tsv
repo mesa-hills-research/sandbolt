@@ -514,7 +514,7 @@ test/mozilla/data/ecma/GlobalObject/15.1.2.5-1.js	fail	Expects a non-configurabl
 test/mozilla/data/ecma/GlobalObject/15.1.2.6.js	fail	Built-in function length properties are configurable and built-in functions do not expose the enumerable prototype properties these tests expect.
 test/mozilla/data/ecma/GlobalObject/15.1.2.7.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/LexicalConventions/7.7.4.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
-test/mozilla/data/ecma/Statements/12.6.3-2.js	fail	Expects the built-in constructor’s prototype property to be enumerable.
+test/mozilla/data/ecma/Statements/12.6.3-2.js	fail	Expects an empty for-in loop to preserve the previous statement’s completion value; ECMAScript now completes the loop with undefined.
 test/mozilla/data/ecma/String/15.5.4.10-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-2.js	fail	Unicode case mappings have changed since these tests were written.
@@ -543,7 +543,7 @@ test/mozilla/data/ecma_3/Array/regress-322135-03.js	skip	mozilla.status excludes
 test/mozilla/data/ecma_3/Array/regress-322135-04.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma_3/Array/regress-387501.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Date/15.9.3.2-1.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	fail	Expects SpiderMonkey’s fixed Date.toLocaleString layout for six-digit years.
+test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	fail	Compares an astronomical negative year against Date.toLocaleString’s era year formatted without an era.
 test/mozilla/data/ecma_3/LexicalConventions/7.9.1.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Number/15.7.4.3-02.js	fail	Expects Number.toLocaleString to use scientific notation for 1e-10. Intl.NumberFormat defaults to standard notation and rounds it to zero.
 test/mozilla/data/ecma_3/Object/8.6.1-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
