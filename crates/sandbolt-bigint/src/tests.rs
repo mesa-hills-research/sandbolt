@@ -288,6 +288,8 @@ fn as_n_truncates_and_extends_across_word_edges() {
 
 #[test]
 fn max_bits_is_a_magnitude_limit() {
+    // V8's BigInt::kMaxBits.
+    assert_eq!(MAX_BITS, 1_073_741_760);
     let host = &mut UnlimitedBigIntHost;
     let max = power_of_two(MAX_BITS - 1);
     let neg = max.neg(host).unwrap();
@@ -311,11 +313,19 @@ fn max_bits_is_a_magnitude_limit() {
     assert_eq!(int(3).pow(&int(MAX_BITS as i128), host), Err(TOO_LARGE));
     assert_eq!(max.mul(&int(1), host).unwrap(), max);
     assert_eq!(max.divrem(&int(-1), host).unwrap(), (neg, int(0)));
+}
+
+#[test]
+#[ignore = "builds strings of a billion digits"]
+fn max_bits_limits_strings() {
+    let host = &mut UnlimitedBigIntHost;
+    let max = power_of_two(MAX_BITS - 1);
     let mut binary = max.to_string_radix(2, host).unwrap();
     assert_eq!(binary.len(), MAX_BITS);
     assert_eq!(BigInt::parse_radix(&binary, 2, host).unwrap(), max);
     binary.push('0');
     assert_eq!(BigInt::parse_radix(&binary, 2, host), Err(TOO_LARGE));
+    drop(binary);
     assert_eq!(
         BigInt::parse_radix(&"1".repeat(MAX_BITS + 1), 3, host),
         Err(TOO_LARGE)

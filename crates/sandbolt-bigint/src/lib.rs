@@ -14,8 +14,9 @@ mod tests;
 use crate::storage::{Buffer, Scope};
 use std::cmp::Ordering;
 
-/// Maximum bit length of a BigInt's magnitude.
-pub const MAX_BITS: usize = 1 << 20;
+/// Maximum bit length of a BigInt's magnitude: V8's `BigInt::kMaxBits`, the
+/// most 64-bit limbs below 2^30 bits.
+pub const MAX_BITS: usize = ((1 << 30) - 1) / 64 * 64;
 const WORD_BITS: usize = u64::BITS as usize;
 const MAX_LIMBS: usize = MAX_BITS / WORD_BITS;
 const TOO_LARGE: BigIntError = BigIntError::RangeError("BigInt is too large");

@@ -127,9 +127,6 @@ test/mjsunit/harmony/atomics-waitasync-1thread-2timeout.js	fail	Requires the d8 
 test/mjsunit/harmony/atomics-waitasync-1thread-buffer-out-of-scope-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeout.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/harmony/atomics-waitasync-1thread-timeouts-and-no-timeouts.js	fail	Requires the d8 Worker shell API.
-test/mjsunit/harmony/bigint/misc.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
-test/mjsunit/harmony/bigint/regress-fftmul-2.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
-test/mjsunit/harmony/bigint/regressions.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/harmony/bigint/tostring-toolong.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/dataview-accessors.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/error-cause.js	fail	Requires the d8 Worker shell API.
@@ -378,7 +375,6 @@ test/mjsunit/regress/regress-578481635.js	fail	V8 expects its regexp compiler to
 test/mjsunit/regress/regress-578775.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-580533679.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
 test/mjsunit/regress/regress-581.js	skip	Concatenating sparse arrays with indices near 2^31 crosses the isolated test deadline.
-test/mjsunit/regress/regress-583020789.js	fail	The fixture exceeds Sandbolt’s 1,048,576-bit BigInt limit, the same limit as QuickJS-ng.
 test/mjsunit/regress/regress-584005343.js	fail	The chain of additions and subtractions in a class field exceeds the syntax tree depth limit.
 test/mjsunit/regress/regress-596718.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-599414-array-concat-fast-path.js	skip	exceeds the memory budget for parallel tests

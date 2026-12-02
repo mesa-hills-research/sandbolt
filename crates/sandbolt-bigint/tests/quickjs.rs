@@ -1,7 +1,7 @@
 //! Set `QJS_BIGINT_ORACLE` to a QuickJS-ng 0.17.0 CLI.
 //! Run `cargo test -p sandbolt-bigint --test quickjs -- --ignored`.
 
-use sandbolt_bigint::{BigInt, BigIntError, MAX_BITS, UnlimitedBigIntHost};
+use sandbolt_bigint::{BigInt, BigIntError, UnlimitedBigIntHost};
 use std::cmp::Ordering;
 use std::process::Command;
 
@@ -342,19 +342,20 @@ fn matches_quickjs_v017() {
     ] {
         checks.integer(format!("BigInt({s:?})"), BigInt::from_str_js(s, host));
     }
-    let max = MAX_BITS as u64;
+    // Values just under QuickJS-ng's limit of 2^20 bits. Sandbolt allows
+    // V8's 2^30 - 64, so the limit itself differs.
+    let max = 1 << 20;
     let all = BigInt::from_i64(-1).as_uint_n(max, host).unwrap();
     checks.integer(
         format!("BigInt.asUintN({max}, -1n) >> {}n", max - 1),
         all.sar(&BigInt::from_u64(max - 1), host),
     );
+    let top = BigInt::from_u64(1)
+        .shl(&BigInt::from_u64(max - 1), host)
+        .unwrap();
     checks.integer(
-        format!("BigInt.asUintN({}, -1n)", max + 1),
-        BigInt::from_i64(-1).as_uint_n(max + 1, host),
-    );
-    checks.integer(
-        format!("1n << {max}n"),
-        BigInt::from_u64(1).shl(&BigInt::from_u64(max), host),
+        format!("(1n << {}n) >> {}n", max - 1, max - 2),
+        top.sar(&BigInt::from_u64(max - 2), host),
     );
     assert!(checks.run(&qjs) > 8_000);
 }
