@@ -16,6 +16,9 @@ mod api;
 mod arena;
 mod atom;
 mod builtins;
+#[cfg(feature = "ctor-counts")]
+#[doc(hidden)]
+pub mod ctor_count;
 pub mod embed;
 mod gc;
 mod heap;

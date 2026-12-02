@@ -1168,6 +1168,13 @@ fn set_property_with_receiver_outcome<'s>(
                     proto = parent_shape.proto;
                 }
                 if clear_chain {
+                    #[cfg(feature = "ctor-counts")]
+                    {
+                        use crate::ctor_count::{Event, add};
+                        let vm = &ctx.runtime.vm;
+                        let (plain, init) = (Event::AddGenericNew, Event::InitAddGenericNew);
+                        add(&vm.frames, &vm.stack, Value::object(id), plain, init);
+                    }
                     let raw = ctx.get(value);
                     let is_proto = obj.flags.contains(ObjectFlags::IS_PROTOTYPE);
                     let needs_key_root = heap.dynamic_key_value(key).is_some();
@@ -1302,6 +1309,19 @@ fn set_from<'s>(
         })
     } else {
         let ok = define_own_property(ctx, receiver, key, PropertyDescriptor::data(value))?;
+        #[cfg(feature = "ctor-counts")]
+        if ok {
+            use crate::ctor_count::{Event, add};
+            let vm = &ctx.runtime.vm;
+            let (plain, init) = (Event::AddGenericShadow, Event::InitAddGenericShadow);
+            add(
+                &vm.frames,
+                &vm.stack,
+                Value::object(receiver_id),
+                plain,
+                init,
+            );
+        }
         Ok(if ok {
             Ok(())
         } else if is_proxy(ctx, receiver_id) {

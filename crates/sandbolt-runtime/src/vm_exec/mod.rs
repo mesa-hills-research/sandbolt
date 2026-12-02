@@ -1900,7 +1900,14 @@ pub(crate) fn run_frame(
                                 receiver,
                                 value,
                             ) {
-                                cache::PutFieldResult::Done => {}
+                                cache::PutFieldResult::Done => {
+                                    #[cfg(feature = "ctor-counts")]
+                                    crate::ctor_count::take_pending(
+                                        &vm.frames[..=index],
+                                        stack,
+                                        receiver,
+                                    );
+                                }
                                 cache::PutFieldResult::TransitionGrow { id, to_shape } => {
                                     break FastBreak::PutFieldTransitionGrow {
                                         id,
@@ -1934,6 +1941,12 @@ pub(crate) fn run_frame(
                                 value,
                             ) {
                                 cache::PutFieldResult::Done => {
+                                    #[cfg(feature = "ctor-counts")]
+                                    crate::ctor_count::take_pending(
+                                        &vm.frames[..=index],
+                                        stack,
+                                        receiver,
+                                    );
                                     sp -= 2;
                                 }
                                 cache::PutFieldResult::TransitionGrow { id, to_shape } => {
@@ -3713,6 +3726,13 @@ fn handle_fast_break(
                 Ok(())
             })?;
             if shape_alive {
+                #[cfg(feature = "ctor-counts")]
+                {
+                    use crate::ctor_count::{Event, add};
+                    let vm = &ctx.runtime.vm;
+                    let (plain, init) = (Event::AddCacheGrow, Event::InitAddCacheGrow);
+                    add(&vm.frames, &vm.stack, Value::object(id), plain, init);
+                }
                 ctx.runtime.vm.stack.truncate(truncate_to);
                 *sp = truncate_to;
                 return Ok(BreakOutcome::Resume {

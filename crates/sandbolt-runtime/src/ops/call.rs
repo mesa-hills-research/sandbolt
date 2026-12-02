@@ -334,6 +334,8 @@ pub(crate) fn enter_forwarded_arguments(
     caller.last_pc = call_pc;
     caller.pc = call_pc + u32::from(sandbolt_bytecode::Opcode::CallMethod.info().size);
     enter(ctx, base, count, None)?;
+    #[cfg(feature = "ctor-counts")]
+    crate::ctor_count::note(crate::ctor_count::Event::ForwardedCall);
     Ok(true)
 }
 
@@ -506,6 +508,14 @@ fn enter_call(
         ctx.root(this)?;
         ctx.allocate(|runtime| runtime.vm.frames.try_reserve(&runtime.heap.ledger, 1))?;
         ctx.runtime.vm.stack.pop();
+    }
+    #[cfg(feature = "ctor-counts")]
+    if new_target.is_some() {
+        use crate::ctor_count::{Event, note};
+        note(Event::Construct);
+        if code.is_some() {
+            note(Event::ConstructFrame);
+        }
     }
     ctx.runtime.vm.frames.push_reserved_with(|| {
         layout.frame(callee, realm, ctx.realm, code, new_target, require_object)

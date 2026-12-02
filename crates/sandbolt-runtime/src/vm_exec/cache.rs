@@ -405,6 +405,8 @@ pub(super) fn put_field(
                     if object.props.len() < object.props.capacity() {
                         object.props.push_reserved(value);
                         object.shape = to_shape;
+                        #[cfg(feature = "ctor-counts")]
+                        crate::ctor_count::pend(crate::ctor_count::Event::AddCacheHit);
                         return PutFieldResult::Done;
                     }
                     return PutFieldResult::TransitionGrow { id, to_shape };
@@ -543,6 +545,8 @@ fn fill_put_field(
                         if obj.props.len() < obj.props.capacity() {
                             obj.props.push_reserved(value);
                             obj.shape = to_shape;
+                            #[cfg(feature = "ctor-counts")]
+                            crate::ctor_count::pend(crate::ctor_count::Event::AddCacheFill);
                             return PutFieldResult::Done;
                         }
                         return PutFieldResult::TransitionGrow { id, to_shape };

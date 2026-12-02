@@ -243,6 +243,8 @@ impl PropSlots {
         } else {
             self.0 = SlotStorage::Heap(next, ledger.clone());
         }
+        #[cfg(feature = "ctor-counts")]
+        crate::ctor_count::note(crate::ctor_count::Event::SlotBacking);
         Ok(())
     }
 }

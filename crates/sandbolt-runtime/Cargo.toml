@@ -28,6 +28,9 @@ intl-displaynames = ["_intl", "sandbolt-intl/intl-displaynames"]
 intl-segmenter = ["_intl", "sandbolt-intl/intl-segmenter"]
 intl-calendars = ["_intl", "sandbolt-intl/intl-calendars"]
 _intl = ["dep:sandbolt-intl", "sandbolt-intl/_intl"]
+# Counts construction work for fixed-work comparisons. A build with it is
+# for counting, never for timing.
+ctor-counts = []
 
 [dependencies]
 sandbolt-unicode.workspace = true
