@@ -93,6 +93,10 @@
 //! work done elsewhere. [`JsEngine::await_promise`] awaits a promise as a
 //! Rust future on any executor.
 //!
+//! A [`ModuleLoader`] returns source text, data, or a [`SyntheticModule`]
+//! whose exports the host makes from Rust values, and can add properties to
+//! `import.meta`.
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -193,7 +197,8 @@ pub use sandbolt_runtime::embed::LocaleError;
 pub use sandbolt_runtime::embed::{
     Args, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle, HeapCharge,
     HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, IntoJs,
-    IntoKey, JsEngine, JsError, JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback,
-    PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor, ResolvedModule, Scope,
-    Stored, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    IntoKey, JsEngine, JsError, JsResult, ModuleExports, ModuleLoader, ModuleRequest, Persistent,
+    PrintCallback, PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor,
+    ResolvedModule, Scope, Stored, SyntheticModule, TimeZoneError, Tracer, TypedArrayElement,
+    TypedArrayKind, ValueType,
 };

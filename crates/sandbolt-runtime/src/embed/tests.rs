@@ -1,6 +1,7 @@
 use std::future::Future as _;
 
 use super::*;
+use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
 
 fn eval<R>(
     source: &str,
@@ -1350,4 +1351,221 @@ fn a_host_error_has_the_stack_of_new_error() {
                   Object.getPrototypeOf(e) === Error.prototype].join()";
     let text = engine.eval_to_string(source, EvalOptions::default());
     assert_eq!(text.unwrap(), "string,true,from Rust,true");
+}
+
+/// A loader whose `host:` modules are synthetic and whose `import.meta`
+/// hook adds `seen`, counting builds and hook calls.
+struct HostModules {
+    builds: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    metas: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl HostModules {
+    fn new() -> Self {
+        Self {
+            builds: Default::default(),
+            metas: Default::default(),
+        }
+    }
+
+    fn count(counter: &std::sync::atomic::AtomicU32) -> u32 {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+}
+
+impl ModuleLoader for HostModules {
+    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        let builds = self.builds.clone();
+        let module = match request.specifier() {
+            "host:values" => SyntheticModule::new(move |scope, exports| {
+                let build = HostModules::count(&builds);
+                exports.export(scope, "build", build)?;
+                exports.export(scope, "zeta", "first")?;
+                exports.export(scope, "alpha", 1)?;
+                exports.export(scope, "zeta", "replaced")?;
+                exports.export(scope, "default", "the default")?;
+                Ok(())
+            }),
+            "host:flaky" => SyntheticModule::new(move |scope, exports| {
+                if HostModules::count(&builds) == 1 {
+                    return Err(scope.throw_range_error("not yet"));
+                }
+                exports.export(scope, "ok", true)?;
+                Ok(())
+            }),
+            "host:panics" => SyntheticModule::new(|_, _| panic!("build bug")),
+            "host:huge" => SyntheticModule::new(|scope, exports| {
+                let name = "x".repeat(4 * 1024 * 1024);
+                exports.export(scope, &name, 1)
+            }),
+            specifier => {
+                let source = match specifier {
+                    "./meta.js" => "export const meta = import.meta;",
+                    "reenter.js" => "",
+                    "./reexport.js" => "export { build as again } from 'host:values';",
+                    _ => return Err(format!("no module {specifier}")),
+                };
+                return Ok(ResolvedModule::Source {
+                    name: specifier.into(),
+                    source: source.into(),
+                });
+            }
+        };
+        Ok(ResolvedModule::Synthetic {
+            name: request.specifier().into(),
+            module,
+        })
+    }
+
+    fn import_meta<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        module: &str,
+        meta: Handle<'s>,
+    ) -> JsResult<()> {
+        let call = HostModules::count(&self.metas);
+        if module == "throws.js" && call == 1 {
+            return Err(scope.throw_type_error("meta not ready"));
+        }
+        if module == "panics.js" {
+            panic!("meta bug");
+        }
+        if module == "reenter.js" {
+            let global = scope.global()?;
+            let read: Handle<'_> = scope.get(global, "readMeta")?;
+            let inner = scope.call(read, global, &[])?;
+            scope.set(meta, "inner", inner)?;
+        }
+        scope.set(meta, "seen", format!("{module} #{call}"))
+    }
+}
+
+fn module_engine(loader: std::sync::Arc<HostModules>) -> JsEngine {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_module_loader(loader);
+    engine
+}
+
+fn run_module(engine: &mut JsEngine, name: &str, source: &str) -> Result<(), EngineError> {
+    let options = EvalOptions::default().with_module(true).with_filename(name);
+    engine.eval(source, options)?;
+    engine.run_jobs()
+}
+
+#[test]
+fn a_synthetic_module_is_built_once_per_engine() {
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut engine = module_engine(loader.clone());
+    let source = "import value, * as ns from 'host:values'; import { again } from './reexport.js'; \
+                  globalThis.out = [value, ns.build, again, ns.zeta, ns.alpha, Object.keys(ns)].join();";
+    run_module(&mut engine, "main.js", source).unwrap();
+    let out = engine
+        .eval_to_string("out", EvalOptions::default())
+        .unwrap();
+    assert_eq!(out, "the default,1,1,replaced,1,alpha,build,default,zeta");
+    let dynamic = "import('host:values').then(ns => globalThis.later = ns.build);";
+    run_module(&mut engine, "dynamic.js", dynamic).unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string("later", EvalOptions::default())
+            .unwrap(),
+        "1"
+    );
+
+    let mut other = module_engine(loader.clone());
+    run_module(&mut other, "main.js", source).unwrap();
+    let out = other.eval_to_string("out", EvalOptions::default()).unwrap();
+    assert!(out.starts_with("the default,2,2,"), "{out}");
+    assert_eq!(loader.builds.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_failed_build_fails_the_import_and_the_next_one_retries() {
+    let mut engine = module_engine(std::sync::Arc::new(HostModules::new()));
+    let source = "import { ok } from 'host:flaky'; globalThis.flaky = ok;";
+    let error = run_module(&mut engine, "first.js", source).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message == "RangeError: not yet"),
+        "{error:?}"
+    );
+    run_module(&mut engine, "second.js", source).unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string("flaky", EvalOptions::default())
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn a_panicking_build_resumes_in_the_host() {
+    let mut engine = module_engine(std::sync::Arc::new(HostModules::new()));
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_module(&mut engine, "main.js", "import 'host:panics';")
+    }));
+    assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"build bug"));
+    assert_eq!(
+        engine
+            .eval_to_string("1 + 1", EvalOptions::default())
+            .unwrap(),
+        "2"
+    );
+}
+
+#[test]
+fn the_import_meta_hook_runs_once_per_module() {
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut engine = module_engine(loader.clone());
+    let source = "import { meta } from './meta.js'; \
+                  globalThis.out = [import.meta.url, import.meta.seen, import.meta.seen, meta.url, meta.seen].join();";
+    run_module(&mut engine, "main.js", source).unwrap();
+    let out = engine
+        .eval_to_string("out", EvalOptions::default())
+        .unwrap();
+    assert_eq!(out, "main.js,main.js #2,main.js #2,./meta.js,./meta.js #1");
+    assert_eq!(loader.metas.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_throwing_import_meta_hook_is_retried() {
+    let mut engine = module_engine(std::sync::Arc::new(HostModules::new()));
+    let source = "let first; try { import.meta; } catch (e) { first = e.message; } \
+                  globalThis.out = first + ' then ' + import.meta.seen;";
+    run_module(&mut engine, "throws.js", source).unwrap();
+    let out = engine
+        .eval_to_string("out", EvalOptions::default())
+        .unwrap();
+    assert_eq!(out, "meta not ready then throws.js #2");
+
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_module(&mut engine, "panics.js", "try { import.meta; } catch {}")
+    }));
+    assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"meta bug"));
+}
+
+#[test]
+fn import_meta_read_inside_the_hook_is_the_same_object() {
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut engine = module_engine(loader.clone());
+    let source = "globalThis.readMeta = () => import.meta; \
+                  globalThis.out = [import.meta.inner === import.meta, import.meta.seen].join();";
+    run_module(&mut engine, "reenter.js", source).unwrap();
+    let out = engine
+        .eval_to_string("out", EvalOptions::default())
+        .unwrap();
+    assert_eq!(out, "true,reenter.js #1");
+    assert_eq!(loader.metas.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn export_names_count_toward_the_heap_cap() {
+    let limits = EngineLimits {
+        heap_bytes: 2 * 1024 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
+    let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
+    assert_eq!(error, EngineError::OutOfMemory);
 }

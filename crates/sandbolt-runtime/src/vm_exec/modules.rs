@@ -1,3 +1,5 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use sandbolt_bytecode::{
     ClosureKind, ExportEntry, FunctionKind, ImportPhase, Instruction, Opcode, Operands,
     ProgramImage, VarKind,
@@ -13,6 +15,7 @@ use crate::builtins::vm_internal::{
     DYNAMIC_IMPORT_JOB, MODULE_DONE, MODULE_FAILED, MODULE_IMPORT_DONE, MODULE_IMPORT_FAILED,
     MODULE_IMPORT_READY, MODULE_IMPORT_REJECT, MODULE_READY,
 };
+use crate::embed::{ModuleExports, SyntheticModule};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
@@ -20,7 +23,7 @@ use crate::object::{
 };
 use crate::ops::{call, convert, property};
 use crate::realm::NativeFnId;
-use crate::root::{Args, ExecCtx, Handle};
+use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::*;
@@ -388,7 +391,8 @@ fn resolve_request(
         | ResolvedModule::Json { name, .. }
         | ResolvedModule::Text { name, .. }
         | ResolvedModule::Bytes { name, .. }
-        | ResolvedModule::SourceObject { name, .. } => name,
+        | ResolvedModule::SourceObject { name, .. }
+        | ResolvedModule::Synthetic { name, .. } => name,
     };
     let key = ctx.intern_str(name)?;
     if let Some(id) = cached(ctx, key, request.attributes) {
@@ -405,6 +409,9 @@ fn resolve_request(
         let id = register(ctx, key, request.attributes, None, false)?;
         record_mut(ctx, id).source_ref = Some(cell);
         return Ok(id);
+    }
+    if let ResolvedModule::Synthetic { module, .. } = loaded {
+        return synthetic_module(ctx, key, request.attributes, &module);
     }
     if let ResolvedModule::Source { name, source } = loaded {
         let opts = EvalOptions {
@@ -443,7 +450,9 @@ fn resolve_request(
             ctx.get(text)
         }
         ResolvedModule::Bytes { bytes, .. } => bytes_module(ctx, &bytes)?,
-        ResolvedModule::Source { .. } | ResolvedModule::SourceObject { .. } => unreachable!(),
+        ResolvedModule::Source { .. }
+        | ResolvedModule::SourceObject { .. }
+        | ResolvedModule::Synthetic { .. } => unreachable!(),
     };
     ctx.root(value)?;
     let saved_modules = module_checkpoint(ctx);
@@ -468,6 +477,74 @@ fn resolve_request(
         rollback_modules(ctx, saved_modules);
     }
     result
+}
+
+/// Registers a module whose exports `module` builds in this realm. Nothing
+/// is registered if the build throws or stops.
+fn synthetic_module(
+    ctx: &mut ExecCtx<'_, '_>,
+    key: PropKey,
+    attributes: u8,
+    module: &SyntheticModule,
+) -> JsResult<ModId> {
+    let saved_modules = module_checkpoint(ctx);
+    let realm = ctx.realm_id();
+    let result = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
+        let mut exports = ModuleExports::new();
+        let built = catch_unwind(AssertUnwindSafe(|| module.build(scope, &mut exports)));
+        let ctx = &mut scope.0;
+        host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
+        let entries = exports.entries();
+        let id = register(ctx, key, attributes, None, false)?;
+        ctx.allocate(|rt| {
+            let record = rt.heap.modules.write(id).unwrap();
+            record.exports.try_reserve(&rt.heap.ledger, entries.len())?;
+            record
+                .export_bindings
+                .try_reserve(&rt.heap.ledger, entries.len())
+        })?;
+        // Each cell goes into the record's reserved room before the next
+        // allocation, so no collection finds it unreachable.
+        for (slot, &(name, value)) in entries.iter().enumerate() {
+            let cell = new_cell(ctx, ctx.get(value))?;
+            let record = record_mut(ctx, id);
+            record.exports.push_reserved(Value::var_ref(cell));
+            record
+                .export_bindings
+                .push_reserved(ModuleExport::Local { name, slot });
+        }
+        Ok(id)
+    });
+    if result.is_err() {
+        rollback_modules(ctx, saved_modules);
+    }
+    result
+}
+
+/// What host code that ran with a scope returned, as a host function's
+/// return is taken: a panic is kept and stops the script, a stop requested
+/// meanwhile ends it, and a throw with nothing thrown becomes a TypeError.
+fn host_returned<T>(
+    ctx: &mut ExecCtx<'_, '_>,
+    returned: std::thread::Result<JsResult<T>>,
+) -> JsResult<T> {
+    let returned = match returned {
+        Ok(returned) => returned,
+        Err(payload) => {
+            ctx.runtime.vm.interrupts.keep_panic(payload);
+            return Err(Abrupt::Interrupted);
+        }
+    };
+    if ctx.runtime.vm.interrupts.after_host() {
+        ctx.take_exception();
+        return Err(Abrupt::Interrupted);
+    }
+    match returned {
+        Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
+            Err(ctx.throw_type_error("host code threw without an exception"))
+        }
+        returned => returned,
+    }
 }
 
 fn check_request_phase(
@@ -917,8 +994,28 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
     let url = convert::key_value(ctx, record(ctx, id).name.unwrap())?;
     let key = ctx.intern_str("url")?;
     super::define_default(ctx, meta, key, url)?;
+    // Published before the hook runs, so a read of import.meta from inside
+    // the hook gets the same object rather than starting another.
     let object = ctx.object_id(meta)?;
     record_mut(ctx, id).meta = Some(object);
+    if let Some(loader) = ctx.runtime.vm.module_loader.clone() {
+        let ValueKind::String(name) = ctx.get(url).decode() else {
+            unreachable!("a module name is a string")
+        };
+        let name = utf16_lossy(ctx.heap(), name);
+        let meta = ctx.get(meta);
+        let realm = ctx.realm_id();
+        let ran = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
+            let meta = scope.0.root(meta)?;
+            let ran = catch_unwind(AssertUnwindSafe(|| loader.import_meta(scope, &name, meta)));
+            Ok(ran.map(|ran| ran.map_err(|error| error.0)))
+        })?;
+        if let Err(error) = host_returned(ctx, ran) {
+            // A throw leaves the next read to try again with a new object.
+            record_mut(ctx, id).meta = None;
+            return Err(error);
+        }
+    }
     Ok(Value::object(object))
 }
 
