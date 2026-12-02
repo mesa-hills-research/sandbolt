@@ -88,6 +88,11 @@
 //! [`Scope::view_bytes`] borrow the bytes of an `ArrayBuffer` or a typed
 //! array without copying them, for as long as no JavaScript runs.
 //!
+//! [`Scope::new_promise`] gives a promise and a [`PromiseResolver`] that any
+//! thread can settle, which is how a host function returns the result of
+//! work done elsewhere. [`JsEngine::await_promise`] awaits a promise as a
+//! Rust future on any executor.
+//!
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
@@ -189,6 +194,6 @@ pub use sandbolt_runtime::embed::{
     Args, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle, HeapCharge,
     HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle, InterruptHandler, IntoJs,
     IntoKey, JsEngine, JsError, JsResult, ModuleLoader, ModuleRequest, Persistent, PrintCallback,
-    PropertyDescriptor, ResolvedModule, Scope, Stored, TimeZoneError, Tracer, TypedArrayElement,
-    TypedArrayKind, ValueType,
+    PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor, ResolvedModule, Scope,
+    Stored, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

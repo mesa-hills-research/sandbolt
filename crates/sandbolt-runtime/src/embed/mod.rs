@@ -2,6 +2,7 @@
 
 mod buffers;
 mod engine;
+mod promise;
 mod property;
 mod scope;
 mod sealed;
@@ -11,6 +12,8 @@ mod value;
 
 pub use buffers::{TypedArrayElement, TypedArrayKind};
 pub use engine::{EvalOptions, JsEngine};
+pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
+pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
 pub use value::{FromJs, IntoJs, ValueType};

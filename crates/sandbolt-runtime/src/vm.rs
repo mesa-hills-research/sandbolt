@@ -735,7 +735,7 @@ impl Interrupts {
         stop
     }
 
-    fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.requests
             .as_ref()
             .is_some_and(|requests| requests.load(Relaxed) & 1 != 0)
