@@ -2,6 +2,8 @@ mod bindings;
 mod cache;
 pub(crate) mod coroutines;
 pub(crate) mod decorators;
+#[cfg(feature = "dispatch-count")]
+pub(crate) mod dispatch_count;
 pub(crate) mod eval;
 mod fast;
 mod forward_args;
@@ -715,6 +717,8 @@ pub(crate) fn run_frame(
                     let cur_ip = ip;
                     let op = ops[cur_ip];
                     ip = cur_ip + 1;
+                    #[cfg(feature = "dispatch-count")]
+                    dispatch_count::fast();
 
                     match op {
                         FastOp::Nop => {}
@@ -4433,6 +4437,8 @@ fn run_raw_step(
     frame.pc = next_pc;
     let mut original = *frame;
     original.pc = at;
+    #[cfg(feature = "dispatch-count")]
+    dispatch_count::raw();
     slow_op(ctx, original, index, code, inst, strict, next_pc)
 }
 
