@@ -654,6 +654,117 @@ fn only_element_operations_may_read_an_index_key() {
 }
 
 #[test]
+fn property_reads_use_the_read_caches_and_leave_on_a_miss() {
+    let out = tiered(
+        r#"
+        var log = [];
+        function sum(items, n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) {
+                var o = items[i % items.length];
+                s += o.x * 2 + o.y.length;
+            }
+            return s;
+        }
+        var proto = { y: 'abc' };
+        var a = Object.create(proto); a.x = 1;
+        var b = { x: 2, y: [1, 2] };
+        var c = { get x() { log.push('get'); return 3; }, y: '' };
+        var d = new Proxy({ x: 4, y: 'zz' }, {});
+        [sum([a, b], 40), sum([a, b, c, d], 12), log.length].join()
+        "#,
+    );
+    assert!(out.ends_with(",3"), "{out}");
+}
+
+#[test]
+fn globals_are_read_through_the_global_cache() {
+    let out = tiered(
+        r#"
+        globalThis.scale = 3;
+        let shift = 2;
+        function f(n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) s = (s + i * scale) >> shift << shift;
+            return s;
+        }
+        function g(n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) { s += scale; if (i == 5) bump(); }
+            return s;
+        }
+        function bump() {
+            Object.defineProperty(globalThis, 'scale', { get() { return 100; }, configurable: true });
+        }
+        var r = [f(50)];
+        scale = 5;
+        r.push(f(50), g(10), f(3));
+        try { (function () { for (var i = 0; i < 3; i++) missing; })(); } catch (e) { r.push(e.name); }
+        r.join()
+        "#,
+    );
+    assert!(out.ends_with("ReferenceError"), "{out}");
+}
+
+#[test]
+fn this_in_sloppy_and_strict_loops() {
+    tiered(
+        r#"
+        globalThis.k = 5;
+        function sloppy(n) { var s = 0; for (var i = 0; i < n; i++) s += this.k * i + (this.length | 0); return s; }
+        function strict(n) { 'use strict'; var s = 0; for (var i = 0; i < n; i++) s += this * i; return s; }
+        [sloppy(3), sloppy.call('ab', 3), sloppy.call({ k: 2 }, 3), sloppy.call(4, 3),
+         strict.call(7, 3), strict.call(undefined, 2)].join()
+        "#,
+    );
+}
+
+#[test]
+fn calls_inside_loops_leave_and_come_back() {
+    let out = tiered(
+        r#"
+        var calls = 0;
+        function sq(x) { calls++; return x * x; }
+        function Point(x) { this.x = x; }
+        function boom(i) { if (i == 7) throw new Error('at ' + i); return i; }
+        function f(a, n) {
+            var s = 0, t = 0;
+            for (var i = 0; i < n; i++) {
+                s = s + sq(a[i & 3]) - (i & 1);
+                t += new Point(i).x + Math.max(i, 3);
+                a[i & 3] = a[i & 3] + 1;
+            }
+            return [s, t, a.join()].join(':');
+        }
+        function g(n) {
+            var i = 0, s = 0;
+            try { for (i = 0; i < n; i++) s += boom(i) * 2; } catch (e) { return e.message + ' i=' + i + ' s=' + s; }
+            return s;
+        }
+        function h(o, n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) s += o.get(i) + o.k;
+            return s;
+        }
+        var o = { k: 1, get(i) { if (i == 4) this.k = 10; return i; } };
+        [f([1, 2, 3, 4], 30), calls, g(20), h(o, 9), f([1.5, -0, 'x', null], 9)].join('|')
+        "#,
+    );
+    assert!(out.contains("at 7 i=7 s=42"), "{out}");
+}
+
+#[test]
+fn recursion_inside_a_loop() {
+    tiered(
+        r#"
+        function fib(n) { var s = 0; for (var i = 0; i < 2; i++) s += n < 2 ? n : fib(n - 1 - i); return s; }
+        function sum(n) { var s = 0; for (var i = 0; i < n; i++) s += fib(i % 12); return s; }
+        sum(40)
+        "#,
+    );
+}
+
+#[test]
 fn a_loop_that_misses_at_once_is_given_back_quickly() {
     let (out, runs) = both(
         r#"

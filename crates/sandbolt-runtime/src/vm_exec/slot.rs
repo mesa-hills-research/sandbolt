@@ -148,6 +148,12 @@ pub(crate) enum SlotOp {
     KeyGuard { o: u8, k: u8 },
     /// The `length` of an array or a string.
     Len { d: u8, o: u8 },
+    /// A property read through the fast program's read cache `ic`.
+    GetField { d: u8, o: u8, ic: u16 },
+    /// A global variable read through the fast program's cache `ic`.
+    GetVar { d: u8, ic: u16 },
+    /// `this` in a sloppy function, an object or the global object.
+    This { d: u8 },
     /// Reads closure variable `n`, which must be closed.
     GetRef { d: u8, n: u8 },
     GetRefCheck { d: u8, n: u8 },
@@ -171,13 +177,16 @@ pub(crate) struct ExitRec {
 
 #[derive(Debug)]
 pub(crate) struct Region {
-    /// The slot instruction at the loop head.
+    /// The slot instruction this entry starts at, a loop head or the
+    /// instruction after a call.
     entry: u16,
-    /// The head's raw and fast instruction.
+    /// The entry's raw and fast instruction.
     head_pc: u32,
     fast_ip: u32,
     /// The fast op the patch replaced.
     original: FastOp,
+    /// The operand depth the entry expects.
+    depth: u8,
     /// Closure variables read, `0..refs`.
     refs: u8,
     runs: Cell<u32>,
@@ -450,6 +459,7 @@ pub(super) fn run(
     let frame = ctx.runtime.vm.frames[index];
     let heap = &mut ctx.runtime.heap;
     let vm = &mut ctx.runtime.vm;
+    let modules = &ctx.runtime.modules;
     let function = heap.bytecode.get(code).unwrap().compiled.as_ref().unwrap();
     let fast = function.fast.as_deref().unwrap();
     let prog = fast.slot.as_deref().unwrap();
@@ -462,7 +472,7 @@ pub(super) fn run(
     let mut refs = [VarRefId::from_parts(0, 0); MAX_REFS];
     let mut admitted = frame.arg_slots == prog.args
         && frame.floor as usize == base + floor
-        && *sp == base + floor
+        && *sp == base + floor + usize::from(reg.depth)
         && vm.stack.len() >= end;
     if admitted && reg.refs > 0 {
         let callee = heap.objects.get(frame.callee).map(|o| &o.data);
@@ -493,6 +503,10 @@ pub(super) fn run(
 
     #[cfg(test)]
     tests::RUNS.set(tests::RUNS.get() + 1);
+    let global = heap.realm(frame.realm).global_object;
+    let epoch = vm.global_lexical_epoch;
+    let caches = &fast.caches[..];
+    let atoms = &fast.ic_atoms[..];
     let r = &mut vm.stack[base..end];
     let ops = &prog.ops[..];
     let lits = &prog.lits[..];
@@ -771,6 +785,58 @@ pub(super) fn run(
                 };
                 set!(d, length, cur);
             }
+            SlotOp::GetField { d, o, ic } => {
+                let ic = usize::from(ic);
+                let value = super::cache::get_field(
+                    heap,
+                    function,
+                    &caches[ic],
+                    atoms[ic],
+                    r[usize::from(o)],
+                    frame.realm,
+                );
+                set!(d, value, cur);
+            }
+            SlotOp::GetVar { d, ic } => {
+                let ic = usize::from(ic);
+                let object = heap.object(global);
+                let binding = super::cache::global_slot(
+                    heap,
+                    function,
+                    &caches[ic],
+                    atoms[ic],
+                    object,
+                    false,
+                    false,
+                    epoch,
+                    modules,
+                    frame.realm,
+                );
+                let value = match binding {
+                    Some(super::cache::GlobalBinding::Property { slot, .. }) => {
+                        Some(object.props[slot])
+                    }
+                    Some(super::cache::GlobalBinding::Lexical { binding, .. }) => {
+                        match heap.var_refs.get(binding).map(|v| v.state) {
+                            Some(VarRefState::Closed(v)) if v != Value::UNINITIALIZED => Some(v),
+                            _ => None,
+                        }
+                    }
+                    None => None,
+                };
+                set!(d, value, cur);
+            }
+            SlotOp::This { d } => {
+                let this = r[1];
+                let value = if this.as_object().is_some() {
+                    Some(this)
+                } else if this == Value::NULL || this == Value::UNDEFINED {
+                    Some(Value::object(global))
+                } else {
+                    None
+                };
+                set!(d, value, cur);
+            }
             SlotOp::KeyGuard { o, k } => {
                 let object = r[usize::from(o)];
                 if object == Value::NULL
@@ -826,8 +892,8 @@ pub(super) fn run(
     // A region that rarely goes round its loop, as when it misses early,
     // costs more to enter than it saves.
     // A run too short to pay for entering and leaving, as when it misses
-    // early, counts against the entry. A streak of them, or half of a
-    // window, gives the entry back.
+    // or reaches a call early, counts against the entry. A streak of them,
+    // or half of a window, gives the entry back.
     let short = steps < SHORT_RUN;
     let streak = if short { reg.streak.get() + 1 } else { 0 };
     reg.streak.set(streak);
@@ -1027,6 +1093,7 @@ fn build(
     loops.sort_by_key(|&(head, latch)| (head, std::cmp::Reverse(latch)));
 
     let mut lower = Lowering::new(function, constants, &raw, floor as u8);
+    lower.sites = ic_sites(&raw, fast);
     let mut regions: Vec<Region> = Vec::new();
     let mut covered = 0usize;
     for &(head, latch) in &loops {
@@ -1039,17 +1106,29 @@ fn build(
         let mark = lower.mark();
         match lower.region(head, latch, fast) {
             Some(entry) => {
-                regions.push(Region {
+                let refs = lower.refs;
+                let new = |entry, pc, fast_ip: usize, depth| Region {
                     entry,
-                    head_pc: raw[head].0,
+                    head_pc: pc,
                     fast_ip: fast_ip as u32,
                     original: fast.ops[fast_ip],
-                    refs: lower.refs,
+                    depth,
+                    refs,
                     runs: Cell::new(0),
                     short_runs: Cell::new(0),
                     streak: Cell::new(0),
                     refusals: Cell::new(0),
-                });
+                };
+                regions.push(new(entry, raw[head].0, fast_ip, 0));
+                // The fast loop runs each call, then comes back at the fast
+                // op after it.
+                for &(entry, pc, depth) in &lower.resumes {
+                    if let Ok(ip) = fast.orig_pcs.binary_search(&pc)
+                        && regions.len() < MAX_REGIONS
+                    {
+                        regions.push(new(entry, pc, ip, depth));
+                    }
+                }
                 covered = latch + 1;
             }
             None => lower.reset(mark),
@@ -1143,6 +1222,14 @@ struct Lowering<'a> {
     /// Locals that hold only a postfix operator's old value, written once
     /// and read once, as the fast compiler's `is_dead_temp` finds them.
     dead_temp: Vec<bool>,
+    /// The read caches of the fast program, by the raw instruction they
+    /// serve.
+    sites: Vec<(u32, u16)>,
+    /// Entries after calls: slot instruction, raw instruction and depth.
+    resumes: Vec<(u16, u32, u8)>,
+    /// The depth after a call just lowered, when the next instruction starts
+    /// an entry.
+    resume: Option<u8>,
     ops: Vec<SlotOp>,
     exit_of: Vec<u16>,
     exits: Vec<ExitRec>,
@@ -1218,6 +1305,9 @@ impl<'a> Lowering<'a> {
             floor,
             cap: function.stack_size as u8,
             dead_temp,
+            sites: Vec::new(),
+            resumes: Vec::new(),
+            resume: None,
             ops: Vec::new(),
             exit_of: Vec::new(),
             exits: Vec::new(),
@@ -1281,6 +1371,14 @@ impl<'a> Lowering<'a> {
         let i = u16::try_from(self.lits.len()).map_err(|_| Reject)?;
         self.lits.push(value);
         Ok(i)
+    }
+
+    /// The fast program's cache for the read at raw instruction `pc`.
+    fn site(&self, pc: u32) -> Lowered<u16> {
+        self.sites
+            .binary_search_by_key(&pc, |&(p, _)| p)
+            .map(|i| self.sites[i].1)
+            .map_err(|_| Reject)
     }
 
     /// A literal index that fits an instruction.
@@ -1477,6 +1575,8 @@ impl<'a> Lowering<'a> {
         self.vs.clear();
         self.fixups.clear();
         self.stubs.clear();
+        self.resumes.clear();
+        self.resume = None;
         self.last_def = None;
         if self.depths(head, latch).is_err() {
             return None;
@@ -1573,6 +1673,12 @@ impl<'a> Lowering<'a> {
             }
             let step = self.lower(head + i)?;
             live = falls_through(self.raw[head + i + step - 1].1.opcode);
+            if let Some(depth) = self.resume.take()
+                && i + step < n
+            {
+                let ip = u16::try_from(self.ops.len()).map_err(|_| Reject)?;
+                self.resumes.push((ip, self.raw[head + i + step].0, depth));
+            }
             i += step;
         }
         if live {
@@ -1909,10 +2015,53 @@ impl<'a> Lowering<'a> {
                 }
                 self.guarded(SlotOp::KeyGuard { o, k }, at, &pre)?;
             }
-            (GetLength, _) | (GetField, Operands::Atom(_)) => {
-                if op == GetField && !is_length(inst) {
-                    return Err(Reject);
+            (GetField | GetField2, Operands::Atom(_)) if !(op == GetField && is_length(inst)) => {
+                let ic = self.site(at)?;
+                let pre = self.vs.clone();
+                let o = self.materialize(self.top(1)?)?;
+                if op == GetField {
+                    self.pop()?;
                 }
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::GetField { d, o, ic }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (GetVar | GetVarUndef, Operands::Atom(_)) => {
+                let ic = self.site(at)?;
+                let pre = self.vs.clone();
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::GetVar { d, ic }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (PushThis, _) if self.function.strict => self.vs.push(Src::Slot(1)),
+            (PushThis, _) => {
+                let pre = self.vs.clone();
+                let d = self.temp(self.vs.len())?;
+                let ip = self.guarded(SlotOp::This { d }, at, &pre)?;
+                self.last_def = Some((ip, d));
+                self.vs.push(Src::Slot(d));
+            }
+            (
+                Call | Call0 | Call1 | Call2 | Call3 | CallMethod | CallConstructor,
+                Operands::Call(n),
+            ) => {
+                // The fast loop makes the call from the canonical stack, and
+                // the slot program comes back at the next instruction.
+                let pops = usize::from(op.info().n_pop) + usize::from(n);
+                let after = self.vs.len().checked_sub(pops).ok_or(Reject)? + 1;
+                self.canonicalize()?;
+                let vs = self.vs.clone();
+                let e = self.exit(at, &vs, true, false)?;
+                self.emit(SlotOp::Exit { e })?;
+                self.vs.clear();
+                for k in 0..after {
+                    self.vs.push(Src::Slot(self.floor + k as u8));
+                }
+                self.resume = Some(u8::try_from(after).map_err(|_| Reject)?);
+            }
+            (GetLength, _) | (GetField, Operands::Atom(_)) => {
                 let pre = self.vs.clone();
                 let o = self.materialize(self.top(1)?)?;
                 self.pop()?;
@@ -2266,6 +2415,9 @@ fn retarget(op: &mut SlotOp, home: u8) {
         | SlotOp::GetEl { d, .. }
         | SlotOp::GetElI { d, .. }
         | SlotOp::Len { d, .. }
+        | SlotOp::GetField { d, .. }
+        | SlotOp::GetVar { d, .. }
+        | SlotOp::This { d }
         | SlotOp::GetRef { d, .. }
         | SlotOp::GetRefCheck { d, .. }
         | SlotOp::Mov { d, .. }
@@ -2277,28 +2429,147 @@ fn retarget(op: &mut SlotOp, home: u8) {
 /// The stack effect of a raw instruction the lowerer knows, or `None`.
 fn effect(inst: Instruction) -> Option<(u8, u8)> {
     use Opcode::*;
-    let supported = match inst.opcode {
-        PushI32 | PushI16 | PushI8 | PushMinus1 | Push0 | Push1 | Push2 | Push3 | Push4 | Push5
-        | Push6 | Push7 | PushConst | PushConst8 | Undefined | Null | PushTrue | PushFalse => true,
-        GetLoc | GetLoc8 | GetLoc0 | GetLoc1 | GetLoc2 | GetLoc3 | GetLoc0Loc1 | PutLoc
-        | PutLoc8 | PutLoc0 | PutLoc1 | PutLoc2 | PutLoc3 | SetLoc | SetLoc8 | SetLoc0
-        | SetLoc1 | SetLoc2 | SetLoc3 | GetArg | GetArg0 | GetArg1 | GetArg2 | GetArg3 | PutArg
-        | PutArg0 | PutArg1 | PutArg2 | PutArg3 | SetArg | SetArg0 | SetArg1 | SetArg2
-        | SetArg3 => true,
-        Nop | Drop | Nip | Nip1 | Dup | Dup1 | Dup2 | Dup3 | Insert2 | Insert3 | Insert4
-        | Perm3 | Perm4 | Perm5 | Swap | Swap2 | Rot3l | Rot3r | Rot4l | Rot5l => true,
-        IncLoc | DecLoc | AddLoc => true,
-        Add | Sub | Mul | Div | Mod | And | Or | Xor | Shl | Sar | Shr | Neg | Plus | Not | Inc
-        | Dec | PostInc | PostDec | Lnot => true,
-        Lt | Lte | Gt | Gte | Eq | Neq | StrictEq | StrictNeq => true,
-        IfFalse | IfFalse8 | IfTrue | IfTrue8 | Goto | Goto8 | Goto16 => true,
-        GetArrayEl | GetArrayEl2 | PutArrayEl | ToPropkey2 | GetLength => true,
-        GetField => is_length(inst),
-        GetVarRef | GetVarRef0 | GetVarRef1 | GetVarRef2 | GetVarRef3 | GetVarRefCheck => true,
-        _ => false,
-    };
+    let supported = matches!(
+        inst.opcode,
+        PushI32
+            | PushI16
+            | PushI8
+            | PushMinus1
+            | Push0
+            | Push1
+            | Push2
+            | Push3
+            | Push4
+            | Push5
+            | Push6
+            | Push7
+            | PushConst
+            | PushConst8
+            | Undefined
+            | Null
+            | PushTrue
+            | PushFalse
+            | GetLoc
+            | GetLoc8
+            | GetLoc0
+            | GetLoc1
+            | GetLoc2
+            | GetLoc3
+            | GetLoc0Loc1
+            | PutLoc
+            | PutLoc8
+            | PutLoc0
+            | PutLoc1
+            | PutLoc2
+            | PutLoc3
+            | SetLoc
+            | SetLoc8
+            | SetLoc0
+            | SetLoc1
+            | SetLoc2
+            | SetLoc3
+            | GetArg
+            | GetArg0
+            | GetArg1
+            | GetArg2
+            | GetArg3
+            | PutArg
+            | PutArg0
+            | PutArg1
+            | PutArg2
+            | PutArg3
+            | SetArg
+            | SetArg0
+            | SetArg1
+            | SetArg2
+            | SetArg3
+            | Nop
+            | Drop
+            | Nip
+            | Nip1
+            | Dup
+            | Dup1
+            | Dup2
+            | Dup3
+            | Insert2
+            | Insert3
+            | Insert4
+            | Perm3
+            | Perm4
+            | Perm5
+            | Swap
+            | Swap2
+            | Rot3l
+            | Rot3r
+            | Rot4l
+            | Rot5l
+            | IncLoc
+            | DecLoc
+            | AddLoc
+            | Add
+            | Sub
+            | Mul
+            | Div
+            | Mod
+            | And
+            | Or
+            | Xor
+            | Shl
+            | Sar
+            | Shr
+            | Neg
+            | Plus
+            | Not
+            | Inc
+            | Dec
+            | PostInc
+            | PostDec
+            | Lnot
+            | Lt
+            | Lte
+            | Gt
+            | Gte
+            | Eq
+            | Neq
+            | StrictEq
+            | StrictNeq
+            | IfFalse
+            | IfFalse8
+            | IfTrue
+            | IfTrue8
+            | Goto
+            | Goto8
+            | Goto16
+            | GetArrayEl
+            | GetArrayEl2
+            | PutArrayEl
+            | ToPropkey2
+            | GetLength
+            | GetField
+            | GetField2
+            | GetVar
+            | GetVarUndef
+            | PushThis
+            | Call
+            | Call0
+            | Call1
+            | Call2
+            | Call3
+            | CallMethod
+            | CallConstructor
+            | GetVarRef
+            | GetVarRef0
+            | GetVarRef1
+            | GetVarRef2
+            | GetVarRef3
+            | GetVarRefCheck
+    );
     let info = inst.opcode.info();
-    supported.then_some((info.n_pop, info.n_push))
+    let args = match inst.operands {
+        Operands::Call(n) => u8::try_from(n).ok()?,
+        _ => 0,
+    };
+    supported.then_some((info.n_pop.checked_add(args)?, info.n_push))
 }
 
 /// Whether moves done one by one would differ from the same moves done in
@@ -2406,6 +2677,41 @@ fn key_only_indexes(raw: &[(u32, Instruction)], at: usize) -> bool {
         }
     }
     true
+}
+
+/// The fast program's read caches, by the raw instruction each serves.
+fn ic_sites(raw: &[(u32, Instruction)], fast: &FastProgram) -> Vec<(u32, u16)> {
+    let mut sites = Vec::new();
+    for (ip, op) in fast.ops.iter().enumerate() {
+        let (ic, field) = match *op {
+            FastOp::GetField(ic)
+            | FastOp::GetField2(ic)
+            | FastOp::GetField2CallMethod0(ic)
+            | FastOp::GetLocGetField { ic, .. }
+            | FastOp::GetLocGetFieldAddLoc { ic, .. } => (ic, true),
+            FastOp::GetVar(ic)
+            | FastOp::GetVarUndef(ic)
+            | FastOp::GetLocGetVarAddLoc { ic, .. } => (ic, false),
+            _ => continue,
+        };
+        let (start, end) = (fast.orig_pcs[ip], fast.orig_pcs[ip + 1]);
+        let first = raw.partition_point(|&(pc, _)| pc < start);
+        let site = raw[first..]
+            .iter()
+            .take_while(|&&(pc, _)| pc < end)
+            .find(|&&(_, inst)| {
+                if field {
+                    matches!(inst.opcode, Opcode::GetField | Opcode::GetField2)
+                } else {
+                    matches!(inst.opcode, Opcode::GetVar | Opcode::GetVarUndef)
+                }
+            });
+        if let Some(&(pc, _)) = site {
+            sites.push((pc, ic));
+        }
+    }
+    sites.sort_unstable();
+    sites
 }
 
 /// Whether `inst` reads property `length`.
