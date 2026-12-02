@@ -1,5 +1,6 @@
 # V8 checkout-relative path, outcome and reason, separated by tabs.
 # A trailing slash in a skip entry covers a directory. skip64 applies on 64-bit hosts.
+# either accepts a JavaScript pass or failure, as allowed by the pinned mozilla.status.
 test/intl/break-iterator/default-locale.js	fail	Requires V8’s Intl.v8BreakIterator extension.
 test/intl/break-iterator/en-break.js	fail	Requires V8’s Intl.v8BreakIterator extension.
 test/intl/break-iterator/options.js	fail	Requires V8’s Intl.v8BreakIterator extension.
@@ -501,7 +502,7 @@ test/mozilla/data/ecma/GlobalObject/15.1.2.5-1.js	fail	Expects a non-configurabl
 test/mozilla/data/ecma/GlobalObject/15.1.2.6.js	fail	Built-in function length properties are configurable and built-in functions do not expose the enumerable prototype properties these tests expect.
 test/mozilla/data/ecma/GlobalObject/15.1.2.7.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/LexicalConventions/7.7.4.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
-test/mozilla/data/ecma/Statements/12.6.3-2.js	fail	Expects an empty for-in loop to preserve the previous statement’s completion value; ECMAScript now completes the loop with undefined.
+test/mozilla/data/ecma/Statements/12.6.3-2.js	either	Expects an empty for-in loop to preserve the previous statement’s completion value; ECMAScript now completes the loop with undefined. The pinned mozilla.status permits either outcome.
 test/mozilla/data/ecma/String/15.5.4.10-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-1.js	fail	Expects a non-configurable built-in length property. Modern ECMA-262 specifies configurable length.
 test/mozilla/data/ecma/String/15.5.4.11-2.js	fail	Unicode case mappings have changed since these tests were written.
@@ -530,15 +531,17 @@ test/mozilla/data/ecma_3/Array/regress-322135-03.js	skip	mozilla.status excludes
 test/mozilla/data/ecma_3/Array/regress-322135-04.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma_3/Array/regress-387501.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/Date/15.9.3.2-1.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	fail	Compares an astronomical negative year against Date.toLocaleString’s era year formatted without an era.
+test/mozilla/data/ecma_3/Date/15.9.5.5-02.js	either	Compares an astronomical negative year against Date.toLocaleString’s era year formatted without an era. The pinned mozilla.status permits either outcome.
 test/mozilla/data/ecma_3/LexicalConventions/7.9.1.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/ecma_3/Number/15.7.4.3-02.js	fail	Expects Number.toLocaleString to use scientific notation for 1e-10. Intl.NumberFormat defaults to standard notation and rounds it to zero.
+test/mozilla/data/ecma_3/Number/15.7.4.3-02.js	either	Expects Number.toLocaleString to use scientific notation for 1e-10. Intl.NumberFormat defaults to standard notation and rounds it to zero. The pinned mozilla.status permits either outcome.
 test/mozilla/data/ecma_3/Object/8.6.1-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/15.10.4.1-5-n.js	skip	expects a TypeError from new RegExp(regexp, flags) with valid flags
 test/mozilla/data/ecma_3/RegExp/15.10.4.1-6.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/15.10.6.2-2.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/regress-119909.js	fail	The pattern exceeds Sandbolt’s limit of 254 capture groups.
+test/mozilla/data/ecma_3/RegExp/regress-289669.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/ecma_3/RegExp/regress-307456.js	skip	mozilla.status excludes these cases from the default run
+test/mozilla/data/ecma_3/RegExp/regress-311414.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/ecma_3/RegExp/regress-330684.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/ecma_3/RegExp/regress-375711.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/ecma_3/RegExp/regress-375715-04.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -590,6 +593,8 @@ test/mozilla/data/js1_5/Array/regress-350256-02.js	fail	The test crosses Sandbol
 test/mozilla/data/js1_5/Array/regress-350256-03.js	skip	calls Function.prototype.apply with nearly 17 million arguments
 test/mozilla/data/js1_5/Array/regress-465980-02.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/Array/regress-474529.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
+test/mozilla/data/js1_5/Array/regress-99120-01.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/Array/regress-99120-02.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Date/regress-301738-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/errstack-001.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-123002.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -609,6 +614,8 @@ test/mozilla/data/js1_5/GC/regress-324278.js	skip	mozilla.status excludes these 
 test/mozilla/data/js1_5/GC/regress-338653.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/GC/regress-346794.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/GC/regress-348532.js	skip	mozilla.status excludes these cases from the default run
+test/mozilla/data/js1_5/GC/regress-383269-01.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/GC/regress-383269-02.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/GC/regress-418128.js	fail	Requires SpiderMonkey’s uneval shell function.
 test/mozilla/data/js1_5/GetSet/getset-002.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/GetSet/regress-353264.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -622,10 +629,11 @@ test/mozilla/data/js1_5/Regress/regress-119719.js	fail	These remaining legacy ex
 test/mozilla/data/js1_5/Regress/regress-127243.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-127557.js	skip	requires SpiderMonkey's clone function
 test/mozilla/data/js1_5/Regress/regress-167328.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-169559.js	skip	Compares the speed of global and local accesses using millisecond clock samples. A zero sample makes the ratio infinite.
+test/mozilla/data/js1_5/Regress/regress-169559.js	either	Compares the speed of global and local accesses using millisecond clock samples. A zero sample makes the ratio infinite. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-172699.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-173067.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-179524.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
+test/mozilla/data/js1_5/Regress/regress-211590.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-213482.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-224956.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-230216-2.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -643,7 +651,7 @@ test/mozilla/data/js1_5/Regress/regress-271716-n.js	skip	mozilla.status excludes
 test/mozilla/data/js1_5/Regress/regress-280769-1.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/Regress/regress-280769-2.js	fail	Deep expression nesting reaches the stack limit. The fixture permits SpiderMonkey’s InternalError wording but not Sandbolt’s RangeError.
 test/mozilla/data/js1_5/Regress/regress-280769-5.js	skip	mozilla.status excludes these cases from the default run
-test/mozilla/data/js1_5/Regress/regress-290575.js	fail	Expects SpiderMonkey to reject an oversized generated function with SyntaxError rather than Sandbolt’s stack limit error.
+test/mozilla/data/js1_5/Regress/regress-290575.js	either	Expects SpiderMonkey to reject an oversized generated function with SyntaxError rather than Sandbolt’s stack limit error. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-295052.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-303213.js	skip	builds strings or function sources hundreds of megabytes long
 test/mozilla/data/js1_5/Regress/regress-309242.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -668,6 +676,7 @@ test/mozilla/data/js1_5/Regress/regress-328897.js	skip	requires browser globals 
 test/mozilla/data/js1_5/Regress/regress-336100.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-341360.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-344804.js	skip	requires browser globals or DOM objects
+test/mozilla/data/js1_5/Regress/regress-347306-01.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-349648.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-350253.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/Regress/regress-350692.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -689,9 +698,10 @@ test/mozilla/data/js1_5/Regress/regress-367561-03.js	fail	The generated eval ass
 test/mozilla/data/js1_5/Regress/regress-372364.js	skip	compares SpiderMonkey-specific TypeError message wording
 test/mozilla/data/js1_5/Regress/regress-383674.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-385393-06.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
+test/mozilla/data/js1_5/Regress/regress-404755.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-407323.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-410852.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-416628.js	fail	The test exceeds the conformance runner’s heap limit.
+test/mozilla/data/js1_5/Regress/regress-416628.js	either	The test exceeds the conformance runner’s heap limit. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Regress/regress-417893.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-418504.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-418540.js	skip	requires browser globals or DOM objects
@@ -708,49 +718,53 @@ test/mozilla/data/js1_5/Regress/regress-58116.js	skip	assumes the August UTC off
 test/mozilla/data/js1_5/Regress/regress-89443.js	fail	The fixture’s long chain of logical ORs exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Regress/regress-89474.js	skip	requires the SpiderMonkey shell's it object
 test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The fixture’s deeply nested else-if chain exceeds the parser’s syntax nesting limit.
-test/mozilla/data/js1_5/Regress/regress-98901.js	fail	The fixture’s long form-data concatenation exceeds the syntax tree depth limit.
+test/mozilla/data/js1_5/Regress/regress-98901.js	either	The fixture’s long form-data concatenation exceeds the syntax tree depth limit. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Scope/regress-185485.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/String/regress-56940-01.js	skip	Estimates string concatenation complexity from millisecond wall-clock samples. Repeat runs can return different estimates.
-test/mozilla/data/js1_5/decompilation/regress-344120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-346892.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-346902.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-346915.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-349484.js	fail	Uses SpiderMonkey’s legacy script import and export syntax.
-test/mozilla/data/js1_5/decompilation/regress-349491.js	fail	Expects a write to const to continue. ECMAScript throws TypeError.
-test/mozilla/data/js1_5/decompilation/regress-349596.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-349650.js	fail	Uses SpiderMonkey’s array comprehension syntax.
-test/mozilla/data/js1_5/decompilation/regress-349663.js	fail	Uses a compound assignment as a const initializer.
-test/mozilla/data/js1_5/decompilation/regress-350242.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-350263.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-350271.js	fail	Uses SpiderMonkey’s legacy XML member syntax.
-test/mozilla/data/js1_5/decompilation/regress-350666.js	fail	Uses SpiderMonkey’s legacy XML member syntax.
-test/mozilla/data/js1_5/decompilation/regress-351104.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-351219.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-351597.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-351693.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-351705.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-351793.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352013.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352022.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352073.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352202.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352312.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352360.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352375.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352453.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-352649.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-353000.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-353120.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-353146.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-354878.js	fail	Uses a labeled lexical declaration. ECMAScript allows labels only on statements.
-test/mozilla/data/js1_5/decompilation/regress-355992.js	fail	Uses SpiderMonkey’s legacy setter declaration syntax.
-test/mozilla/data/js1_5/decompilation/regress-356083.js	fail	Uses SpiderMonkey’s legacy setter declaration syntax.
-test/mozilla/data/js1_5/decompilation/regress-356248.js	fail	Uses SpiderMonkey’s legacy accessor declaration syntax.
-test/mozilla/data/js1_5/decompilation/regress-375639.js	fail	Requires SpiderMonkey’s uneval shell function.
-test/mozilla/data/js1_5/decompilation/regress-375882.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-376564.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
-test/mozilla/data/js1_5/decompilation/regress-383721.js	fail	Requires SpiderMonkey’s uneval shell function.
-test/mozilla/data/js1_5/decompilation/regress-406555.js	fail	Requires SpiderMonkey’s uneval shell function.
+test/mozilla/data/js1_5/String/regress-157334-01.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/String/regress-314890.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/String/regress-322772.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/String/regress-56940-01.js	either	Estimates string concatenation complexity from millisecond wall-clock samples. Repeat runs can return different estimates. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/String/regress-56940-02.js	either	The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-344120.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-346892.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-346902.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-346915.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-349484.js	either	Uses SpiderMonkey’s legacy script import and export syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-349491.js	either	Expects a write to const to continue. ECMAScript throws TypeError. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-349596.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-349650.js	either	Uses SpiderMonkey’s array comprehension syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-349663.js	either	Uses a compound assignment as a const initializer. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-350242.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-350263.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-350271.js	either	Uses SpiderMonkey’s legacy XML member syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-350666.js	either	Uses SpiderMonkey’s legacy XML member syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351104.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351219.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351597.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351693.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351705.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-351793.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352013.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352022.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352073.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352202.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352312.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352360.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352375.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352453.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-352649.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-353000.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-353120.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-353146.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-354878.js	either	Uses a labeled lexical declaration. ECMAScript allows labels only on statements. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-355992.js	either	Uses SpiderMonkey’s legacy setter declaration syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-356083.js	either	Uses SpiderMonkey’s legacy setter declaration syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-356248.js	either	Uses SpiderMonkey’s legacy accessor declaration syntax. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-375639.js	either	Requires SpiderMonkey’s uneval shell function. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-375882.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-376564.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-383721.js	either	Requires SpiderMonkey’s uneval shell function. The pinned mozilla.status permits either outcome.
+test/mozilla/data/js1_5/decompilation/regress-406555.js	either	Requires SpiderMonkey’s uneval shell function. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/decompilation/regress-437288-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/decompilation/regress-443071-01.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/decompilation/regress-456964-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -759,7 +773,7 @@ test/mozilla/data/js1_5/decompilation/regress-460116-01.js	fail	These remaining 
 test/mozilla/data/js1_5/decompilation/regress-460116-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/decompilation/regress-460116-03.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/decompilation/regress-460501.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/decompilation/regress-460870.js	fail	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text.
+test/mozilla/data/js1_5/decompilation/regress-460870.js	either	Expects SpiderMonkey’s decompiled function source. ECMA-262 Function.prototype.toString preserves source text. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/decompilation/regress-461110.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/extensions/catchguard-001.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/extensions/catchguard-002.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
@@ -858,6 +872,7 @@ test/mozilla/data/js1_5/extensions/regress-361558.js	fail	These tests expect Spi
 test/mozilla/data/js1_5/extensions/regress-361571.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/extensions/regress-361856.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/extensions/regress-361964.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
+test/mozilla/data/js1_5/extensions/regress-363258.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/extensions/regress-363988.js	fail	Requires SpiderMonkey’s uneval shell function.
 test/mozilla/data/js1_5/extensions/regress-365869.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/extensions/regress-367118-01.js	skip	requires SpiderMonkey's Script object
@@ -879,6 +894,7 @@ test/mozilla/data/js1_5/extensions/regress-369404.js	skip	requires browser globa
 test/mozilla/data/js1_5/extensions/regress-369696-01.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/extensions/regress-369696-02.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/extensions/regress-369696-03.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
+test/mozilla/data/js1_5/extensions/regress-371636.js	either	The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/extensions/regress-372309.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/extensions/regress-374589.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/extensions/regress-375183.js	skip	requires SpiderMonkey's __noSuchMethod__ hook

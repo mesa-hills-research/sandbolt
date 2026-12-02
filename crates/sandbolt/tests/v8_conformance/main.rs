@@ -20,6 +20,7 @@ use suite::{Checkout, Suite};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Fail,
+    Either,
     Skip,
     Skip64,
 }
@@ -48,6 +49,7 @@ fn expectations(source: &str) -> Result<Expectations<'_>, String> {
         let path = columns.next().unwrap();
         let kind = match columns.next() {
             Some("fail") => Kind::Fail,
+            Some("either") => Kind::Either,
             Some("skip") => Kind::Skip,
             Some("skip64") => Kind::Skip64,
             _ => return Err(bad_line()),
@@ -57,7 +59,9 @@ fn expectations(source: &str) -> Result<Expectations<'_>, String> {
             || columns.next().is_some()
             || !path.starts_with("test/")
             || path.trim() != path
-            || (kind == Kind::Fail && !path.ends_with(".js") && !path.ends_with(".mjs"))
+            || (matches!(kind, Kind::Fail | Kind::Either)
+                && !path.ends_with(".js")
+                && !path.ends_with(".mjs"))
             || path
                 .trim_end_matches('/')
                 .split('/')
@@ -99,7 +103,7 @@ struct Test<'a> {
 impl Test<'_> {
     fn run(&self, root: &Arc<Checkout>, timeout: Duration) -> Outcome {
         if let Some((_, entry)) = self.expected
-            && entry.kind != Kind::Fail
+            && matches!(entry.kind, Kind::Skip | Kind::Skip64)
         {
             return Outcome::Skip(entry.reason.to_owned());
         }
@@ -171,11 +175,12 @@ fn run_parallel(root: &Arc<Checkout>, tests: &[Test<'_>], jobs: usize) -> Vec<Ou
         .collect()
 }
 
-fn unexpected(outcome: &Outcome, listed: bool) -> Option<&str> {
+fn unexpected(outcome: &Outcome, kind: Option<Kind>) -> Option<&str> {
+    let accepts_failure = matches!(kind, Some(Kind::Fail | Kind::Either));
     match outcome {
-        Outcome::Pass if listed => Some("newly passing test"),
-        Outcome::Skip(_) if listed => Some("listed failure was skipped"),
-        Outcome::Fail(reason) if !listed => Some(reason),
+        Outcome::Pass if kind == Some(Kind::Fail) => Some("newly passing test"),
+        Outcome::Skip(_) if accepts_failure => Some("listed test was skipped"),
+        Outcome::Fail(reason) if !accepts_failure => Some(reason),
         Outcome::Broken(reason) => Some(reason),
         Outcome::Timeout => Some("exceeded the isolated test timeout"),
         _ => None,
@@ -240,10 +245,8 @@ fn v8_conformance() {
             .filter(|(test, _)| test.suite == suite)
         {
             selected += 1;
-            let expected_failure = test
-                .expected
-                .is_some_and(|(_, entry)| entry.kind == Kind::Fail);
-            if let Some(reason) = unexpected(outcome, expected_failure) {
+            let kind = test.expected.map(|(_, entry)| entry.kind);
+            if let Some(reason) = unexpected(outcome, kind) {
                 errors.push(format!(
                     "{}: {}",
                     test.file,
@@ -262,7 +265,7 @@ fn v8_conformance() {
                 }
                 Outcome::Fail(reason) => {
                     failed += 1;
-                    listed += usize::from(expected_failure);
+                    listed += usize::from(matches!(kind, Some(Kind::Fail | Kind::Either)));
                     ("fail", reason.as_str())
                 }
                 Outcome::Broken(reason) => ("broken", reason.as_str()),
@@ -317,15 +320,27 @@ fn check_rejects_unlisted_failures_and_new_passes() {
     );
     assert!(expectations("test/intl/fail.js\tfail\t").is_err());
     assert!(expectations(&failures.repeat(2)).is_err());
-    assert_eq!(unexpected(&Outcome::Pass, true), Some("newly passing test"));
-    assert_eq!(unexpected(&Outcome::Pass, false), None);
-    assert_eq!(unexpected(&Outcome::Fail("assertion".into()), true), None);
     assert_eq!(
-        unexpected(&Outcome::Fail("assertion".into()), false),
-        Some("assertion")
+        unexpected(&Outcome::Pass, Some(Kind::Fail)),
+        Some("newly passing test")
     );
-    assert!(unexpected(&Outcome::Timeout, true).is_some());
-    assert!(unexpected(&Outcome::Broken("missing harness".into()), true).is_some());
+    assert_eq!(unexpected(&Outcome::Pass, None), None);
+    let failure = Outcome::Fail("assertion".into());
+    assert_eq!(unexpected(&failure, Some(Kind::Fail)), None);
+    assert_eq!(unexpected(&failure, None), Some("assertion"));
+    let entries = expectations("test/mozilla/case.js\teither\tpermits both results\n").unwrap();
+    let kind = expected(&entries, "test/mozilla/case.js").map(|(_, entry)| entry.kind);
+    assert_eq!(kind, Some(Kind::Either));
+    assert_eq!(unexpected(&Outcome::Pass, kind), None);
+    assert_eq!(unexpected(&failure, kind), None);
+    for outcome in [
+        Outcome::Timeout,
+        Outcome::Broken("missing harness".into()),
+        Outcome::Skip("missing feature".into()),
+    ] {
+        assert!(unexpected(&outcome, Some(Kind::Fail)).is_some());
+        assert!(unexpected(&outcome, kind).is_some());
+    }
 }
 
 #[test]
