@@ -95,7 +95,10 @@ function scalar(v) {
     if (typeof v === 'string') {
         return v.length > 40 ? JSON.stringify(v.slice(0, 16) + '..' + v.slice(-16)) + v.length : JSON.stringify(v);
     }
-    if (typeof v === 'bigint') return v + 'n';
+    // A large BigInt prints its low 64 bits and its length in hex, both linear.
+    if (typeof v === 'bigint') {
+        return v >= -(2n ** 64n) && v <= 2n ** 64n ? v + 'n' : BigInt.asUintN(64, v) + 'n/' + v.toString(16).length;
+    }
     if (typeof v === 'object' && v !== null) return 'object';
     return typeof v === 'function' || typeof v === 'symbol' ? typeof v : String(v);
 }

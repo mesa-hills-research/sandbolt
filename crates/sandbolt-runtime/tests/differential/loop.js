@@ -11,7 +11,7 @@ const loopFloats = ['0.5', '(-0.5)', '(-0)', '1.5', '2.5', '0.1', '1e-310', '900
     '9007199254740994', '1.7976931348623157e308', '4294967295', '4294967296', '(-4294967296)',
     '2147483648', 'NaN', 'Infinity', '(-Infinity)', '1e21', '3.000000000000001', '(0 / 0)', '(-2147483649)'];
 const loopOdd = ['"7"', '"x"', '""', '" 12 "', 'true', 'false', 'null', 'undefined', '[2]', '"0x10"',
-    '{ valueOf() { cnt.n++; return 3; } }', '{ valueOf() { cnt.n++; return "4"; } }', '3n',
+    '{ valueOf() { cnt.n++; return 3; } }', '{ valueOf() { cnt.n++; return "4"; } }', '1n',
     '{ valueOf() { throw new EvalError("v"); } }', 'Symbol.iterator', '"-0"'];
 const loopScalar = () => {
     const r = int(10);
@@ -30,7 +30,6 @@ function withHoleGetters(r) {
     for (let k = 0; k < r.length; k += 2) Object.defineProperty(p, k, { get() { cnt.n++; return -k; } });
     return Object.setPrototypeOf(r, p);
 }
-function fixedLength(r) { return Object.defineProperty(r, 'length', { writable: false }); }
 // Engines limit string lengths differently, so a program that reaches its
 // engine's limit stops there.
 function limit(e) {
@@ -59,7 +58,9 @@ function loopArray() {
     case 8: return '"' + 'abcdefghijkl'.slice(0, n) + '"';
     case 9: return 'withAccessor([' + ints() + '])';
     case 10: return 'withHoleGetters([' + loopList(n, () => int(2) ? pick(loopInts) : '') + ', 1])';
-    case 11: return 'fixedLength([' + ints() + '])';
+    // An array whose length alone is read-only is left out: after a warm-up call, Node's
+    // optimized stores grow it past its length.
+    case 11: return 'Object.seal([' + ints() + '])';
     case 12: return pick(['null', 'undefined', '{ 0: 1, 1: 2.5, length: 2 }', '7']);
     case 13: return 'new Array(' + n + ')';
     default: return '[' + loopList(n, () => pick(loopFloats.concat(loopInts))) + ']';
