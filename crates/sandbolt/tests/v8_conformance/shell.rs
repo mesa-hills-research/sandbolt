@@ -390,7 +390,7 @@ impl Shell {
         timeout: Duration,
         modules: BundleSources,
     ) -> Result<Self, EngineError> {
-        let mut engine = JsEngine::new(EngineLimits::default())?;
+        let mut engine = JsEngine::new(limits(file))?;
         let deadline = Instant::now() + timeout;
         let termination_requested = Arc::new(AtomicBool::new(false));
         let requested = termination_requested.clone();
@@ -532,6 +532,31 @@ impl Shell {
             })
             .expect("read V8 shell output")
     }
+}
+
+fn limits(file: &str) -> EngineLimits {
+    let mut limits = EngineLimits::default();
+    match file {
+        // The generator constructor receives 65,526 arguments.
+        "test/mjsunit/regress/regress-11491.js" => limits.stack_bytes = 8 << 20,
+        // A million-element array and 100,000 nested arrays stay live for GC.
+        "test/mozilla/data/js1_5/GC/regress-203278-2.js"
+        // The array retains 600,000 objects at once.
+        | "test/mozilla/data/js1_5/GC/regress-278725.js"
+        // Eval compiles and retains 65,534 independent string literals.
+        | "test/mozilla/data/js1_5/Regress/regress-159334.js"
+        // A million linked objects stay live for GC.
+        | "test/mozilla/data/js1_5/Regress/regress-203278-1.js"
+        // Eval keeps 131,072 local or global function declarations alive.
+        | "test/mozilla/data/js1_5/Regress/regress-360969-05.js"
+        | "test/mozilla/data/js1_5/Regress/regress-360969-06.js"
+        // The generated function contains 32,768 regexps and as many strings.
+        | "test/mozilla/data/js1_5/Regress/regress-367561-01.js"
+        // Object and array chains each have 250,000 levels at collection.
+        | "test/webkit/fast/js/nested-object-gc.js" => limits.heap_bytes = 512 << 20,
+        _ => {}
+    }
+    limits
 }
 
 pub(super) fn options(name: &str, module: bool) -> EvalOptions {

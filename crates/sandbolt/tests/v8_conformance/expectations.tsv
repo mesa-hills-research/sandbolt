@@ -311,7 +311,6 @@ test/mjsunit/regress/redeclaration-error-types.js	fail	Requires the d8 Realm she
 test/mjsunit/regress/regress-1006629.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-1006670.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-10931.js	skip	exceeds the memory budget for parallel tests
-test/mjsunit/regress/regress-11491.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/regress/regress-1185072.js	skip	Concatenating a sparse array with length 2^32−1 crosses the isolated test deadline.
 test/mjsunit/regress/regress-1205290.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/regress/regress-1212404.js	fail	Requires the d8 Worker shell API.
@@ -611,8 +610,6 @@ test/mozilla/data/js1_5/Function/regress-338001.js	skip	builds strings or functi
 test/mozilla/data/js1_5/Function/regress-338121-01.js	skip	builds strings or function sources hundreds of megabytes long
 test/mozilla/data/js1_5/Function/regress-338121-02.js	skip	builds strings or function sources hundreds of megabytes long
 test/mozilla/data/js1_5/Function/regress-338121-03.js	skip	builds strings or function sources hundreds of megabytes long
-test/mozilla/data/js1_5/GC/regress-203278-2.js	fail	The test exceeds the conformance runner’s heap limit.
-test/mozilla/data/js1_5/GC/regress-278725.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/GC/regress-316885-01.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/GC/regress-319980-01.js	skip	mozilla.status excludes these cases from the default run
 test/mozilla/data/js1_5/GC/regress-324278.js	skip	mozilla.status excludes these cases from the default run
@@ -631,13 +628,11 @@ test/mozilla/data/js1_5/Regress/regress-106244.js	fail	These remaining legacy ex
 test/mozilla/data/js1_5/Regress/regress-119719.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-127243.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-127557.js	skip	requires SpiderMonkey's clone function
-test/mozilla/data/js1_5/Regress/regress-159334.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-167328.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-169559.js	skip	Compares the speed of global and local accesses using millisecond clock samples. A zero sample makes the ratio infinite.
 test/mozilla/data/js1_5/Regress/regress-172699.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-173067.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-179524.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Regress/regress-203278-1.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-213482.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-224956.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Regress/regress-230216-2.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -693,13 +688,10 @@ test/mozilla/data/js1_5/Regress/regress-355344.js	fail	These tests expect Spider
 test/mozilla/data/js1_5/Regress/regress-355556.js	skip	compares the implementation-specific TypeError message for a method call
 test/mozilla/data/js1_5/Regress/regress-360969-03.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-360969-04.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
-test/mozilla/data/js1_5/Regress/regress-360969-05.js	fail	The test exceeds the conformance runner’s heap limit.
-test/mozilla/data/js1_5/Regress/regress-360969-06.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-361467.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-361617.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-362583.js	fail	These cases use legacy SpiderMonkey syntax or obsolete escape sequences.
 test/mozilla/data/js1_5/Regress/regress-3649-n.js	skip	repeatedly doubles a string until the engine exhausts its string limit
-test/mozilla/data/js1_5/Regress/regress-367561-01.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-367561-03.js	fail	The test exceeds the conformance runner’s heap limit.
 test/mozilla/data/js1_5/Regress/regress-372364.js	skip	compares SpiderMonkey-specific TypeError message wording
 test/mozilla/data/js1_5/Regress/regress-383674.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
@@ -1001,7 +993,6 @@ test/webkit/fast/js/function-toString-parentheses.js	skip	compares V8-specific e
 test/webkit/fast/js/kde/encode_decode_uri.js	fail	Compares implementation-specific exception message wording in WebKit output.
 test/webkit/fast/js/kde/parse.js	skip	compares V8-specific exception message wording
 test/webkit/fast/js/modify-non-references.js	skip	compares V8-specific exception message wording
-test/webkit/fast/js/nested-object-gc.js	fail	The generated objects exceed the conformance runner’s heap limit.
 test/webkit/fast/js/number-toString.js	skip	compares V8-specific exception message wording
 test/webkit/fast/js/number-tofixed.js	fail	Compares implementation-specific exception message wording in WebKit output.
 test/webkit/fast/js/number-toprecision.js	fail	Compares implementation-specific exception message wording in WebKit output.

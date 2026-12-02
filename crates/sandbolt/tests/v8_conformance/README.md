@@ -11,4 +11,6 @@ The fetch script defaults to `$XDG_CACHE_HOME/sandbolt/v8` or `~/.cache/sandbolt
 
 Use `SANDBOLT_V8_FILTER` to match part of a checkout-relative test path, such as `test/intl/collator/`. Set `SANDBOLT_V8_JOBS` to set the number of test workers or `SANDBOLT_V8_REPORT` to save each outcome and reason as TSV. Ordinary `cargo test` skips the external suite.
 
+Each fixture runs with the default engine limits unless the runner lists a larger budget for that fixture in `shell.rs`. These allowances do not change the engine defaults.
+
 The check fails on an unlisted failure, a listed failure that now passes or an expectation without a matching fixture. Each entry in `expectations.tsv` gives a reason. Explicit exclusions and tests that require V8 flags, optimization intrinsics or GC modes are reported as skips. Like Ekuma, the runner accepts `--allow-natives-syntax` only for reviewed tests that can run without V8 natives.
