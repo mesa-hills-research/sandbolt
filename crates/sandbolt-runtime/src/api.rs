@@ -503,11 +503,12 @@ impl JsEngine {
         loop {
             let applied = RootScope::new(&mut self.runtime, realm)
                 .run_scope(|scope| crate::embed::apply_settlements(scope).map_err(|e| e.0));
-            let applied = applied.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
+            applied.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
             self.runtime
                 .run_jobs()
                 .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            if matches!(applied, crate::embed::Applied::Nothing) {
+            // A job may have settled a promise from its host function.
+            if !crate::embed::has_pending(self.runtime.adapters.settlements.as_ref()) {
                 break;
             }
         }
@@ -519,7 +520,7 @@ impl JsEngine {
     /// One poll of a future awaiting `promise`, as `PromiseFuture` makes it.
     pub(crate) fn poll_promise<R, F>(
         &mut self,
-        promise: &Persistent,
+        promise: &mut Persistent,
         waker: &Waker,
         read: &mut Option<F>,
     ) -> Poll<Result<R, EngineError>>
@@ -535,6 +536,9 @@ impl JsEngine {
         self.entry(|engine| {
             if let Err(failure) = engine.begin_eval() {
                 return Poll::Ready(Err(failure.error));
+            }
+            if let Err(error) = engine.adopt(promise) {
+                return Poll::Ready(Err(error));
             }
             loop {
                 if let Err(failure) = engine.drive_jobs() {
@@ -583,9 +587,39 @@ impl JsEngine {
         })
     }
 
+    /// Replaces a value that isn't a promise with the promise `await` would
+    /// make of it, which adopts a thenable through a job.
+    fn adopt(&mut self, promise: &mut Persistent) -> Result<(), EngineError> {
+        let realm = self.default_realm();
+        let adopted = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
+            let value = scope.load_persistent(promise)?;
+            let id = scope.0.get(value).as_object();
+            if id.is_some_and(|id| matches!(scope.0.heap().object(id).data, ObjectData::Promise(_)))
+            {
+                return Ok(None);
+            }
+            let ctx = &mut scope.0;
+            let constructor = ctx
+                .intrinsic(crate::builtins::family::PROMISE_CTOR)
+                .map_err(ScopedError)?;
+            let constructor = ctx.root(Value::object(constructor)).map_err(ScopedError)?;
+            let made =
+                crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
+            let made = made.map_err(ScopedError)?;
+            scope.persist(made).map(Some)
+        });
+        match adopted {
+            Ok(Some(made)) => {
+                *promise = made;
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(failure(&mut self.runtime, error.0, EvalPhase::Runtime).error),
+        }
+    }
+
     /// Reads a settled promise: its value through `read`, or its reason as
-    /// the error a throw of it gives. A value that isn't a promise counts
-    /// as fulfilled with itself.
+    /// the error a throw of it gives.
     fn read_promise<R, F>(
         &mut self,
         promise: &Persistent,
@@ -607,7 +641,7 @@ impl JsEngine {
                 Some(ObjectData::Promise(data)) => {
                     data.result.map(|result| (result, data.rejected))
                 }
-                _ => Some((raw, false)),
+                _ => unreachable!("an adopted promise"),
             };
             match settled {
                 None => Ok(Found::Pending),

@@ -8,10 +8,8 @@ use std::task::{Context, Poll, Waker};
 
 use crate::builtins::family;
 use crate::builtins::promise_json_extras::new_promise_capability;
-use crate::object::{ErrorKind, ObjectData};
-use crate::realm::bootstrap_error_message;
+use crate::object::ObjectData;
 use crate::root::{Handle, Persistent};
-use crate::string::JsString;
 use crate::value::{Abrupt, Value};
 
 use super::value::IntoJs;
@@ -353,16 +351,29 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Makes an `Error` with `message`, as `new Error(message)` does, without
+    /// Makes an `Error` with `message` through the realm's own `Error`
+    /// constructor, as `new Error(message)` does, with its stack, without
     /// throwing it.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// engine.scope(|scope| {
+    ///     let fail = scope.new_function("fail", 0, |scope, _| {
+    ///         let error = scope.new_error("quota exceeded")?;
+    ///         Err(scope.throw(error))
+    ///     })?;
+    ///     scope.define_global("fail", fail)
+    /// }).unwrap();
+    /// let source = "try { fail(); } catch (e) { e instanceof Error && e.message }";
+    /// assert_eq!(engine.eval_to_string(source, EvalOptions::default()).unwrap(), "quota exceeded");
+    /// ```
     pub fn new_error(&mut self, message: &str) -> JsResult<Handle<'s>> {
-        let proto = self.0.realm().error_prototype(ErrorKind::Error);
-        let error = self.0.runtime.allocate(|runtime| {
-            let text = JsString::from_str(&runtime.heap.ledger, message)?;
-            bootstrap_error_message(&mut runtime.heap, proto, ErrorKind::Error, text)
-        });
-        let error = error.map_err(|_| JsError(self.0.throw_oom()))?;
-        self.0.root(Value::object(error)).map_err(JsError)
+        let constructor = self.0.realm().error_ctor;
+        let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
+        let message = self.new_string(message)?;
+        self.construct(constructor, &[message])
     }
 }
 
@@ -375,39 +386,31 @@ impl crate::host::Adapters {
     }
 }
 
-/// What applying the queued settlements found.
-pub(crate) enum Applied {
-    /// None were queued.
-    Nothing,
-    /// Some were applied, which may have queued jobs.
-    Some,
+/// Whether settlements wait in `settlements`.
+pub(crate) fn has_pending(settlements: Option<&SharedSettlements>) -> bool {
+    settlements.is_some_and(|settlements| settlements.lock().unwrap().has_pending())
 }
 
 /// Applies every queued settlement in `scope`. A throw from a settlement's
-/// value rejects its promise instead, and a stop puts back the ones not yet
-/// applied.
-pub(crate) fn apply_settlements(scope: &mut Scope<'_>) -> JsResult<Applied> {
+/// value rejects its promise instead. An error that stops the run puts back
+/// the settlements not yet tried, ahead of any queued since.
+pub(crate) fn apply_settlements(scope: &mut Scope<'_>) -> JsResult<()> {
     let Some(settlements) = scope.0.runtime.adapters.settlements.clone() else {
-        return Ok(Applied::Nothing);
+        return Ok(());
     };
     let pending = std::mem::take(&mut settlements.lock().unwrap().pending);
-    if pending.is_empty() {
-        return Ok(Applied::Nothing);
-    }
     let mut pending = pending.into_iter();
     while let Some(settlement) = pending.next() {
         let applied = scope.with_scope([], |scope, []| apply(scope, settlement));
         if let Err(error) = applied {
-            if error.is_interrupted() {
-                let mut shared = settlements.lock().unwrap();
-                let later = std::mem::take(&mut shared.pending);
-                shared.pending.extend(pending);
-                shared.pending.extend(later);
-            }
+            let mut shared = settlements.lock().unwrap();
+            let later = std::mem::take(&mut shared.pending);
+            shared.pending.extend(pending);
+            shared.pending.extend(later);
             return Err(error);
         }
     }
-    Ok(Applied::Some)
+    Ok(())
 }
 
 fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
@@ -416,7 +419,17 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
         reject,
         make,
     } = settlement;
-    let made = catch_unwind(AssertUnwindSafe(|| make(scope)));
+    // `make` runs in a scope of its own, so one that fills the root stack
+    // leaves room to reject with what it threw.
+    let made = catch_unwind(AssertUnwindSafe(|| {
+        scope.with_scope_escape([], |scope, []| make(scope))
+    }));
+    // As any host code returns, a stop it requested, or one that stands,
+    // ends the run before anything else is applied.
+    if made.is_ok() && scope.0.runtime.vm.interrupts.after_host() {
+        scope.0.take_exception();
+        return Err(JsError(Abrupt::Interrupted));
+    }
     let (value, reject) = match made {
         Ok(Ok(value)) => (value, reject),
         Ok(Err(error)) if error.is_thrown() => match scope.take_exception()? {
@@ -464,6 +477,17 @@ pub struct PromiseFuture<'e, F> {
 // The future never pins the reader in place, so it can move between polls.
 impl<F> Unpin for PromiseFuture<'_, F> {}
 
+impl<F> Drop for PromiseFuture<'_, F> {
+    /// Gives up the stored waker, since nothing waits on it any more.
+    fn drop(&mut self) {
+        let settlements = self.engine.0.runtime().adapters.settlements.clone();
+        if let Some(settlements) = settlements {
+            let waker = settlements.lock().unwrap().waker.take();
+            drop(waker);
+        }
+    }
+}
+
 impl<F> std::fmt::Debug for PromiseFuture<'_, F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PromiseFuture").finish_non_exhaustive()
@@ -487,7 +511,7 @@ where
         );
         this.engine
             .0
-            .poll_promise(&this.promise, cx.waker(), &mut this.read)
+            .poll_promise(&mut this.promise, cx.waker(), &mut this.read)
     }
 }
 
@@ -495,8 +519,9 @@ impl JsEngine {
     /// Returns a future that drives the engine until `promise` settles, then
     /// reads its value in a scope. A rejection becomes
     /// [`EngineError::Thrown`] with the reason's message and frames. A value
-    /// that isn't a promise counts as fulfilled with itself, as `await`
-    /// treats it. See [`PromiseFuture`].
+    /// that isn't a promise is resolved into one first, as `await` does, so
+    /// a thenable is adopted and any other value is the result. See
+    /// [`PromiseFuture`].
     ///
     /// ```
     /// use std::future::Future;

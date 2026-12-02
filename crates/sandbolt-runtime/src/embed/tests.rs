@@ -1,3 +1,5 @@
+use std::future::Future as _;
+
 use super::*;
 
 fn eval<R>(
@@ -1193,4 +1195,159 @@ fn many_threads_settle_while_a_future_waits() {
         worker.join().unwrap();
     }
     assert_eq!(values, Ok((0..count).collect()));
+}
+
+#[test]
+fn a_settlement_that_fills_the_stack_rejects_and_the_rest_still_apply() {
+    let limits = EngineLimits {
+        stack_bytes: 64 * 1024,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let (greedy, plain) = engine
+        .scope(|scope| {
+            let (first, greedy) = scope.new_promise()?;
+            let (second, plain) = scope.new_promise()?;
+            scope.define_global("first", first)?;
+            scope.define_global("second", second)?;
+            Ok((greedy, plain))
+        })
+        .unwrap();
+    let script = "globalThis.log = []; first.catch(e => log.push(e.name)); \
+                  second.then(v => log.push(v));";
+    engine.eval(script, EvalOptions::default()).unwrap();
+    greedy.resolve_with(|scope| {
+        loop {
+            scope.to_js(1)?;
+        }
+    });
+    plain.resolve(42);
+    engine.run_jobs().unwrap();
+    let log = engine.eval_to_string("log.join()", EvalOptions::default());
+    assert_eq!(log.unwrap(), "RangeError,42");
+}
+
+#[test]
+fn run_jobs_applies_settlements_queued_by_its_jobs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .scope(|scope| {
+            let later = scope.new_function("later", 0, |scope, _| {
+                let (promise, resolver) = scope.new_promise()?;
+                resolver.resolve(42);
+                Ok(promise)
+            })?;
+            scope.define_global("later", later)
+        })
+        .unwrap();
+    let script = "Promise.resolve().then(() => later()).then(v => globalThis.got = v)";
+    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run_jobs().unwrap();
+    let got = engine.eval_to_string("got", EvalOptions::default());
+    assert_eq!(got.unwrap(), "42");
+}
+
+#[test]
+fn a_stop_requested_while_making_a_settlement_ends_the_run() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    let (first, second) = engine
+        .scope(|scope| {
+            let (a, first) = scope.new_promise()?;
+            let (b, second) = scope.new_promise()?;
+            scope.define_global("a", a)?;
+            scope.define_global("b", b)?;
+            Ok((first, second))
+        })
+        .unwrap();
+    let made = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counter = made.clone();
+    first.resolve_with(move |scope| {
+        stop.interrupt();
+        scope.to_js(1)
+    });
+    second.resolve_with(move |scope| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        scope.to_js(2)
+    });
+    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 0);
+    engine.clear_interrupt();
+    engine.run_jobs().unwrap();
+    assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn dropping_a_waiting_future_releases_its_waker() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::task::{Context, Wake, Waker};
+    struct Count(AtomicU32);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let (promise, resolver) = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            Ok((scope.persist(promise)?, resolver))
+        })
+        .unwrap();
+    let wake = Arc::new(Count(AtomicU32::new(0)));
+    let watch = Arc::downgrade(&wake);
+    let waker = Waker::from(wake);
+    let mut future = engine.await_promise(promise, read_number);
+    let polled = std::pin::Pin::new(&mut future).poll(&mut Context::from_waker(&waker));
+    assert!(polled.is_pending());
+    drop(future);
+    drop(waker);
+    assert!(watch.upgrade().is_none());
+    drop(resolver);
+}
+
+#[test]
+fn awaiting_a_thenable_adopts_it_as_await_does() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let thenable = engine
+        .eval_with(
+            "({ then(ok) { ok(77); } })",
+            EvalOptions::default(),
+            persist,
+        )
+        .unwrap();
+    assert_eq!(
+        block_on(engine.await_promise(thenable, read_number)),
+        Ok(77.0)
+    );
+    let failing = engine
+        .eval_with(
+            "({ get then() { throw new Error('no then'); } })",
+            EvalOptions::default(),
+            persist,
+        )
+        .unwrap();
+    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message == "Error: no then"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_host_error_has_the_stack_of_new_error() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .scope(|scope| {
+            let make = scope.new_function("make", 0, |scope, _| scope.new_error("from Rust"))?;
+            scope.define_global("make", make)
+        })
+        .unwrap();
+    let source = "function outer() { return inner(); } function inner() { return make(); } \
+                  const e = outer(); [typeof e.stack, e.stack.includes('inner'), e.message, \
+                  Object.getPrototypeOf(e) === Error.prototype].join()";
+    let text = engine.eval_to_string(source, EvalOptions::default());
+    assert_eq!(text.unwrap(), "string,true,from Rust,true");
 }
