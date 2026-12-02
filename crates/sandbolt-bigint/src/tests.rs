@@ -481,14 +481,14 @@ fn negative_float_comparisons_reverse_exponent_order() {
 }
 
 #[derive(Default)]
-struct TestHost {
-    used: usize,
-    peak: usize,
-    charges: usize,
-    polls: usize,
-    limit: Option<usize>,
-    fail_at: Option<usize>,
-    interrupt_at: Option<usize>,
+pub(super) struct TestHost {
+    pub(super) used: usize,
+    pub(super) peak: usize,
+    pub(super) charges: usize,
+    pub(super) polls: usize,
+    pub(super) limit: Option<usize>,
+    pub(super) fail_at: Option<usize>,
+    pub(super) interrupt_at: Option<usize>,
 }
 
 impl BigIntHost for TestHost {

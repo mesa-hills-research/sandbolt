@@ -4,6 +4,9 @@
 
 mod arithmetic;
 mod convert;
+mod mul;
+#[cfg(test)]
+mod mul_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
