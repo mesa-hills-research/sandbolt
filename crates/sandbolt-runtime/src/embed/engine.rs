@@ -44,7 +44,7 @@ impl EvalOptions {
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
-pub struct JsEngine(api::JsEngine);
+pub struct JsEngine(pub(crate) api::JsEngine);
 
 impl JsEngine {
     /// Starts an engine with the given heap and stack limits.

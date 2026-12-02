@@ -89,6 +89,8 @@ use crate::vm::CallFrame;
 pub(crate) struct Adapters {
     pub(crate) bridge: Option<HostCallback>,
     pub(crate) print: Option<PrintCallback>,
+    /// Promise settlements made away from the engine, made on first use.
+    pub(crate) settlements: Option<crate::embed::SharedSettlements>,
 }
 
 pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {

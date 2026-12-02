@@ -1,22 +1,21 @@
 //! JavaScript embedding and host callbacks.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Poll, Waker};
 
 use sandbolt_bytecode::ProgramImage;
 use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
-use crate::embed::{JsResult as ScopedResult, Scope};
+use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::host::HostData;
 #[cfg(feature = "internal")]
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{call, convert, property};
-#[cfg(feature = "internal")]
-use crate::root::Persistent;
-use crate::root::{ExecCtx, Handle, RootScope};
+use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Frame, Runtime};
@@ -153,6 +152,9 @@ pub struct JsEngine {
 pub struct InterruptHandle {
     requests: Arc<AtomicU64>,
     generation: u64,
+    /// Where a future awaiting a promise leaves its waker, so a stop can
+    /// end the wait.
+    settlements: Weak<Mutex<crate::embed::Settlements>>,
 }
 
 impl InterruptHandle {
@@ -160,9 +162,17 @@ impl InterruptHandle {
     pub fn interrupt(&self) {
         let armed = self.generation << 1;
         // Fails once the engine has cleared requests since this handle was made.
-        let _ = self
+        let requested = self
             .requests
             .compare_exchange(armed, armed | 1, Relaxed, Relaxed);
+        // The request is set before the waker is taken, and a future stores
+        // its waker before it checks for a request, so one of them sees the
+        // other.
+        if requested.is_ok()
+            && let Some(settlements) = self.settlements.upgrade()
+        {
+            crate::embed::wake(&settlements);
+        }
     }
 }
 
@@ -290,9 +300,11 @@ impl JsEngine {
     /// interrupt handler.
     pub fn interrupt_handle(&mut self) -> InterruptHandle {
         let (requests, generation) = self.runtime.vm.interrupts.requests();
+        let settlements = self.runtime.adapters.settlements();
         InterruptHandle {
             requests,
             generation,
+            settlements: Arc::downgrade(&settlements),
         }
     }
 
@@ -480,16 +492,149 @@ impl JsEngine {
     pub fn run_jobs_detailed(&mut self) -> Result<(), EvalFailure> {
         self.entry(|engine| {
             engine.begin_eval()?;
-            engine
-                .runtime
-                .run_jobs()
-                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime))?;
-            let realm = engine.default_realm();
-            engine
-                .runtime
-                .with_scope(realm, exec::modules::check_host_modules)
-                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime))
+            engine.drive_jobs()
         })
+    }
+
+    /// Applies queued promise settlements and runs jobs until neither is
+    /// left, then checks modules evaluated by the jobs.
+    fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
+        let realm = self.default_realm();
+        loop {
+            let applied = RootScope::new(&mut self.runtime, realm)
+                .run_scope(|scope| crate::embed::apply_settlements(scope).map_err(|e| e.0));
+            let applied = applied.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
+            self.runtime
+                .run_jobs()
+                .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
+            if matches!(applied, crate::embed::Applied::Nothing) {
+                break;
+            }
+        }
+        self.runtime
+            .with_scope(realm, exec::modules::check_host_modules)
+            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
+    }
+
+    /// One poll of a future awaiting `promise`, as `PromiseFuture` makes it.
+    pub(crate) fn poll_promise<R, F>(
+        &mut self,
+        promise: &Persistent,
+        waker: &Waker,
+        read: &mut Option<F>,
+    ) -> Poll<Result<R, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        enum Next {
+            Again,
+            Yield,
+            Stuck,
+            Wait,
+        }
+        self.entry(|engine| {
+            if let Err(failure) = engine.begin_eval() {
+                return Poll::Ready(Err(failure.error));
+            }
+            loop {
+                if let Err(failure) = engine.drive_jobs() {
+                    return Poll::Ready(Err(failure.error));
+                }
+                if let Poll::Ready(result) = engine.read_promise(promise, read) {
+                    return Poll::Ready(result);
+                }
+                let waits = engine.runtime.has_pending_async_waits();
+                let settlements = engine.runtime.adapters.settlements();
+                let mut stored = Some(waker.clone());
+                // The resolvers' lock, held only to look and to swap wakers.
+                let next = {
+                    let mut shared = settlements.lock().unwrap();
+                    if shared.has_pending() {
+                        Next::Again
+                    } else if waits {
+                        Next::Yield
+                    } else if shared.live() == 0 {
+                        Next::Stuck
+                    } else {
+                        stored = shared.wait(stored.take().unwrap());
+                        Next::Wait
+                    }
+                };
+                // An old waker drops here, outside the lock.
+                drop(stored);
+                match next {
+                    Next::Again => continue,
+                    // `Atomics.waitAsync` waits settle only when polled.
+                    Next::Yield => waker.wake_by_ref(),
+                    Next::Stuck => {
+                        return Poll::Ready(Err(EngineError::Failed(
+                            "the promise can't settle: no job, resolver or wait is left".into(),
+                        )));
+                    }
+                    // A stop requested before the waker was stored found
+                    // nothing to wake, so this looks for one after.
+                    Next::Wait if engine.runtime.vm.interrupts.requested() => {
+                        waker.wake_by_ref();
+                    }
+                    Next::Wait => {}
+                }
+                return Poll::Pending;
+            }
+        })
+    }
+
+    /// Reads a settled promise: its value through `read`, or its reason as
+    /// the error a throw of it gives. A value that isn't a promise counts
+    /// as fulfilled with itself.
+    fn read_promise<R, F>(
+        &mut self,
+        promise: &Persistent,
+        read: &mut Option<F>,
+    ) -> Poll<Result<R, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        enum Found<R> {
+            Pending,
+            Fulfilled(R),
+            Rejected(Value),
+        }
+        let realm = self.default_realm();
+        let found = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
+            let value = scope.load_persistent(promise)?;
+            let raw = scope.0.get(value);
+            let settled = match raw.as_object().map(|id| &scope.0.heap().object(id).data) {
+                Some(ObjectData::Promise(data)) => {
+                    data.result.map(|result| (result, data.rejected))
+                }
+                _ => Some((raw, false)),
+            };
+            match settled {
+                None => Ok(Found::Pending),
+                // The promise, rooted by `promise`, keeps the reason alive.
+                Some((reason, true)) => Ok(Found::Rejected(reason)),
+                Some((result, false)) => {
+                    let result = scope.0.root(result).map_err(ScopedError)?;
+                    let read = read.take().expect("a promise read once");
+                    read(scope, result).map(Found::Fulfilled)
+                }
+            }
+        });
+        self.runtime.clear_kept_objects();
+        match found {
+            Ok(Found::Pending) => Poll::Pending,
+            Ok(Found::Fulfilled(value)) => Poll::Ready(Ok(value)),
+            Ok(Found::Rejected(reason)) => {
+                self.runtime.vm.exception = Some(reason);
+                self.runtime.vm.oom_thrown = false;
+                let error = failure(&mut self.runtime, Abrupt::Thrown, EvalPhase::Runtime);
+                Poll::Ready(Err(error.error))
+            }
+            Err(error) => {
+                let error = failure(&mut self.runtime, error.0, EvalPhase::Runtime);
+                Poll::Ready(Err(error.error))
+            }
+        }
     }
 
     pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {

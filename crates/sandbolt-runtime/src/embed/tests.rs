@@ -866,3 +866,331 @@ fn buffers_over_the_heap_cap_throw_the_out_of_memory_error() {
     });
     assert_eq!(result, Ok(()));
 }
+
+/// Polls `future` on this thread, parking between polls, and fails a test
+/// that makes no progress for ten seconds rather than hang it.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut future = std::pin::pin!(future);
+    let idle = std::time::Instant::now();
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return value;
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
+        assert!(idle.elapsed().as_secs() < 10, "no progress for ten seconds");
+    }
+}
+
+fn read_number<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<f64> {
+    scope.from_js(value)
+}
+
+fn persist<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Persistent> {
+    scope.persist(value)
+}
+
+#[test]
+fn a_scope_settles_promises_as_resolving_functions_do() {
+    let source = "({ then(ok) { ok('adopted'); } })";
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let promises = engine
+        .eval_with(source, EvalOptions::default(), |scope, thenable| {
+            let (plain, resolver) = scope.new_promise()?;
+            assert!(matches!(scope.promise_state(plain)?, PromiseState::Pending));
+            scope.resolve(resolver, 5)?;
+            let PromiseState::Fulfilled(five) = scope.promise_state(plain)? else {
+                panic!("not fulfilled")
+            };
+            assert_eq!(scope.from_js::<u8>(five)?, 5);
+
+            let (adopting, resolver) = scope.new_promise()?;
+            scope.resolve(resolver, thenable)?;
+            assert!(matches!(
+                scope.promise_state(adopting)?,
+                PromiseState::Pending
+            ));
+
+            let (itself, resolver) = scope.new_promise()?;
+            scope.resolve(resolver, itself)?;
+            let PromiseState::Rejected(error) = scope.promise_state(itself)? else {
+                panic!("not rejected")
+            };
+            let message = scope.to_string(error)?;
+            assert_eq!(message, "TypeError: cannot resolve a promise with itself");
+
+            let number = scope.to_js(1)?;
+            let message = thrown!(scope, scope.promise_state(number));
+            assert_eq!(message, "TypeError: expected a promise, got number");
+            Ok([scope.persist(adopting)?, scope.persist(itself)?])
+        })
+        .unwrap();
+    engine.run_jobs().unwrap();
+    let [adopting, _] = promises;
+    let adopted =
+        block_on(engine.await_promise(adopting, |scope, value| scope.from_js::<String>(value)));
+    assert_eq!(adopted.as_deref(), Ok("adopted"));
+}
+
+#[test]
+fn settlements_from_other_threads_apply_at_run_jobs() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let resolvers = engine
+        .scope(|scope| {
+            let mut resolvers = Vec::new();
+            let list = scope.new_array()?;
+            for i in 0..4_u32 {
+                let (promise, resolver) = scope.new_promise()?;
+                scope.set(list, i, promise)?;
+                resolvers.push(resolver);
+            }
+            scope.define_global("list", list)?;
+            Ok(resolvers)
+        })
+        .unwrap();
+    let script = "globalThis.log = []; \
+                  list.forEach((p, i) => p.then(v => log.push(i + ':' + v), e => log.push(i + '!' + e)));";
+    engine.eval(script, EvalOptions::default()).unwrap();
+    let mut resolvers = resolvers.into_iter();
+    let (a, b, c, d) = (
+        resolvers.next().unwrap(),
+        resolvers.next().unwrap(),
+        resolvers.next().unwrap(),
+        resolvers.next().unwrap(),
+    );
+    std::thread::spawn(move || {
+        a.resolve("one");
+        b.reject(2);
+        c.resolve_with(|scope| Err(scope.throw_type_error("made badly")));
+        drop(d);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        engine
+            .eval_to_string("log.join()", EvalOptions::default())
+            .unwrap(),
+        ""
+    );
+    engine.run_jobs().unwrap();
+    let text = engine.eval_to_string("log.join()", EvalOptions::default());
+    assert_eq!(text.unwrap(), "0:one,1!2,2!TypeError: made badly");
+    let pending = engine.eval_with("list[3]", EvalOptions::default(), |scope, promise| {
+        Ok(matches!(
+            scope.promise_state(promise)?,
+            PromiseState::Pending
+        ))
+    });
+    assert_eq!(pending, Ok(true));
+}
+
+#[test]
+fn a_resolver_belongs_to_its_engine() {
+    let mut first = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut second = JsEngine::new(EngineLimits::default()).unwrap();
+    let resolver = first.scope(|scope| Ok(scope.new_promise()?.1)).unwrap();
+    let error = second
+        .scope(|scope| scope.resolve(resolver, 1))
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message == "TypeError: the root belongs to another engine"),
+        "{error:?}"
+    );
+    let resolver = first.scope(|scope| Ok(scope.new_promise()?.1)).unwrap();
+    drop(first);
+    resolver.resolve(1);
+}
+
+#[test]
+fn a_panic_while_making_a_settlement_resumes_in_the_host() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let (late, resolver) = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            let (late, late_resolver) = scope.new_promise()?;
+            scope.define_global("late", late)?;
+            scope.define_global("first", promise)?;
+            Ok((late_resolver, resolver))
+        })
+        .unwrap();
+    resolver.resolve_with(|_| panic!("host bug"));
+    late.resolve(7);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.run_jobs()));
+    let payload = panicked.unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"host bug"));
+    // The engine still works, and the settlement queued after the panic
+    // waits for the next run.
+    engine.run_jobs().unwrap();
+    let state = engine.eval_with("late", EvalOptions::default(), |scope, late| {
+        Ok(matches!(
+            scope.promise_state(late)?,
+            PromiseState::Fulfilled(_)
+        ))
+    });
+    assert_eq!(state, Ok(true));
+}
+
+#[test]
+fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    let resolver = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            scope.define_global("p", promise)?;
+            Ok(resolver)
+        })
+        .unwrap();
+    engine
+        .eval("p.then(v => globalThis.seen = v)", EvalOptions::default())
+        .unwrap();
+    resolver.resolve(3);
+    stop.interrupt();
+    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+    engine.run_jobs().unwrap();
+    let seen = engine.eval_to_string("seen", EvalOptions::default());
+    assert_eq!(seen.unwrap(), "3");
+}
+
+#[test]
+fn awaiting_reads_a_value_or_reports_a_rejection() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default;
+    let sum = engine.eval_with(
+        "Promise.all([1, 2]).then(([a, b]) => a + b)",
+        options(),
+        persist,
+    );
+    let sum = block_on(engine.await_promise(sum.unwrap(), read_number));
+    assert_eq!(sum, Ok(3.0));
+    let plain = engine.eval_with("4", options(), persist).unwrap();
+    assert_eq!(block_on(engine.await_promise(plain, read_number)), Ok(4.0));
+
+    let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
+    let failing = engine.eval_with(source, options(), persist).unwrap();
+    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    let EngineError::Thrown { message, frames } = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(message, "RangeError: too far");
+    assert_eq!(
+        frames.first().map(|frame| frame.function.as_str()),
+        Some("failing")
+    );
+
+    let thrown = engine
+        .eval_with("Promise.resolve('x')", options(), persist)
+        .unwrap();
+    let error = block_on(engine.await_promise(thrown, read_number)).unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown { ref message, .. }
+        if message == "TypeError: expected a number, got string"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn awaiting_ends_when_nothing_can_settle_the_promise() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions::default;
+    let never = engine
+        .eval_with("new Promise(() => {})", options(), |scope, p| {
+            scope.persist(p)
+        })
+        .unwrap();
+    let error = block_on(engine.await_promise(never, read_number)).unwrap_err();
+    assert!(matches!(error, EngineError::Failed(ref message) if message.contains("can't settle")));
+
+    // A resolver dropped while the future waits wakes it to see that.
+    let (promise, resolver) = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            Ok((scope.persist(promise)?, resolver))
+        })
+        .unwrap();
+    let dropper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        drop(resolver);
+    });
+    let error = block_on(engine.await_promise(promise, read_number)).unwrap_err();
+    dropper.join().unwrap();
+    assert!(matches!(error, EngineError::Failed(_)), "{error:?}");
+}
+
+#[test]
+fn a_stop_ends_a_wait_on_a_resolver() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let stop = engine.interrupt_handle();
+    let (promise, resolver) = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            Ok((scope.persist(promise)?, resolver))
+        })
+        .unwrap();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        stop.interrupt();
+    });
+    let result = block_on(engine.await_promise(promise, read_number));
+    watchdog.join().unwrap();
+    assert_eq!(result, Err(EngineError::Interrupted));
+    drop(resolver);
+}
+
+#[test]
+fn awaiting_polls_pending_async_waits() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let source = "const view = new Int32Array(new SharedArrayBuffer(4)); \
+                  Atomics.waitAsync(view, 0, 0, 30).value";
+    let wait = engine
+        .eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p))
+        .unwrap();
+    let result =
+        block_on(engine.await_promise(wait, |scope, value| scope.from_js::<String>(value)));
+    assert_eq!(result.as_deref(), Ok("timed-out"));
+}
+
+#[test]
+fn many_threads_settle_while_a_future_waits() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let count = 64_u32;
+    let (all, resolvers) = engine
+        .scope(|scope| {
+            let list = scope.new_array()?;
+            let mut resolvers = Vec::new();
+            for i in 0..count {
+                let (promise, resolver) = scope.new_promise()?;
+                scope.set(list, i, promise)?;
+                resolvers.push(resolver);
+            }
+            let global = scope.global()?;
+            let promise_class = scope.get(global, "Promise")?;
+            let all = scope.get(promise_class, "all")?;
+            let all = scope.call(all, promise_class, &[list])?;
+            Ok((scope.persist(all)?, resolvers))
+        })
+        .unwrap();
+    let mut workers = Vec::new();
+    for (i, resolver) in resolvers.into_iter().enumerate() {
+        workers.push(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros((i as u64 * 37) % 500));
+            resolver.resolve(i as u32);
+        }));
+    }
+    let values =
+        block_on(engine.await_promise(all, |scope, values| scope.from_js::<Vec<u32>>(values)));
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(values, Ok((0..count).collect()));
+}

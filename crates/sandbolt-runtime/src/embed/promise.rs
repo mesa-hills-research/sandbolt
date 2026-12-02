@@ -1,0 +1,562 @@
+//! Promises made and settled from Rust, and promises awaited as futures.
+
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
+
+use crate::builtins::family;
+use crate::builtins::promise_json_extras::new_promise_capability;
+use crate::object::{ErrorKind, ObjectData};
+use crate::realm::bootstrap_error_message;
+use crate::root::{Handle, Persistent};
+use crate::string::JsString;
+use crate::value::{Abrupt, Value};
+
+use super::value::IntoJs;
+use super::{EngineError, JsEngine, JsError, JsResult, Scope};
+
+/// The state of a promise.
+///
+/// ```
+/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, PromiseState};
+///
+/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let state = engine.eval_with("Promise.reject(7)", EvalOptions::default(), |scope, promise| {
+///     Ok(match scope.promise_state(promise)? {
+///         PromiseState::Rejected(reason) => scope.from_js::<u8>(reason)?,
+///         _ => 0,
+///     })
+/// });
+/// assert_eq!(state, Ok(7));
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub enum PromiseState<'s> {
+    /// Not settled yet.
+    Pending,
+    /// Fulfilled with this value.
+    Fulfilled(Handle<'s>),
+    /// Rejected with this reason.
+    Rejected(Handle<'s>),
+}
+
+/// Makes the JavaScript value a queued settlement resolves or rejects with.
+type Make = Box<dyn for<'s> FnOnce(&mut Scope<'s>) -> JsResult<Handle<'s>> + Send>;
+
+/// A settlement made away from the engine, applied by its next `run_jobs`.
+struct Settlement {
+    functions: Functions,
+    reject: bool,
+    make: Make,
+}
+
+/// A promise's own resolving functions.
+struct Functions {
+    resolve: Persistent,
+    reject: Persistent,
+}
+
+/// What resolvers and wakers share with their engine. The lock guards only
+/// pushes and takes, never JavaScript or a call to a waker.
+#[derive(Default)]
+pub(crate) struct Settlements {
+    pending: Vec<Settlement>,
+    /// Resolvers made and neither settled nor dropped.
+    live: usize,
+    /// The waker of the future awaiting a promise, if one is waiting.
+    waker: Option<Waker>,
+}
+
+impl std::fmt::Debug for Settlements {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settlements")
+            .field("pending", &self.pending.len())
+            .field("live", &self.live)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Settlements {
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub(crate) fn live(&self) -> usize {
+        self.live
+    }
+
+    /// Stores the waker of a waiting future, handing back the one it
+    /// replaces so the caller drops it outside the lock.
+    pub(crate) fn wait(&mut self, waker: Waker) -> Option<Waker> {
+        self.waker.replace(waker)
+    }
+}
+
+pub(crate) type SharedSettlements = Arc<Mutex<Settlements>>;
+
+/// Takes the stored waker and wakes it, outside the lock.
+pub(crate) fn wake(settlements: &Mutex<Settlements>) {
+    let waker = settlements.lock().unwrap().waker.take();
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// Settles one promise made by [`Scope::new_promise`]. Settling consumes
+/// it, so a promise settles once.
+///
+/// Settle in a scope with [`Scope::resolve`] and [`Scope::reject`], or
+/// from anywhere, without the engine, with [`PromiseResolver::resolve`] and
+/// the others, which take effect at the engine's next
+/// [`JsEngine::run_jobs`]. A resolver can move to another thread, which
+/// makes it the way back from work a host does asynchronously. A dropped
+/// resolver leaves its promise pending, as a JavaScript promise that is
+/// never resolved stays.
+///
+/// ```
+/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+///
+/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let resolver = engine.scope(|scope| {
+///     let (promise, resolver) = scope.new_promise()?;
+///     scope.define_global("ready", promise)?;
+///     Ok(resolver)
+/// }).unwrap();
+/// engine.eval("ready.then(n => globalThis.got = n)", EvalOptions::default()).unwrap();
+///
+/// std::thread::spawn(move || resolver.resolve(42)).join().unwrap();
+/// engine.run_jobs().unwrap();
+/// assert_eq!(engine.eval_to_string("got", EvalOptions::default()).unwrap(), "42");
+/// ```
+///
+/// A resolver is `Send` but not `Sync`, so one thread at a time holds it:
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<sandbolt_runtime::embed::PromiseResolver>();
+/// ```
+pub struct PromiseResolver {
+    functions: Option<Functions>,
+    settlements: Weak<Mutex<Settlements>>,
+}
+
+impl std::fmt::Debug for PromiseResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromiseResolver").finish_non_exhaustive()
+    }
+}
+
+impl PromiseResolver {
+    /// Resolves the promise with `value` at the engine's next `run_jobs`. A
+    /// thenable is adopted, as JavaScript's `resolve` does. If the engine is
+    /// gone, nothing happens.
+    pub fn resolve<T: for<'s> IntoJs<'s> + Send + 'static>(self, value: T) {
+        self.resolve_with(move |scope| value.into_js(scope));
+    }
+
+    /// Rejects the promise with `reason` at the engine's next `run_jobs`.
+    pub fn reject<T: for<'s> IntoJs<'s> + Send + 'static>(self, reason: T) {
+        self.reject_with(move |scope| reason.into_js(scope));
+    }
+
+    /// Resolves the promise with the value `make` returns, run in the
+    /// engine's scope at its next `run_jobs`. A throw from `make` rejects
+    /// the promise instead, so a value that needs JavaScript objects can be
+    /// made where they live.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let resolver = engine.scope(|scope| {
+    ///     let (promise, resolver) = scope.new_promise()?;
+    ///     scope.define_global("response", promise)?;
+    ///     Ok(resolver)
+    /// }).unwrap();
+    /// engine.eval("response.then(r => globalThis.status = r.status)", EvalOptions::default()).unwrap();
+    /// resolver.resolve_with(|scope| {
+    ///     let response = scope.new_object()?;
+    ///     scope.set(response, "status", 200)?;
+    ///     Ok(response)
+    /// });
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("status", EvalOptions::default()).unwrap(), "200");
+    /// ```
+    pub fn resolve_with(
+        self,
+        make: impl for<'s> FnOnce(&mut Scope<'s>) -> JsResult<Handle<'s>> + Send + 'static,
+    ) {
+        self.queue(false, Box::new(make));
+    }
+
+    /// Rejects the promise with the value `make` returns, as
+    /// [`Self::resolve_with`] resolves.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let resolver = engine.scope(|scope| {
+    ///     let (promise, resolver) = scope.new_promise()?;
+    ///     scope.define_global("saved", promise)?;
+    ///     Ok(resolver)
+    /// }).unwrap();
+    /// engine.eval("saved.catch(e => globalThis.why = e.message)", EvalOptions::default()).unwrap();
+    /// resolver.reject_with(|scope| scope.new_error("disk full"));
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("why", EvalOptions::default()).unwrap(), "disk full");
+    /// ```
+    pub fn reject_with(
+        self,
+        make: impl for<'s> FnOnce(&mut Scope<'s>) -> JsResult<Handle<'s>> + Send + 'static,
+    ) {
+        self.queue(true, Box::new(make));
+    }
+
+    fn queue(mut self, reject: bool, make: Make) {
+        let Some(functions) = self.functions.take() else {
+            return;
+        };
+        let Some(settlements) = self.settlements.upgrade() else {
+            return;
+        };
+        let settlement = Settlement {
+            functions,
+            reject,
+            make,
+        };
+        let waker = {
+            let mut shared = settlements.lock().unwrap();
+            shared.pending.push(settlement);
+            shared.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl Drop for PromiseResolver {
+    fn drop(&mut self) {
+        let Some(settlements) = self.settlements.upgrade() else {
+            return;
+        };
+        let waker = {
+            let mut shared = settlements.lock().unwrap();
+            shared.live -= 1;
+            // With the last resolver gone, a waiting future may have
+            // nothing left to wait for, so it looks again.
+            if shared.live == 0 {
+                shared.waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl<'s> Scope<'s> {
+    /// Makes a pending promise and the resolver that settles it.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// engine.scope(|scope| {
+    ///     let delay = scope.new_function("ready", 0, |scope, _| {
+    ///         let (promise, resolver) = scope.new_promise()?;
+    ///         scope.resolve(resolver, "done")?;
+    ///         Ok(promise)
+    ///     })?;
+    ///     scope.define_global("ready", delay)
+    /// }).unwrap();
+    /// engine.eval("ready().then(v => globalThis.result = v)", EvalOptions::default()).unwrap();
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("result", EvalOptions::default()).unwrap(), "done");
+    /// ```
+    pub fn new_promise(&mut self) -> JsResult<(Handle<'s>, PromiseResolver)> {
+        let constructor = self.0.intrinsic(family::PROMISE_CTOR).map_err(JsError)?;
+        let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
+        let capability = new_promise_capability(&mut self.0, constructor).map_err(JsError)?;
+        let functions = Functions {
+            resolve: self.persist(capability.resolve)?,
+            reject: self.persist(capability.reject)?,
+        };
+        let settlements = self.0.runtime.adapters.settlements();
+        settlements.lock().unwrap().live += 1;
+        let resolver = PromiseResolver {
+            functions: Some(functions),
+            settlements: Arc::downgrade(&settlements),
+        };
+        Ok((capability.promise, resolver))
+    }
+
+    /// Resolves a promise now, as JavaScript's `resolve` would. A thenable
+    /// is adopted through a job, and a promise resolved with itself rejects.
+    /// A resolver from another engine throws a TypeError.
+    pub fn resolve(&mut self, resolver: PromiseResolver, value: impl IntoJs<'s>) -> JsResult<()> {
+        self.settle(resolver, value, false)
+    }
+
+    /// Rejects a promise now with `reason`.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine, PromiseState};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// engine.scope(|scope| {
+    ///     let (promise, resolver) = scope.new_promise()?;
+    ///     let error = scope.new_error("not found")?;
+    ///     scope.reject(resolver, error)?;
+    ///     assert!(matches!(scope.promise_state(promise)?, PromiseState::Rejected(_)));
+    ///     Ok(())
+    /// }).unwrap();
+    /// ```
+    pub fn reject(&mut self, resolver: PromiseResolver, reason: impl IntoJs<'s>) -> JsResult<()> {
+        self.settle(resolver, reason, true)
+    }
+
+    fn settle(
+        &mut self,
+        mut resolver: PromiseResolver,
+        value: impl IntoJs<'s>,
+        reject: bool,
+    ) -> JsResult<()> {
+        let functions = resolver.functions.take().expect("an unsettled resolver");
+        let function = if reject {
+            &functions.reject
+        } else {
+            &functions.resolve
+        };
+        let function = self.load_persistent(function)?;
+        let value = value.into_js(self)?;
+        let this = self.undefined()?;
+        self.call(function, this, &[value]).map(drop)
+    }
+
+    /// The state of a promise, and its value or reason once it has settled.
+    /// A value that isn't a promise throws a TypeError.
+    pub fn promise_state(&mut self, promise: Handle<'s>) -> JsResult<PromiseState<'s>> {
+        let id = self.0.get(promise).as_object();
+        let settled = match id.map(|id| &self.0.heap().object(id).data) {
+            Some(ObjectData::Promise(data)) => data.result.map(|value| (value, data.rejected)),
+            _ => return Err(self.expected("a promise", promise)),
+        };
+        Ok(match settled {
+            None => PromiseState::Pending,
+            Some((value, false)) => PromiseState::Fulfilled(self.0.root(value).map_err(JsError)?),
+            Some((value, true)) => PromiseState::Rejected(self.0.root(value).map_err(JsError)?),
+        })
+    }
+
+    /// Makes an `Error` with `message`, as `new Error(message)` does, without
+    /// throwing it.
+    pub fn new_error(&mut self, message: &str) -> JsResult<Handle<'s>> {
+        let proto = self.0.realm().error_prototype(ErrorKind::Error);
+        let error = self.0.runtime.allocate(|runtime| {
+            let text = JsString::from_str(&runtime.heap.ledger, message)?;
+            bootstrap_error_message(&mut runtime.heap, proto, ErrorKind::Error, text)
+        });
+        let error = error.map_err(|_| JsError(self.0.throw_oom()))?;
+        self.0.root(Value::object(error)).map_err(JsError)
+    }
+}
+
+impl crate::host::Adapters {
+    /// The settlement queue, made on first use.
+    pub(crate) fn settlements(&mut self) -> SharedSettlements {
+        self.settlements
+            .get_or_insert_with(SharedSettlements::default)
+            .clone()
+    }
+}
+
+/// What applying the queued settlements found.
+pub(crate) enum Applied {
+    /// None were queued.
+    Nothing,
+    /// Some were applied, which may have queued jobs.
+    Some,
+}
+
+/// Applies every queued settlement in `scope`. A throw from a settlement's
+/// value rejects its promise instead, and a stop puts back the ones not yet
+/// applied.
+pub(crate) fn apply_settlements(scope: &mut Scope<'_>) -> JsResult<Applied> {
+    let Some(settlements) = scope.0.runtime.adapters.settlements.clone() else {
+        return Ok(Applied::Nothing);
+    };
+    let pending = std::mem::take(&mut settlements.lock().unwrap().pending);
+    if pending.is_empty() {
+        return Ok(Applied::Nothing);
+    }
+    let mut pending = pending.into_iter();
+    while let Some(settlement) = pending.next() {
+        let applied = scope.with_scope([], |scope, []| apply(scope, settlement));
+        if let Err(error) = applied {
+            if error.is_interrupted() {
+                let mut shared = settlements.lock().unwrap();
+                let later = std::mem::take(&mut shared.pending);
+                shared.pending.extend(pending);
+                shared.pending.extend(later);
+            }
+            return Err(error);
+        }
+    }
+    Ok(Applied::Some)
+}
+
+fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
+    let Settlement {
+        functions,
+        reject,
+        make,
+    } = settlement;
+    let made = catch_unwind(AssertUnwindSafe(|| make(scope)));
+    let (value, reject) = match made {
+        Ok(Ok(value)) => (value, reject),
+        Ok(Err(error)) if error.is_thrown() => match scope.take_exception()? {
+            Some(reason) => (reason, true),
+            None => (
+                scope.new_error("a settlement threw without an exception")?,
+                true,
+            ),
+        },
+        Ok(Err(error)) => return Err(error),
+        Err(payload) => {
+            scope.0.runtime.vm.interrupts.keep_panic(payload);
+            return Err(JsError(Abrupt::Interrupted));
+        }
+    };
+    let function = if reject {
+        &functions.reject
+    } else {
+        &functions.resolve
+    };
+    let function = scope.load_persistent(function)?;
+    let this = scope.undefined()?;
+    scope.call(function, this, &[value]).map(drop)
+}
+
+/// Waits for a promise to settle, driving its engine, and reads its value.
+/// [`JsEngine::await_promise`] makes one.
+///
+/// Each poll applies queued settlements and runs pending jobs, as
+/// [`JsEngine::run_jobs`] does, until the promise settles or nothing is
+/// left to run. Then it waits for a [`PromiseResolver`] to settle something
+/// or a stop to be requested, and either wakes it. While `Atomics.waitAsync`
+/// waits are pending it asks to be polled again at once, since those settle
+/// only by polling. A promise that nothing can settle any more, with no job,
+/// live resolver or wait left, ends the future with
+/// [`EngineError::Failed`]. It needs no particular executor, and dropping it
+/// leaves the engine usable.
+#[must_use = "a future does nothing unless polled"]
+pub struct PromiseFuture<'e, F> {
+    engine: &'e mut JsEngine,
+    promise: Persistent,
+    read: Option<F>,
+}
+
+// The future never pins the reader in place, so it can move between polls.
+impl<F> Unpin for PromiseFuture<'_, F> {}
+
+impl<F> std::fmt::Debug for PromiseFuture<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromiseFuture").finish_non_exhaustive()
+    }
+}
+
+impl<R, F> Future for PromiseFuture<'_, F>
+where
+    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+{
+    type Output = Result<R, EngineError>;
+
+    /// # Panics
+    ///
+    /// If polled after it has returned `Ready`.
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        assert!(
+            this.read.is_some(),
+            "a PromiseFuture polled after completion"
+        );
+        this.engine
+            .0
+            .poll_promise(&this.promise, cx.waker(), &mut this.read)
+    }
+}
+
+impl JsEngine {
+    /// Returns a future that drives the engine until `promise` settles, then
+    /// reads its value in a scope. A rejection becomes
+    /// [`EngineError::Thrown`] with the reason's message and frames. A value
+    /// that isn't a promise counts as fulfilled with itself, as `await`
+    /// treats it. See [`PromiseFuture`].
+    ///
+    /// ```
+    /// use std::future::Future;
+    /// use std::sync::Arc;
+    /// use std::task::{Context, Poll, Wake, Waker};
+    ///
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// // A host's own executor, or any async runtime's.
+    /// struct Thread(std::thread::Thread);
+    /// impl Wake for Thread {
+    ///     fn wake(self: Arc<Self>) {
+    ///         self.0.unpark();
+    ///     }
+    /// }
+    /// fn block_on<T>(future: impl Future<Output = T>) -> T {
+    ///     let waker = Waker::from(Arc::new(Thread(std::thread::current())));
+    ///     let mut future = std::pin::pin!(future);
+    ///     loop {
+    ///         match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+    ///             Poll::Ready(value) => return value,
+    ///             Poll::Pending => std::thread::park(),
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let resolver = engine.scope(|scope| {
+    ///     let (input, resolver) = scope.new_promise()?;
+    ///     scope.define_global("input", input)?;
+    ///     Ok(resolver)
+    /// }).unwrap();
+    /// let source = "(async () => (await input) * 2)()";
+    /// let doubled = engine.eval_with(source, EvalOptions::default(), |scope, promise| scope.persist(promise)).unwrap();
+    ///
+    /// let worker = std::thread::spawn(move || resolver.resolve(21));
+    /// let result = block_on(engine.await_promise(doubled, |scope, value| scope.from_js::<f64>(value)));
+    /// worker.join().unwrap();
+    /// assert_eq!(result, Ok(42.0));
+    /// ```
+    ///
+    /// The future holds the engine until it's dropped:
+    ///
+    /// ```compile_fail
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let promise = engine.eval_with("Promise.resolve(1)", EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+    /// let future = engine.await_promise(promise, |_, _| Ok(()));
+    /// engine.run_jobs().unwrap();
+    /// drop(future);
+    /// ```
+    pub fn await_promise<R, F>(&mut self, promise: Persistent, read: F) -> PromiseFuture<'_, F>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+    {
+        PromiseFuture {
+            engine: self,
+            promise,
+            read: Some(read),
+        }
+    }
+}
