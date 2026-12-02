@@ -38,7 +38,6 @@ test/intl/regress-9084.js	fail	Expects ICU best-fit locale mapping to retain the
 test/intl/regress-9464.js	skip	compares V8-specific exception message wording
 test/intl/regress-9747.js	skip	compares V8-specific exception message wording
 test/intl/regress-9912.js	fail	Expects ordinary spaces around the range dash. CLDR 49 uses thin spaces.
-test/intl/segmenter/word-containing.js	fail	Expects ICU’s dictionary segmentation of Thai words.
 test/mjsunit/arguments-indirect.js	fail	Sloppy functions have implementation-defined legacy arguments and caller properties. V8 expects the original argument value through f.arguments and omits these properties from the function's own keys.
 test/mjsunit/array-concat.js	skip	exceeds the isolated test timeout
 test/mjsunit/array-isarray.js	fail	IsArray follows each live proxy to the target array. V8 expects its stack limit to trigger a RangeError along the way.
@@ -385,7 +384,7 @@ test/mjsunit/regress/regress-576225189.js	fail	Requires the d8 Realm shell API.
 test/mjsunit/regress/regress-576897250.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-577242074.js	fail	d8.test.createAccessCheckedInterceptorObject intercepts named reads when access is denied. setAccessPolicy changes the policy on existing instances.
 test/mjsunit/regress/regress-577255778.js	fail	These tests require d8.debugger to run with the debugger active.
-test/mjsunit/regress/regress-577601306.js	fail	Expects a deferred module to stay pending while an async dependency is still evaluating.
+test/mjsunit/regress/regress-577601306.js	fail	Follows the proposed async dependency traversal in tc39/proposal-defer-import-eval#97 rather than the current proposal text.
 test/mjsunit/regress/regress-578481635.js	fail	V8 expects its regexp compiler to reject these large lookbehinds, lookaheads and case-insensitive alternatives during exec or replace. Sandbolt can match these patterns.
 test/mjsunit/regress/regress-578775.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-580533679.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
