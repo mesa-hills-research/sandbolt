@@ -21,7 +21,7 @@ use crate::arena::Arena;
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::heap::{BigIntData, Heap, HeapBudget};
 use crate::ledger::{AllocResult, TrackedBox};
-use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
+use crate::object::{JsObject, ObjectData, ObjectFlags};
 use crate::shape::{PropFlags, Shape, ShapeProp};
 use crate::string::JsString;
 use crate::value::{BcId, ModId, ObjId, ShapeId, Value, ValueKind};
@@ -392,24 +392,8 @@ fn insert(
     finish: ShapeId,
     values: &[Value],
 ) -> AllocResult<ObjId> {
-    let props = match *values {
-        [] => PropSlots::new(),
-        [a] => PropSlots::one(a),
-        [a, b] => PropSlots::two(a, b),
-        _ => {
-            let mut props = PropSlots::new();
-            props.try_reserve_exact(ledger, values.len())?;
-            for &value in values {
-                props.push_reserved(value);
-            }
-            props
-        }
-    };
-    let kind = ObjectKind::Ordinary;
-    objects.insert(
-        ledger,
-        JsObject::new(finish, props, ObjectFlags::EXTENSIBLE, kind),
-    )
+    let object = JsObject::ordinary_with(ledger, finish, ObjectFlags::EXTENSIBLE, values)?;
+    objects.insert(ledger, object)
 }
 
 fn build(parts: &mut Parts<'_>, plan: &mut Plan) -> AllocResult<ObjId> {

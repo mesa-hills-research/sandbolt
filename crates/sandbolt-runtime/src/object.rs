@@ -388,6 +388,32 @@ impl JsObject {
         }
     }
 
+    /// An ordinary object holding `values`: in the object when they fit, and otherwise in a heap
+    /// buffer with room for exactly these.
+    #[inline]
+    pub(crate) fn ordinary_with(
+        ledger: &HeapLedger,
+        shape: ShapeId,
+        flags: ObjectFlags,
+        values: &[Value],
+    ) -> AllocResult<Self> {
+        let (data, inline_len) = if values.len() <= ORDINARY_INLINE_PROPS {
+            ObjectData::inline(values)
+        } else {
+            let buffer = heap_buffer(ledger, values, values.len(), false)?;
+            (
+                ObjectData::OrdinarySpilled(PropSlots::from_buffer(ledger, buffer)),
+                0,
+            )
+        };
+        Ok(Self {
+            shape,
+            flags,
+            inline_len,
+            data,
+        })
+    }
+
     /// The own property values, in the order of the shape's properties.
     #[inline]
     pub fn props(&self) -> &[Value] {
