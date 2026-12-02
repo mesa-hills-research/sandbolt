@@ -584,6 +584,28 @@ impl JsEngine {
         self.run_jobs_detailed().map_err(|e| e.error)
     }
 
+    /// Whether an `Atomics.waitAsync` can finish on its own without another agent.
+    #[cfg(feature = "internal")]
+    pub fn has_pending_async_deadlines(&self) -> bool {
+        self.runtime
+            .async_waits
+            .iter()
+            .any(|pending| pending.wait.has_deadline())
+    }
+
+    /// Whether a module started by the host is still evaluating.
+    #[cfg(feature = "internal")]
+    pub fn has_pending_module_evaluations(&self) -> bool {
+        self.runtime.modules.iter().any(|&id| {
+            let record = self.runtime.heap.modules.get(id).expect("rooted module");
+            record.waiting_host
+                && !matches!(
+                    record.status,
+                    crate::vm::ModuleStatus::Evaluated | crate::vm::ModuleStatus::Error
+                )
+        })
+    }
+
     pub fn run_jobs_detailed(&mut self) -> Result<(), EvalFailure> {
         self.entry(|engine| {
             engine.begin_eval()?;
@@ -782,6 +804,43 @@ impl JsEngine {
         self.entry(|engine| engine.runtime.collect());
     }
 
+    /// Keep rejected promises without handlers for the harness to check.
+    #[cfg(feature = "internal")]
+    pub fn track_promise_rejections(&mut self) {
+        self.runtime
+            .unhandled_rejections
+            .get_or_insert_with(Default::default);
+    }
+
+    /// Checks for an unhandled rejection without running JavaScript to format it.
+    #[cfg(feature = "internal")]
+    pub fn has_unhandled_rejections(&self) -> bool {
+        self.runtime
+            .unhandled_rejections
+            .as_ref()
+            .is_some_and(|pending| !pending.is_empty())
+    }
+
+    /// Report the first remaining rejection after the host has run its tasks.
+    #[cfg(feature = "internal")]
+    pub fn check_unhandled_rejections(&mut self) -> Result<(), EngineError> {
+        self.scope(|ctx| {
+            let Some(&id) = ctx
+                .runtime
+                .unhandled_rejections
+                .as_ref()
+                .and_then(|pending| pending.first())
+            else {
+                return Ok(());
+            };
+            let ObjectData::Promise(data) = &ctx.heap().object(id).data else {
+                unreachable!();
+            };
+            let reason = ctx.root(data.result.expect("rejected promise"))?;
+            Err(ctx.throw(reason))
+        })
+    }
+
     /// Sets the engine's state of type `T`, dropping any it had. Host
     /// functions reach it with `ctx.state::<T>()` and `ctx.state_mut::<T>()`.
     /// The collector traces it at every collection, and it drops with the
@@ -873,6 +932,29 @@ impl<'s> ExecCtx<'_, 's> {
             return Err(error);
         }
         Ok(realm)
+    }
+
+    /// The realm of the caller of the current host function.
+    #[cfg(feature = "internal")]
+    pub fn host_caller_realm(&self) -> RealmId {
+        self.runtime
+            .vm
+            .frames
+            .last()
+            .map_or(self.realm, |frame| frame.caller_realm)
+    }
+
+    /// The realm used when this callable is entered.
+    #[cfg(feature = "internal")]
+    pub fn host_function_realm(&self, value: Handle<'s>) -> Option<RealmId> {
+        let id = self.get(value).as_object()?;
+        call::function_realm(self.heap(), id)
+    }
+
+    /// Stops rooting a realm that the host created. Live values still keep it alive.
+    #[cfg(feature = "internal")]
+    pub fn unroot_host_realm(&mut self, realm: RealmId) {
+        self.runtime.unroot_realm(realm);
     }
 
     pub fn with_realm<R>(

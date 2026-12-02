@@ -22,6 +22,9 @@ pub(crate) struct Scope {
     pub(crate) with_object: Option<u16>,
     pub(crate) eval_object: Option<u16>,
     pub(crate) parameter_end: bool,
+    /// The locals holding DisposeResources' needsAwait and hasAwaited flags,
+    /// for a scope with an `await using` declaration.
+    pub(crate) await_flags: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +81,8 @@ pub(crate) struct Draft {
     pub(crate) module: Option<ModuleRecord>,
     pub(crate) module_await: bool,
     pub(crate) disposed: HashMap<(u32, UnitAtom), (u16, bool)>,
+    /// Hidden locals whose short lives have ended, for `stash_short` to reuse.
+    pub(crate) free_temps: Vec<u16>,
     pub(crate) private_members: HashMap<(u32, UnitAtom), crate::class::PrivateMember>,
     pub(crate) annex_b: bool,
     pub(crate) annex_mirrors: HashMap<(u32, UnitAtom), u32>,
@@ -350,6 +355,24 @@ impl<'a> Emitter<'a> {
         let slot = self.temp()?;
         self.put(slot);
         Ok(slot)
+    }
+    /// Stashes a value whose last read comes before the code that follows
+    /// `release_temp(slot)`, which may then reuse the slot. A long run of such
+    /// values, as in generated code, stays within the frame's 65,535 locals.
+    pub(crate) fn stash_short(&mut self) -> Result<u16> {
+        let slot = match self.fm().free_temps.pop() {
+            Some(slot) => slot,
+            None => self.temp()?,
+        };
+        self.put(slot);
+        Ok(slot)
+    }
+    pub(crate) fn release_temp(&mut self, slot: u16) {
+        debug_assert!(
+            !self.f().free_temps.contains(&slot),
+            "temp {slot} released twice"
+        );
+        self.fm().free_temps.push(slot);
     }
     pub(crate) fn source_loc(&mut self, span: Span) {
         self.ir(IrOp::SourceLoc(span.start));

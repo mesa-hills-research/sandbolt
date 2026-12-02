@@ -32,6 +32,7 @@ ICU4C 79.1 word break dictionaries, Unicode License v3
   Copyright (c) 1991-2026 Unicode, Inc.
   License and upstream notices in crates/sandbolt-intl/LICENSE-ICU-DICTIONARIES.
 
-Ekuma 0.2.0, BSD Zero Clause License
-  The word break algorithms in crates/sandbolt-intl draw on Ekuma.
+Ekuma 0.2.0 (https://github.com/hajimehoshi/ekuma), BSD Zero Clause License
+  Word break algorithms in crates/sandbolt-intl.
+  V8 suite selection, exclusions and shell conventions in crates/sandbolt/tests/v8_conformance.
   Copyright (c) 2026 Hajime Hoshi.

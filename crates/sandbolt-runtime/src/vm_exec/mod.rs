@@ -5154,10 +5154,10 @@ fn slow_op(
         | PutVarRefCheckInit | SetVarRef | SetVarRef0 | SetVarRef1 | SetVarRef2 | SetVarRef3 => {
             bindings::var_op(ctx, frame, inst)?;
         }
-        GetVar | GetVarUndef | PutVar | PutVarInit | DefineVar | CheckDefineVar | DefineFunc
-        | DeleteVar | MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef | GetRefValue
-        | PutRefValue | WithGetVar | WithPutVar | WithDeleteVar | WithMakeRef | WithGetRef
-        | WithGetRefUndef => {
+        GetVar | GetVarUndef | GetRef | PutVar | PutVarInit | DefineVar | CheckDefineVar
+        | DefineFunc | DeleteVar | MakeVarRef | MakeLocRef | MakeArgRef | MakeVarRefRef
+        | GetRefValue | PutRefValue | WithGetVar | WithPutVar | WithDeleteVar | WithMakeRef
+        | WithGetRef | WithGetRefUndef => {
             bindings::binding_op(ctx, frame, code, index, inst, strict)?;
         }
         Neg | Plus | Dec | Inc | PostDec | PostInc | Not | DecLoc | IncLoc | AddLoc => {
@@ -5254,25 +5254,23 @@ fn slow_op(
             iterators::iterator_op(ctx, frame, inst)?;
         }
         Eval | ApplyEval => {
+            // The reference's `this` lies below the callee, for a function other than
+            // %eval%. The instruction after this one drops it.
             let (start, count, scope) = match inst.operands {
                 Operands::Eval { arguments, scope } => {
                     let start = tail - arguments as usize - 1;
+                    let this = ctx.runtime.vm.stack[start - 1];
                     ctx.reserve_stack(1)?;
-                    replace(ctx, 0, &[Value::UNDEFINED]);
+                    replace(ctx, 0, &[this]);
                     ctx.runtime.vm.stack[start + 1..].rotate_right(1);
                     (start, arguments as usize, scope)
                 }
                 Operands::Unsigned(scope) => {
                     let start = tail - 2;
                     let callee = ctx.runtime.vm.stack[start];
-                    let count = expand_array_like(
-                        ctx,
-                        start,
-                        callee,
-                        Value::UNDEFINED,
-                        Handle::at(start + 1),
-                        false,
-                    )?;
+                    let this = ctx.runtime.vm.stack[start - 1];
+                    let count =
+                        expand_array_like(ctx, start, callee, this, Handle::at(start + 1), false)?;
                     (start, count, scope as u16)
                 }
                 _ => unreachable!(),
@@ -5296,10 +5294,10 @@ fn slow_op(
         InitialYield | Yield | YieldStar | AsyncYieldStar | Await => {
             return coroutines::suspend(ctx, index, op).map(Some);
         }
-        Import | ImportSource | ImportDefer => {
-            let phase = match op {
-                ImportSource => sandbolt_bytecode::ImportPhase::Source,
-                ImportDefer => sandbolt_bytecode::ImportPhase::Defer,
+        Import | PhasedImport => {
+            let phase = match inst.operands {
+                Operands::Unsigned(1) => sandbolt_bytecode::ImportPhase::Source,
+                Operands::Unsigned(2) => sandbolt_bytecode::ImportPhase::Defer,
                 _ => sandbolt_bytecode::ImportPhase::Evaluation,
             };
             let resolution = ctx.with_scope(|ctx| {

@@ -7,11 +7,11 @@
 //! code units use little-endian bytes. Tables retain their input order.
 
 use crate::image::*;
-use crate::{ImageVerifyError, UnitAtom, verify_image};
+use crate::{ImageVerifyError, Opcode, UnitAtom, verify_image};
 use std::fmt;
 
 pub const IMAGE_MAGIC: &[u8; 8] = b"QJSRBC\0\0";
-pub const IMAGE_VERSION: u32 = 3;
+pub const IMAGE_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecError {
@@ -23,6 +23,9 @@ pub struct CodecError {
 pub enum CodecErrorKind {
     BadMagic,
     UnsupportedVersion(u32),
+    /// An image of an older version uses an instruction, named as that
+    /// version knew it, whose meaning has changed since.
+    ChangedInstruction(u32, &'static str),
     Truncated,
     TrailingBytes,
     InvalidLeb128,
@@ -41,6 +44,12 @@ impl fmt::Display for CodecError {
             CodecErrorKind::BadMagic => f.write_str("invalid image magic"),
             CodecErrorKind::UnsupportedVersion(version) => {
                 write!(f, "unsupported image version {version}")
+            }
+            CodecErrorKind::ChangedInstruction(version, name) => {
+                write!(
+                    f,
+                    "image version {version} uses {name}, which has changed since"
+                )
             }
             CodecErrorKind::Truncated => f.write_str("truncated image"),
             CodecErrorKind::TrailingBytes => f.write_str("trailing bytes after image"),
@@ -95,7 +104,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<ProgramImage> {
         });
     }
     let version = r.uint()?;
-    if !matches!(version, 2 | IMAGE_VERSION) {
+    if !(2..=IMAGE_VERSION).contains(&version) {
         return Err(r.error(CodecErrorKind::UnsupportedVersion(version)));
     }
     let image = ProgramImage {
@@ -106,6 +115,9 @@ pub fn decode_image(bytes: &[u8]) -> Result<ProgramImage> {
     };
     if !r.remaining.is_empty() {
         return Err(r.error(CodecErrorKind::TrailingBytes));
+    }
+    if version < 4 {
+        check_unchanged_instructions(&image, version).map_err(|kind| r.error(kind))?;
     }
     verify_image(&image).map_err(|error| r.error(CodecErrorKind::InvalidImage(error)))?;
     Ok(image)
@@ -703,6 +715,37 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
             w.uint(requested_module)
         }
     })
+}
+
+/// Version 4 gave the bytes of `import_source` and `import_defer` to
+/// `phased_import` and `get_ref`, and made `eval` and `apply_eval` read the
+/// call's `this` below the callee. Every other instruction reads as before,
+/// so an older image without these runs unchanged.
+fn check_unchanged_instructions(
+    image: &ProgramImage,
+    version: u32,
+) -> std::result::Result<(), CodecErrorKind> {
+    use Opcode::*;
+    for function in &image.functions {
+        let mut pc = 0;
+        while let Some(&byte) = function.code.get(pc) {
+            let Some(opcode) = Opcode::from_u8(byte) else {
+                // The verifier reports the invalid opcode.
+                break;
+            };
+            let changed = match opcode {
+                PhasedImport => "import_source",
+                GetRef => "import_defer",
+                Eval | ApplyEval => opcode.info().name,
+                _ => {
+                    pc += usize::from(opcode.info().size);
+                    continue;
+                }
+            };
+            return Err(CodecErrorKind::ChangedInstruction(version, changed));
+        }
+    }
+    Ok(())
 }
 
 fn read_module(r: &mut Reader<'_>, version: u32) -> Result<ModuleRecord> {

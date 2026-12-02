@@ -262,11 +262,11 @@ impl Emitter<'_> {
                 } else {
                     self.plain(Undefined);
                 }
-                self.plain(match phase {
-                    sandbolt_syntax::ImportPhase::Evaluation => Import,
-                    sandbolt_syntax::ImportPhase::Source => ImportSource,
-                    sandbolt_syntax::ImportPhase::Defer => ImportDefer,
-                });
+                match phase {
+                    sandbolt_syntax::ImportPhase::Evaluation => self.plain(Import),
+                    sandbolt_syntax::ImportPhase::Source => self.unsigned(PhasedImport, 1),
+                    sandbolt_syntax::ImportPhase::Defer => self.unsigned(PhasedImport, 2),
+                }
             }
             Expr::Yield { argument, delegate } => self.yield_expression(*argument, *delegate)?,
         }
@@ -812,8 +812,9 @@ impl Emitter<'_> {
             self.plain(Dup);
             false
         } else if direct {
-            self.read(BuiltinAtom::Eval.id());
-            false
+            // A function other than %eval% runs as an ordinary call with the
+            // reference's `this`, which the eval instructions read below the callee.
+            self.callee(callee, chain)?
         } else {
             self.callee(callee, chain)?
         };
@@ -841,6 +842,8 @@ impl Emitter<'_> {
             }
             if tail {
                 self.plain(Return);
+            } else if direct {
+                self.plain(Nip);
             }
         } else {
             for &arg in args {
@@ -857,9 +860,7 @@ impl Emitter<'_> {
                     arguments: argc,
                     scope: self.f().scope,
                 });
-                if tail {
-                    self.plain(Return);
-                }
+                self.plain(if tail { Return } else { Nip });
             } else {
                 self.op(
                     if constructor || super_call {
@@ -924,7 +925,7 @@ impl Emitter<'_> {
             binding,
             store_label: 0,
         });
-        Ok(Reference::Dynamic(binding, self.stash()?))
+        Ok(Reference::Dynamic(binding, self.stash_short()?))
     }
 
     pub(crate) fn reference(
@@ -1053,6 +1054,8 @@ impl Emitter<'_> {
                     self.mark(store);
                 }
                 self.plain(PutRefValue);
+                // The store is the reference's last use.
+                self.release_temp(with);
             }
             Reference::Field(name) => self.named(PutField, name),
             Reference::Element => self.plain(PutArrayEl),
@@ -1168,9 +1171,20 @@ impl Emitter<'_> {
             self.store_reference(reference, false, true);
         } else {
             self.plain(Swap);
-            let old = self.stash()?;
+            // The fast tiers turn `x++` on a local, argument or closure binding into one
+            // instruction when its temp is written and read once in the whole function,
+            // so only the other references share temps.
+            let fused = matches!(reference, Reference::Binding(b) if self.local_binding(b));
+            let old = if fused {
+                self.stash()?
+            } else {
+                self.stash_short()?
+            };
             self.store_reference(reference, false, false);
             self.get(old);
+            if !fused {
+                self.release_temp(old);
+            }
         }
         Ok(())
     }

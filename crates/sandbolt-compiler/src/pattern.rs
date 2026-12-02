@@ -241,7 +241,13 @@ impl Emitter<'_> {
                     let target = item
                         .map(|item| self.prepare_target(item, init, true))
                         .transpose()?;
-                    self.unsigned(ForOfNext, 0);
+                    // An elision steps the iterator without reading the result's value.
+                    let step = if target.is_none() {
+                        sandbolt_bytecode::FOR_OF_STEP
+                    } else {
+                        0
+                    };
+                    self.unsigned(ForOfNext, u32::from(step));
                     self.plain(Drop);
                     if let Some(target) = target {
                         self.finish_target(target, init)?;

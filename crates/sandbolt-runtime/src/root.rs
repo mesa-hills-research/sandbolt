@@ -396,6 +396,12 @@ impl<'s> ExecCtx<'_, 's> {
         }
     }
 
+    /// Polls the interrupt handler at the first VM tick after this host callback returns.
+    #[cfg(feature = "internal")]
+    pub fn poll_interrupt_after_host_return(&mut self) {
+        self.runtime.vm.interrupts.poll_after_host_return();
+    }
+
     pub fn throw(&mut self, value: Handle<'s>) -> Abrupt {
         self.throw_value(self.get(value), false)
     }

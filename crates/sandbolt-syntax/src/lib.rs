@@ -28,6 +28,9 @@ pub enum ParseGoal {
         allow_super_property: bool,
         allow_super_call: bool,
         in_class_field_init: bool,
+        /// A `with` statement's object encloses the eval, so a call through a
+        /// name the eval code doesn't declare can take that object as `this`.
+        in_with: bool,
     },
 }
 

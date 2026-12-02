@@ -18,8 +18,9 @@ pub(crate) struct Compiler<'p, 'h> {
     pub(crate) budget: Budget<'h>,
     code: Vec<u8>,
     names: Vec<u8>,
+    name_positions: Vec<usize>,
     captures: u8,
-    scope: u8,
+    name_table_scope: u8,
     total: Option<(u8, bool)>,
     named: bool,
     flags: RegExpFlags,
@@ -54,6 +55,8 @@ enum Group {
 struct Frame {
     start: usize,
     alt: usize,
+    pattern_start: usize,
+    alternative_start: usize,
     backward: bool,
     group: Group,
 }
@@ -70,8 +73,9 @@ pub(crate) fn compile(
         budget: Budget::new(host),
         code: Vec::new(),
         names: Vec::new(),
+        name_positions: Vec::new(),
         captures: 1,
-        scope: 0,
+        name_table_scope: 0,
         total: None,
         named: false,
         flags,
@@ -88,6 +92,7 @@ pub(crate) fn compile(
     }
     c.arg8(Op::SaveStart, 0)?;
     c.parse()?;
+    c.budget.free(std::mem::take(&mut c.name_positions));
     c.arg8(Op::SaveEnd, 0)?;
     c.op(Op::Match)?;
     if c.at(0) != 0 {
@@ -353,6 +358,8 @@ impl Compiler<'_, '_> {
             Frame {
                 start,
                 alt: start,
+                pattern_start: self.pos,
+                alternative_start: self.pos,
                 backward,
                 group,
             },
@@ -373,11 +380,9 @@ impl Compiler<'_, '_> {
                 self.insert(frame.start, &split)?;
                 let end_jump = self.arg32(Op::Goto, u32::MAX)?;
                 // The next alternative owns the pending jump immediately before it.
-                if self.has_named() && self.scope == u8::MAX {
-                    return Err(syntax("too many named groups"));
-                }
-                self.scope = self.scope.wrapping_add(1);
+                self.name_table_scope = self.name_table_scope.wrapping_add(1);
                 frame.alt = end_jump + 4;
+                frame.alternative_start = self.pos;
                 continue;
             }
             if self.pos == self.pattern.len() || self.at(0) == b')' {
@@ -426,8 +431,7 @@ impl Compiler<'_, '_> {
                 capture: self.captures,
             };
             if self.eat(b'(') {
-                let backward = frame.backward;
-                let (group, direction) = self.group(term, backward)?;
+                let (group, direction) = self.group(term, &frames)?;
                 self.open(&mut frames, direction, group)?;
             } else {
                 let repeatable = self.term(frame.backward)?;
@@ -453,7 +457,8 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    fn group(&mut self, term: Term, backward: bool) -> Result<(Group, bool)> {
+    fn group(&mut self, term: Term, frames: &[Frame]) -> Result<(Group, bool)> {
+        let backward = frames.last().expect("group frame").backward;
         let mut name = [0; 128];
         let len = if !self.eat(b'?') {
             0
@@ -489,13 +494,23 @@ impl Compiler<'_, '_> {
                     self.pos += 1;
                     let (end, len) = group_name(self.pattern, self.pos, &mut name)
                         .ok_or_else(|| syntax("invalid group name"))?;
-                    self.pos = end;
-                    if self
+                    // Two captures are exclusive only if an enclosing disjunction
+                    // contains the earlier name in a different alternative.
+                    let overlaps = self
                         .known_names()
-                        .any(|(n, scope)| n == &name[..len] && scope == self.scope)
-                    {
+                        .filter(|name| !name.is_empty())
+                        .zip(&self.name_positions)
+                        .any(|(prior_name, &pos)| {
+                            prior_name == &name[..len]
+                                && !frames.iter().any(|frame| {
+                                    (frame.pattern_start..frame.alternative_start).contains(&pos)
+                                })
+                        });
+                    if overlaps {
                         return Err(syntax("duplicate group name"));
                     }
+                    self.budget.push(&mut self.name_positions, self.pos)?;
+                    self.pos = end;
                     self.named = true;
                     len
                 }
@@ -506,8 +521,9 @@ impl Compiler<'_, '_> {
             return Err(syntax("too many captures"));
         }
         self.budget.extend(&mut self.names, &name[..len])?;
-        self.budget
-            .extend(&mut self.names, &[0, if len != 0 { self.scope } else { 0 }])?;
+        // Keep libregexp’s byte format without using this counter to validate names.
+        let scope = if len != 0 { self.name_table_scope } else { 0 };
+        self.budget.extend(&mut self.names, &[0, scope])?;
         self.arg8(
             if backward { Op::SaveEnd } else { Op::SaveStart },
             self.captures,
@@ -659,13 +675,13 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    fn known_names(&self) -> impl Iterator<Item = (&[u8], u8)> {
+    fn known_names(&self) -> impl Iterator<Item = &[u8]> {
         let mut names = self.names.as_slice();
         std::iter::from_fn(move || {
             let len = names.iter().position(|&b| b == 0)?;
-            let pair = (&names[..len], names[len + 1]);
+            let name = &names[..len];
             names = &names[len + 2..];
-            Some(pair)
+            Some(name)
         })
     }
 
@@ -681,7 +697,7 @@ impl Compiler<'_, '_> {
         let error = match parsed {
             Ok((pos, len)) => {
                 let name = &name[..len];
-                for (i, (known, _)) in self.known_names().enumerate() {
+                for (i, known) in self.known_names().enumerate() {
                     if known == name {
                         refs[count] = (i + 1) as u8;
                         count += 1;
@@ -726,7 +742,7 @@ impl Compiler<'_, '_> {
         })
     }
 
-    fn has_named(&mut self) -> bool {
+    pub(crate) fn has_named(&mut self) -> bool {
         self.named || self.total().1
     }
 

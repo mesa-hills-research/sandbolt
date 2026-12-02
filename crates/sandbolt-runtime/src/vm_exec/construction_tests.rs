@@ -408,29 +408,17 @@ fn warm_new_sites_build_objects_without_entering_constructors() {
     assert!(nested >= 95, "{nested}");
 }
 
-/// The depths and places of the overflows below, as main has them. Collecting
-/// at every few allocations moves two of them, in main too.
-#[cfg(not(feature = "gc_stress"))]
-const SWEEP: &str = "5037new/5038new/5036new 4850new/4851/4850new 4677new/4678new/4677new \
-    4516new/4517new/4515new 4365new/4366new/4365new 4225new/4225/4224new 4093new/4093/4092new \
-    3969new/3969/3968new 3852new/3852/3852new 3742new/3742/3741new 3638new/3638/3638new \
-    3540new/3540new/3539new 3447new/3447new/3446new 3358new/3358/3358new 3274new/3274/3274new \
-    3194new/3194/3194new";
-#[cfg(feature = "gc_stress")]
-const SWEEP: &str = "5037new/5038new/5036new 4850new/4851/4850new 4677new/4678new/4677new \
-    4516new/4517new/4515new 4365new/4366new/4365new 4225new/4225/4224new 4093new/4093/4092new \
-    3969new/3969/3968new 3852new/3852/3851new 3742new/3742/3741new 3638new/3638/3638new \
-    3540new/3540new/3539new 3446new/3447new/3446new 3358new/3358/3358new 3274new/3274/3274new \
-    3194new/3194/3194new";
-
 /// A construction near the stack limit overflows where its frames would
 /// have, at every remaining room: the recursion's padding moves the limit
 /// across each check. The prototypes have null prototypes, so main's add
 /// cache takes the stores too. (A generic store roots its operands, and can
 /// overflow where any cached store, main's included, doesn't.)
+#[cfg(feature = "ctor-templates")]
 #[test]
 fn constructions_overflow_where_their_frames_would() {
-    let out = run(r#"
+    use super::fixed_ctor::{COLD_HITS, SKIP_TEMPLATES, TEMPLATE_HITS};
+
+    let script = r#"
         var P = function (a, b) { this.a = a; this.b = b; };
         P.prototype = Object.create(null);
         var W = Class.create();
@@ -461,8 +449,17 @@ fn constructions_overflow_where_their_frames_would() {
             out.push(v + '/' + p + '/' + state.depth + state.where);
         }
         out.join(' ')
-    "#);
-    assert_eq!(out, SWEEP);
+    "#;
+    TEMPLATE_HITS.set(0);
+    COLD_HITS.set(0);
+    SKIP_TEMPLATES.set(true);
+    let expected = run(script);
+    SKIP_TEMPLATES.set(false);
+    assert_eq!(TEMPLATE_HITS.get() + COLD_HITS.get(), 0);
+    let actual = run(script);
+    #[cfg(not(feature = "gc_stress"))]
+    assert!(TEMPLATE_HITS.get() + COLD_HITS.get() > 0);
+    assert_eq!(actual, expected);
 }
 
 /// Ticks reach the interrupt handler's polls exactly as the frames a

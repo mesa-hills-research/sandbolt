@@ -342,15 +342,35 @@ fn define_lexical(ctx: &mut ExecCtx<'_, '_>, key: PropKey, writable: bool) -> Js
 pub(super) struct ResolvedBinding {
     value: Value,
     write: BindingWrite,
+    /// The binding is a property of a `with` statement's object, which a call
+    /// through it takes as `this`.
+    with: bool,
 }
 
 impl ResolvedBinding {
     pub(super) fn new(value: Value, write: BindingWrite) -> Self {
-        Self { value, write }
+        Self {
+            value,
+            write,
+            with: false,
+        }
     }
 
     pub(super) fn property(value: Value) -> Self {
         Self::new(value, BindingWrite::Mutable)
+    }
+
+    pub(super) fn with_base(self) -> Self {
+        Self { with: true, ..self }
+    }
+
+    /// WithBaseObject: the `this` value of a call through the binding.
+    fn this_value(&self) -> Value {
+        if self.with {
+            self.value
+        } else {
+            Value::UNDEFINED
+        }
     }
 }
 
@@ -571,6 +591,16 @@ pub(super) fn binding_op(
                     ],
                     None,
                 )
+            }
+            GetRef => {
+                let key = atom.unwrap();
+                let binding = match scoped_ref(ctx, code, key)? {
+                    Some(binding) => binding,
+                    None => ResolvedBinding::property(global_object_ref(ctx, key)?),
+                };
+                let this = binding.this_value();
+                let binding = ctx.root(binding.value)?;
+                (0, [this, read_binding(ctx, binding, key, false)?], None)
             }
             PutVar | PutVarInit => {
                 let key = atom.unwrap();

@@ -513,6 +513,10 @@ pub(crate) fn refill(
     argc: usize,
     lexical_epoch: usize,
 ) {
+    #[cfg(test)]
+    if super::SKIP_TEMPLATES.get() {
+        return;
+    }
     // An armed failpoint counts allocations, so an optional one mustn't run.
     if heap.ledger.failpoint_armed() {
         return;

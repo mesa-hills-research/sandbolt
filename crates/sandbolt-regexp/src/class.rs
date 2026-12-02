@@ -491,7 +491,9 @@ impl<'p> Compiler<'p, '_> {
                     self.pos += used;
                     return Ok(Atom::Char(point));
                 }
-                if self.unicode() {
+                // A pattern with a group name is parsed with NamedCaptureGroups, where `\k`
+                // is no identity escape (Annex B.1.2), in a class as well.
+                if self.unicode() || (escaped == b'k' && self.has_named()) {
                     return Err(syntax("invalid escape sequence in regular expression"));
                 }
             }

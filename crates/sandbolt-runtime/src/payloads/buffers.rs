@@ -109,6 +109,15 @@ pub(crate) struct AsyncWait {
 }
 
 impl AsyncWait {
+    #[cfg(feature = "internal")]
+    pub(crate) fn has_deadline(&self) -> bool {
+        let state = self.backing.state.lock().unwrap();
+        state
+            .waiters
+            .iter()
+            .any(|waiter| waiter.id == self.id && waiter.async_deadline.is_some())
+    }
+
     pub(crate) fn status(&self) -> Option<WaitResult> {
         let state = self.backing.state.lock().unwrap();
         let waiter = state.waiters.iter().find(|w| w.id == self.id).unwrap();

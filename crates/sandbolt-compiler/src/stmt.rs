@@ -155,7 +155,8 @@ impl<'a> Emitter<'a> {
                 } else {
                     name
                 };
-                let scope = if top && self.f().module.is_none() {
+                let in_var_scope = top && self.f().module.is_none();
+                let scope = if in_var_scope {
                     self.f().vars_scope
                 } else {
                     self.f().scope
@@ -182,7 +183,8 @@ impl<'a> Emitter<'a> {
                     }
                 } else {
                     let name = ScopedName { name, scope };
-                    if top || initialized.insert(name.name) {
+                    // Var bindings already hold undefined or a parameter value.
+                    if !in_var_scope && initialized.insert(name.name) {
                         self.ir(IrOp::ScopePutVarInit(name));
                     } else {
                         self.ir(IrOp::ScopePutVar(name));
@@ -279,6 +281,10 @@ impl<'a> Emitter<'a> {
         let cleanup = self.label();
         let done = self.label();
         let error = self.temp()?;
+        if self.f().scopes[scope as usize].info.has_await_using {
+            let flags = (self.temp()?, self.temp()?);
+            self.fm().scopes[scope as usize].await_flags = Some(flags);
+        }
         self.ir(IrOp::Catch(handler));
         let depth = self.f().cleanup.len();
         self.fm()

@@ -360,6 +360,10 @@ fn offset_seconds(ctx: &mut ExecCtx<'_, '_>, time: i64) -> JsResult<i32> {
 
 fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields> {
     let offset = if local { offset_seconds(ctx, time)? } else { 0 };
+    Ok(fields_with_offset(time, offset))
+}
+
+fn fields_with_offset(time: i64, offset: i32) -> Fields {
     let t = time + i64::from(offset) * 1000;
     let days = t.div_euclid(DAY_MS);
     let time = t.rem_euclid(DAY_MS);
@@ -370,7 +374,7 @@ fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields>
         day -= month_days(year, month);
         month += 1;
     }
-    Ok(Fields {
+    Fields {
         parts: [
             year,
             month as i64,
@@ -382,7 +386,7 @@ fn fields(ctx: &mut ExecCtx<'_, '_>, time: i64, local: bool) -> JsResult<Fields>
         ],
         weekday: (days + 4).rem_euclid(7) as usize,
         offset,
-    })
+    }
 }
 
 fn make_time(ctx: &mut ExecCtx<'_, '_>, fields: [f64; 7], local: bool) -> JsResult<f64> {
@@ -479,13 +483,18 @@ fn format_string<'s>(
         ctx.new_string("Invalid Date")?
     } else {
         let local = matches!(format, Format::Local | Format::Locale);
-        let fields = fields(ctx, t as i64, local)?;
+        let zone = local.then(|| zone::default_zone(ctx)).transpose()?;
+        let epoch_seconds = (t as i64).div_euclid(1000);
+        let offset = zone
+            .as_ref()
+            .map_or(0, |zone| zone.offset_seconds(epoch_seconds));
+        let fields = fields_with_offset(t as i64, offset);
         let [y, m, d, h, min, s, ms] = fields.parts;
         let weekday = WEEKDAYS[fields.weekday];
         let month = MONTHS[m as usize];
         let y_width = 4 + usize::from(y < 0);
         let mut text = DateText {
-            bytes: [0; 64],
+            bytes: [0; DATE_TEXT_BYTES],
             len: 0,
         };
         if date {
@@ -536,14 +545,30 @@ fn format_string<'s>(
             }
             .unwrap();
         }
+        #[cfg(feature = "intl-datetime")]
+        if time
+            && matches!(format, Format::Local)
+            && let Some(zone) = &zone
+            && let Some(name) =
+                crate::builtins::intl::datetime::local_zone_name(ctx, zone, epoch_seconds, offset)?
+        {
+            write!(text, " ({name})").unwrap();
+        }
         ctx.new_string(text_ref(&text.bytes[..text.len]))?
     };
     Ok(ctx.get(result))
 }
 
-// The longest layout is a local date and time with a signed extended year.
+// A signed extended year and time fit in 64 bytes. CLDR zone names fit in 256.
+const DATE_TEXT_BYTES: usize = 64
+    + if cfg!(feature = "intl-datetime") {
+        256
+    } else {
+        0
+    };
+
 struct DateText {
-    bytes: [u8; 64],
+    bytes: [u8; DATE_TEXT_BYTES],
     len: usize,
 }
 

@@ -21,6 +21,11 @@ pub(crate) mod templates;
 #[cfg(feature = "ctor-templates")]
 pub(crate) use templates::Site;
 
+#[cfg(all(test, feature = "ctor-templates"))]
+thread_local! {
+    pub(crate) static SKIP_TEMPLATES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// Adds made by the add cache across a second prototype, and fills that
