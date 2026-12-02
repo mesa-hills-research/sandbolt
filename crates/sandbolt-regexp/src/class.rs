@@ -275,6 +275,7 @@ impl<'p> Compiler<'p, '_> {
         let mut stack = Vec::new();
         self.open_class(&mut stack)?;
         loop {
+            self.budget.step()?;
             let frame = stack.last_mut().expect("class frame");
             if self.at(0) == b']' {
                 self.pos += 1;

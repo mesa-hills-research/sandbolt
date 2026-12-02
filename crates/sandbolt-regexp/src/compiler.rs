@@ -102,7 +102,7 @@ pub(crate) fn compile(
     if c.at(0) != 0 {
         return Err(syntax("extraneous characters at the end"));
     }
-    let registers = register_count(&mut c.code[HEADER..])
+    let registers = register_count(&mut c.code[HEADER..], &mut c.budget)?
         .ok_or_else(|| syntax("too many imbricated quantifiers"))?;
     c.code[3] = registers;
     let body_len = (c.code.len() - HEADER) as u32;
@@ -243,6 +243,7 @@ pub(crate) fn collect_names(
     let mut names = Vec::new();
     budget.reserve(&mut names, h.captures)?;
     for name in h.names() {
+        budget.step()?;
         let name = if let Some(name) = name? {
             let mut bytes = Vec::new();
             budget.extend(&mut bytes, name.as_bytes())?;
@@ -500,6 +501,7 @@ impl Compiler<'_, '_> {
         let mut frames = Vec::new();
         self.open(&mut frames, false, Group::Root)?;
         loop {
+            self.budget.step()?;
             let frame = frames.last_mut().expect("group frame");
             if self.eat(b'|') {
                 self.patch_alternative(frame);
@@ -859,7 +861,7 @@ impl Compiler<'_, '_> {
         }
         if refs.is_empty() {
             // Groups later in the pattern.
-            scan_captures(self.pattern, Some((name, refs, &mut self.budget)))?;
+            scan_captures(self.pattern, &mut self.budget, Some((name, refs)))?;
         }
         // libregexp lists them in order.
         refs.sort_unstable();
@@ -915,7 +917,7 @@ impl Compiler<'_, '_> {
         if let Some(total) = self.total {
             return Ok(total);
         }
-        let total = scan_captures(self.pattern, None)?;
+        let total = scan_captures(self.pattern, &mut self.budget, None)?;
         self.total = Some(total);
         Ok(total)
     }
@@ -981,7 +983,7 @@ impl Compiler<'_, '_> {
         };
         let greedy = !self.eat(b'?');
         let mut start = term.start;
-        let (mut check, reset_each) = atom_effects(&self.code[start..]);
+        let (mut check, reset_each) = atom_effects(&self.code[start..], &mut self.budget)?;
         let has_captures = term.capture != self.captures;
         let (reset, reset_len) = Self::reset_op(term.capture, self.captures - 1);
         let reset = &reset[..reset_len];
@@ -1116,7 +1118,8 @@ fn group_name(bytes: &[u8], mut pos: usize, name: &mut [u8; 128]) -> Option<(usi
 /// the number of each group with the given name to the list.
 fn scan_captures(
     pattern: &[u8],
-    mut lookup: Option<(&[u8], &mut Vec<u16>, &mut Budget<'_>)>,
+    budget: &mut Budget<'_>,
+    mut lookup: Option<(&[u8], &mut Vec<u16>)>,
 ) -> Result<(u16, bool)> {
     let at = |i| pattern.get(i).copied().unwrap_or(0);
     let mut pos = 0;
@@ -1124,11 +1127,12 @@ fn scan_captures(
     let mut named = false;
     let mut name = [0; 128];
     while pos < pattern.len() {
+        budget.step()?;
         match at(pos) {
             b'(' if at(pos + 1) != b'?' => capture += 1,
             b'(' if at(pos + 2) == b'<' && !matches!(at(pos + 3), b'=' | b'!') => {
                 named = true;
-                if let Some((target, refs, budget)) = &mut lookup {
+                if let Some((target, refs)) = &mut lookup {
                     pos += 3;
                     if let Some((end, len)) = group_name(pattern, pos, &mut name) {
                         pos = end;

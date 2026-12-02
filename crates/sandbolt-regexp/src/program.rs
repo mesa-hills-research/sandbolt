@@ -263,6 +263,7 @@ pub(crate) fn lower(h: &Header<'_>, budget: &mut Budget<'_>) -> Result<Program> 
     let mut ops = Vec::new();
     let mut pc = 0;
     while pc < body.len() {
+        budget.step()?;
         let op = Op::decode(body[pc]).expect("validated opcode");
         budget.push(&mut ops, (pc, op))?;
         pc = op.end(body, pc).expect("validated operands");
@@ -341,9 +342,11 @@ impl Lowering<'_> {
     fn run(&mut self, first: usize, budget: &mut Budget<'_>) -> Result<()> {
         let mut i = first;
         while i < self.ops.len() {
+            budget.step()?;
             i = self.lower_at(i, budget)?;
         }
         for k in 0..self.fixups.len() {
+            budget.step()?;
             let at = self.fixups[k] as usize;
             let map = |t: u32| {
                 let target = self.index[t as usize];
@@ -696,6 +699,7 @@ pub(crate) fn analyze(
     let mut first = FirstUnits::default();
     let mut known = true;
     while let Some(pc) = work.pop() {
+        budget.step()?;
         let pc = pc as usize;
         if seen[pc] {
             continue;
@@ -889,6 +893,7 @@ fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Need
     budget.reserve(&mut looped, n)?;
     looped.resize(n, false);
     for (pc, inst) in insts.iter().enumerate() {
+        budget.step()?;
         match *inst {
             Inst::Look(t) | Inst::NegLook(t) => {
                 inner[pc + 1] += 1;
@@ -921,6 +926,7 @@ fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Need
     let mut best: Option<Needle> = None;
     let mut sound = true;
     for pc in 0..n {
+        budget.step()?;
         depth += inner[pc];
         skip += skipped[pc];
         if depth > 0 {

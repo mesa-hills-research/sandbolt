@@ -716,6 +716,45 @@ fn long_capture_resets_poll_the_host() {
 }
 
 #[test]
+fn compiling_and_loading_poll_the_host() {
+    // Each step of these grows with the pattern.
+    let wide = format!(r"\k<x>{}(?<x>a)", groups(1024));
+    let classes = "[a-z]".repeat(4096);
+    let alternatives = "a|".repeat(4096);
+    for pattern in [wide.as_str(), &classes, &alternatives] {
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            compile(pattern.as_bytes(), F(0), &mut host),
+            Err(RegExpError::Interrupted),
+            "{}",
+            &pattern[..20]
+        );
+        assert_eq!(host.polls, 1);
+        assert_eq!(host.bytes, 0);
+        let bytecode = compiled(pattern.as_bytes(), 0).bytecode().to_vec();
+        let mut host = Host {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            CompiledRegExp::from_bytecode(bytecode, &mut host),
+            Err(RegExpError::Interrupted)
+        );
+        assert_eq!(host.polls, 1);
+        assert_eq!(host.bytes, 0);
+    }
+    let mut host = Host {
+        interrupt: true,
+        ..Default::default()
+    };
+    compile(b"(a|b)+c", F(0), &mut host).unwrap();
+    assert_eq!(host.polls, 0);
+}
+
+#[test]
 fn rejects_malformed_wide_bytecode() {
     let re = compiled(
         format!(r"{}(?<n>a)\k<n>", groups(300)).as_bytes(),

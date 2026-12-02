@@ -304,6 +304,7 @@ pub(crate) fn validate<'a>(
     if h.flags.contains(RegExpFlags::NAMED_GROUPS) {
         let mut named = false;
         for name in h.names() {
+            budget.step()?;
             named |= name?.is_some();
         }
         if !named {
@@ -320,6 +321,7 @@ pub(crate) fn validate<'a>(
     let mut pc = 0;
     let mut last = Invalid;
     while pc < h.body.len() {
+        budget.step()?;
         let op = Op::decode(h.body[pc]).ok_or(invalid.clone())?;
         let end = op.end(h.body, pc).ok_or(invalid.clone())?;
         boundaries[pc / 8] |= 1 << (pc % 8);
@@ -362,6 +364,7 @@ pub(crate) fn validate<'a>(
     }
     pc = 0;
     while pc < h.body.len() {
+        budget.step()?;
         let op = Op::decode(h.body[pc]).expect("decoded opcode");
         if let Some(operand) = op.jump_operand(pc) {
             let target = jump(h.body, operand).ok_or(invalid.clone())?;
@@ -400,41 +403,62 @@ fn check_ranges(bytes: &[u8], mut pc: usize, end: usize, wide: bool) -> bool {
     true
 }
 
-pub(crate) fn register_count(body: &mut [u8]) -> Option<u8> {
+/// Numbers the registers by depth and returns how many the body needs, or
+/// `None` for more than 255.
+pub(crate) fn register_count(
+    body: &mut [u8],
+    budget: &mut Budget<'_>,
+) -> Result<Option<u8>, RegExpError> {
     use Op::*;
     let mut pc = 0;
     let mut depth = 0u8;
     let mut max = 0;
     while pc < body.len() {
-        let op = Op::decode(body[pc])?;
-        let end = op.end(body, pc)?;
+        budget.step()?;
+        let Some(op) = Op::decode(body[pc]) else {
+            return Ok(None);
+        };
+        let Some(end) = op.end(body, pc) else {
+            return Ok(None);
+        };
         match op {
             SetI32 | SetCharPos => {
                 body[pc + 1] = depth;
-                depth = depth.checked_add(1)?;
+                let Some(next) = depth.checked_add(1) else {
+                    return Ok(None);
+                };
+                depth = next;
                 max = max.max(depth);
             }
             CheckAdvance | Loop | LoopSplitGoto | LoopSplitNext | LoopAdvGoto | LoopAdvNext => {
-                depth = depth.checked_sub(if matches!(op, LoopAdvGoto | LoopAdvNext) {
+                let pops = if matches!(op, LoopAdvGoto | LoopAdvNext) {
                     2
                 } else {
                     1
-                })?;
+                };
+                let Some(next) = depth.checked_sub(pops) else {
+                    return Ok(None);
+                };
+                depth = next;
                 body[pc + 1] = depth;
             }
             _ => {}
         }
         pc = end;
     }
-    (depth == 0).then_some(max)
+    Ok((depth == 0).then_some(max))
 }
 
-pub(crate) fn atom_effects(bytes: &[u8]) -> (bool, bool) {
+pub(crate) fn atom_effects(
+    bytes: &[u8],
+    budget: &mut Budget<'_>,
+) -> Result<(bool, bool), RegExpError> {
     use Op::*;
     let mut advance_check = true;
     let mut reset_captures = false;
     let mut pc = 0;
     while pc < bytes.len() {
+        budget.step()?;
         let op = Op::decode(bytes[pc]).expect("emitted opcode");
         match op {
             Range | RangeI | Range32 | Range32I | Char | CharI | Char32 | Char32I | Dot | Any
@@ -444,9 +468,9 @@ pub(crate) fn atom_effects(bytes: &[u8]) -> (bool, bool) {
             | SaveReset | SaveStart16 | SaveEnd16 | SaveReset16 => {}
             BackRef | BackRefI | BackwardRef | BackwardRefI | BackRef16 | BackRefI16
             | BackwardRef16 | BackwardRefI16 => reset_captures = true,
-            _ => return (advance_check, true),
+            _ => return Ok((advance_check, true)),
         }
         pc = op.end(bytes, pc).expect("emitted operands");
     }
-    (advance_check, reset_captures)
+    Ok((advance_check, reset_captures))
 }
