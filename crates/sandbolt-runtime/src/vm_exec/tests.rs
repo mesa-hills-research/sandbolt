@@ -1790,6 +1790,29 @@ fn direct_eval_distinguishes_parameter_and_body_environments() {
 }
 
 #[test]
+fn body_function_declarations_replace_rest_and_destructured_parameters() {
+    assert_eq!(
+        run(r#"
+        function destructured({value}) {
+            function value() { return 3; }
+            return value();
+        }
+        function* rest(...values) {
+            var values;
+            function values() { return 7; }
+            yield values();
+        }
+        function separate(value = 11, read = () => value) {
+            function value() { return 5; }
+            return [value(), read()];
+        }
+        [destructured({value: 1}), rest(1).next().value, ...separate()].join(',')
+        "#),
+        "3,7,5,11"
+    );
+}
+
+#[test]
 fn direct_eval_checks_redeclarations_only_through_its_variable_environment() {
     assert_eq!(
         run(r#"
