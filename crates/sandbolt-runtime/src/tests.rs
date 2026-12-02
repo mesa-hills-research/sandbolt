@@ -581,6 +581,133 @@ fn ropes_flatten_in_place_without_losing_surrogates() {
 }
 
 #[test]
+fn ropes_stop_at_the_string_length_limit() {
+    let max = crate::string::MAX_STRING_LEN;
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        // Ropes of 2^0 + 2^1 + ... + 2^29 units hold the most units a string
+        // holds, and doubling makes each piece without a buffer of its size.
+        let x = ctx.new_string("x").unwrap();
+        let (mut half, mut longest) = (x, x);
+        for _ in 1..30 {
+            half = ctx.concat_strings(half, half).unwrap();
+            longest = ctx.concat_strings(half, longest).unwrap();
+        }
+        assert_eq!(
+            ctx.heap().string(string_id(ctx.get(longest))).len() as usize,
+            max
+        );
+
+        let empty = ctx.new_string("").unwrap();
+        let same = ctx.concat_strings(longest, empty).unwrap();
+        assert_eq!(ctx.get(same), ctx.get(longest));
+        for (left, right) in [(longest, x), (x, longest), (half, half), (longest, longest)] {
+            assert!(matches!(
+                ctx.concat_strings(left, right),
+                Err(Abrupt::Thrown)
+            ));
+            assert!(!ctx.is_oom());
+            let error = ctx.pending_exception().unwrap();
+            error_is(ctx, error, ErrorKind::Range, "invalid string length");
+            ctx.take_exception();
+        }
+    });
+}
+
+/// Every way a script joins strings throws the same RangeError past the
+/// limit, and a string at the limit reads its length right.
+#[test]
+fn scripts_get_a_range_error_past_the_string_length_limit() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let script = r#"
+        // Ropes of 2^0 + 2^1 + ... + 2^29 units, without buffers that long.
+        let half = 'x', longest = half, wide = '\u0100', longestWide = wide;
+        for (let i = 1; i < 30; i++) {
+            half += half;
+            longest = half + longest;
+            wide = wide + wide;
+            longestWide = wide + longestWide;
+        }
+        const named = function () {};
+        Object.defineProperty(named, 'name', { value: longest });
+        const tagged = { [Symbol.toStringTag]: longest };
+        const failed = [];
+        const cases = {
+            plus: () => longest + 'y',
+            plusLeft: () => 'y' + longest,
+            plusWide: () => longestWide + 'y',
+            plusNumber: () => longest + 1,
+            doubled: () => half + half,
+            template: () => `${longest}y`,
+            templateParts: () => `a${half}b${half}`,
+            addAssign: () => { let s = longest; s += 'y'; return s; },
+            concatOne: () => longest.concat('y'),
+            concatTwo: () => longest.concat('y', 'z'),
+            concatCall: () => String.prototype.concat.call(longest, 'y'),
+            join: () => ['ab', longest].join(''),
+            joinSeparator: () => ['a', 'b'].join(longest),
+            typedJoin: () => new Uint8Array(2).join(longest),
+            iteratorJoin: () => ['ab', longest].values().join(''),
+            replaceCallback: () => 'ba'.replace('a', () => longest),
+            raw: () => String.raw({ raw: ['a', 'b'] }, longest),
+            objectTag: () => Object.prototype.toString.call(tagged),
+            symbol: () => Symbol(longest).toString(),
+            error: () => String(new Error(longest)),
+            errorName: () => { const e = new Error('x'); e.name = longest; return e.toString(); },
+            bound: () => named.bind().name,
+            regexpSource: () => RegExp.prototype.toString.call({ source: longest, flags: 'g' }),
+            repeat: () => 'ab'.repeat(2 ** 29),
+            padEnd: () => 'a'.padEnd(2 ** 30),
+        };
+        for (const [name, make] of Object.entries(cases)) {
+            try {
+                const s = make();
+                failed.push(name + ' made ' + s.length);
+            } catch (e) {
+                if (!(e instanceof RangeError) || e.message !== 'invalid string length') {
+                    failed.push(name + ' threw ' + e);
+                }
+            }
+        }
+        [longest.length, longestWide.length, failed.join('; ')].join('|');
+    "#;
+    assert_eq!(
+        engine
+            .eval_to_string(script, crate::api::EvalOptions::default())
+            .unwrap(),
+        "1073741823|1073741823|"
+    );
+}
+
+#[test]
+fn template_substitutions_stay_out_of_the_atom_table() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let script = r#"
+        var text = 'fresh ' + Math.random();
+        var joined = `<${text}>${7}${{ toString: () => 'o' }}`;
+        var key = 'key ' + Math.random();
+        var object = { [key]: 1 };
+    "#;
+    engine
+        .eval(script, crate::api::EvalOptions::default())
+        .unwrap();
+    let runtime = engine.runtime_mut();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let mut string = |name| {
+            let key = ctx.intern_str(name).unwrap();
+            string_id(get_property(ctx, global, key).unwrap())
+        };
+        let (text, joined, key) = (string("text"), string("joined"), string("key"));
+        let heap = ctx.heap();
+        let units = |id| String::from_utf16(&heap.string_units(id).collect::<Vec<_>>()).unwrap();
+        assert_eq!(units(joined), format!("<{}>7o", units(text)));
+        assert_eq!(heap.atoms.find(&heap.strings, text), None);
+        assert!(heap.atoms.find(&heap.strings, key).is_some());
+    });
+}
+
+#[test]
 fn primitive_string_length_read_does_not_allocate_a_wrapper() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {

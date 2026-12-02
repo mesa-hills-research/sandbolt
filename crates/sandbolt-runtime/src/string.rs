@@ -7,6 +7,22 @@ pub const MAX_ROPE_DEPTH: u8 = 32;
 pub(crate) const INLINE_LATIN1_CAPACITY: usize = 30;
 pub(crate) const INLINE_UTF16_CAPACITY: usize = 15;
 
+/// The most code units a string holds, 2^30 - 1 as in QuickJS. No string in
+/// the heap is longer, so a length always fits an `i32` and the sum of two
+/// lengths a `u32`. Making a longer string fails with
+/// [`AllocError::StringLength`], which scripts see as a RangeError.
+pub const MAX_STRING_LEN: usize = (1 << 30) - 1;
+
+/// `len` as a string's length, or [`AllocError::StringLength`] if a string
+/// can't be that long.
+#[inline]
+pub(crate) fn string_len(len: usize) -> AllocResult<u32> {
+    if len > MAX_STRING_LEN {
+        return Err(AllocError::StringLength);
+    }
+    Ok(len as u32)
+}
+
 #[derive(Debug)]
 pub enum JsString {
     Latin1 {
@@ -40,6 +56,14 @@ pub enum JsString {
 
 impl ArenaItem for JsString {
     type Id = StrId;
+
+    fn debug_check(&self) {
+        debug_assert!(
+            self.len() as usize <= MAX_STRING_LEN,
+            "a string of {} units, past the limit",
+            self.len()
+        );
+    }
 }
 
 impl Trace for JsString {
@@ -81,7 +105,7 @@ impl JsString {
     }
 
     pub fn from_latin1(ledger: &HeapLedger, bytes: &[u8]) -> AllocResult<Self> {
-        u32::try_from(bytes.len()).map_err(|_| AllocError::Limit)?;
+        string_len(bytes.len())?;
         let is_ascii = bytes.is_ascii();
         if bytes.len() <= INLINE_LATIN1_CAPACITY {
             let mut data = [0; INLINE_LATIN1_CAPACITY];
@@ -114,7 +138,7 @@ impl JsString {
         wide: bool,
         units: impl Iterator<Item = u16>,
     ) -> AllocResult<Self> {
-        u32::try_from(len).map_err(|_| AllocError::Limit)?;
+        string_len(len)?;
         if wide && len <= INLINE_UTF16_CAPACITY {
             let mut data = [0; INLINE_UTF16_CAPACITY];
             for (i, unit) in units.enumerate() {
@@ -145,7 +169,7 @@ impl JsString {
         len: usize,
         bytes: impl Iterator<Item = u8>,
     ) -> AllocResult<Self> {
-        u32::try_from(len).map_err(|_| AllocError::Limit)?;
+        string_len(len)?;
         if len <= INLINE_LATIN1_CAPACITY {
             let mut data = [0; INLINE_LATIN1_CAPACITY];
             for (i, byte) in bytes.enumerate() {
@@ -166,6 +190,13 @@ impl JsString {
             }
             Ok(Self::Latin1 { data, is_ascii })
         }
+    }
+
+    /// A Latin-1 string that takes `data`, whose bytes are all ASCII when
+    /// `is_ascii` says.
+    pub(crate) fn from_latin1_vec(data: TrackedVec<u8>, is_ascii: bool) -> AllocResult<Self> {
+        string_len(data.len())?;
+        Ok(Self::Latin1 { data, is_ascii })
     }
 
     pub fn len(&self) -> u32 {
@@ -296,7 +327,9 @@ impl UnitBuffer {
 
     /// Makes room for `additional` more units, units above 0xFF among them
     /// when `wide` says. A buffer that grows takes half its size again at
-    /// least, so many small writes copy it a few times only.
+    /// least, so many small writes copy it a few times only. It never holds
+    /// room for more than a string's most units, so what fits in it fits in
+    /// a string.
     pub(crate) fn reserve(
         &mut self,
         ledger: &HeapLedger,
@@ -309,13 +342,13 @@ impl UnitBuffer {
         let required = self
             .len()
             .checked_add(additional)
-            .filter(|&len| u32::try_from(len).is_ok())
-            .ok_or(AllocError::Limit)?;
+            .ok_or(AllocError::StringLength)?;
+        string_len(required)?;
         let capacity = self.capacity();
         let target = if required <= capacity {
             capacity
         } else {
-            required.max(capacity.saturating_add(capacity / 2))
+            required.max(capacity.saturating_add(capacity / 2).min(MAX_STRING_LEN))
         };
         match self.grow(ledger, target, wide) {
             Err(AllocError::Limit) if target > required => self.grow(ledger, required, wide),
@@ -537,5 +570,47 @@ mod tests {
         assert_eq!(ledger.used_bytes() - baseline, large.len());
         drop(string);
         assert_eq!(ledger.used_bytes(), baseline);
+    }
+
+    #[test]
+    fn lengths_past_the_limit_fail_before_any_charge() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let baseline = ledger.used_bytes();
+        assert_eq!(string_len(MAX_STRING_LEN), Ok(MAX_STRING_LEN as u32));
+        assert_eq!(
+            string_len(MAX_STRING_LEN + 1),
+            Err(AllocError::StringLength)
+        );
+        let past = MAX_STRING_LEN + 1;
+        let result = JsString::from_latin1_iter(&ledger, past, std::iter::empty());
+        assert_eq!(result.unwrap_err(), AllocError::StringLength);
+        let result = JsString::from_units(&ledger, past, true, std::iter::empty());
+        assert_eq!(result.unwrap_err(), AllocError::StringLength);
+
+        let mut buffer = UnitBuffer::default();
+        buffer.reserve(&ledger, 2, false).unwrap();
+        buffer.push_latin1_reserved(b"ab");
+        let used = ledger.used_bytes();
+        for (additional, wide) in [(MAX_STRING_LEN - 1, false), (usize::MAX, true)] {
+            let result = buffer.reserve(&ledger, additional, wide);
+            assert_eq!(result, Err(AllocError::StringLength));
+        }
+        assert_eq!(ledger.used_bytes(), used);
+        assert!(used - baseline < 64);
+    }
+
+    /// A buffer never has room past the limit, so the writes that check
+    /// `has_room` instead of calling `reserve` can't pass it either.
+    #[test]
+    fn unit_buffers_grow_to_the_limit_at_most() {
+        let ledger = HeapLedger::new(2 << 30, 0).unwrap();
+        let mut buffer = UnitBuffer::default();
+        // Reserving leaves the pages untouched, so this costs no memory.
+        let most = MAX_STRING_LEN * 2 / 3 + 1;
+        buffer.reserve(&ledger, most, false).unwrap();
+        assert_eq!(buffer.capacity(), most);
+        buffer.reserve(&ledger, most + 1, false).unwrap();
+        assert_eq!(buffer.capacity(), MAX_STRING_LEN);
+        assert!(!buffer.has_room(MAX_STRING_LEN + 1, false));
     }
 }

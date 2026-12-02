@@ -304,6 +304,12 @@ pub(super) fn object_op(
                 {
                     return Err(ctx.throw_type_error("value has no property"));
                 }
+                // A string is already the key it names, and a template's
+                // substitution only needs its text. Interning it would read
+                // every unit and add it to the atom table.
+                if matches!(ctx.get(h(1)).decode(), ValueKind::String(_)) {
+                    return Ok(none(0));
+                }
                 let key = convert::to_property_key(ctx, h(1))?;
                 let value = convert::key_value(ctx, key)?;
                 one(1, ctx.get(value))

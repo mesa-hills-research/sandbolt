@@ -18,13 +18,12 @@ use crate::ops::property::get_property;
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
-use crate::string::JsString;
+use crate::string::{JsString, MAX_STRING_LEN};
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
 use super::{STRING_RE_BASE, define_data, install_method, make_native_fn};
 
-const MAX_STRING_LEN: usize = (1 << 30) - 1;
 const LENGTH: PropKey = PropKey::atom(Atom::LENGTH);
 fn method_flags() -> PropFlags {
     PropFlags::WRITABLE | PropFlags::CONFIGURABLE
@@ -273,10 +272,6 @@ fn code_point(units: &[u16], pos: usize) -> (u32, usize) {
     }
 }
 
-fn string_error(ctx: &mut ExecCtx<'_, '_>) -> crate::Abrupt {
-    ctx.throw_range_error("invalid string length")
-}
-
 struct Builder(TrackedVec<u16>);
 
 impl Builder {
@@ -286,7 +281,7 @@ impl Builder {
 
     fn reserve(&mut self, ctx: &mut ExecCtx<'_, '_>, n: usize, exact: bool) -> JsResult<()> {
         if n > MAX_STRING_LEN.saturating_sub(self.0.len()) {
-            return Err(string_error(ctx));
+            return Err(ctx.throw_string_length());
         }
         if n > self.0.capacity() - self.0.len() {
             ctx.allocate(|rt| {
