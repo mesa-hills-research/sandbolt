@@ -469,7 +469,12 @@ impl JsEngine {
         finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
     ) -> Result<T, EvalFailure> {
         self.begin_eval()?;
-        let parse = parse_options(&self.runtime, &options);
+        let mut parse = parse_options(&self.runtime, &options);
+        if source.len() > parse.max_bytes {
+            // Collect, as an allocation would, before the source fails to fit.
+            self.runtime.collect();
+            parse = parse_options(&self.runtime, &options);
+        }
         if source.len() > parse.max_bytes {
             return Err(eval_failure(
                 EngineError::OutOfMemory,
@@ -478,9 +483,14 @@ impl JsEngine {
                 None,
             ));
         }
-        let source = SourceText::from_utf8(options.filename, source);
-        let image = sandbolt_compiler::compile_source(&source, parse)
-            .map_err(|error| compile_failure(&source, error))?;
+        let source = SourceText::from_utf8(options.filename.clone(), source);
+        let mut compiled = sandbolt_compiler::compile_source(&source, parse);
+        if matches!(compiled, Err(CompileError::OutOfMemory)) {
+            self.runtime.collect();
+            parse = parse_options(&self.runtime, &options);
+            compiled = sandbolt_compiler::compile_source(&source, parse);
+        }
+        let image = compiled.map_err(|error| compile_failure(&source, error))?;
         self.run_image(&image, &source, finish)
     }
 
@@ -987,10 +997,10 @@ pub fn eval_script(
     source: &str,
     options: EvalOptions,
 ) -> JsResult<Value> {
-    let parse = parse_options(ctx.runtime, &options);
-    if source.len() > parse.max_bytes {
-        return Err(ctx.throw_oom());
-    }
+    let mut parse = parse_options(ctx.runtime, &options);
+    within_budget(ctx, &mut parse, |_, parse| {
+        Ok((source.len() <= parse.max_bytes).then_some(()))
+    })?;
     let source = SourceText::from_utf8(options.filename, source);
     eval_text(ctx, &source, parse)
 }
@@ -1009,10 +1019,42 @@ pub(crate) fn eval_text(
 pub(crate) fn compile_text(
     ctx: &mut ExecCtx<'_, '_>,
     source: &SourceText,
-    parse: ParseOptions,
+    mut parse: ParseOptions,
 ) -> JsResult<ProgramImage> {
-    sandbolt_compiler::compile_source(source, parse)
-        .map_err(|error| throw_compile_error(ctx, source, error))
+    within_budget(
+        ctx,
+        &mut parse,
+        |ctx, parse| match sandbolt_compiler::compile_source(source, *parse) {
+            Ok(image) => Ok(Some(image)),
+            Err(CompileError::OutOfMemory) => Ok(None),
+            Err(error) => Err(throw_compile_error(ctx, source, error)),
+        },
+    )
+}
+
+/// Runs `step` within `parse.max_bytes`, the heap's free space when the
+/// options were made. A step that runs out of room returns `None`, and it
+/// runs once more after a collection, with its budget grown by what the
+/// collection freed, as an allocation does. Out of room again, it throws
+/// the out-of-memory error.
+pub(crate) fn within_budget<'p, T>(
+    ctx: &mut ExecCtx<'_, '_>,
+    parse: &mut ParseOptions<'p>,
+    mut step: impl FnMut(&mut ExecCtx<'_, '_>, &ParseOptions<'p>) -> JsResult<Option<T>>,
+) -> JsResult<T> {
+    if let Some(done) = step(ctx, parse)? {
+        return Ok(done);
+    }
+    let used = ctx.heap().ledger.used_bytes();
+    ctx.collect();
+    let freed = used.saturating_sub(ctx.heap().ledger.used_bytes());
+    if freed > 0 {
+        parse.max_bytes = parse.max_bytes.saturating_add(freed);
+        if let Some(done) = step(ctx, parse)? {
+            return Ok(done);
+        }
+    }
+    Err(ctx.throw_oom())
 }
 
 pub(crate) fn throw_compile_error(

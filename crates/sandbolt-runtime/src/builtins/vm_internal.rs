@@ -1,4 +1,5 @@
 use sandbolt_bytecode::FunctionKind;
+use sandbolt_compiler::CompileError;
 use sandbolt_syntax::{ParseErrorKind, parse_dynamic_function};
 
 use crate::api::{EvalOptions, parse_options, throw_compile_error};
@@ -301,23 +302,31 @@ fn function_constructor<'s>(
         None => Vec::new(),
     };
     ctx.check_interrupt()?;
-    let parse = parse_options(ctx.runtime, &EvalOptions::default());
-    let (source, program) =
-        parse_dynamic_function(&parameters, &body, is_async, is_generator, parse).map_err(
-            |error| match error.kind {
-                ParseErrorKind::Syntax => exec::stack::throw_syntax_error(
-                    ctx,
-                    &error.message,
-                    "<Function>",
-                    error.line,
-                    error.col,
-                ),
-                ParseErrorKind::OutOfMemory => ctx.throw_oom(),
-                ParseErrorKind::StackOverflow => ctx.stack_overflow(),
-            },
-        )?;
-    let image = sandbolt_compiler::compile_program(&source, &program, parse)
-        .map_err(|error| throw_compile_error(ctx, &source, error))?;
+    let mut parse = parse_options(ctx.runtime, &EvalOptions::default());
+    let (source, image) = crate::api::within_budget(ctx, &mut parse, |ctx, parse| {
+        let parsed = parse_dynamic_function(&parameters, &body, is_async, is_generator, *parse);
+        let (source, program) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return match error.kind {
+                    ParseErrorKind::Syntax => Err(exec::stack::throw_syntax_error(
+                        ctx,
+                        &error.message,
+                        "<Function>",
+                        error.line,
+                        error.col,
+                    )),
+                    ParseErrorKind::OutOfMemory => Ok(None),
+                    ParseErrorKind::StackOverflow => Err(ctx.stack_overflow()),
+                };
+            }
+        };
+        match sandbolt_compiler::compile_program(&source, &program, *parse) {
+            Ok(image) => Ok(Some((source, image))),
+            Err(CompileError::OutOfMemory) => Ok(None),
+            Err(error) => Err(throw_compile_error(ctx, &source, error)),
+        }
+    })?;
     let function = exec::execute_image(ctx, &image, Some(&source), exec::Origin::Compiler)?;
     let function = ctx.root(function)?;
     let name = ctx.new_string("anonymous")?;

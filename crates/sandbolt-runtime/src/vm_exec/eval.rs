@@ -37,7 +37,7 @@ pub(crate) fn compile_indirect(
     ctx: &mut ExecCtx<'_, '_>,
     string: StrId,
 ) -> JsResult<(SourceText, ProgramImage)> {
-    let parse = ParseOptions {
+    let mut parse = ParseOptions {
         goal: ParseGoal::DirectEval {
             allow_new_target: false,
             allow_super_property: false,
@@ -47,9 +47,10 @@ pub(crate) fn compile_indirect(
         },
         ..parse_options(ctx.runtime, &EvalOptions::default())
     };
-    if (ctx.heap().string(string).len() as usize).saturating_mul(3) > parse.max_bytes {
-        return Err(ctx.throw_oom());
-    }
+    let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
+    crate::api::within_budget(ctx, &mut parse, |_, parse| {
+        Ok((bytes <= parse.max_bytes).then_some(()))
+    })?;
     let source = SourceText::from_utf16("<input>", ctx.heap().string_units(string).collect());
     let image = crate::api::compile_text(ctx, &source, parse)?;
     Ok((source, image))
@@ -115,11 +116,14 @@ pub(super) fn execute(
         goal,
         ..parse_options(ctx.runtime, &options)
     };
-    let private_names = private_names(ctx, &environment, &mut parse.max_bytes)?;
+    let names_bytes = private_names_bytes(ctx.heap(), &environment);
+    let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
+    crate::api::within_budget(ctx, &mut parse, |_, parse| {
+        Ok((names_bytes.saturating_add(bytes) <= parse.max_bytes).then_some(()))
+    })?;
+    parse.max_bytes -= names_bytes;
+    let private_names = private_names(ctx, &environment)?;
     parse.enclosing_private_names = &private_names;
-    if (ctx.heap().string(string).len() as usize).saturating_mul(3) > parse.max_bytes {
-        return Err(ctx.throw_oom());
-    }
     let units = ctx.heap().string_units(string).collect();
     let source = SourceText::from_utf16("<input>", units);
     let image = crate::api::compile_text(ctx, &source, parse)?;
@@ -355,15 +359,14 @@ fn append(
     Ok(())
 }
 
-fn private_names(
-    ctx: &mut ExecCtx<'_, '_>,
-    env: &EvalEnvironment,
-    budget: &mut usize,
-) -> JsResult<TrackedVec<(String, PrivateNameKind)>> {
-    let mut names = TrackedVec::new();
-    for binding in env.bindings.iter() {
+/// The private names a direct eval sees, as strings, with their kinds.
+fn private_name_strings<'a>(
+    heap: &'a crate::heap::Heap,
+    env: &'a EvalEnvironment,
+) -> impl Iterator<Item = (StrId, PrivateNameKind)> + 'a {
+    env.bindings.iter().filter_map(|binding| {
         let EvalBinding::Cell { name, kind, .. } = *binding else {
-            continue;
+            return None;
         };
         let kind = match kind {
             VarKind::PrivateField => PrivateNameKind::Field,
@@ -371,25 +374,43 @@ fn private_names(
             VarKind::PrivateGetter | VarKind::PrivateSetter | VarKind::PrivateGetterSetter => {
                 PrivateNameKind::Accessor
             }
-            _ => continue,
+            _ => return None,
         };
         let KeyKind::String(atom) = name.decode() else {
-            continue;
+            return None;
         };
-        let Some(string) = ctx.heap().atoms.dynamic_string(atom) else {
-            continue;
-        };
+        Some((heap.atoms.dynamic_string(atom)?, kind))
+    })
+}
+
+/// What the parser's copies of the private names take from its budget.
+fn private_names_bytes(heap: &crate::heap::Heap, env: &EvalEnvironment) -> usize {
+    private_name_strings(heap, env)
+        .map(|(string, _)| {
+            (heap.string(string).len() as usize)
+                .saturating_mul(3)
+                .saturating_add(std::mem::size_of::<(String, PrivateNameKind)>())
+        })
+        .fold(0, usize::saturating_add)
+}
+
+fn private_names(
+    ctx: &mut ExecCtx<'_, '_>,
+    env: &EvalEnvironment,
+) -> JsResult<TrackedVec<(String, PrivateNameKind)>> {
+    let mut names = TrackedVec::new();
+    let strings: Vec<_> = private_name_strings(ctx.heap(), env).collect();
+    ctx.allocate(|rt| names.try_reserve_exact(&rt.heap.ledger, strings.len()))?;
+    for (string, kind) in strings {
         let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
-        *budget = budget
-            .checked_sub(bytes + std::mem::size_of::<(String, PrivateNameKind)>())
-            .ok_or_else(|| ctx.throw_oom())?;
         let mut name = String::new();
-        name.try_reserve_exact(bytes).map_err(|_| ctx.throw_oom())?;
+        if name.try_reserve_exact(bytes).is_err() {
+            return Err(ctx.throw_oom());
+        }
         name.extend(
             char::decode_utf16(ctx.heap().string_units(string).skip(1))
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
         );
-        ctx.allocate(|rt| names.try_reserve(&rt.heap.ledger, 1))?;
         names.push_reserved((name, kind));
     }
     Ok(names)
