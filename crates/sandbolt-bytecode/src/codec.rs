@@ -7,7 +7,7 @@
 //! code units use little-endian bytes. Tables retain their input order.
 
 use crate::image::*;
-use crate::{ImageVerifyError, UnitAtom, verify_image};
+use crate::{ImageVerifyError, Opcode, UnitAtom, verify_image};
 use std::fmt;
 
 pub const IMAGE_MAGIC: &[u8; 8] = b"QJSRBC\0\0";
@@ -23,6 +23,9 @@ pub struct CodecError {
 pub enum CodecErrorKind {
     BadMagic,
     UnsupportedVersion(u32),
+    /// An image of an older version uses an instruction, named as that
+    /// version knew it, whose meaning has changed since.
+    ChangedInstruction(u32, &'static str),
     Truncated,
     TrailingBytes,
     InvalidLeb128,
@@ -41,6 +44,12 @@ impl fmt::Display for CodecError {
             CodecErrorKind::BadMagic => f.write_str("invalid image magic"),
             CodecErrorKind::UnsupportedVersion(version) => {
                 write!(f, "unsupported image version {version}")
+            }
+            CodecErrorKind::ChangedInstruction(version, name) => {
+                write!(
+                    f,
+                    "image version {version} uses {name}, which has changed since"
+                )
             }
             CodecErrorKind::Truncated => f.write_str("truncated image"),
             CodecErrorKind::TrailingBytes => f.write_str("trailing bytes after image"),
@@ -95,17 +104,20 @@ pub fn decode_image(bytes: &[u8]) -> Result<ProgramImage> {
         });
     }
     let version = r.uint()?;
-    if version != IMAGE_VERSION {
+    if !(2..=IMAGE_VERSION).contains(&version) {
         return Err(r.error(CodecErrorKind::UnsupportedVersion(version)));
     }
     let image = ProgramImage {
         entry_function: r.uint()?,
         atoms: r.list(2, read_const_string)?,
         functions: r.list(1, read_function)?,
-        modules: r.list(1, read_module)?,
+        modules: r.list(1, |r| read_module(r, version))?,
     };
     if !r.remaining.is_empty() {
         return Err(r.error(CodecErrorKind::TrailingBytes));
+    }
+    if version < 4 {
+        check_unchanged_instructions(&image, version).map_err(|kind| r.error(kind))?;
     }
     verify_image(&image).map_err(|error| r.error(CodecErrorKind::InvalidImage(error)))?;
     Ok(image)
@@ -705,14 +717,45 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
     })
 }
 
-fn read_module(r: &mut Reader<'_>) -> Result<ModuleRecord> {
+/// Version 4 gave the bytes of `import_source` and `import_defer` to
+/// `phased_import` and `get_ref`, and made `eval` and `apply_eval` read the
+/// call's `this` below the callee. Every other instruction reads as before,
+/// so an older image without these runs unchanged.
+fn check_unchanged_instructions(
+    image: &ProgramImage,
+    version: u32,
+) -> std::result::Result<(), CodecErrorKind> {
+    use Opcode::*;
+    for function in &image.functions {
+        let mut pc = 0;
+        while let Some(&byte) = function.code.get(pc) {
+            let Some(opcode) = Opcode::from_u8(byte) else {
+                // The verifier reports the invalid opcode.
+                break;
+            };
+            let changed = match opcode {
+                PhasedImport => "import_source",
+                GetRef => "import_defer",
+                Eval | ApplyEval => opcode.info().name,
+                _ => {
+                    pc += usize::from(opcode.info().size);
+                    continue;
+                }
+            };
+            return Err(CodecErrorKind::ChangedInstruction(version, changed));
+        }
+    }
+    Ok(())
+}
+
+fn read_module(r: &mut Reader<'_>, version: u32) -> Result<ModuleRecord> {
     Ok(ModuleRecord {
         name: r.atom()?,
         function: r.uint()?,
         has_top_level_await: r.boolean()?,
-        requested_modules: r.list(3, |r| {
+        requested_modules: r.list(if version == 2 { 2 } else { 3 }, |r| {
             let name = r.atom()?;
-            let phase = match r.byte()? {
+            let phase = match if version == 2 { 0 } else { r.byte()? } {
                 0 => ImportPhase::Evaluation,
                 1 => ImportPhase::Source,
                 2 => ImportPhase::Defer,

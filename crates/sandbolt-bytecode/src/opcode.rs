@@ -364,9 +364,9 @@ opcodes! {
 
     // Sandbolt extensions.
     PhasedImport, "phased_import", 2, 2, 1, U8;
+    GetRef, "get_ref", 5, 0, 2, Atom;
     DecoratorStep, "decorator_step", 2, 8, 1, U8;
     DecoratorOperation, "decorator_operation", 2, 3, 1, U8;
-    GetRef, "get_ref", 5, 0, 2, Atom;
 }
 
 /// Number of executable opcodes, excluding [`Opcode::Invalid`].

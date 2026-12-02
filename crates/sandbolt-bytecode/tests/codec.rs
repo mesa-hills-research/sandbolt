@@ -260,12 +260,61 @@ fn minimal_image_has_stable_wire_bytes() {
     assert_eq!(encode_image(&image).unwrap(), expected);
     assert_eq!(decode_image(&expected).unwrap(), image);
     assert_eq!(IMAGE_VERSION, 4);
-    // Version 3 numbered the extension opcodes differently.
     for old in [2, 3] {
         expected[IMAGE_MAGIC.len()] = old;
+        assert_eq!(decode_image(&expected).unwrap(), image);
+    }
+    expected[IMAGE_MAGIC.len()] = 5;
+    assert_eq!(
+        decode_image(&expected).unwrap_err().kind,
+        CodecErrorKind::UnsupportedVersion(5)
+    );
+}
+
+#[test]
+fn older_images_with_changed_instructions_are_refused() {
+    use Opcode::*;
+    // Version 3 used the bytes of phased_import and get_ref for import_source
+    // and import_defer, and its eval took no `this` below the callee.
+    let import = [
+        Undefined as u8,
+        Undefined as u8,
+        PhasedImport as u8,
+        1,
+        Return as u8,
+    ];
+    let eval = [
+        Undefined as u8,
+        Undefined as u8,
+        Eval as u8,
+        0,
+        0,
+        0,
+        0,
+        Nip as u8,
+        Return as u8,
+    ];
+    for (code, byte, name) in [
+        (&import[..], PhasedImport as u8, "import_source"),
+        (&import[..], GetRef as u8, "import_defer"),
+        (&eval[..], Eval as u8, "eval"),
+    ] {
+        let image = ProgramImage {
+            functions: vec![FunctionBytecode {
+                code: code.to_vec(),
+                stack_size: 2,
+                ..FunctionBytecode::default()
+            }],
+            ..ProgramImage::default()
+        };
+        let mut encoded = encode_image(&image).unwrap();
+        assert_eq!(decode_image(&encoded).unwrap(), image);
+        encoded[IMAGE_MAGIC.len()] = 3;
+        let at = encoded.windows(code.len()).position(|w| w == code).unwrap();
+        encoded[at + 2] = byte;
         assert_eq!(
-            decode_image(&expected).unwrap_err().kind,
-            CodecErrorKind::UnsupportedVersion(old.into())
+            decode_image(&encoded).unwrap_err().kind,
+            CodecErrorKind::ChangedInstruction(3, name)
         );
     }
 }
