@@ -211,20 +211,23 @@
 //! includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and
 //! `Intl.supportedValuesOf`. Use `JsEngine::set_locale` to set the default locale.
 //!
-//! | Feature | Service | Stripped size (MiB) |
-//! |---|---|---:|
-//! | None | ISO-only Temporal and locale methods without Intl | 4.44 |
-//! | `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, and Number and BigInt locale methods | 8.30 |
-//! | `intl-datetime` | DateTimeFormat and locale methods on Date and Temporal date and time types | 8.08 |
-//! | `intl-collator` | Collator and locale-aware `localeCompare` | 7.11 |
-//! | `intl-displaynames` | DisplayNames | 7.96 |
-//! | `intl-segmenter` | Segmenter and locale-aware case conversion | 5.45 |
-//! | `intl-calendars` | Non-ISO calendars in Temporal | 5.41 |
-//! | `intl` | All six services | 15.38 |
+//! | Feature | Service | All locales (MiB) | Example subset (MiB) |
+//! |---|---|---:|---:|
+//! | None | ISO-only Temporal and locale methods without Intl | 4.54 | 4.54 |
+//! | `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, and Number and BigInt locale methods | 8.37 | 5.73 |
+//! | `intl-datetime` | DateTimeFormat and locale methods on Date and Temporal date and time types | 9.24 | 5.86 |
+//! | `intl-collator` | Collator and locale-aware `localeCompare` | 6.35 | 5.95 |
+//! | `intl-displaynames` | DisplayNames | 8.02 | 5.45 |
+//! | `intl-segmenter` | Segmenter and locale-aware case conversion | 8.27 | 8.11 |
+//! | `intl-calendars` | Non-ISO calendars in Temporal | 5.49 | 5.37 |
+//! | `intl` | All six services | 17.60 | 9.79 |
 //!
-//! Sizes are for the release `sandbolt-runtime` `bench` example on Linux x86-64
-//! with Rust 1.97.1 and `CARGO_PROFILE_RELEASE_STRIP=symbols`. Each `intl-*` row
-//! shows that feature on its own. Sizes aren't additive because services share data.
+//! Sizes are for the `sandbolt-runtime` release `bench` example on Linux x86-64
+//! with Rust 1.97.1 and `strip --strip-all`. Each build uses `internal`, turns off
+//! default features and adds only the listed Intl feature, if any. The
+//! [example locale subset](https://github.com/mesa-hills-research/sandbolt/blob/main/crates/sandbolt-intl/README.md#locale-subsets)
+//! exposes `en-US`, `fr-CA`, `gl` and `zh-TW`. Sizes aren't additive because
+//! services share data.
 //!
 //! For a small sandbox engine, use `cargo add sandbolt --no-default-features`.
 //! Add `--features intl-collator`, for example, to enable just collation and the
