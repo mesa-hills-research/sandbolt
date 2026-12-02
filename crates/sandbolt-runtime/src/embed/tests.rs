@@ -1791,3 +1791,15 @@ fn a_clock_moves_with_its_engine() {
     });
     assert_eq!(read.join().unwrap(), "5001");
 }
+
+#[test]
+fn a_clock_past_the_range_of_dates_reads_as_an_invalid_date() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_time_zone("+01:00").unwrap();
+    let far = UNIX_EPOCH + Duration::from_secs(10_000_000_000_000_000);
+    engine.set_clock(Some(Box::new(move || far)));
+    let source = "[Date(), String(new Date()), Date.now() > 8.64e15].join()";
+    let text = engine.eval_to_string(source, EvalOptions::default());
+    assert_eq!(text.unwrap(), "Invalid Date,Invalid Date,true");
+}
