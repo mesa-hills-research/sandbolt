@@ -48,6 +48,13 @@ impl Arena {
     pub fn patterns(&self) -> &[Node<Pattern>] {
         &self.patterns
     }
+    /// Releases the capacity the node tables gained while growing. The
+    /// compiler keeps the tree for as long as it emits code.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.expressions.shrink_to_fit();
+        self.statements.shrink_to_fit();
+        self.patterns.shrink_to_fit();
+    }
 }
 
 #[derive(Debug, Clone, Default)]
