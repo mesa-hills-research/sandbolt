@@ -156,27 +156,34 @@ impl PropSlots {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn try_reserve(
         &mut self,
         ledger: &HeapLedger,
         additional: usize,
     ) -> AllocResult<()> {
-        self.check_account(ledger);
-        let doubled = self.capacity().saturating_mul(2);
-        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, Some(doubled))?
-        {
-            self.replace_buffer(ledger, next);
+        if fits(self.len(), additional, self.capacity()) {
+            return Ok(());
         }
-        Ok(())
+        self.grow(ledger, additional, false)
     }
 
+    #[inline]
     pub(crate) fn try_reserve_exact(
         &mut self,
         ledger: &HeapLedger,
         additional: usize,
     ) -> AllocResult<()> {
+        if fits(self.len(), additional, self.capacity()) {
+            return Ok(());
+        }
+        self.grow(ledger, additional, true)
+    }
+
+    fn grow(&mut self, ledger: &HeapLedger, additional: usize, exact: bool) -> AllocResult<()> {
         self.check_account(ledger);
-        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, None)? {
+        let grow_to = (!exact).then(|| self.capacity().saturating_mul(2));
+        if let Some(next) = grown_buffer(ledger, self, self.capacity(), additional, grow_to)? {
             self.replace_buffer(ledger, next);
         }
         Ok(())
@@ -227,6 +234,13 @@ impl PropSlots {
             self.0 = SlotStorage::Heap(next, ledger.clone());
         }
     }
+}
+
+/// Whether `additional` more values fit beside `len` in room for `capacity`.
+#[inline]
+fn fits(len: usize, additional: usize, capacity: usize) -> bool {
+    len.checked_add(additional)
+        .is_some_and(|required| required <= capacity)
 }
 
 /// Copies `values` into a new buffer of `target` slots, charged to `ledger`. The caller's old
@@ -501,6 +515,7 @@ impl PropsMut<'_> {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn try_reserve(
         &mut self,
         ledger: &HeapLedger,
@@ -509,6 +524,7 @@ impl PropsMut<'_> {
         self.reserve(ledger, additional, false)
     }
 
+    #[inline]
     pub(crate) fn try_reserve_exact(
         &mut self,
         ledger: &HeapLedger,
@@ -517,8 +533,14 @@ impl PropsMut<'_> {
         self.reserve(ledger, additional, true)
     }
 
+    #[inline]
     fn reserve(&mut self, ledger: &HeapLedger, additional: usize, exact: bool) -> AllocResult<()> {
         let next = match self.0.backing() {
+            Backing::Inline(len, _)
+                if fits(usize::from(*len), additional, ORDINARY_INLINE_PROPS) =>
+            {
+                return Ok(());
+            }
             Backing::Inline(len, slots) => grown_buffer(
                 ledger,
                 &slots[..usize::from(*len)],
