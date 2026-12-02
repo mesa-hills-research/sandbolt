@@ -1,0 +1,454 @@
+//! Each script runs with and without the slot tier, and both must give the
+//! same result. Most also check that a region ran.
+
+use std::cell::Cell;
+
+use crate::EngineLimits;
+use crate::api::{EvalOptions, JsEngine};
+
+thread_local! {
+    /// Builds no slot programs while set.
+    pub(super) static OFF: Cell<bool> = const { Cell::new(false) };
+    /// Region runs since the last reset.
+    pub(super) static RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn eval(script: &str, tier: bool) -> (String, usize) {
+    OFF.set(!tier);
+    RUNS.set(0);
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let out = match engine.eval_to_string(script, EvalOptions::default()) {
+        Ok(text) => text,
+        Err(error) => format!("error: {error:?}"),
+    };
+    OFF.set(false);
+    (out, RUNS.get())
+}
+
+/// The result, which the tier must not change, and how many region runs
+/// there were.
+fn both(script: &str) -> (String, usize) {
+    let (with, runs) = eval(script, true);
+    let (without, none) = eval(script, false);
+    assert_eq!(none, 0);
+    assert_eq!(with, without, "the slot tier changed the result");
+    (with, runs)
+}
+
+/// The result, after checking that some region ran.
+fn tiered(script: &str) -> String {
+    let (out, runs) = both(script);
+    assert!(runs > 0, "no region ran: {out}");
+    out
+}
+
+#[test]
+fn integer_and_float_arithmetic_keep_their_results() {
+    let out = tiered(
+        r#"
+        function f(n) {
+            var a = 0, b = 1.5, c = 0x7ffffff0, d = -0, e = 0, g = 0, h = 0;
+            for (var i = 0; i < n; i++) {
+                a = (a + i * 3) | 0;
+                b = b * 1.0001 - i / 7;
+                c = c + 1;
+                d = d * -1;
+                e = (e ^ (i << 3)) >>> 1;
+                g = (i % 5) - (i % -3) + (-i % 4);
+                h = (h + (i >> 2) - (~i & 7)) >> 1;
+            }
+            return [a, b, c, Object.is(d, -0), e, g, h, 1 / d].join();
+        }
+        f(1000) + '|' + f(3)
+        "#,
+    );
+    assert!(out.contains('|'));
+}
+
+#[test]
+fn signed_zero_nan_and_overflow_stay_exact() {
+    tiered(
+        r#"
+        function f(xs) {
+            var out = [];
+            for (var i = 0; i < xs.length; i++) {
+                var x = xs[i];
+                out.push([Object.is(0 * x, -0), x - x, x + 0x7fffffff, x * x,
+                          x / 0, -x, +x, ~x, x >>> 0, x | 0].join());
+            }
+            return out;
+        }
+        function g(n) {
+            var s = 0, z = -0, m = 0x7fffffff;
+            for (var i = 0; i < n; i++) { s = s + m; z = z * 0; m = m - 1 + 1; }
+            return [s, Object.is(z, -0), m].join();
+        }
+        f([0, -0, -3, 2.5, NaN, Infinity, 0x7fffffff, -0x80000000]).join(';') + g(100)
+        "#,
+    );
+}
+
+#[test]
+fn comparisons_and_branches_follow_unordered_values() {
+    tiered(
+        r#"
+        function f(xs) {
+            var n = 0;
+            for (var i = 0; i < xs.length; i++) {
+                var a = xs[i], b = xs[(i + 1) % xs.length];
+                if (a < b) n += 1;
+                if (!(a >= b)) n += 10;
+                if (a == b) n += 100;
+                if (a !== b) n += 1000;
+                if (a <= 2) n += 10000;
+                if (3 > a) n += 100000;
+                var t = a < b;
+                n += t ? 7 : 3;
+                if (a) n += 1;
+            }
+            return n;
+        }
+        f([1, NaN, -0, 0, 2.5, -3, Infinity, NaN]) + ',' + f([1, 2, 3])
+        "#,
+    );
+}
+
+#[test]
+fn dense_reads_and_writes_follow_holes_and_prototype_accessors() {
+    let out = tiered(
+        r#"
+        var log = [];
+        Object.defineProperty(Array.prototype, 7, {
+            get() { log.push('get'); return 70; },
+            set(v) { log.push('set ' + v); },
+            configurable: true,
+        });
+        function f(a, n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) {
+                s += a[i];
+                a[i] = s;
+            }
+            return s;
+        }
+        var a = [1, 2, 3, 4, 5, 6, 7];
+        a[9] = 9;
+        var r = f(a, 10);
+        delete Array.prototype[7];
+        [r, a.join(), log.join()].join('|')
+        "#,
+    );
+    assert!(out.contains("get") && out.contains("set"), "{out}");
+}
+
+#[test]
+fn integral_float_keys_and_typed_arrays_read_and_write() {
+    tiered(
+        r#"
+        function f(a, t, n) {
+            var s = 0, k = 0.0;
+            for (var i = 0; i < n; i++) {
+                k = i / 2 * 2;
+                a[k] = a[k] + 1;
+                t[i] = t[i] + a[k];
+                s += t[i] + a[k + 0.5];
+            }
+            return s;
+        }
+        var a = [1, 2, 3, 4, 5, 6, 7, 8], t = new Int32Array(8);
+        [f(a, t, 8), a.join(), Array.from(t).join()].join('|')
+        "#,
+    );
+}
+
+#[test]
+fn appends_and_frozen_arrays_take_the_generic_store() {
+    tiered(
+        r#"
+        'use strict';
+        function fill(a, n) { for (var i = 0; i < n; i++) a[i] = i * 2; return a.length; }
+        function set(a, n) { for (var i = 0; i < n; i++) a[i] = -i; }
+        var a = [];
+        var r = [fill(a, 50)];
+        var b = Object.freeze([1, 2, 3, 4]);
+        try { set(b, 4); r.push('no throw'); } catch (e) { r.push(e.name); }
+        var c = Object.preventExtensions([1, 2, 3, 4]);
+        set(c, 4);
+        r.push(b.join(), c.join(), a.join());
+        r.join('|')
+        "#,
+    );
+}
+
+#[test]
+fn a_local_written_while_on_the_stack_keeps_its_old_value() {
+    tiered(
+        r#"
+        function f(n) {
+            var x = 1, y = 0, out = [];
+            for (var i = 0; i < n; i++) {
+                y = x + (x = i) + x;
+                out.push(y);
+                y = x * (x = x + 1, x);
+                out.push(y);
+                var o = i;
+                y = o++ + o + (o = 10) + o--;
+                out.push(y, o);
+            }
+            return out.join();
+        }
+        function g(a, n) {
+            var i = 0, s = 0;
+            while (i < n) { s += a[i] + (i = i + 1) + a[i - 1]; }
+            return s;
+        }
+        f(5) + '|' + g([1, 2, 3, 4, 5, 6], 5)
+        "#,
+    );
+}
+
+#[test]
+fn postfix_and_prefix_updates_of_arguments_and_locals() {
+    tiered(
+        r#"
+        function f(a, i, j, n) {
+            var s = 0, t = 0;
+            while (--n >= 0) {
+                s += a[i++] * 3;
+                t += a[++j] - a[j--] + a[j++];
+                a[j++] = s & 0xff;
+            }
+            return [s, t, i, j, a.join()].join();
+        }
+        f([5, 4, 3, 2, 1, 0, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 3, 3, 3, 3, 3, 3], 0, 1, 6)
+        "#,
+    );
+}
+
+#[test]
+fn compound_element_assignment_converts_the_key_once() {
+    let out = tiered(
+        r#"
+        var log = [];
+        var key = { toString() { log.push('key'); return '2'; } };
+        function f(a, k, n) {
+            var c = 0;
+            for (var i = 0; i < n; i++) {
+                a[i] += i;
+                a[k] -= 1;
+                a[i & 3] *= 2;
+                c++;
+            }
+            return a.join() + ':' + c;
+        }
+        function g(a, n) {
+            var c = 0;
+            for (var i = 0; i < n; i++) { try { a[i] += (c = c + 1); } catch (e) { return e.name + c; } }
+            return c;
+        }
+        [f([1, 2, 3, 4, 5, 6], 1, 6), f([1, 2, 3, 4], key, 3), log.length, g(null, 3)].join('|')
+        "#,
+    );
+    assert!(out.ends_with("|3|TypeError0"), "{out}");
+}
+
+#[test]
+fn conversions_run_once_after_a_miss_mid_expression() {
+    let out = tiered(
+        r#"
+        var log = [];
+        function f(xs, n) {
+            var s = 0, b = 0;
+            for (var i = 0; i < n; i++) {
+                var old = b;
+                s = old + (b = b ^ 1) + xs[i % xs.length] * 2 - b;
+            }
+            return s + ':' + b;
+        }
+        var o = { valueOf() { log.push('valueOf'); return 5; } };
+        [f([1, 2, 3], 9), f([1, o, 3], 6), log.length].join('|')
+        "#,
+    );
+    assert!(out.ends_with("|2"), "{out}");
+}
+
+#[test]
+fn strings_bigints_and_objects_leave_the_tier_with_the_same_result() {
+    tiered(
+        r#"
+        function f(xs, n) {
+            var s = 0, t = 0;
+            for (var i = 0; i < n; i++) {
+                var x = xs[i % xs.length];
+                s = s + x;
+                t = (t * 2 - x) % 1000;
+            }
+            return String(s) + '/' + t;
+        }
+        function g(n) { var s = 1n; for (var i = 0; i < n; i++) s = s * 3n + 1n; return s; }
+        var mixed;
+        try { f([1, 2n], 4); } catch (e) { mixed = e.name; }
+        [f([1, 2, 3.5, null, undefined, true, '7', {}], 20), mixed, g(40)].join('|')
+        "#,
+    );
+}
+
+#[test]
+fn closed_variables_are_read_live_and_open_ones_leave_the_tier() {
+    tiered(
+        r#"
+        function make() {
+            var width = 3;
+            function sum(a) { var s = 0; for (var i = 0; i < width; i++) s += a[i]; return s; }
+            function grow() { width++; }
+            var inner = function (a) { var t = 0; for (var i = 0; i < width; i++) t += a[i] * width; return t; };
+            var open = inner([1, 2, 3, 4, 5]);
+            return [sum, grow, open];
+        }
+        var [sum, grow, open] = make();
+        var a = [1, 2, 3, 4, 5, 6];
+        var r = [sum(a), open];
+        grow(); grow();
+        r.push(sum(a));
+        function tdz() {
+            function read(n) { var s = 0; for (var i = 0; i < n; i++) s += late; return s; }
+            try { read(3); } catch (e) { return e.name; }
+            let late = 1;
+        }
+        r.push(tdz());
+        r.join()
+        "#,
+    );
+}
+
+#[test]
+fn surplus_arguments_keep_the_frame_and_the_raw_path() {
+    let (out, runs) = both(
+        r#"
+        function f(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i] + arguments.length; return s; }
+        function g(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i] * 2; return s; }
+        var a = [1, 2, 3, 4];
+        [f(a, 4, 'extra'), g(a, 4, 'extra', 'more'), g(a, 4), g(a)].join()
+        "#,
+    );
+    assert_eq!(out, "22,20,20,0");
+    assert!(runs > 0);
+}
+
+#[test]
+fn joins_merge_different_values_into_the_canonical_stack() {
+    tiered(
+        r#"
+        function f(a, n) {
+            var s = 0, t = 0;
+            for (var i = 0; i < n; i++) {
+                s = s * 2 + (i & 1 ? a[i] : -a[i]) + ((i & 2) ? (t ? 1 : 2) : 3);
+                t = (s & 4) && (i | 1);
+                s = s % 1000;
+            }
+            return s + ',' + t;
+        }
+        f([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10)
+        "#,
+    );
+}
+
+#[test]
+fn break_continue_and_nested_loops() {
+    tiered(
+        r#"
+        function f(n) {
+            var s = 0;
+            outer: for (var i = 0; i < n; i++) {
+                for (var j = 0; j < n; j++) {
+                    if (j > i) continue outer;
+                    if (i * j > 50) break outer;
+                    if ((i + j) & 1) continue;
+                    s += i * j;
+                }
+                s -= 1;
+            }
+            var k = 0;
+            do { k += 3; } while (k < 100);
+            while (true) { k--; if (k < 90) break; }
+            return s + ',' + k + ',' + i;
+        }
+        f(20)
+        "#,
+    );
+}
+
+#[test]
+fn a_stop_request_ends_a_loop_with_the_same_polls() {
+    for tier in [true, false] {
+        OFF.set(!tier);
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                "function spin(a) { var s = 0; for (;;) { s = (s + a[s & 3]) | 0; } }",
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = polls.clone();
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == 5
+        })));
+        RUNS.set(0);
+        assert_eq!(
+            engine.eval("spin([1, 2, 3, 4]);", EvalOptions::default()),
+            Err(crate::EngineError::Interrupted)
+        );
+        assert_eq!(polls.load(std::sync::atomic::Ordering::Relaxed), 5);
+        assert_eq!(RUNS.get() > 0, tier);
+        OFF.set(false);
+    }
+}
+
+#[test]
+fn loops_that_rarely_turn_are_undone_and_still_correct() {
+    tiered(
+        r#"
+        function f(a) { var s = 0; for (var i = 0; i < a.length && i < 1; i++) s += a[i]; return s; }
+        var t = 0;
+        for (var k = 0; k < 2000; k++) t += f([k, 2]);
+        t
+        "#,
+    );
+}
+
+#[test]
+fn errors_from_missed_operations_keep_their_location() {
+    let out = tiered(
+        r#"
+        function f(a, b, n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) {
+                s += a[i] |
+                    b[i + 1];
+            }
+            return s;
+        }
+        f([1, 2, 3], [4, 5, 6], 2);
+        try { f([1, 2, 3], null, 3); } catch (e) { e.name + ':' + e.stack; }
+        "#,
+    );
+    assert!(out.starts_with("TypeError"), "{out}");
+}
+
+#[test]
+fn a_swap_at_a_join_moves_in_parallel() {
+    use super::Src;
+    use crate::value::Value;
+    let (a, b) = (10u8, 11u8);
+    let swap = [(a, Src::Slot(b)), (b, Src::Slot(a))];
+    // One by one, the second move would read what the first wrote.
+    assert!(super::conflicts(&swap));
+    assert!(!super::conflicts(&[(a, Src::Slot(5)), (b, Src::Lit(0))]));
+    assert!(!super::conflicts(&[(b, Src::Slot(a)), (a, Src::Slot(5))]));
+    let mut r = vec![Value::UNDEFINED; 12];
+    r[10] = Value::int32(10);
+    r[11] = Value::int32(20);
+    super::par(&mut r, &[], &swap);
+    assert_eq!((r[10], r[11]), (Value::int32(20), Value::int32(10)));
+}

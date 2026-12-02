@@ -5,6 +5,10 @@ use std::cell::Cell;
 
 const FAST: usize = 0;
 const RAW: usize = 1;
+const SLOT: usize = 2;
+const SLOT_ENTRY: usize = 3;
+const SLOT_MISS: usize = 4;
+const SLOT_EDGE: usize = 5;
 
 thread_local! {
     static COUNTS: [Cell<u64>; 6] = const { [const { Cell::new(0) }; 6] };
@@ -25,6 +29,20 @@ pub(crate) fn fast() {
 #[inline(always)]
 pub(crate) fn raw() {
     bump(RAW);
+}
+
+/// A slot instruction fetched.
+#[inline(always)]
+#[cfg_attr(not(feature = "slot-tier"), allow(dead_code))]
+pub(crate) fn slot() {
+    bump(SLOT);
+}
+
+/// A region run that ended in a miss or an edge.
+#[cfg_attr(not(feature = "slot-tier"), allow(dead_code))]
+pub(crate) fn slot_exit(missed: bool) {
+    bump(SLOT_ENTRY);
+    bump(if missed { SLOT_MISS } else { SLOT_EDGE });
 }
 
 /// This thread's counts of fast ops, raw instructions, slot instructions,
