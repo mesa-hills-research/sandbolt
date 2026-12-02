@@ -12,9 +12,7 @@ test/intl/date-format/check-ca-option.js	fail	Expects V8’s ICU calendar resolu
 test/intl/date-format/en-format-range-to-parts.js	fail	Expects ICU’s space and dash literals. Sandbolt uses CLDR 49 interval patterns.
 test/intl/date-format/format-range.js	fail	Expects ordinary spaces around the range dash. CLDR 49 uses thin spaces.
 test/intl/date-format/timezone.js	fail	Expects GMT to become UTC. ECMA-402 preserves an explicitly supplied IANA identifier.
-test/intl/date-format/year-woy-field.js	fail	Expects the week-of-year Y field in the Telugu Buddhist pattern to report a numeric year.
 test/intl/default_locale.js	fail	Requires V8’s Intl.v8BreakIterator extension.
-test/intl/general/case-mapping.js	fail	Expects ICU’s Greek uppercase tailoring, including stripping tonos.
 test/intl/general/constructor.js	fail	Requires V8’s Intl.v8BreakIterator extension after checking the standard Intl constructors.
 test/intl/general/mapped-locale.js	fail	Expects ICU best-fit locale mapping to retain the CN region for zh.
 test/intl/general/supported-locales-of.js	fail	Requires V8’s Intl.v8BreakIterator extension.
@@ -27,13 +25,11 @@ test/intl/regress-10526.js	fail	Expects legacy Umm al-Qura formatting for dates 
 test/intl/regress-10527.js	fail	Expects ICU to select the islamic-rgsa calendar in DateTimeFormat.
 test/intl/regress-10613.js	skip	compares V8-specific exception message wording
 test/intl/regress-1074578.js	fail	Expects America/Nuuk to resolve to America/Godthab. ECMA-402 preserves the supplied IANA identifier.
-test/intl/regress-10960.js	fail	Expects ICU’s Chinese lunisolar full-date pattern. Sandbolt’s resolved pattern uses different fields and literals.
 test/intl/regress-1177623.js	fail	Expects Zulu to become UTC. ECMA-402 preserves an explicitly supplied IANA identifier.
 test/intl/regress-1427932.js	fail	Expects a RangeError for de-u-22300-true-x-true. ECMA-402 grammar permits these attributes and private use.
 test/intl/regress-364374.js	fail	Expects the discontinued US/Pacific-New zone, absent from the shipped IANA data.
 test/intl/regress-412149700.js	fail	Expects an ICU error for a well-formed locale tag with private use.
 test/intl/regress-527926.js	fail	Expects an ordinary space before the day period. CLDR 49 uses a narrow no-break space.
-test/intl/regress-7770.js	fail	Expects ICU’s Ukrainian time zone display name for Indian/Kerguelen in Date.toString.
 test/intl/regress-9084.js	fail	Expects ICU best-fit locale mapping to retain the CN region for zh.
 test/intl/regress-9464.js	skip	compares V8-specific exception message wording
 test/intl/regress-9747.js	skip	compares V8-specific exception message wording
@@ -236,8 +232,6 @@ test/mjsunit/harmony/shadowrealm-wrapped-function-props-stack.js	fail	The test e
 test/mjsunit/harmony/shadowrealm-wrapped-function.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/sharedarraybuffer-worker-gc-stress.js	fail	Requires the d8 Worker shell API.
 test/mjsunit/huge-typedarrays-helpers.js	skip	fixture excluded by mjsunit.status
-test/mjsunit/icu-date-lord-howe.js	fail	Expects Date.toString to include ICU’s localized time zone display name.
-test/mjsunit/icu-date-to-string.js	fail	Expects Date.toString to include ICU’s localized time zone display name.
 test/mjsunit/instanceof-2.js	fail	Matches “prototype” in a V8 instanceof TypeError message. ECMAScript does not prescribe its wording.
 test/mjsunit/json-errors.js	skip	compares V8-specific exception message wording
 test/mjsunit/keyed-load-null-receiver.js	fail	Expects two key conversions per compound assignment. ECMA-262 GetValue and PutValue share the converted key.
