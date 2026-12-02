@@ -115,7 +115,8 @@ function loopProgram() {
                 + ' ' + expr(d - 1, loops, pure) + ')';
         case 5: return '(' + expr(d - 1, loops, pure) + ' ' + pick(['<', '<=', '>', '>=', '==', '!=', '===', '!=='])
             + ' ' + expr(d - 1, loops, pure) + ')';
-        case 6: return pick(['-', '+', '~', '!']) + expr(d - 1, loops, pure);
+        // The space keeps `-` and `-x` from reading as a decrement.
+        case 6: return pick(['-', '+', '~', '!']) + ' ' + expr(d - 1, loops, pure);
         case 7: return '(' + expr(d - 1, loops, pure) + ' ? ' + expr(d - 1, loops, pure) + ' : '
             + expr(d - 1, loops, pure) + ')';
         case 8: return '(' + expr(d - 1, loops, pure) + ' + ' + pick(loopInts) + ')';

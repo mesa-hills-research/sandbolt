@@ -91,7 +91,10 @@ function scalar(v) {
         bits.setFloat64(0, v);
         return bits.getUint32(0).toString(16) + ':' + bits.getUint32(4).toString(16);
     }
-    if (typeof v === 'string') return JSON.stringify(v);
+    // Loops can build long strings, so a long one prints its ends and length.
+    if (typeof v === 'string') {
+        return v.length > 40 ? JSON.stringify(v.slice(0, 16) + '..' + v.slice(-16)) + v.length : JSON.stringify(v);
+    }
     if (typeof v === 'bigint') return v + 'n';
     if (typeof v === 'object' && v !== null) return 'object';
     return typeof v === 'function' || typeof v === 'symbol' ? typeof v : String(v);
