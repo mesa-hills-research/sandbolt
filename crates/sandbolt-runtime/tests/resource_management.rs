@@ -60,6 +60,69 @@ fn async_disposal_awaits_an_evaluated_null_binding_only() {
 }
 
 #[test]
+fn null_await_using_bindings_share_one_await() {
+    // DisposeResources awaits once for the null and undefined `await using` values it has
+    // passed, before the next synchronous disposal or at the end, and never again once an
+    // async disposal has awaited. The numbers count promise turns between disposals.
+    assert_eq!(
+        run(
+            r#"
+        const log = [];
+        (async () => { for (let i = 0; i < 20; i++) { log.push(i); await 0; } })();
+        const sync = name => ({ [Symbol.dispose]() { log.push(name); } });
+        const async = name => ({ [Symbol.asyncDispose]() { log.push(name); } });
+        async function mixed() {
+          using a = sync('a');
+          await using b = null;
+          await using c = async('c');
+          await using d = undefined;
+          log.push('body');
+        }
+        async function nulls() {
+          using a = sync('a');
+          await using b = null;
+          await using c = undefined;
+          log.push('body');
+        }
+        async function syncNull() {
+          using a = sync('a');
+          await using b = async('b');
+          using c = null;
+          await using d = null;
+          log.push('body');
+        }
+        async function twice() {
+          using a = sync('a');
+          await using b = null;
+          using c = sync('c');
+          await using d = null;
+          log.push('body');
+        }
+        async function partial(skip) {
+          block: {
+            using a = sync('a');
+            await using b = null;
+            if (skip) break block;
+            using c = sync('c');
+            log.push('body');
+          }
+        }
+        let result;
+        (async () => {
+          for (const f of [mixed, nulls, syncNull, twice, () => partial(true), () => partial(false)]) {
+            log.push('|');
+            await f();
+          }
+          result = log.join(',');
+        })();
+        "#,
+            "result"
+        ),
+        "0,|,body,c,1,a,2,|,body,3,a,4,|,body,b,5,a,6,|,body,7,c,8,a,9,|,10,a,11,|,body,c,12,a,13"
+    );
+}
+
+#[test]
 fn async_iterator_disposal_uses_intrinsic_promise_reactions() {
     assert_eq!(
         run(

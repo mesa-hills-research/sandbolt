@@ -281,6 +281,10 @@ impl<'a> Emitter<'a> {
         let cleanup = self.label();
         let done = self.label();
         let error = self.temp()?;
+        if self.f().scopes[scope as usize].info.has_await_using {
+            let flags = (self.temp()?, self.temp()?);
+            self.fm().scopes[scope as usize].await_flags = Some(flags);
+        }
         self.ir(IrOp::Catch(handler));
         let depth = self.f().cleanup.len();
         self.fm()

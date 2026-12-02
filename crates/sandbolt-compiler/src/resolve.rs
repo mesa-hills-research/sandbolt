@@ -616,28 +616,92 @@ impl Emitter<'_> {
                             .filter_map(|(&(s, _), &v)| (s == scope).then_some(v))
                             .collect();
                         resources.sort_unstable_by_key(|&(slot, _)| std::cmp::Reverse(slot));
+                        // DisposeResources awaits once for the `await using` bindings that
+                        // held null or undefined, before the next synchronous disposal or at
+                        // the end, unless an async disposal has already awaited. Until the
+                        // first `await using` binding, nothing can need an await.
+                        let flags = self.f().scopes[scope as usize].await_flags;
+                        let get = |slot| resolved(GetLoc, Operands::Local(slot));
+                        let set =
+                            |slot, value| [plain(value), resolved(PutLoc, Operands::Local(slot))];
+                        let mut started = false;
                         for (slot, asynchronous) in resources {
+                            let (needs_await, has_awaited) = match flags {
+                                Some(flags) if asynchronous || started => flags,
+                                _ => {
+                                    out.push(resolved(UsingDispose, Operands::Local(slot)));
+                                    continue;
+                                }
+                            };
+                            if !started {
+                                started = true;
+                                out.extend(set(needs_await, PushFalse));
+                                out.extend(set(has_awaited, PushFalse));
+                            }
+                            // A binding that was never reached holds no resource, and a
+                            // null or undefined value holds one only for `await using`.
+                            let skip = self.label();
+                            let present = self.label();
+                            out.extend([
+                                get(slot),
+                                plain(UsingDisposeInit),
+                                plain(StrictEq),
+                                IrOp::JumpIfTrue(skip),
+                                get(slot),
+                                plain(IsUndefinedOrNull),
+                                IrOp::JumpIfFalse(present),
+                            ]);
+                            if asynchronous {
+                                out.extend(set(needs_await, PushTrue));
+                            }
+                            out.extend([IrOp::Jump(skip), IrOp::Label(present)]);
                             if asynchronous {
                                 let error = self.label();
-                                let done = self.label();
                                 out.extend([
-                                    resolved(GetLoc, Operands::Local(slot)),
-                                    plain(UsingDisposeInit),
-                                    plain(StrictEq),
-                                    IrOp::JumpIfTrue(done),
                                     IrOp::Catch(error),
                                     resolved(UsingDisposeAsync, Operands::Local(slot)),
+                                ]);
+                                out.extend(set(has_awaited, PushTrue));
+                                out.extend([
                                     plain(Await),
                                     plain(Drop),
                                     plain(Drop),
-                                    IrOp::Jump(done),
+                                    IrOp::Jump(skip),
                                     IrOp::Label(error),
                                     plain(UsingDisposeMerge),
-                                    IrOp::Label(done),
+                                    IrOp::Label(skip),
                                 ]);
                             } else {
-                                out.push(resolved(UsingDispose, Operands::Local(slot)));
+                                let dispose = self.label();
+                                out.extend([
+                                    get(needs_await),
+                                    IrOp::JumpIfFalse(dispose),
+                                    get(has_awaited),
+                                    IrOp::JumpIfTrue(dispose),
+                                    plain(Undefined),
+                                    plain(Await),
+                                    plain(Drop),
+                                ]);
+                                out.extend(set(needs_await, PushFalse));
+                                out.extend([
+                                    IrOp::Label(dispose),
+                                    resolved(UsingDispose, Operands::Local(slot)),
+                                    IrOp::Label(skip),
+                                ]);
                             }
+                        }
+                        if let Some((needs_await, has_awaited)) = flags.filter(|_| started) {
+                            let done = self.label();
+                            out.extend([
+                                get(needs_await),
+                                IrOp::JumpIfFalse(done),
+                                get(has_awaited),
+                                IrOp::JumpIfTrue(done),
+                                plain(Undefined),
+                                plain(Await),
+                                plain(Drop),
+                                IrOp::Label(done),
+                            ]);
                         }
                     }
                     IrOp::LeaveScope(scope) => {
