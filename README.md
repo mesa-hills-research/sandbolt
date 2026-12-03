@@ -13,6 +13,10 @@ Sandbolt is an embeddable JavaScript engine in pure Rust from Mesa Hills Researc
 - Scripts run in a sandbox with no OS globals, an exact heap cap charged before allocation, a stack budget, and cross-thread interrupts JavaScript cannot catch.
 - The typed [host API](https://docs.rs/sandbolt) provides scoped handles, `IntoJs` and `FromJs` conversions, traced `HostData`, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
 
+```sh
+cargo add sandbolt
+```
+
 ## Example
 
 ```rust
@@ -38,24 +42,16 @@ See [embedding examples](docs/embedding.md) for exception handling and calling R
 
 ## Benchmarks
 
-Ratios are Sandbolt 0.2.0's time divided by the comparison engine's time (below 1 is faster). On ARM64, the V8 suite is near parity (1.14× QuickJS-ng's time) while `microbench.js` is faster.
+Ratios are Sandbolt's time divided by QuickJS-ng's (below 1 is faster). On ARM64, the V8 suite is near parity while `microbench.js` is faster.
 
-| Metric | Arch | vs QuickJS-ng | vs 0.1.1 |
-|---|---|---:|---:|
-| V8 suite v7 (geomean) | x86-64 | 0.964 | 0.333 |
-| V8 suite v7 (geomean) | ARM64 | 1.138 | 0.316 |
-| `microbench.js` (geomean) | x86-64 | 0.798 | 0.864 |
-| `microbench.js` (geomean) | ARM64 | 0.950 | 0.879 |
-| Cold start (`JsEngine::new`) | x86-64 | — | 0.491 (0.080 ms) |
-| Cold start (`JsEngine::new`) | ARM64 | — | 0.483 (0.126 ms) |
+| Benchmark | x86-64 | ARM64 |
+|---|---:|---:|
+| V8 suite v7 (geomean) | 0.964 | 1.138 |
+| `microbench.js` (geomean) | 0.798 | 0.950 |
 
-Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1 without Intl, pinned to CPU 0 across 10 V8, 20 microbench and 5 startup rounds. See [full benchmark tables and setup](docs/benchmarks.md).
+An engine starts (`JsEngine::new`) in 0.080 ms on x86-64 and 0.126 ms on ARM64. Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1, pinned to one core, over 10 V8 and 20 microbench rounds. See [full benchmark tables and setup](docs/benchmarks.md).
 
-## Install
-
-```sh
-cargo add sandbolt
-```
+## Build size
 
 For a smaller build, turn off default features and enable only the `intl-*` services you need, such as `cargo add sandbolt --no-default-features --features intl-collator`.
 
@@ -70,7 +66,7 @@ For a smaller build, turn off default features and enable only the `intl-*` serv
 | `intl-calendars` | Non-ISO Temporal calendars | 5.49 | 5.37 |
 | `intl` (default) | All six services | 17.60 | 9.79 |
 
-Sizes are for the `sandbolt-runtime` release `bench` example on Linux x86-64 with Rust 1.97.1 and `strip --strip-all`. Each build uses `internal`, turns off default features and adds only the listed Intl feature, if any. The [example locale subset](crates/sandbolt-intl/README.md#locale-subsets) exposes `en-US`, `fr-CA`, `gl` and `zh-TW`.
+Sizes are stripped release builds on Linux x86-64. The [example locale subset](crates/sandbolt-intl/README.md#locale-subsets) exposes `en-US`, `fr-CA`, `gl` and `zh-TW`.
 
 Sizes aren't additive because services share data. Each `intl-*` feature also includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and `Intl.supportedValuesOf`.
 
