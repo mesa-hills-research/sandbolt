@@ -13,6 +13,8 @@ Sandbolt is an embeddable JavaScript engine in pure Rust from Mesa Hills Researc
 - Scripts run in a sandbox with no OS globals, an exact heap cap charged before allocation, a stack budget, and cross-thread interrupts JavaScript cannot catch.
 - The typed [host API](https://docs.rs/sandbolt) provides scoped handles, `IntoJs` and `FromJs` conversions, traced `HostData`, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
 
+## Add to a project
+
 ```sh
 cargo add sandbolt
 ```
