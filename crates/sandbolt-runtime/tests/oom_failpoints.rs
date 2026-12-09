@@ -166,6 +166,7 @@ fn run_sweep(case: SweepCase) {
         }
         engine.collect_garbage();
         let ledger = engine.runtime().heap().ledger.clone();
+        let counted_before = engine.out_of_memory_count();
         ledger.fail_after(Some(k));
 
         let res = if case.module {
@@ -191,6 +192,17 @@ fn run_sweep(case: SweepCase) {
 
         let fired = !ledger.failpoint_armed();
         ledger.fail_after(None);
+        // One refused charge ends in at most one out-of-memory error, and
+        // one that reaches the host counts.
+        let counted = engine.out_of_memory_count() - counted_before;
+        assert!(
+            counted <= u64::from(fired),
+            "{} failpoint {k}: one refusal counted {counted} times",
+            case.name
+        );
+        if res == Err(EngineError::OutOfMemory) {
+            assert_eq!(counted, 1, "{} failpoint {k}: uncounted", case.name);
+        }
 
         if !fired {
             match case.outcome {

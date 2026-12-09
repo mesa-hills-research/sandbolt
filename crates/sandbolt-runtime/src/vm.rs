@@ -861,6 +861,9 @@ pub struct VmState {
     pub(crate) reentry_depth: usize,
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
+    /// How many times the heap cap has ended an allocation or a compile in
+    /// the out-of-memory error since the engine started.
+    pub(crate) oom_count: u64,
     pub(crate) stack_capture: Option<(Value, Option<Value>)>,
     pub(crate) interrupts: Interrupts,
     pub can_block: bool,
@@ -887,6 +890,7 @@ impl VmState {
             reentry_depth: 0,
             exception: None,
             oom_thrown: false,
+            oom_count: 0,
             stack_capture: None,
             interrupts: Interrupts::new(),
             can_block: false,
@@ -898,6 +902,15 @@ impl VmState {
             random: crate::builtins::num_date::math::RandomStream::new(),
             clock: None,
             random_source: None,
+        }
+    }
+
+    /// Counts a refusal by the heap cap that ends in the out-of-memory error.
+    /// Once the running code is stopping, the stop replaces the error, which
+    /// then doesn't count.
+    pub(crate) fn count_oom(&mut self) {
+        if !self.interrupts.raised() {
+            self.oom_count += 1;
         }
     }
 

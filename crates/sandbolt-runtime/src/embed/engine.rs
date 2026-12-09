@@ -149,6 +149,25 @@ impl JsEngine {
         self.0.heap_bytes()
     }
 
+    /// Counts the times the heap cap has refused memory since the engine
+    /// started. Each allocation, large request or compile that ends in the
+    /// "out of memory" error or [`EngineError::OutOfMemory`] counts once,
+    /// whether a script caught the error or not. Compare the count before
+    /// and after a call to learn whether the call reached the cap.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    ///
+    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let before = engine.out_of_memory_count();
+    /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
+    /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
+    /// assert_eq!(engine.out_of_memory_count(), before + 1);
+    /// ```
+    pub fn out_of_memory_count(&self) -> u64 {
+        self.0.out_of_memory_count()
+    }
+
     /// Collects objects that are no longer reachable and runs their Rust finalizers.
     /// JavaScript finalization callbacks run as jobs instead.
     pub fn collect_garbage(&mut self) {

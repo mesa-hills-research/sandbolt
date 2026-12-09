@@ -1803,3 +1803,50 @@ fn a_clock_past_the_range_of_dates_reads_as_an_invalid_date() {
     let text = engine.eval_to_string(source, EvalOptions::default());
     assert_eq!(text.unwrap(), "Invalid Date,Invalid Date,true");
 }
+
+/// Each refusal by the heap cap that ends in the out-of-memory error counts
+/// once, whether a script catches it or not. Throwing the caught error again,
+/// by a script or through promises, doesn't count again.
+#[test]
+fn the_out_of_memory_count_counts_each_refusal_once() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 1 << 20,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let mut run = |script: &str| {
+        let before = engine.out_of_memory_count();
+        let result = engine
+            .eval_to_string(script, EvalOptions::default())
+            .and_then(|value| engine.run_jobs().map(|()| value));
+        (result, engine.out_of_memory_count() - before)
+    };
+    let fill = "{ const a = []; for (;;) a.push({}); }";
+    assert_eq!(
+        run(&format!("try {fill} catch {{ 'caught' }}")),
+        (Ok("caught".into()), 1)
+    );
+    assert_eq!(run(fill), (Err(EngineError::OutOfMemory), 1));
+    // A refused request leaves the heap's use, and its peak, as they were.
+    assert_eq!(
+        run("try { new ArrayBuffer(1e9); } catch { 'caught' }"),
+        (Ok("caught".into()), 1)
+    );
+    assert_eq!(
+        run("try { 'x'.repeat(1e9); } catch (e) { throw e; }"),
+        (Err(EngineError::OutOfMemory), 1)
+    );
+    assert_eq!(
+        run("Promise.resolve()
+                .then(() => new ArrayBuffer(1e9))
+                .catch((e) => { throw e; })
+                .catch((e) => { globalThis.seen = String(e); });
+             'queued'"),
+        (Ok("queued".into()), 1)
+    );
+    assert_eq!(run("seen"), (Ok("InternalError: out of memory".into()), 0));
+    // A source too large for the heap doesn't compile.
+    let big = format!("'{}'", "x".repeat(2 << 20));
+    assert_eq!(run(&big), (Err(EngineError::OutOfMemory), 1));
+    assert_eq!(run("'fits'"), (Ok("fits".into()), 0));
+}

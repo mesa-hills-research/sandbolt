@@ -152,7 +152,7 @@ fn build_stack(
     ctx.runtime.vm.thrown_frames = thrown_frames;
     match result {
         Ok(stack) => Ok(Some(stack)),
-        Err(Abrupt::Thrown) if oom => Err(ctx.throw_oom()),
+        Err(Abrupt::Thrown) if oom => Err(ctx.rethrow_oom()),
         Err(Abrupt::Thrown) => Ok(Some(Value::NULL)),
         Err(Abrupt::Interrupted) => Err(Abrupt::Interrupted),
     }

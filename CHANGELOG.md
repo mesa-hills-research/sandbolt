@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Host API
+
+- `JsEngine::out_of_memory_count` counts the times the heap cap refused memory and the engine reported it as out of memory, whether a script caught the error or not. Compare it before and after a call to learn whether the call reached the cap.
+
 ### Fixes
 
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.

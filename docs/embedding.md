@@ -26,6 +26,22 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Running out of memory
+
+A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call reached the cap.
+
+```rust
+use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = JsEngine::new(EngineLimits::default())?;
+    let before = engine.out_of_memory_count();
+    engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default())?;
+    assert_eq!(engine.out_of_memory_count(), before + 1);
+    Ok(())
+}
+```
+
 ## Calling Rust from JavaScript
 
 This script calls the Rust function `add` twice. The host reads the result as a `Vec<f64>` before the scope closes.

@@ -468,6 +468,12 @@ impl JsEngine {
         self.runtime.heap().ledger.used_bytes() as u64
     }
 
+    /// How many times the heap cap has ended an allocation or a compile in
+    /// the out-of-memory error since the engine started, caught or not.
+    pub fn out_of_memory_count(&self) -> u64 {
+        self.runtime.vm.oom_count
+    }
+
     pub fn eval(&mut self, source: &str, options: EvalOptions) -> Result<(), EngineError> {
         self.eval_detailed(source, options).map_err(|e| e.error)
     }
@@ -521,6 +527,7 @@ impl JsEngine {
             parse = parse_options(&self.runtime, &options);
         }
         if source.len() > parse.max_bytes {
+            self.runtime.vm.count_oom();
             return Err(eval_failure(
                 EngineError::OutOfMemory,
                 EvalPhase::Parse,
@@ -534,6 +541,9 @@ impl JsEngine {
             self.collect_before_compile()?;
             parse = parse_options(&self.runtime, &options);
             compiled = sandbolt_compiler::compile_source(&source, parse);
+            if matches!(compiled, Err(CompileError::OutOfMemory)) {
+                self.runtime.vm.count_oom();
+            }
         }
         let image = compiled.map_err(|error| compile_failure(&source, error))?;
         self.run_image(&image, &source, finish)
@@ -1000,7 +1010,7 @@ impl<'s> ExecCtx<'_, 's> {
             let oom = self.is_oom();
             self.runtime.unroot_realm(realm);
             if oom {
-                return Err(self.throw_oom());
+                return Err(self.rethrow_oom());
             }
             return Err(error);
         }

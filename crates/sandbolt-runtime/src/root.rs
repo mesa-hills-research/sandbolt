@@ -468,7 +468,16 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn throw(&mut self, value: Handle<'s>) -> Abrupt {
         self.throw_value(self.get(value), false)
     }
+    /// Throws the realm's out-of-memory error for an allocation the heap cap
+    /// refused, and counts it toward [`crate::api::JsEngine::out_of_memory_count`].
     pub fn throw_oom(&mut self) -> Abrupt {
+        self.runtime.vm.count_oom();
+        self.rethrow_oom()
+    }
+
+    /// Throws the out-of-memory error again for a refusal already counted,
+    /// as after cleanup that took the first throw.
+    pub(crate) fn rethrow_oom(&mut self) -> Abrupt {
         let value = self.realm().oom_error.prepare(&mut self.runtime.heap);
         self.throw_value(value, true)
     }
