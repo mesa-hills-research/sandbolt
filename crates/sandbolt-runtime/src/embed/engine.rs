@@ -373,10 +373,11 @@ impl EngineBuilder {
 
     /// Gives scripts a `console` whose `log`, `info`, `warn`, `error` and
     /// `debug` send each line to `sink`. A line is the call's arguments
-    /// converted as `String(value)` converts them, joined by spaces. Without
-    /// a sink, scripts have no `console`. The sink is called on the thread
-    /// running JavaScript, and a panic in it stops the script and resumes in
-    /// the host.
+    /// converted as `String(value)` converts them, joined by spaces, so
+    /// `console.log(Symbol('tag'))` writes `Symbol(tag)`. Without a sink,
+    /// scripts have no `console`. The sink is called on the thread running
+    /// JavaScript, and a panic in it stops the script and resumes in the
+    /// host.
     ///
     /// ```
     /// use std::sync::{Arc, Mutex};

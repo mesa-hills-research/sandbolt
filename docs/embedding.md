@@ -139,7 +139,7 @@ A function that needs handles, `this` or any number of arguments takes a scope, 
 
 ## Console output
 
-Scripts get a `console` when the builder has a sink for it. Each `console.log`, `info`, `warn`, `error` or `debug` call sends one line, its arguments joined by spaces.
+Scripts get a `console` when the builder has a sink for it. Each `console.log`, `info`, `warn`, `error` or `debug` call sends one line, its arguments converted as `String(value)` converts them and joined by spaces, so `console.log(Symbol('tag'))` writes `Symbol(tag)`.
 
 ```rust
 use sandbolt::{ConsoleLevel, Engine, EngineError};
