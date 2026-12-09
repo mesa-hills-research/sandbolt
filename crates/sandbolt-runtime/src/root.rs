@@ -469,7 +469,8 @@ impl<'s> ExecCtx<'_, 's> {
         self.throw_value(self.get(value), false)
     }
     /// Throws the realm's out-of-memory error for an allocation the heap cap
-    /// refused, and counts it toward [`crate::api::JsEngine::out_of_memory_count`].
+    /// or the system allocator refused, and counts it toward
+    /// [`crate::api::JsEngine::out_of_memory_count`].
     pub fn throw_oom(&mut self) -> Abrupt {
         self.runtime.vm.count_oom();
         self.rethrow_oom()

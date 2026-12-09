@@ -468,8 +468,8 @@ impl JsEngine {
         self.runtime.heap().ledger.used_bytes() as u64
     }
 
-    /// How many times the heap cap has ended an allocation or a compile in
-    /// the out-of-memory error since the engine started, caught or not.
+    /// How many allocations or compiles the heap cap or the system allocator
+    /// refused, ending in the out-of-memory error, since the engine started.
     pub fn out_of_memory_count(&self) -> u64 {
         self.runtime.vm.oom_count
     }

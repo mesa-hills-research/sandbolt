@@ -149,11 +149,13 @@ impl JsEngine {
         self.0.heap_bytes()
     }
 
-    /// Counts the times the heap cap has refused memory since the engine
-    /// started. Each allocation, large request or compile that ends in the
-    /// "out of memory" error or [`EngineError::OutOfMemory`] counts once,
-    /// whether a script caught the error or not. Compare the count before
-    /// and after a call to learn whether the call reached the cap.
+    /// Counts the times the engine ran out of memory since it started. Each
+    /// allocation, large request or compile that the heap cap or the system
+    /// allocator refused, and that ended in the "out of memory" error or
+    /// [`EngineError::OutOfMemory`], counts once, whether a script caught
+    /// the error or not. Throwing the same error again doesn't count.
+    /// Compare the count before and after a call to learn whether the call
+    /// ran out of memory.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};

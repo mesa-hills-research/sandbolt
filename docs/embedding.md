@@ -32,7 +32,7 @@ Running out of stack throws a RangeError that a script can catch. If it doesn't,
 
 ## Running out of memory
 
-A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call reached the cap.
+A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call ran out of memory. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
 
 ```rust
 use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};

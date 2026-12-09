@@ -6,7 +6,7 @@
 
 - `EngineError` and `Frame` are `#[non_exhaustive]`. `EngineError::Thrown` holds an `Exception` with the error's `name`, `message` and `frames`, and displays as `TypeError: bad input`. Match `EngineError::Thrown(exception)` and read `exception.name` and `exception.message` where you read the combined `message` before.
 - An uncaught stack overflow returns `EngineError::StackOverflow` rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too.
-- `JsEngine::out_of_memory_count` counts the times the heap cap refused memory and the engine reported it as out of memory, whether a script caught the error or not. Compare it before and after a call to learn whether the call reached the cap.
+- `JsEngine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
 
 ### Fixes
 
