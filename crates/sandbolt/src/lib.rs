@@ -257,11 +257,3 @@ pub use sandbolt_runtime::embed::{
     PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
     TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };
-
-#[cfg(doctest)]
-#[doc = include_str!("../../../README.md")]
-struct ReadmeExamples;
-
-#[cfg(doctest)]
-#[doc = include_str!("../../../docs/embedding.md")]
-struct EmbeddingExamples;

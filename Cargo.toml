@@ -13,6 +13,7 @@ members = [
     "crates/sandbolt-test262",
     "crates/sandbolt",
     "crates/sandbolt-wasm-check",
+    "crates/sandbolt-doc-tests",
 ]
 # The wasm check builds only for wasm32-unknown-unknown, so plain cargo
 # commands leave it out. See crates/sandbolt-wasm-check/README.md.
@@ -28,6 +29,7 @@ default-members = [
     "crates/sandbolt-runtime",
     "crates/sandbolt-test262",
     "crates/sandbolt",
+    "crates/sandbolt-doc-tests",
 ]
 
 [workspace.package]

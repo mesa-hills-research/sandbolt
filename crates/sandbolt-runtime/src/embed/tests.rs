@@ -1535,6 +1535,11 @@ fn eval_reads_a_rust_type_or_keeps_the_value() {
         scope.get::<f64>(object, "n")
     });
     assert_eq!(n, Ok(5.0));
+    let n = engine.scope(move |scope| {
+        let object = scope.to_js(kept)?;
+        scope.get::<f64>(object, "n")
+    });
+    assert_eq!(n, Ok(5.0));
     let Err(EngineError::Thrown(exception)) = engine.eval::<f64>("'text'") else {
         panic!("a string read as a number");
     };

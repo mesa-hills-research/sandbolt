@@ -285,8 +285,8 @@ impl Engine {
         }
     }
 
-    /// Runs a script and converts its result to text, as `String(value)`
-    /// would.
+    /// Runs a script and converts its result to text as a template literal
+    /// does, so a symbol throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;

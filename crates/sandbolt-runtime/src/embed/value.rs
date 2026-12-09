@@ -60,7 +60,7 @@ impl ValueType {
 /// A Rust value that can become a JavaScript value in a [`Scope`].
 ///
 /// `()` becomes `undefined`, `None` becomes `undefined`, a [`Handle`] stays
-/// itself, and a `&`[`Persistent`] becomes its value. Integers become
+/// itself, and a [`Persistent`] or a reference to one becomes its value. Integers become
 /// numbers. An integer whose magnitude is over 2<sup>53</sup> can't be
 /// represented exactly, so it throws a RangeError.
 ///
@@ -223,6 +223,12 @@ impl<'s> FromJs<'s> for Handle<'s> {
 impl<'s> IntoJs<'s> for &Persistent {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
         scope.load_persistent(self)
+    }
+}
+
+impl<'s> IntoJs<'s> for Persistent {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.load_persistent(&self)
     }
 }
 
