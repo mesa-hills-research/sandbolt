@@ -98,8 +98,7 @@ impl std::fmt::Debug for CompiledScript {
 
 impl Engine {
     /// Runs a compiled script or module, discarding its result, as
-    /// [`Self::eval`] runs source. Call [`Self::run_jobs`] separately to run
-    /// pending jobs. A script declaring top-level `let`, `const` or `class`
+    /// [`Self::eval`] runs source. A script declaring top-level `let`, `const` or `class`
     /// throws a SyntaxError when run a second time in the same engine, as
     /// evaluating its source again would.
     ///

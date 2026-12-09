@@ -45,7 +45,7 @@ pub enum PromiseState<'s> {
 /// Makes the JavaScript value a queued settlement resolves or rejects with.
 type Make = Box<dyn for<'s> FnOnce(&mut Scope<'s>) -> JsResult<Handle<'s>> + Send>;
 
-/// A settlement made away from the engine, applied by its next `run_jobs`.
+/// A settlement made away from the engine, applied when it next runs jobs.
 struct Settlement {
     functions: Functions,
     reject: bool,
@@ -109,8 +109,9 @@ pub(crate) fn wake(settlements: &Mutex<Settlements>) {
 ///
 /// Settle in a scope with [`Scope::resolve`] and [`Scope::reject`], or
 /// from anywhere, without the engine, with [`PromiseResolver::resolve`] and
-/// the others, which take effect at the engine's next
-/// [`Engine::run_jobs`]. A resolver can move to another thread, which
+/// the others, which take effect when the engine next runs jobs, as its
+/// next call ends or in [`Engine::run_jobs`]. A resolver can move to
+/// another thread, which
 /// makes it the way back from work a host does asynchronously. A dropped
 /// resolver leaves its promise pending, as a JavaScript promise that is
 /// never resolved stays.
@@ -149,20 +150,20 @@ impl std::fmt::Debug for PromiseResolver {
 }
 
 impl PromiseResolver {
-    /// Resolves the promise with `value` at the engine's next `run_jobs`. A
+    /// Resolves the promise with `value` when the engine next runs jobs. A
     /// thenable is adopted, as JavaScript's `resolve` does. If the engine is
     /// gone, nothing happens.
     pub fn resolve<T: for<'s> IntoJs<'s> + Send + 'static>(self, value: T) {
         self.resolve_with(move |scope| value.into_js(scope));
     }
 
-    /// Rejects the promise with `reason` at the engine's next `run_jobs`.
+    /// Rejects the promise with `reason` when the engine next runs jobs.
     pub fn reject<T: for<'s> IntoJs<'s> + Send + 'static>(self, reason: T) {
         self.reject_with(move |scope| reason.into_js(scope));
     }
 
     /// Resolves the promise with the value `make` returns, run in the
-    /// engine's scope at its next `run_jobs`. A throw from `make` rejects
+    /// engine's scope when it next runs jobs. A throw from `make` rejects
     /// the promise instead, so a value that needs JavaScript objects can be
     /// made where they live.
     ///
@@ -276,7 +277,6 @@ impl<'s> Scope<'s> {
     ///     scope.define_global("ready", delay)
     /// }).unwrap();
     /// engine.eval("ready().then(v => globalThis.result = v)", EvalOptions::default()).unwrap();
-    /// engine.run_jobs().unwrap();
     /// assert_eq!(engine.eval_to_string("result", EvalOptions::default()).unwrap(), "done");
     /// ```
     pub fn new_promise(&mut self) -> JsResult<(Handle<'s>, PromiseResolver)> {

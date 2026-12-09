@@ -53,10 +53,12 @@
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Call [`Engine::run_jobs`] when you
-//! are ready to run pending jobs. An engine can move between threads between
-//! calls, but cannot be used by two threads at once. Share its
-//! [`InterruptHandle`] to stop a script from another thread.
+//! A stop cannot be caught in JavaScript. Each call into the engine ends by
+//! running the jobs it left, such as promise reactions, and
+//! [`Engine::run_jobs`] delivers work that finished between calls. An engine
+//! can move between threads between calls, but cannot be used by two threads
+//! at once. Share its [`InterruptHandle`] to stop a script from another
+//! thread.
 //!
 //! # Values and scopes
 //!

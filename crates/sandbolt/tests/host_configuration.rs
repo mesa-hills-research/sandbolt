@@ -28,7 +28,7 @@ fn date_and_temporal_share_the_engines_time_zone() {
 
 #[test]
 fn the_host_can_poll_until_wait_async_completes() {
-    let mut engine = Engine::new().unwrap();
+    let mut engine = Engine::builder().auto_jobs(false).build().unwrap();
     assert!(!engine.has_pending_async_waits());
     engine
         .eval(
@@ -43,6 +43,19 @@ fn the_host_can_poll_until_wait_async_completes() {
     assert_eq!(read(&mut engine, "result"), "pending");
     engine.run_jobs().unwrap();
     assert!(!engine.has_pending_async_waits());
+    assert_eq!(read(&mut engine, "result"), "ok");
+
+    // By default the call that notifies delivers the result as it ends.
+    let mut engine = Engine::new().unwrap();
+    engine
+        .eval(
+            "const shared = new Int32Array(new SharedArrayBuffer(4));\n\
+         let result = 'pending';\n\
+         Atomics.waitAsync(shared, 0, 0).value.then(value => result = value);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(read(&mut engine, "Atomics.notify(shared, 0)"), "1");
     assert_eq!(read(&mut engine, "result"), "ok");
 }
 

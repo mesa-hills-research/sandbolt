@@ -2182,17 +2182,13 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         engine.eval_to_string("ran.join()", options()),
         Ok(String::new())
     );
-    // A promise job that runs out ends the call that runs it.
-    engine
-        .eval(
-            "Promise.resolve().then(() => new ArrayBuffer(1e9));",
-            options(),
-        )
-        .unwrap();
-    assert!(matches!(
-        engine.run_jobs(),
-        Err(EngineError::OutOfMemory { .. })
-    ));
+    // A promise job that runs out ends the call that ran it, which is the
+    // call that queued it.
+    let queued = engine.eval(
+        "Promise.resolve().then(() => new ArrayBuffer(1e9));",
+        options(),
+    );
+    assert!(matches!(queued, Err(EngineError::OutOfMemory { .. })));
     // A host scope sees the stop as an error it can't catch, and the call
     // reports the cap.
     let scoped = engine.scope(|scope| {

@@ -23,6 +23,7 @@ use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 pub use crate::builtins::time_zone::TimeZoneError;
 use crate::embed::ModuleLoader;
 
+mod jobs;
 mod modules;
 
 #[derive(Debug, Clone)]
@@ -71,8 +72,14 @@ pub struct EvalFailure {
 
 /// What a host call returns, which a stop raised during the call turns
 /// into the stop's error.
-trait Outcome {
+trait Outcome: Sized {
     fn stopped(self, error: EngineError) -> Self;
+
+    /// The call's outcome once the jobs it left have run, for a call that
+    /// leaves jobs.
+    fn end_call(self, _: &mut JsEngine) -> Self {
+        self
+    }
 }
 
 impl Outcome for () {
@@ -83,6 +90,11 @@ impl<T> Outcome for Result<T, EngineError> {
     fn stopped(self, error: EngineError) -> Self {
         Err(error)
     }
+
+    fn end_call(self, engine: &mut JsEngine) -> Self {
+        let result = self.map_err(|error| eval_failure(error, EvalPhase::Runtime, None, None));
+        engine.end_call(result).map_err(|failure| failure.error)
+    }
 }
 
 impl<T> Outcome for Result<T, EvalFailure> {
@@ -90,8 +102,13 @@ impl<T> Outcome for Result<T, EvalFailure> {
         let phase = self.as_ref().err().map_or(EvalPhase::Runtime, |e| e.phase);
         Err(eval_failure(error, phase, None, None))
     }
+
+    fn end_call(self, engine: &mut JsEngine) -> Self {
+        engine.end_call(self)
+    }
 }
 
+/// A poll of a future awaiting a promise, which runs jobs itself.
 impl<T> Outcome for Poll<Result<T, EngineError>> {
     fn stopped(self, error: EngineError) -> Self {
         Poll::Ready(Err(error))
@@ -354,7 +371,7 @@ impl JsEngine {
         // A host closure can unwind through here, and an embedder that
         // catches it may call again. The engine leaves its run either way.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ledger.with_local_counts(|| run(self))
+            ledger.with_local_counts(|| run(self).end_call(self))
         }));
         let interrupts = &mut self.runtime.vm.interrupts;
         interrupts.end_run();

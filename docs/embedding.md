@@ -190,4 +190,30 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Promises
+
+Each call into the engine ends by running the jobs it left, such as promise reactions. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
+
+```rust
+use sandbolt::{Engine, EngineError, EvalOptions};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.scope(|scope| {
+        let lookup = scope.new_function("lookup", 1, |scope, call| {
+            let key: String = scope.arg(call.args, 0)?;
+            let (promise, resolver) = scope.new_promise()?;
+            std::thread::spawn(move || resolver.resolve(key.len() as u32));
+            Ok(promise)
+        })?;
+        scope.define_global("lookup", lookup)
+    })?;
+    let source = "(async () => (await lookup('abc')) * 2)()";
+    let promise = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p))?;
+    let n: u32 = engine.await_promise(promise).wait()?;
+    assert_eq!(n, 6);
+    Ok(())
+}
+```
+
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.

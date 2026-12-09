@@ -769,6 +769,8 @@ pub struct Runtime {
     pub vm: VmState,
     pub(crate) adapters: crate::host::Adapters,
     pub(crate) job_queue: TrackedVec<Job>,
+    /// Whether each host call ends by running the jobs it left.
+    pub(crate) auto_jobs: bool,
     #[cfg(feature = "internal")]
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
@@ -834,6 +836,7 @@ impl Runtime {
             vm: VmState::new(limits),
             adapters: Default::default(),
             job_queue: TrackedVec::new(),
+            auto_jobs: false,
             #[cfg(feature = "internal")]
             unhandled_rejections: None,
             async_waits: TrackedVec::new(),

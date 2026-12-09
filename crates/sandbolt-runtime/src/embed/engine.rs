@@ -67,8 +67,7 @@ impl Engine {
         EngineBuilder::default()
     }
 
-    /// Evaluates a script or module, discarding its result. Call [`Self::run_jobs`]
-    /// separately to run pending jobs.
+    /// Evaluates a script, discarding its result.
     pub fn eval(&mut self, source: &str, options: EvalOptions) -> Result<(), EngineError> {
         self.0.eval(source, options.0)
     }
@@ -92,7 +91,14 @@ impl Engine {
         self.0.eval_public(source, options.0, read)
     }
 
-    /// Runs pending jobs, such as promise reactions.
+    /// Applies the settlements that [`PromiseResolver`]s made from other
+    /// threads, delivers `Atomics.waitAsync` results, and runs the jobs
+    /// they and earlier calls left, until none is left. Each call into the
+    /// engine already ends by running the jobs it left, unless
+    /// [`EngineBuilder::auto_jobs`] turned that off, so a host calls this
+    /// to deliver work that finished between calls.
+    ///
+    /// [`PromiseResolver`]: crate::embed::PromiseResolver
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.0.run_jobs()
     }
@@ -329,6 +335,7 @@ pub struct EngineBuilder {
     #[cfg(feature = "_intl")]
     locale: Option<String>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
+    manual_jobs: bool,
 }
 
 /// Where `Math.random` draws from.
@@ -421,6 +428,26 @@ impl EngineBuilder {
         self
     }
 
+    /// Sets whether each call into the engine ends by running the jobs it
+    /// left, such as promise reactions, as a browser runs them when a task
+    /// ends. It's on unless set. Turned off, jobs run only in
+    /// [`Engine::run_jobs`], for a host that orders its own queue against
+    /// them or attaches handlers over several calls before they run.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    ///
+    /// let mut engine = Engine::builder().auto_jobs(false).build().unwrap();
+    /// engine.eval("Promise.resolve().then(() => globalThis.ran = true)", EvalOptions::default()).unwrap();
+    /// assert_eq!(engine.eval_to_string("typeof ran", EvalOptions::default()).unwrap(), "undefined");
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("ran", EvalOptions::default()).unwrap(), "true");
+    /// ```
+    pub fn auto_jobs(mut self, auto: bool) -> Self {
+        self.manual_jobs = !auto;
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -456,6 +483,7 @@ impl EngineBuilder {
         if let Some(loader) = self.module_loader {
             engine.set_module_loader(loader);
         }
+        engine.set_auto_jobs(!self.manual_jobs);
         Ok(Engine(engine))
     }
 }
