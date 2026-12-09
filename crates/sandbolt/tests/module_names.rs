@@ -43,6 +43,9 @@ fn a_second_module_under_a_name_fails_and_runs_nothing() {
     assert_eq!(reload, Err(already_loaded("plugin.js")));
     assert_eq!(read(&mut engine, "version"), "1");
 
+    let broken = engine.eval_module::<()>("plugin.js", "export const = ;");
+    assert_eq!(broken, Err(already_loaded("plugin.js")));
+
     let mut read_called = false;
     let reread = engine.eval_module_with("plugin.js", "globalThis.version = 3;", |_, _| {
         read_called = true;

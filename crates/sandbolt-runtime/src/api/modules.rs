@@ -35,6 +35,10 @@ impl JsEngine {
             ..EvalOptions::default()
         };
         self.entry(|engine| {
+            // Before the source compiles, so a held name fails the same way
+            // whatever the source holds.
+            engine.begin_eval()?;
+            engine.refuse_held_module(name)?;
             engine.eval_source(source, options, |ctx, evaluation| {
                 let id = exec::modules::named(ctx, name)?.expect("the module just evaluated");
                 let namespace = exec::modules::namespace_of(ctx, id);
