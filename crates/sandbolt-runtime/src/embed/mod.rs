@@ -19,7 +19,8 @@ pub(crate) use clock::StdClock;
 pub use clock::SystemClock;
 pub use clock::{Clock, FixedClock};
 pub use engine::{Engine, EngineBuilder, EvalOptions};
-pub use module::{ModuleExports, SyntheticModule};
+pub(crate) use module::{Build, Content};
+pub use module::{ModuleExports, ModuleLoader, ModuleSource};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};
@@ -30,8 +31,7 @@ pub use value::{FromJs, IntoJs, ValueType};
 #[cfg(feature = "_intl")]
 pub use crate::LocaleError;
 pub use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, ModuleRequest, PrintCallback,
-    ResolvedModule, TimeZoneError,
+    HostCallback, InterruptHandle, InterruptHandler, PrintCallback, TimeZoneError,
 };
 pub use crate::gc::Tracer;
 pub use crate::host::{HostCall, HostData, Stored};

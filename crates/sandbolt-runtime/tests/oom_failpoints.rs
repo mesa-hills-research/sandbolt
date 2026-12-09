@@ -2,40 +2,26 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sandbolt_runtime::internal::api::{
-    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
-};
+use sandbolt_runtime::embed::{ModuleLoader, ModuleSource};
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
 use sandbolt_runtime::internal::ledger::HeapLedger;
 use sandbolt_runtime::internal::{EngineError, EngineLimits};
 
 struct FixtureLoader;
 
 impl ModuleLoader for FixtureLoader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let specifier = request.specifier();
-        let module_type = request.module_type();
-        match (specifier, module_type) {
-            ("dep", None) => Ok(ResolvedModule::Source {
-                name: "dep".into(),
-                source: "import { second } from 'leaf'; export const n = await Promise.resolve(second + 1);".into(),
-            }),
-            ("leaf", None) => Ok(ResolvedModule::Source {
-                name: "leaf".into(),
-                source: "export const second = await Promise.resolve(40);".into(),
-            }),
-            ("simple", None) => Ok(ResolvedModule::Source {
-                name: "simple".into(),
-                source: "export const n = 41;".into(),
-            }),
-            ("data.json", Some("text")) => Ok(ResolvedModule::Text {
-                name: "data.json".into(),
-                text: "{\"v\":41}".into(),
-            }),
-            ("data.json", Some("json") | None) => Ok(ResolvedModule::Json {
-                name: "data.json".into(),
-                source: "{\"v\":41}".into(),
-            }),
-            _ => Err(format!("missing fixture module '{specifier}'")),
+    fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+        match (name, module_type) {
+            ("dep", None) => Ok(ModuleSource::js(
+                "import { second } from 'leaf'; export const n = await Promise.resolve(second + 1);",
+            )),
+            ("leaf", None) => Ok(ModuleSource::js(
+                "export const second = await Promise.resolve(40);",
+            )),
+            ("simple", None) => Ok(ModuleSource::js("export const n = 41;")),
+            ("data.json", Some("text")) => Ok(ModuleSource::text("{\"v\":41}")),
+            ("data.json", Some("json") | None) => Ok(ModuleSource::json("{\"v\":41}")),
+            _ => Err(format!("missing fixture module '{name}'")),
         }
     }
 }

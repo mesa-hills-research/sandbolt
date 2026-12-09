@@ -165,4 +165,29 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+A `ModuleLoader` supplies the modules that scripts import. Its `resolve` turns an import's specifier into the module's name, and the engine calls `load` only for a name it doesn't hold, so each module loads once. A closure from a name to a `ModuleSource` is a loader that names modules by their specifiers. `ModuleSource::host` makes a module's exports from Rust values.
+
+```rust
+use sandbolt::{Engine, EngineError, ModuleSource};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::builder()
+        .module_loader(|name: &str| match name {
+            "shop" => Ok(ModuleSource::js("export const price = 21;")),
+            "host:env" => Ok(ModuleSource::host(|scope, exports| {
+                exports.export(scope, "currency", "EUR")
+            })),
+            other => Err(format!("no module {other}")),
+        })
+        .build()?;
+    let source = "import { price } from 'shop'; import { currency } from 'host:env';
+                  export const total = `${price * 2} ${currency}`;";
+    let total = engine.eval_module_with("main.js", source, |scope, exports| {
+        scope.get::<String>(exports, "total")
+    })?;
+    assert_eq!(total, "42 EUR");
+    Ok(())
+}
+```
+
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.

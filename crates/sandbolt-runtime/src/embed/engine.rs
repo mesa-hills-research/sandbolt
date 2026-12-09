@@ -7,9 +7,8 @@ use crate::{EngineError, EngineLimits};
 use super::{Clock, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
-use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
-};
+use crate::api::{HostCallback, InterruptHandle, InterruptHandler, PrintCallback, TimeZoneError};
+use crate::embed::ModuleLoader;
 use crate::root::Handle;
 
 /// Settings for evaluating a script or module.
@@ -175,11 +174,6 @@ impl Engine {
         self.0.set_print_callback(callback);
     }
 
-    /// Sets the loader that supplies imported modules.
-    pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
-        self.0.set_module_loader(loader);
-    }
-
     /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
     /// wasm32-unknown-unknown without threads nothing could wake it, so it
     /// stays off there.
@@ -334,6 +328,7 @@ pub struct EngineBuilder {
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
     locale: Option<String>,
+    module_loader: Option<Arc<dyn ModuleLoader>>,
 }
 
 /// Where `Math.random` draws from.
@@ -418,6 +413,14 @@ impl EngineBuilder {
         self
     }
 
+    /// Sets the loader that names and supplies the modules scripts import.
+    /// Without one, an import of a module the engine doesn't hold throws a
+    /// ReferenceError.
+    pub fn module_loader(mut self, loader: impl ModuleLoader) -> Self {
+        self.module_loader = Some(Arc::new(loader));
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -449,6 +452,9 @@ impl EngineBuilder {
                 LocaleError::OutOfMemory => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
+        }
+        if let Some(loader) = self.module_loader {
+            engine.set_module_loader(loader);
         }
         Ok(Engine(engine))
     }

@@ -21,6 +21,7 @@ use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 
 pub use crate::builtins::time_zone::TimeZoneError;
+use crate::embed::ModuleLoader;
 
 mod modules;
 
@@ -40,108 +41,6 @@ impl Default for EvalOptions {
             module: false,
             annex_b: true,
         }
-    }
-}
-
-/// The contents and canonical name of a module supplied by the host.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum ResolvedModule {
-    /// JavaScript source to parse and evaluate as a module.
-    Source { name: String, source: String },
-    /// JSON source whose parsed value is the default export.
-    Json { name: String, source: String },
-    /// Text supplied as the default export.
-    Text { name: String, text: String },
-    /// Bytes supplied as a `Uint8Array` default export.
-    Bytes { name: String, bytes: Vec<u8> },
-    /// A source object with the given `Symbol.toStringTag` and no evaluation phase.
-    SourceObject { name: String, class_name: String },
-    /// Exports the host makes from Rust values in the importing engine.
-    Synthetic {
-        name: String,
-        module: crate::embed::SyntheticModule,
-    },
-}
-
-/// A module import presented to the host's loader.
-#[derive(Clone, Copy, Debug)]
-pub struct ModuleRequest<'a> {
-    referrer: &'a str,
-    specifier: &'a str,
-    module_type: Option<&'a str>,
-}
-
-impl<'a> ModuleRequest<'a> {
-    pub(crate) fn new(referrer: &'a str, specifier: &'a str, module_type: Option<&'a str>) -> Self {
-        Self {
-            referrer,
-            specifier,
-            module_type,
-        }
-    }
-
-    /// The name of the script or module that imports this module.
-    pub fn referrer(&self) -> &'a str {
-        self.referrer
-    }
-
-    /// The specifier as written in the import.
-    pub fn specifier(&self) -> &'a str {
-        self.specifier
-    }
-
-    /// The import's `type` attribute, if one was supplied.
-    pub fn module_type(&self) -> Option<&'a str> {
-        self.module_type
-    }
-}
-
-/// Resolves imports for an engine. Engines can share one loader across threads.
-pub trait ModuleLoader: Send + Sync {
-    /// Returns the module, or a message for the import's `ReferenceError`.
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String>;
-
-    /// Adds properties to a module's `import.meta`, which already holds
-    /// `url`, the module's name. It runs once per module, in the engine that
-    /// evaluates it, the first time the module reads `import.meta`. A throw
-    /// propagates from that read and the next read tries again, and a panic
-    /// stops the script and resumes in the host. The default adds nothing.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    ///
-    /// use sandbolt_runtime::embed::{
-    ///     Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope,
-    /// };
-    ///
-    /// struct Files;
-    ///
-    /// impl ModuleLoader for Files {
-    ///     fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-    ///         Err(format!("no module {}", request.specifier()))
-    ///     }
-    ///
-    ///     fn import_meta<'s>(&self, scope: &mut Scope<'s>, module: &str, meta: Handle<'s>) -> JsResult<()> {
-    ///         let main = module == "main.js";
-    ///         scope.set(meta, "main", main)
-    ///     }
-    /// }
-    ///
-    /// let mut engine = Engine::new().unwrap();
-    /// engine.set_module_loader(Arc::new(Files));
-    /// let source = "export const meta = import.meta.url + ' ' + import.meta.main";
-    /// let meta = engine.eval_module_with("main.js", source, |scope, exports| scope.get::<String>(exports, "meta"));
-    /// assert_eq!(meta.unwrap(), "main.js true");
-    /// ```
-    fn import_meta<'s>(
-        &self,
-        scope: &mut Scope<'s>,
-        module: &str,
-        meta: Handle<'s>,
-    ) -> ScopedResult<()> {
-        let _ = (scope, module, meta);
-        Ok(())
     }
 }
 

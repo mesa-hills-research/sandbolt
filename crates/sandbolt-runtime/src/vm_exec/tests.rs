@@ -1718,13 +1718,15 @@ fn promise_jobs_resume_async_functions_and_generators() {
 
 #[test]
 fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let module_type = request.module_type();
-            let source = match (specifier, module_type) {
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+            let source = match (name, module_type) {
                 ("a", None) => {
                     "import 'b'; export function f() { return 7 } globalThis.events.push('a'); await 1; globalThis.events.push('a end')"
                 }
@@ -1732,30 +1734,12 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
                     "import {f} from 'a'; globalThis.events.push(f()); await 1; globalThis.events.push('b')"
                 }
                 ("c", None) => "import 'b'; globalThis.events.push('c')",
-                ("data" | "./data", None | Some("json")) => {
-                    return Ok(ResolvedModule::Json {
-                        name: "data".into(),
-                        source: "{\"n\":42}".into(),
-                    });
-                }
-                ("text", Some("text")) => {
-                    return Ok(ResolvedModule::Text {
-                        name: "text".into(),
-                        text: "text".into(),
-                    });
-                }
-                ("bytes", Some("bytes")) => {
-                    return Ok(ResolvedModule::Bytes {
-                        name: "bytes".into(),
-                        bytes: vec![255],
-                    });
-                }
-                _ => return Err(format!("unknown module {specifier}")),
+                ("data", None | Some("json")) => return Ok(ModuleSource::json("{\"n\":42}")),
+                ("text", Some("text")) => return Ok(ModuleSource::text("text")),
+                ("bytes", Some("bytes")) => return Ok(ModuleSource::bytes([255])),
+                _ => return Err(format!("unknown module {name}")),
             };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+            Ok(ModuleSource::js(source))
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -1797,17 +1781,17 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
 
 #[test]
 fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            match specifier {
-                "source" | "./source" => Ok(ResolvedModule::SourceObject {
-                    name: "source".into(),
-                    class_name: "ExampleModule".into(),
-                }),
-                _ => Err(format!("unknown module {specifier}")),
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            match name {
+                "source" => Ok(ModuleSource::source_object("ExampleModule")),
+                _ => Err(format!("unknown module {name}")),
             }
         }
     }
@@ -1842,24 +1826,20 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
 
 #[test]
 fn deferred_imports_share_a_namespace_without_running_its_body() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
-    struct Loader;
-    impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let source = match specifier {
-                "leaf" => "events.push('start'); await 0; events.push('end');",
-                "root" => "import 'leaf'; events.push('root'); export let value = 42;",
-                _ => return Err(format!("unknown module {specifier}")),
-            };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+    use crate::embed::ModuleSource;
+    fn modules(name: &str) -> Result<ModuleSource, String> {
+        match name {
+            "leaf" => Ok(ModuleSource::js(
+                "events.push('start'); await 0; events.push('end');",
+            )),
+            "root" => Ok(ModuleSource::js(
+                "import 'leaf'; events.push('root'); export let value = 42;",
+            )),
+            _ => Err(format!("unknown module {name}")),
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(std::sync::Arc::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(modules));
     let script = EvalOptions::default();
     engine.eval("var events = []", script.clone()).unwrap();
     engine

@@ -2,21 +2,14 @@
 //! the engine already holds fails and runs nothing, and imports of that name
 //! keep giving the one module.
 
-use std::sync::Arc;
+use sandbolt::{Engine, EngineError, EvalOptions, ModuleSource};
 
-use sandbolt::{Engine, EngineError, EvalOptions, ModuleLoader, ModuleRequest, ResolvedModule};
-
-struct Files;
-
-impl ModuleLoader for Files {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        match request.specifier() {
-            "./lib.js" => Ok(ResolvedModule::Source {
-                name: "lib.js".into(),
-                source: "globalThis.lib = 'from the loader'; export const from = 'loader';".into(),
-            }),
-            other => Err(format!("no module {other}")),
-        }
+fn files(name: &str) -> Result<ModuleSource, String> {
+    match name {
+        "lib.js" => Ok(ModuleSource::js(
+            "globalThis.lib = 'from the loader'; export const from = 'loader';",
+        )),
+        other => Err(format!("no module {other}")),
     }
 }
 
@@ -104,10 +97,9 @@ fn a_module_that_failed_to_link_frees_its_name() {
 
 #[test]
 fn a_host_module_cannot_take_a_loaded_name() {
-    let mut engine = Engine::new().unwrap();
-    engine.set_module_loader(Arc::new(Files));
+    let mut engine = Engine::builder().module_loader(files).build().unwrap();
     engine
-        .eval_module::<()>("main.js", "import './lib.js';")
+        .eval_module::<()>("main.js", "import 'lib.js';")
         .unwrap();
     let host = engine.eval_module::<()>("lib.js", "globalThis.lib = 'from the host';");
     assert_eq!(host, Err(already_loaded("lib.js")));

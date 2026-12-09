@@ -1,4 +1,5 @@
-//! Modules whose exports a host makes from Rust values.
+//! The loader that names and supplies modules, and modules whose exports a
+//! host makes from Rust values.
 
 use std::sync::Arc;
 
@@ -9,85 +10,261 @@ use crate::root::Handle;
 use super::value::{FromJs, IntoJs};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
-type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()> + Send + Sync;
+/// Names and supplies the modules that scripts and modules import. Give it
+/// to [`EngineBuilder::module_loader`]. Engines on any number of threads can
+/// share one loader through an `Arc`.
+///
+/// Loading takes two steps. [`resolve`](Self::resolve) turns what an import
+/// says into the module's name, and the engine asks [`load`](Self::load) only
+/// for a module it doesn't hold yet. An engine holds a module per realm, name
+/// and `type` attribute, as the HTML module map holds one per URL and type,
+/// so `load` runs once for each of them and every import of a name and type
+/// gets the same module. [`Engine::eval_module`] refuses a name the engine
+/// holds under any type.
+///
+/// A closure from a name to a [`ModuleSource`] is a loader that keeps the
+/// default `resolve`, which names a module by the specifier as written.
+///
+/// ```
+/// use sandbolt_runtime::embed::{Engine, ModuleSource};
+///
+/// let mut engine = Engine::builder()
+///     .module_loader(|name: &str| match name {
+///         "shop" => Ok(ModuleSource::js("export const price = 21")),
+///         other => Err(format!("no module {other}")),
+///     })
+///     .build()
+///     .unwrap();
+/// let total = engine.eval_module_with(
+///     "main.js",
+///     "import { price } from 'shop'; export const total = price * 2",
+///     |scope, exports| scope.get::<f64>(exports, "total"),
+/// );
+/// assert_eq!(total, Ok(42.0));
+/// ```
+///
+/// [`EngineBuilder::module_loader`]: crate::embed::EngineBuilder::module_loader
+/// [`Engine::eval_module`]: crate::embed::Engine::eval_module
+pub trait ModuleLoader: Send + Sync + 'static {
+    /// Names the module that `specifier` refers to when the script or module
+    /// named `referrer` imports it. The name is the module's identity in the
+    /// engine, its `import.meta.url` and the referrer of its own imports. An
+    /// error is the message of the import's `ReferenceError`. The default
+    /// returns the specifier as written.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, ModuleLoader, ModuleSource};
+    ///
+    /// struct Files;
+    ///
+    /// impl ModuleLoader for Files {
+    ///     fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+    ///         let dir = referrer.rsplit_once('/').map_or("", |(dir, _)| dir);
+    ///         Ok(format!("{dir}/{}", specifier.trim_start_matches("./")))
+    ///     }
+    ///
+    ///     fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+    ///         match name {
+    ///             "/app/config.js" => Ok(ModuleSource::js("export default import.meta.url")),
+    ///             other => Err(format!("no module {other}")),
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let mut engine = Engine::builder().module_loader(Files).build().unwrap();
+    /// let source = "import url from './config.js'; export { url }";
+    /// let url = engine.eval_module_with("/app/main.js", source, |scope, exports| {
+    ///     scope.get::<String>(exports, "url")
+    /// });
+    /// assert_eq!(url.unwrap(), "/app/config.js");
+    /// ```
+    fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        let _ = referrer;
+        Ok(specifier.to_owned())
+    }
 
-/// A module whose exports the host makes, which a [`ModuleLoader`] returns
-/// as [`ResolvedModule::Synthetic`].
-///
-/// The loader describes the module rather than making its values, so one
-/// loader can serve many engines. The build closure runs in the engine and
-/// realm that import the module, once, when the module is first resolved
-/// there, and the names it exports are the module's exports. A throw from it
-/// fails the import with that exception, and a panic stops the script and
-/// resumes in the host, as in a host function. It's cheap to clone.
-///
-/// [`ModuleLoader`]: crate::embed::ModuleLoader
-/// [`ResolvedModule::Synthetic`]: crate::embed::ResolvedModule::Synthetic
-///
-/// ```
-/// use std::sync::Arc;
-///
-/// use sandbolt_runtime::embed::{
-///     Engine, ModuleLoader, ModuleRequest, ResolvedModule, SyntheticModule,
-/// };
-///
-/// struct Host;
-///
-/// impl ModuleLoader for Host {
-///     fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-///         if request.specifier() != "host:math" {
-///             return Err(format!("no module {}", request.specifier()));
-///         }
-///         let module = SyntheticModule::new(|scope, exports| {
-///             let add = scope.new_function("add", 2, |scope, call| {
-///                 let a: f64 = scope.arg(call.args, 0)?;
-///                 let b: f64 = scope.arg(call.args, 1)?;
-///                 scope.to_js(a + b)
-///             })?;
-///             exports.export(scope, "add", add)?;
-///             exports.export(scope, "version", "1.0")
-///         });
-///         Ok(ResolvedModule::Synthetic { name: "host:math".into(), module })
-///     }
-/// }
-///
-/// let mut engine = Engine::new().unwrap();
-/// engine.set_module_loader(Arc::new(Host));
-/// let source = "import { add, version } from 'host:math'; export const out = add(2, 3) + ' ' + version;";
-/// let out = engine.eval_module_with("main.js", source, |scope, exports| scope.get::<String>(exports, "out"));
-/// assert_eq!(out.unwrap(), "5 1.0");
-/// ```
+    /// Supplies the module named `name`, which the engine doesn't hold for
+    /// `module_type`, the import's `type` attribute. A module imported with
+    /// `type: "json"`, `"text"` or `"bytes"` must be the matching
+    /// [`ModuleSource`], or the import throws a TypeError, so such an import
+    /// never runs code. An error is the message of the import's
+    /// `ReferenceError`.
+    fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String>;
+
+    /// Adds properties to a module's `import.meta`, which already holds
+    /// `url`, the module's name. It runs once per module, in the engine that
+    /// evaluates it, the first time the module reads `import.meta`. A throw
+    /// propagates from that read and the next read tries again, and a panic
+    /// stops the script and resumes in the host. The default adds nothing.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, Handle, JsResult, ModuleLoader, ModuleSource, Scope};
+    ///
+    /// struct Files;
+    ///
+    /// impl ModuleLoader for Files {
+    ///     fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+    ///         Err(format!("no module {name}"))
+    ///     }
+    ///
+    ///     fn import_meta<'s>(&self, scope: &mut Scope<'s>, name: &str, meta: Handle<'s>) -> JsResult<()> {
+    ///         scope.set(meta, "main", name == "main.js")
+    ///     }
+    /// }
+    ///
+    /// let mut engine = Engine::builder().module_loader(Files).build().unwrap();
+    /// let source = "export const meta = import.meta.url + ' ' + import.meta.main";
+    /// let meta = engine.eval_module_with("main.js", source, |scope, exports| {
+    ///     scope.get::<String>(exports, "meta")
+    /// });
+    /// assert_eq!(meta.unwrap(), "main.js true");
+    /// ```
+    fn import_meta<'s>(&self, scope: &mut Scope<'s>, name: &str, meta: Handle<'s>) -> JsResult<()> {
+        let _ = (scope, name, meta);
+        Ok(())
+    }
+}
+
+impl<F> ModuleLoader for F
+where
+    F: Fn(&str) -> Result<ModuleSource, String> + Send + Sync + 'static,
+{
+    fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+        self(name)
+    }
+}
+
+impl<L: ModuleLoader + ?Sized> ModuleLoader for Arc<L> {
+    fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        (**self).resolve(specifier, referrer)
+    }
+
+    fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+        (**self).load(name, module_type)
+    }
+
+    fn import_meta<'s>(&self, scope: &mut Scope<'s>, name: &str, meta: Handle<'s>) -> JsResult<()> {
+        (**self).import_meta(scope, name, meta)
+    }
+}
+
+pub(crate) type Build =
+    dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()> + Send + Sync;
+
+/// What a [`ModuleLoader`] supplies for a module. It's cheap to clone.
 #[derive(Clone)]
-pub struct SyntheticModule(Arc<Build>);
+pub struct ModuleSource(pub(crate) Content);
 
-impl SyntheticModule {
-    /// A module whose exports `build` makes.
-    pub fn new(
+#[derive(Clone)]
+pub(crate) enum Content {
+    Js(String),
+    Json(String),
+    Text(String),
+    Bytes(Vec<u8>),
+    Host(Arc<Build>),
+    /// Made only for conformance tests, through the `internal` feature.
+    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
+    SourceObject(String),
+}
+
+impl ModuleSource {
+    /// JavaScript source, parsed and evaluated as a module.
+    pub fn js(source: impl Into<String>) -> Self {
+        Self(Content::Js(source.into()))
+    }
+
+    /// JSON text, whose parsed value is the module's default export.
+    pub fn json(source: impl Into<String>) -> Self {
+        Self(Content::Json(source.into()))
+    }
+
+    /// Text that is the module's default export.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self(Content::Text(text.into()))
+    }
+
+    /// Bytes, whose default export is a `Uint8Array` over an immutable
+    /// `ArrayBuffer` holding them.
+    pub fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(Content::Bytes(bytes.into()))
+    }
+
+    /// A module whose exports `build` makes from Rust values.
+    ///
+    /// The loader describes the module rather than making its values, so
+    /// one loader can serve many engines. `build` runs in the engine and
+    /// realm that import the module, once, and the names it exports are the
+    /// module's exports. A throw from it fails the import with that
+    /// exception, and a panic stops the script and resumes in the host, as
+    /// in a host function.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, ModuleSource};
+    ///
+    /// let mut engine = Engine::builder()
+    ///     .module_loader(|name: &str| match name {
+    ///         "host:math" => Ok(ModuleSource::host(|scope, exports| {
+    ///             let add = scope.new_function("add", 2, |scope, call| {
+    ///                 let a: f64 = scope.arg(call.args, 0)?;
+    ///                 let b: f64 = scope.arg(call.args, 1)?;
+    ///                 scope.to_js(a + b)
+    ///             })?;
+    ///             exports.export(scope, "add", add)?;
+    ///             exports.export(scope, "version", "1.0")
+    ///         })),
+    ///         other => Err(format!("no module {other}")),
+    ///     })
+    ///     .build()
+    ///     .unwrap();
+    /// let source = "import { add, version } from 'host:math'; export const out = add(2, 3) + ' ' + version";
+    /// let out = engine.eval_module_with("main.js", source, |scope, exports| {
+    ///     scope.get::<String>(exports, "out")
+    /// });
+    /// assert_eq!(out.unwrap(), "5 1.0");
+    /// ```
+    pub fn host(
         build: impl for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()>
         + Send
         + Sync
         + 'static,
     ) -> Self {
-        Self(Arc::new(build))
+        Self(Content::Host(Arc::new(build)))
     }
 
-    pub(crate) fn build<'s>(
-        &self,
-        scope: &mut Scope<'s>,
-        exports: &mut ModuleExports<'s>,
-    ) -> JsResult<()> {
-        (self.0)(scope, exports)
+    /// A module with only a source phase, whose source object has
+    /// `class_name` as its `Symbol.toStringTag`.
+    #[cfg(feature = "internal")]
+    pub fn source_object(class_name: impl Into<String>) -> Self {
+        Self(Content::SourceObject(class_name.into()))
+    }
+
+    /// The `type` attribute an import of this module may carry, besides none.
+    pub(crate) fn module_type(&self) -> Option<&'static str> {
+        match self.0 {
+            Content::Json(_) => Some("json"),
+            Content::Text(_) => Some("text"),
+            Content::Bytes(_) => Some("bytes"),
+            Content::Js(_) | Content::Host(_) | Content::SourceObject(_) => None,
+        }
     }
 }
 
-impl std::fmt::Debug for SyntheticModule {
+impl std::fmt::Debug for ModuleSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SyntheticModule").finish_non_exhaustive()
+        let kind = match self.0 {
+            Content::Js(_) => "js",
+            Content::Json(_) => "json",
+            Content::Text(_) => "text",
+            Content::Bytes(_) => "bytes",
+            Content::Host(_) => "host",
+            Content::SourceObject(_) => "source object",
+        };
+        f.debug_tuple("ModuleSource").field(&kind).finish()
     }
 }
 
-/// The exports a [`SyntheticModule`] is making, by name. They count toward
-/// the heap cap as they're added.
+/// The exports a module from [`ModuleSource::host`] is making, by name. They
+/// count toward the heap cap as they're added.
 pub struct ModuleExports<'s> {
     entries: TrackedVec<(PropKey, Handle<'s>)>,
 }

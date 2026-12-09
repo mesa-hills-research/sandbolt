@@ -6,27 +6,21 @@
 use std::sync::Arc;
 use std::thread;
 
-use sandbolt::{
-    Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope, SyntheticModule,
-};
+use sandbolt::{Engine, Handle, JsResult, ModuleLoader, ModuleSource, Scope};
 
 struct Host {
     tenant: &'static str,
 }
 
 impl ModuleLoader for Host {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        match request.specifier() {
+    fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+        match name {
             "host:env" => {
                 let tenant = self.tenant;
-                let module = SyntheticModule::new(move |scope, exports| {
+                Ok(ModuleSource::host(move |scope, exports| {
                     exports.export(scope, "tenant", tenant)?;
                     exports.export(scope, "limits", vec![1_u32, 10, 100])
-                });
-                Ok(ResolvedModule::Synthetic {
-                    name: "host:env".into(),
-                    module,
-                })
+                }))
             }
             other => Err(format!("no module {other}")),
         }
@@ -63,8 +57,7 @@ fn engines_on_two_threads_share_a_loader() {
         .map(|_| {
             let loader = loader.clone();
             thread::spawn(move || {
-                let mut engine = Engine::new().unwrap();
-                engine.set_module_loader(loader);
+                let mut engine = Engine::builder().module_loader(loader).build().unwrap();
                 run(&mut engine)
             })
         })

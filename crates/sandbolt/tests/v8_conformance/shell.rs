@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sandbolt::{InterruptHandle, ModuleLoader, ModuleRequest, ResolvedModule, Stored, Tracer};
+use sandbolt::{InterruptHandle, ModuleLoader, ModuleSource, Stored, Tracer};
 use sandbolt_runtime::internal::api::{EvalOptions, JsEngine, eval_script};
 use sandbolt_runtime::internal::host::HostData;
 use sandbolt_runtime::internal::object::ErrorKind;
@@ -143,52 +143,50 @@ struct Loader {
 }
 
 impl ModuleLoader for Loader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let specifier = request.specifier().split('\0').next().unwrap();
-        let kind = request.module_type();
-        let (name, bytes) = if let Some(src) = specifier.strip_prefix("data:text/javascript,") {
-            if kind.is_none() && specifier.ends_with(".wasm") {
+    fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        let specifier = specifier.split('\0').next().unwrap();
+        if specifier.starts_with("data:text/javascript,") {
+            return Ok(specifier.to_owned());
+        }
+        let base = if referrer.starts_with("data:text/javascript,") {
+            Path::new("")
+        } else {
+            Path::new(referrer).parent().unwrap_or(Path::new(""))
+        };
+        let specifier = specifier.replace('\\', "/");
+        let file = if specifier.starts_with("https://") || specifier.starts_with("http://") {
+            Path::new(&specifier).to_owned()
+        } else {
+            base.join(specifier)
+        };
+        let file = file.to_str().ok_or("Non-UTF-8 module path")?;
+        let file = file.strip_prefix("./").unwrap_or(file);
+        if self.modules.contains_key(file) {
+            return Ok(file.to_owned());
+        }
+        let path = self.checkout.path(file).map_err(|e| e.to_string())?;
+        self.checkout
+            .relative(&path)
+            .ok_or_else(|| "Module is outside the checkout".into())
+    }
+
+    fn load(&self, name: &str, kind: Option<&str>) -> Result<ModuleSource, String> {
+        let bytes = if let Some(src) = name.strip_prefix("data:text/javascript,") {
+            if kind.is_none() && name.ends_with(".wasm") {
                 return Err("d8 loads WebAssembly modules only in source phase imports".into());
             }
-            (specifier.to_owned(), src.as_bytes().to_vec())
+            src.as_bytes().to_vec()
+        } else if let Some(source) = self.modules.get(name) {
+            source.as_bytes().to_vec()
         } else {
-            let referrer = request.referrer();
-            let base = if referrer.starts_with("data:text/javascript,") {
-                Path::new("")
-            } else {
-                Path::new(referrer).parent().unwrap_or(Path::new(""))
-            };
-            let specifier = specifier.replace('\\', "/");
-            let file = if specifier.starts_with("https://") || specifier.starts_with("http://") {
-                Path::new(&specifier).to_owned()
-            } else {
-                base.join(specifier)
-            };
-            let file = file.to_str().ok_or("Non-UTF-8 module path")?;
-            let file = file.strip_prefix("./").unwrap_or(file);
-            if let Some(source) = self.modules.get(file) {
-                (file.to_owned(), source.as_bytes().to_vec())
-            } else {
-                let path = self.checkout.path(file).map_err(|e| e.to_string())?;
-                let name = self
-                    .checkout
-                    .relative(&path)
-                    .ok_or("Module is outside the checkout")?;
-                (name, self.checkout.read(file).map_err(|e| e.to_string())?)
-            }
+            self.checkout.read(name).map_err(|e| e.to_string())?
         };
         let text = || String::from_utf8_lossy(&bytes).into_owned();
         match kind {
-            None => Ok(ResolvedModule::Source {
-                name,
-                source: text(),
-            }),
-            Some("json") => Ok(ResolvedModule::Json {
-                name,
-                source: text(),
-            }),
-            Some("text") => Ok(ResolvedModule::Text { name, text: text() }),
-            Some("bytes") => Ok(ResolvedModule::Bytes { name, bytes }),
+            None => Ok(ModuleSource::js(text())),
+            Some("json") => Ok(ModuleSource::json(text())),
+            Some("text") => Ok(ModuleSource::text(text())),
+            Some("bytes") => Ok(ModuleSource::bytes(bytes)),
             Some(kind) => Err(format!("Unsupported module type {kind}")),
         }
     }

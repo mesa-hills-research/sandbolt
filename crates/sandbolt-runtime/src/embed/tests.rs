@@ -1,7 +1,6 @@
 use std::future::Future as _;
 
 use super::*;
-use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
 
 fn eval<R>(
     source: &str,
@@ -1390,10 +1389,10 @@ impl HostModules {
 }
 
 impl ModuleLoader for HostModules {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+    fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
         let builds = self.builds.clone();
-        let module = match request.specifier() {
-            "host:values" => SyntheticModule::new(move |scope, exports| {
+        Ok(match name {
+            "host:values" => ModuleSource::host(move |scope, exports| {
                 let build = HostModules::count(&builds);
                 exports.export(scope, "build", build)?;
                 exports.export(scope, "zeta", "first")?;
@@ -1402,34 +1401,22 @@ impl ModuleLoader for HostModules {
                 exports.export(scope, "default", "the default")?;
                 Ok(())
             }),
-            "host:flaky" => SyntheticModule::new(move |scope, exports| {
+            "host:flaky" => ModuleSource::host(move |scope, exports| {
                 if HostModules::count(&builds) == 1 {
                     return Err(scope.throw_range_error("not yet"));
                 }
                 exports.export(scope, "ok", true)?;
                 Ok(())
             }),
-            "host:panics" => SyntheticModule::new(|_, _| panic!("build bug")),
-            "host:huge" => SyntheticModule::new(|scope, exports| {
+            "host:panics" => ModuleSource::host(|_, _| panic!("build bug")),
+            "host:huge" => ModuleSource::host(|scope, exports| {
                 let name = "x".repeat(4 * 1024 * 1024);
                 exports.export(scope, &name, 1)
             }),
-            specifier => {
-                let source = match specifier {
-                    "./meta.js" => "export const meta = import.meta;",
-                    "reenter.js" => "",
-                    "./reexport.js" => "export { build as again } from 'host:values';",
-                    _ => return Err(format!("no module {specifier}")),
-                };
-                return Ok(ResolvedModule::Source {
-                    name: specifier.into(),
-                    source: source.into(),
-                });
-            }
-        };
-        Ok(ResolvedModule::Synthetic {
-            name: request.specifier().into(),
-            module,
+            "./meta.js" => ModuleSource::js("export const meta = import.meta;"),
+            "reenter.js" => ModuleSource::js(""),
+            "./reexport.js" => ModuleSource::js("export { build as again } from 'host:values';"),
+            _ => return Err(format!("no module {name}")),
         })
     }
 
@@ -1457,9 +1444,7 @@ impl ModuleLoader for HostModules {
 }
 
 fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
-    let mut engine = Engine::new().unwrap();
-    engine.set_module_loader(loader);
-    engine
+    Engine::builder().module_loader(loader).build().unwrap()
 }
 
 fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
@@ -1577,9 +1562,9 @@ fn import_meta_read_inside_the_hook_is_the_same_object() {
 fn export_names_count_toward_the_heap_cap() {
     let mut engine = Engine::builder()
         .heap_limit(2 * 1024 * 1024)
+        .module_loader(HostModules::new())
         .build()
         .unwrap();
-    engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
     let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
     assert!(matches!(error, EngineError::OutOfMemory { .. }));
 }

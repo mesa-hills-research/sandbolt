@@ -158,7 +158,8 @@
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
 //! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
-//! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
+//! | Run a module and read its exports | [`Engine::eval_module`], [`Engine::eval_module_with`] |
+//! | Supply imported modules, from source or from Rust values | [`EngineBuilder::module_loader`] with a [`ModuleLoader`] returning a [`ModuleSource`] |
 //! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //!
@@ -253,7 +254,7 @@ pub use sandbolt_runtime::embed::{
     Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception,
     FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback,
     HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
-    ModuleLoader, ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
-    PromiseState, PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule,
-    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    ModuleLoader, ModuleSource, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
+    PromiseState, PropertyDescriptor, Scope, Stored, TimeZoneError, Tracer, TypedArrayElement,
+    TypedArrayKind, ValueType,
 };
