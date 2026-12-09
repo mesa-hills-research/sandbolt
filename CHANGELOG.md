@@ -4,7 +4,7 @@
 
 ### Fixes
 
-- A script that keeps catching the out-of-memory error stops within a collection or two of an interrupt request. It used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB.
+- A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 
 ## 0.2.0 (2026-12-02)
 

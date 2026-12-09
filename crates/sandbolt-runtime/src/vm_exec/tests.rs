@@ -3307,7 +3307,7 @@ fn a_global_store_looks_its_name_up_after_its_value() {
 
 /// A loop polls the interrupt handler once per [`crate::vm::INTERRUPT_TICKS`]
 /// backward jumps, not on each, so a handler that reads a clock costs a
-/// hot loop next to nothing. A collection adds at most one poll.
+/// hot loop next to nothing. Each collection adds a poll of its own.
 #[test]
 fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     use crate::tests::Shared;
@@ -3352,7 +3352,10 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
         let collections = engine.runtime().heap().collection_count() - before;
         let expected = 100_000 / crate::vm::INTERRUPT_TICKS;
         assert!(
-            (expected..expected + 10 + collections as u32).contains(&polls.get()),
+            polls
+                .get()
+                .checked_sub(collections as u32)
+                .is_some_and(|ticked| (expected..expected + 10).contains(&ticked)),
             "{code}: {} polls and {collections} collections",
             polls.get()
         );
@@ -3411,80 +3414,158 @@ fn a_stop_ends_a_loop_within_a_bound() {
     }
 }
 
-/// A script that catches the out-of-memory error and tries again runs a
-/// full collection per round and only a few ticks. A stop requested through
-/// the handler or a handle ends it within two collections. Without the poll
-/// after each collection, it would run up to [`crate::vm::INTERRUPT_TICKS`]
-/// of them.
-#[test]
-fn a_stop_ends_an_out_of_memory_retry_loop_within_two_collections() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+/// Counts collections, which each trace it once, and requests a stop at the
+/// one numbered `at`.
+struct StopTrigger {
+    traced: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    at: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    request: Box<dyn Fn() + Send>,
+}
 
-    use crate::host::HostData;
-
-    /// Counts collections, which each trace it once, and requests a stop at
-    /// the `at`th.
-    struct Trigger {
-        traced: Arc<AtomicUsize>,
-        at: usize,
-        request: Box<dyn Fn() + Send>,
-    }
-    impl HostData for Trigger {
-        fn trace(&self, _: &crate::gc::Tracer<'_>) {
-            if self.traced.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
-                (self.request)();
-            }
+impl crate::host::HostData for StopTrigger {
+    fn trace(&self, _: &crate::gc::Tracer<'_>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.traced.fetch_add(1, Relaxed) + 1 == self.at.load(Relaxed) {
+            (self.request)();
         }
     }
+}
 
-    const AT: usize = 20;
-    let script = "let n = 0; \
-        for (;;) { try { const a = []; for (;;) a.push({ x: n, y: 'q' + n }); } catch (e) { n++; } }";
-    for through_handle in [false, true] {
-        let mut engine = JsEngine::new(EngineLimits {
-            heap_bytes: 1 << 20,
-            ..Default::default()
-        })
-        .unwrap();
-        #[cfg(feature = "gc_stress")]
-        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
-        let traced = Arc::new(AtomicUsize::new(0));
-        let request: Box<dyn Fn() + Send> = if through_handle {
+/// Runs `setup` and then `script` under a heap cap of `heap_bytes`. When
+/// `stop` is set, the script's `arm()` requests a stop during the third
+/// collection after it, through the interrupt handler or a handle. Gives the
+/// script's result and the collections that ran after `arm()`.
+fn collections_after_arming(
+    heap_bytes: usize,
+    setup: &str,
+    script: &str,
+    stop: Option<bool>,
+) -> (Result<(), EngineError>, usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes,
+        ..Default::default()
+    })
+    .unwrap();
+    // Collect only when an allocation needs it.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let request: Box<dyn Fn() + Send> = match stop {
+        Some(true) => {
             let handle = engine.interrupt_handle();
             Box::new(move || handle.interrupt())
-        } else {
-            let stop = Arc::new(AtomicBool::new(false));
+        }
+        _ => {
+            let flag = Arc::new(AtomicBool::new(false));
             engine.set_interrupt_handler(Some(Box::new({
-                let stop = stop.clone();
-                move || stop.load(Ordering::Relaxed)
+                let flag = flag.clone();
+                move || flag.load(Relaxed)
             })));
-            Box::new(move || stop.store(true, Ordering::Relaxed))
-        };
-        let trigger = Trigger {
-            traced: traced.clone(),
-            at: AT,
-            request,
-        };
-        engine
-            .scope_public(|scope| {
-                let trigger = scope.new_host_object(None, trigger)?;
-                scope.define_global("trigger", trigger)
-            })
-            .unwrap();
-        traced.store(0, Ordering::Relaxed);
-        let before = engine.runtime().heap().collection_count();
-        assert_eq!(
-            engine.eval(script, EvalOptions::default()),
-            Err(EngineError::Interrupted)
-        );
-        let collections = engine.runtime().heap().collection_count() - before;
-        assert_eq!(traced.load(Ordering::Relaxed), collections);
-        assert!(
-            (AT..=AT + 2).contains(&collections),
-            "{} collections after a request through the {}",
-            collections.saturating_sub(AT),
-            if through_handle { "handle" } else { "handler" }
-        );
+            Box::new(move || flag.store(true, Relaxed))
+        }
+    };
+    let traced = Arc::new(AtomicUsize::new(0));
+    let at = Arc::new(AtomicUsize::new(usize::MAX));
+    let armed = Arc::new(AtomicUsize::new(usize::MAX));
+    let trigger = StopTrigger {
+        traced: traced.clone(),
+        at: at.clone(),
+        request,
+    };
+    engine
+        .scope_public(|scope| {
+            let trigger = scope.new_host_object(None, trigger)?;
+            scope.define_global("trigger", trigger)?;
+            let arm = scope.new_function("arm", 0, {
+                let (traced, at, armed) = (traced.clone(), at.clone(), armed.clone());
+                move |scope, _| {
+                    let now = traced.load(Relaxed);
+                    armed.store(now, Relaxed);
+                    if stop.is_some() {
+                        at.store(now + 3, Relaxed);
+                    }
+                    scope.undefined()
+                }
+            })?;
+            scope.define_global("arm", arm)
+        })
+        .unwrap();
+    engine.eval(setup, EvalOptions::default()).unwrap();
+    let result = engine.eval(script, EvalOptions::default());
+    let armed = armed.load(Relaxed);
+    assert_ne!(armed, usize::MAX, "the script never armed the stop");
+    (result, traced.load(Relaxed) - armed)
+}
+
+/// A collection ends with a poll, so a stop requested during one ends the
+/// script before another runs, whatever the script's shape. A script that
+/// catches the out-of-memory error runs a collection on each try but
+/// ticks toward a poll only a few times, or not at all in straight-line
+/// code.
+#[test]
+fn a_stop_requested_during_a_collection_ends_the_script_before_the_next() {
+    // Fills the heap with live objects, so every allocation after it fails.
+    const FILL: &str = "var keep = null; try { for (;;) keep = { next: keep }; } catch {}";
+    let caught = "var o; try { o = {}; } catch {}\n".repeat(300);
+    let refused = "try { new ArrayBuffer(1e9); } catch {}\n".repeat(300);
+    let cases = [
+        (
+            String::new(),
+            "arm(); let n = 0; \
+             for (;;) { try { const a = []; for (;;) a.push({ x: n, y: 'q' + n }); } catch (e) { n++; } }"
+                .to_owned(),
+        ),
+        // No backward jump or call follows arm(), so nothing ticks.
+        (
+            format!("function f() {{ {FILL} arm();\n{caught} }}"),
+            "f()".to_owned(),
+        ),
+        (String::new(), format!("arm();\n{refused}")),
+    ];
+    for (setup, script) in &cases {
+        if !script.contains("for (;;)") {
+            // Unstopped, each statement runs a collection.
+            let (result, ran) = collections_after_arming(1 << 20, setup, script, None);
+            assert_eq!(result, Ok(()));
+            assert!(ran >= 300, "{ran} collections without a stop");
+        }
+        for through_handle in [false, true] {
+            let (result, ran) =
+                collections_after_arming(1 << 20, setup, script, Some(through_handle));
+            assert_eq!(result, Err(EngineError::Interrupted));
+            assert_eq!(
+                ran,
+                3,
+                "{script:.60}: {ran} collections after arm() through the {}",
+                if through_handle { "handle" } else { "handler" }
+            );
+        }
     }
+}
+
+/// A collection the host asks for between runs doesn't call the interrupt
+/// handler, and a stop it would have reported doesn't end the next run.
+#[test]
+fn a_collection_between_runs_leaves_no_stop() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = crate::tests::Shared::new(0u32);
+    let stop = crate::tests::Shared::new(true);
+    engine.set_interrupt_handler(Some(Box::new({
+        let (polls, stop) = (polls.clone(), stop.clone());
+        move || {
+            polls.set(polls.get() + 1);
+            stop.get()
+        }
+    })));
+    let before = engine.runtime().heap().collection_count();
+    engine.collect_garbage();
+    assert_eq!(engine.runtime().heap().collection_count(), before + 1);
+    assert_eq!(polls.get(), 0);
+    stop.set(false);
+    assert_eq!(
+        engine.eval_to_string("6 * 7", EvalOptions::default()),
+        Ok("42".into())
+    );
 }

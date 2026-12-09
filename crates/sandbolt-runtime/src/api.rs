@@ -387,6 +387,7 @@ impl JsEngine {
     fn entry<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let ledger = self.runtime.heap.ledger.clone();
         let result = ledger.with_local_counts(|| run(self));
+        self.runtime.vm.interrupts.end_run();
         if let Some(payload) = self.runtime.vm.interrupts.take_panic() {
             std::panic::resume_unwind(payload);
         }
@@ -555,7 +556,7 @@ impl JsEngine {
     }
 
     fn begin_eval(&mut self) -> Result<(), EvalFailure> {
-        self.runtime.vm.interrupts.begin();
+        self.runtime.vm.interrupts.start_run();
         self.runtime.vm.exception = None;
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();

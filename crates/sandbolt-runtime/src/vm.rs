@@ -599,8 +599,8 @@ impl Trace for Job {
 
 /// Backward jumps and calls between two polls of the interrupt handler. As
 /// in QuickJS-ng, a hot loop polls it every so often rather than at every
-/// iteration, which would cost more than the iteration. A full collection
-/// brings the next poll forward, see [`Interrupts::poll_at_next_tick`].
+/// iteration, which would cost more than the iteration. Each full collection
+/// also ends with a poll.
 pub(crate) const INTERRUPT_TICKS: u32 = 1000;
 
 /// What a promise job or a resumed generator or async function counts
@@ -623,9 +623,9 @@ pub(crate) struct Interrupts {
     active: bool,
     /// Ticks left before [`Interrupts::tick`] polls.
     ticks: u32,
-    /// Every tick counted, for tests that compare how two paths count them.
-    #[cfg(test)]
-    pub(crate) counted: u64,
+    /// Whether an entry point is running code, which a stop can end. A
+    /// collection polls only then.
+    running: bool,
 }
 
 impl Interrupts {
@@ -637,8 +637,7 @@ impl Interrupts {
             raised: false,
             active: false,
             ticks: INTERRUPT_TICKS,
-            #[cfg(test)]
-            counted: 0,
+            running: false,
         }
     }
 
@@ -682,6 +681,30 @@ impl Interrupts {
         if self.raised {
             self.raised = false;
             self.refresh();
+        }
+    }
+
+    /// Marks the start of an entry point that runs code.
+    pub(crate) fn start_run(&mut self) {
+        self.begin();
+        self.running = true;
+    }
+
+    /// Marks the end of an entry point, after which collections, such as
+    /// one the host asks for, poll no more.
+    pub(crate) fn end_run(&mut self) {
+        self.running = false;
+    }
+
+    /// Polls once a full collection has finished, while an entry point runs
+    /// code. A collection costs far more than a poll, and a script can run
+    /// many of them between two ticks, as when each statement or each round
+    /// of a loop catches the out-of-memory error. A stop raised here makes
+    /// whatever is thrown next uncatchable, and the next tick ends the
+    /// script.
+    pub(crate) fn after_collection(&mut self) {
+        if self.running {
+            self.poll();
         }
     }
 
@@ -750,16 +773,6 @@ impl Interrupts {
         self.ticks = 2;
     }
 
-    /// Makes the next tick poll. A full collection costs far more than the
-    /// [`INTERRUPT_TICKS`] between two polls, so a script that collects on
-    /// every round of a loop, as one that catches the out-of-memory error
-    /// and tries again does, still stops within a collection or two of a
-    /// request. The poll waits for the tick so that the collector runs no
-    /// host code of its own.
-    pub(crate) fn poll_at_next_tick(&mut self) {
-        self.ticks = 1;
-    }
-
     /// Whether `weight` ticks can be counted without reaching a poll.
     #[inline]
     #[cfg(feature = "ctor-templates")]
@@ -774,10 +787,6 @@ impl Interrupts {
         if self.active {
             debug_assert!(self.ticks > weight);
             self.ticks -= weight;
-            #[cfg(test)]
-            {
-                self.counted += u64::from(weight);
-            }
         }
     }
 
@@ -787,10 +796,6 @@ impl Interrupts {
     pub(crate) fn tick(&mut self, weight: u32) -> bool {
         if !self.active {
             return false;
-        }
-        #[cfg(test)]
-        {
-            self.counted += u64::from(weight);
         }
         if self.ticks > weight {
             self.ticks -= weight;

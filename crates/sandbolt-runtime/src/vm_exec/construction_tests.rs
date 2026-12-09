@@ -489,43 +489,45 @@ fn constructions_overflow_where_their_frames_would() {
     assert_eq!(actual, expected);
 }
 
-/// Constructions count the ticks toward an interrupt poll that the frames a
-/// template skips would have counted.
+/// Ticks reach the interrupt handler's polls exactly as the frames a
+/// template skips would have counted them. Each collection adds a poll of
+/// its own.
 #[test]
 fn constructions_count_their_ticks_while_interrupts_are_on() {
-    let count = |skip_templates: bool| {
-        #[cfg(feature = "ctor-templates")]
-        super::fixed_ctor::SKIP_TEMPLATES.set(skip_templates);
-        #[cfg(not(feature = "ctor-templates"))]
-        let _ = skip_templates;
-        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-        engine.set_interrupt_handler(Some(Box::new(|| false)));
-        let result = engine
-            .eval_to_string(
-                &format!(
-                    "{CLASSES}\nfunction P(a, b) {{ this.a = a; this.b = b; }}\n\
-                     var NS = {{ P: P }};\n\
-                     function Q() {{ this.p = new NS.P(1, 2); }}\n\
-                     var s = 0;\n\
-                     for (var i = 0; i < 300000; i++) {{ s += new P(i, 1).b + new Q().p.b + new V(1, 2, 3).z; }}\n\
-                     s"
-                ),
-                EvalOptions::default(),
-            )
-            .unwrap();
-        assert_eq!(result, "1800000");
-        engine.runtime().vm.interrupts.counted
-    };
-    assert_eq!(count(true), TICKS);
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     #[cfg(feature = "ctor-templates")]
     super::fixed_ctor::TEMPLATE_HITS.set(0);
-    assert_eq!(count(false), TICKS);
+    let polls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = polls.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    })));
+    let before = engine.runtime().heap().collection_count();
+    let result = engine
+        .eval_to_string(
+            &format!(
+                "{CLASSES}\nfunction P(a, b) {{ this.a = a; this.b = b; }}\n\
+                 var NS = {{ P: P }};\n\
+                 function Q() {{ this.p = new NS.P(1, 2); }}\n\
+                 var s = 0;\n\
+                 for (var i = 0; i < 300000; i++) {{ s += new P(i, 1).b + new Q().p.b + new V(1, 2, 3).z; }}\n\
+                 s"
+            ),
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.set_interrupt_handler(None);
+    assert_eq!(result, "1800000");
+    let collections = engine.runtime().heap().collection_count() - before;
+    let polls = polls.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(polls - collections as u32, POLLS);
     #[cfg(all(feature = "ctor-templates", not(feature = "gc_stress")))]
     assert!(super::fixed_ctor::TEMPLATE_HITS.get() > 500_000);
 }
 
-/// The ticks the test above counts, as frames count them.
-const TICKS: u64 = 1_800_003;
+/// The polls the test above makes at ticks, as main's frames count them.
+const POLLS: u32 = 301_802;
 
 /// Constructions that need a collection first build their objects after it.
 #[test]

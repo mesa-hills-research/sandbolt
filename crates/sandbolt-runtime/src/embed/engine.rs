@@ -113,8 +113,8 @@ impl JsEngine {
     }
 
     /// Sets the function polled while code runs. Returning `true` stops execution.
-    /// The engine polls it every thousand backward jumps or calls, at the
-    /// first one after each garbage collection, and within long built-ins.
+    /// The engine polls it every thousand backward jumps or calls, after each
+    /// garbage collection, and within long built-ins.
     pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
         self.0.set_interrupt_handler(handler);
     }
