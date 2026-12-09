@@ -347,6 +347,7 @@ impl Runtime {
         heap.collections += 1;
         heap.ledger.fold_releases();
         heap.ledger.after_collection(slack);
+        self.vm.interrupts.poll_at_next_tick();
     }
 
     pub fn clear_kept_objects(&mut self) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A script that keeps catching the out-of-memory error stops within a collection or two of an interrupt request. It used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB.
+
 ## 0.2.0 (2026-12-02)
 
 ### Speed

@@ -599,7 +599,8 @@ impl Trace for Job {
 
 /// Backward jumps and calls between two polls of the interrupt handler. As
 /// in QuickJS-ng, a hot loop polls it every so often rather than at every
-/// iteration, which would cost more than the iteration.
+/// iteration, which would cost more than the iteration. A full collection
+/// brings the next poll forward, see [`Interrupts::poll_at_next_tick`].
 pub(crate) const INTERRUPT_TICKS: u32 = 1000;
 
 /// What a promise job or a resumed generator or async function counts
@@ -622,6 +623,9 @@ pub(crate) struct Interrupts {
     active: bool,
     /// Ticks left before [`Interrupts::tick`] polls.
     ticks: u32,
+    /// Every tick counted, for tests that compare how two paths count them.
+    #[cfg(test)]
+    pub(crate) counted: u64,
 }
 
 impl Interrupts {
@@ -633,6 +637,8 @@ impl Interrupts {
             raised: false,
             active: false,
             ticks: INTERRUPT_TICKS,
+            #[cfg(test)]
+            counted: 0,
         }
     }
 
@@ -744,11 +750,18 @@ impl Interrupts {
         self.ticks = 2;
     }
 
-    /// Counts `weight` ticks, a backward jump or a call being one, and polls
-    /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
-    /// tick polls too.
-    #[inline]
+    /// Makes the next tick poll. A full collection costs far more than the
+    /// [`INTERRUPT_TICKS`] between two polls, so a script that collects on
+    /// every round of a loop, as one that catches the out-of-memory error
+    /// and tries again does, still stops within a collection or two of a
+    /// request. The poll waits for the tick so that the collector runs no
+    /// host code of its own.
+    pub(crate) fn poll_at_next_tick(&mut self) {
+        self.ticks = 1;
+    }
+
     /// Whether `weight` ticks can be counted without reaching a poll.
+    #[inline]
     #[cfg(feature = "ctor-templates")]
     pub(crate) fn can_tick(&self, weight: u32) -> bool {
         !self.active || self.ticks > weight
@@ -761,12 +774,23 @@ impl Interrupts {
         if self.active {
             debug_assert!(self.ticks > weight);
             self.ticks -= weight;
+            #[cfg(test)]
+            {
+                self.counted += u64::from(weight);
+            }
         }
     }
 
+    /// Counts `weight` ticks, a backward jump or a call being one, and polls
+    /// every [`INTERRUPT_TICKS`] of them. Once a poll says stop, the next
+    /// tick polls too.
     pub(crate) fn tick(&mut self, weight: u32) -> bool {
         if !self.active {
             return false;
+        }
+        #[cfg(test)]
+        {
+            self.counted += u64::from(weight);
         }
         if self.ticks > weight {
             self.ticks -= weight;

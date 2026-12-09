@@ -3307,7 +3307,7 @@ fn a_global_store_looks_its_name_up_after_its_value() {
 
 /// A loop polls the interrupt handler once per [`crate::vm::INTERRUPT_TICKS`]
 /// backward jumps, not on each, so a handler that reads a clock costs a
-/// hot loop next to nothing.
+/// hot loop next to nothing. A collection adds at most one poll.
 #[test]
 fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     use crate::tests::Shared;
@@ -3346,12 +3346,14 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
                 false
             }
         })));
+        let before = engine.runtime().heap().collection_count();
         engine.eval(code, EvalOptions::default()).unwrap();
         engine.run_jobs().unwrap();
+        let collections = engine.runtime().heap().collection_count() - before;
         let expected = 100_000 / crate::vm::INTERRUPT_TICKS;
         assert!(
-            (expected..expected + 10).contains(&polls.get()),
-            "{code}: {} polls",
+            (expected..expected + 10 + collections as u32).contains(&polls.get()),
+            "{code}: {} polls and {collections} collections",
             polls.get()
         );
     }
@@ -3405,6 +3407,84 @@ fn a_stop_ends_a_loop_within_a_bound() {
         assert!(
             latency < BOUND,
             "{code}: stopped {latency:?} after the stop"
+        );
+    }
+}
+
+/// A script that catches the out-of-memory error and tries again runs a
+/// full collection per round and only a few ticks. A stop requested through
+/// the handler or a handle ends it within two collections. Without the poll
+/// after each collection, it would run up to [`crate::vm::INTERRUPT_TICKS`]
+/// of them.
+#[test]
+fn a_stop_ends_an_out_of_memory_retry_loop_within_two_collections() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::host::HostData;
+
+    /// Counts collections, which each trace it once, and requests a stop at
+    /// the `at`th.
+    struct Trigger {
+        traced: Arc<AtomicUsize>,
+        at: usize,
+        request: Box<dyn Fn() + Send>,
+    }
+    impl HostData for Trigger {
+        fn trace(&self, _: &crate::gc::Tracer<'_>) {
+            if self.traced.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+                (self.request)();
+            }
+        }
+    }
+
+    const AT: usize = 20;
+    let script = "let n = 0; \
+        for (;;) { try { const a = []; for (;;) a.push({ x: n, y: 'q' + n }); } catch (e) { n++; } }";
+    for through_handle in [false, true] {
+        let mut engine = JsEngine::new(EngineLimits {
+            heap_bytes: 1 << 20,
+            ..Default::default()
+        })
+        .unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        let traced = Arc::new(AtomicUsize::new(0));
+        let request: Box<dyn Fn() + Send> = if through_handle {
+            let handle = engine.interrupt_handle();
+            Box::new(move || handle.interrupt())
+        } else {
+            let stop = Arc::new(AtomicBool::new(false));
+            engine.set_interrupt_handler(Some(Box::new({
+                let stop = stop.clone();
+                move || stop.load(Ordering::Relaxed)
+            })));
+            Box::new(move || stop.store(true, Ordering::Relaxed))
+        };
+        let trigger = Trigger {
+            traced: traced.clone(),
+            at: AT,
+            request,
+        };
+        engine
+            .scope_public(|scope| {
+                let trigger = scope.new_host_object(None, trigger)?;
+                scope.define_global("trigger", trigger)
+            })
+            .unwrap();
+        traced.store(0, Ordering::Relaxed);
+        let before = engine.runtime().heap().collection_count();
+        assert_eq!(
+            engine.eval(script, EvalOptions::default()),
+            Err(EngineError::Interrupted)
+        );
+        let collections = engine.runtime().heap().collection_count() - before;
+        assert_eq!(traced.load(Ordering::Relaxed), collections);
+        assert!(
+            (AT..=AT + 2).contains(&collections),
+            "{} collections after a request through the {}",
+            collections.saturating_sub(AT),
+            if through_handle { "handle" } else { "handler" }
         );
     }
 }
