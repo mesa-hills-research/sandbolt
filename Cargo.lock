@@ -32,6 +32,13 @@ name = "sandbolt-dtoa"
 version = "0.2.0"
 
 [[package]]
+name = "sandbolt-fuzz"
+version = "0.2.0"
+dependencies = [
+ "sandbolt",
+]
+
+[[package]]
 name = "sandbolt-intl"
 version = "0.2.0"
 dependencies = [
