@@ -22,6 +22,8 @@ use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 
 pub use crate::builtins::time_zone::TimeZoneError;
 
+mod modules;
+
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
     pub filename: String,
@@ -110,8 +112,7 @@ pub trait ModuleLoader: Send + Sync {
     /// use std::sync::Arc;
     ///
     /// use sandbolt_runtime::embed::{
-    ///     Engine, EvalOptions, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule,
-    ///     Scope,
+    ///     Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope,
     /// };
     ///
     /// struct Files;
@@ -129,9 +130,9 @@ pub trait ModuleLoader: Send + Sync {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_module_loader(Arc::new(Files));
-    /// let options = EvalOptions::default().with_module(true).with_filename("main.js");
-    /// engine.eval("globalThis.meta = import.meta.url + ' ' + import.meta.main", options).unwrap();
-    /// assert_eq!(engine.eval_to_string("meta", EvalOptions::default()).unwrap(), "main.js true");
+    /// let source = "export const meta = import.meta.url + ' ' + import.meta.main";
+    /// let meta = engine.eval_module_with("main.js", source, |scope, exports| scope.get::<String>(exports, "meta"));
+    /// assert_eq!(meta.unwrap(), "main.js true");
     /// ```
     fn import_meta<'s>(
         &self,
@@ -603,6 +604,9 @@ impl JsEngine {
         source: &SourceText,
         finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
     ) -> Result<T, EvalFailure> {
+        if !image.modules.is_empty() {
+            self.refuse_held_module(&source.filename)?;
+        }
         let realm = self.default_realm();
         let result = self.runtime.with_scope(realm, |ctx| {
             let value = exec::execute_image(ctx, image, Some(source), exec::Origin::Compiler)?;

@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::thread;
 
 use sandbolt::{
-    Engine, EvalOptions, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope,
-    SyntheticModule,
+    Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope, SyntheticModule,
 };
 
 struct Host {
@@ -49,14 +48,11 @@ impl ModuleLoader for Host {
 
 fn run(engine: &mut Engine) -> String {
     let source = "import { tenant, limits } from 'host:env'; \
-                  globalThis.out = `${tenant} ${limits.at(-1)} ${import.meta.dirname}`;";
-    let options = EvalOptions::default()
-        .with_module(true)
-        .with_filename("/srv/app/main.js");
-    engine.eval(source, options).unwrap();
-    engine.run_jobs().unwrap();
+                  export const out = `${tenant} ${limits.at(-1)} ${import.meta.dirname}`;";
     engine
-        .eval_to_string("out", EvalOptions::default())
+        .eval_module_with("/srv/app/main.js", source, |scope, exports| {
+            scope.get(exports, "out")
+        })
         .unwrap()
 }
 

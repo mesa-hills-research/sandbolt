@@ -39,16 +39,23 @@ const JSON: u8 = 1;
 const TEXT: u8 = 2;
 const BYTES: u8 = 3;
 
+/// Evaluates a module the host runs, whose name the host checked is new to
+/// the realm. A module that fails to link isn't kept, since none of its
+/// code ran, so the host can use the name again.
 pub(super) fn evaluate_image(
     ctx: &mut ExecCtx<'_, '_>,
     image: &ProgramImage,
     source: Option<&SourceText>,
     origin: load::Origin,
 ) -> JsResult<Value> {
-    let linked = ctx.with_scope(|ctx| {
-        let id = register_image(ctx, image, source, NO_ATTRIBUTES, origin)?;
-        link(ctx, id)?;
-        Ok(id)
+    let registered =
+        ctx.with_scope(|ctx| register_image(ctx, image, source, NO_ATTRIBUTES, origin));
+    let linked = registered.and_then(|id| match ctx.with_scope(|ctx| link(ctx, id)) {
+        Ok(()) => Ok(id),
+        Err(error) => {
+            ctx.runtime.modules.retain(|&module| module != id);
+            Err(error)
+        }
     });
     let id = match linked {
         Ok(id) => id,
@@ -62,6 +69,32 @@ pub(super) fn evaluate_image(
         record_mut(ctx, id).waiting_host = true;
     }
     Ok(promise)
+}
+
+/// The realm's module named `name` with no `type` attribute, if it holds
+/// one.
+pub(crate) fn named(ctx: &mut ExecCtx<'_, '_>, name: &str) -> JsResult<Option<ModId>> {
+    let key = ctx.intern_str(name)?;
+    Ok(cached(ctx, key, NO_ATTRIBUTES))
+}
+
+/// Whether the realm holds a module named `name`, of any type.
+pub(crate) fn holds(ctx: &mut ExecCtx<'_, '_>, name: &str) -> JsResult<bool> {
+    let key = ctx.intern_str(name)?;
+    let realm = Some(ctx.realm_id());
+    Ok(ctx.runtime.modules.iter().any(|&id| {
+        let module = record(ctx, id);
+        module.name == Some(key) && module.realm == realm
+    }))
+}
+
+/// The namespace object of a module that has linked.
+pub(crate) fn namespace_of(ctx: &ExecCtx<'_, '_>, id: ModId) -> Value {
+    Value::object(
+        record(ctx, id)
+            .namespace
+            .expect("a linked module's namespace"),
+    )
 }
 
 fn record<'a>(ctx: &'a ExecCtx<'_, '_>, id: ModId) -> &'a ModuleRecord {

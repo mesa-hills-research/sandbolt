@@ -1463,8 +1463,7 @@ fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
 }
 
 fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
-    let options = EvalOptions::default().with_module(true).with_filename(name);
-    engine.eval(source, options)?;
+    engine.eval_module::<()>(name, source)?;
     engine.run_jobs()
 }
 
@@ -1591,7 +1590,6 @@ fn a_compiled_script_runs_in_many_engines_at_once() {
     let options = EvalOptions::default().with_filename("fib.js");
     let script = CompiledScript::compile(source, options).unwrap();
     assert_eq!(script.name(), "fib.js");
-    assert!(!script.is_module());
     let workers: Vec<_> = (0..4)
         .map(|_| {
             let script = script.clone();
@@ -1657,26 +1655,7 @@ fn a_compiled_script_reports_errors_as_eval_does() {
 }
 
 #[test]
-fn a_compiled_module_imports_through_the_loader() {
-    let options = EvalOptions::default()
-        .with_module(true)
-        .with_filename("main.js");
-    let source = "import { build } from 'host:values'; globalThis.built = build;";
-    let script = CompiledScript::compile(source, options).unwrap();
-    assert!(script.is_module());
-    let loader = std::sync::Arc::new(HostModules::new());
-    let mut builds = Vec::new();
-    for _ in 0..2 {
-        let mut engine = module_engine(loader.clone());
-        engine.execute(&script).unwrap();
-        engine.run_jobs().unwrap();
-        builds.push(
-            engine
-                .eval_to_string("built", EvalOptions::default())
-                .unwrap(),
-        );
-    }
-    assert_eq!(builds, ["1", "2"]);
+fn a_compiled_script_cannot_import() {
     let error = CompiledScript::compile("import x from 'y'", EvalOptions::default()).unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)

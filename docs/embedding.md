@@ -144,4 +144,25 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Modules
+
+`eval_module` runs a module under a name and reads the namespace object that holds its exports. It returns once the module's top-level await has finished. The name is the module's identity, so other modules import it by that name, and evaluating a name the engine already holds returns `EngineError::Failed` without running anything.
+
+```rust
+use sandbolt::{Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    let source = "export const rate = await Promise.resolve(0.2);";
+    let rate = engine.eval_module_with("rates.js", source, |scope, exports| {
+        scope.get::<f64>(exports, "rate")
+    })?;
+    assert_eq!(rate, 0.2);
+
+    let again = engine.eval_module::<()>("rates.js", "export const rate = 0.3;");
+    assert!(matches!(again, Err(EngineError::Failed(_))));
+    Ok(())
+}
+```
+
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.

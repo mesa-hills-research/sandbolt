@@ -3,8 +3,9 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 
 use crate::builtins::family;
 use crate::builtins::promise_json_extras::new_promise_capability;
@@ -512,6 +513,77 @@ where
         this.engine
             .0
             .poll_promise(&mut this.promise, cx.waker(), &mut this.read)
+    }
+}
+
+impl<R, F> PromiseFuture<'_, F>
+where
+    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+{
+    /// Polls until the promise settles, parking the thread while it waits.
+    /// On WebAssembly without threads, where nothing could settle the
+    /// promise while this thread waits, a wait gives [`EngineError::Failed`].
+    pub(crate) fn block(mut self) -> Result<R, EngineError> {
+        let signal = Arc::new(Signal {
+            woken: AtomicBool::new(false),
+            #[cfg(not(all(
+                target_family = "wasm",
+                target_os = "unknown",
+                not(target_feature = "atomics")
+            )))]
+            thread: std::thread::current(),
+        });
+        let waker = Waker::from(signal.clone());
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(result) = Pin::new(&mut self).poll(&mut context) {
+                return result;
+            }
+            while !signal.woken.swap(false, Ordering::Acquire) {
+                #[cfg(not(all(
+                    target_family = "wasm",
+                    target_os = "unknown",
+                    not(target_feature = "atomics")
+                )))]
+                std::thread::park();
+                #[cfg(all(
+                    target_family = "wasm",
+                    target_os = "unknown",
+                    not(target_feature = "atomics")
+                ))]
+                return Err(EngineError::Failed(
+                    "the promise waits for a resolver, and this target has no thread to settle it"
+                        .into(),
+                ));
+            }
+        }
+    }
+}
+
+/// Wakes a thread blocked on a [`PromiseFuture`].
+struct Signal {
+    woken: AtomicBool,
+    #[cfg(not(all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(target_feature = "atomics")
+    )))]
+    thread: std::thread::Thread,
+}
+
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.store(true, Ordering::Release);
+        #[cfg(not(all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(target_feature = "atomics")
+        )))]
+        self.thread.unpark();
     }
 }
 

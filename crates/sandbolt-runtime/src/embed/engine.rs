@@ -29,12 +29,6 @@ impl EvalOptions {
         self
     }
 
-    /// Evaluates the source as a module when enabled, rather than a script.
-    pub fn with_module(mut self, module: bool) -> Self {
-        self.0.module = module;
-        self
-    }
-
     /// Sets whether Annex B web-compatibility syntax is accepted.
     pub fn with_annex_b(mut self, annex_b: bool) -> Self {
         self.0.annex_b = annex_b;

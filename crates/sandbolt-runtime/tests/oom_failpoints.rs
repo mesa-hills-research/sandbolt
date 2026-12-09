@@ -277,14 +277,20 @@ fn run_sweep(case: SweepCase) {
         );
 
         // Retrying a failed module on the recovered engine must never panic or
-        // surface corrupted module state (only clean success or cached OOM).
+        // surface corrupted module state. A module that failed before it ran
+        // runs cleanly, and one that ran keeps its name. The jobs report an
+        // out-of-memory error that a waiting module recorded.
         if case.module {
             let retry = engine.eval(case.source, eval_opts.clone());
             let jobs = engine.run_jobs();
             let value = engine.eval_to_string("result", base_opts.clone());
             match (&retry, &jobs, &value) {
                 (Ok(()), Ok(()), Ok(v)) if v == "42" => {}
-                (Err(EngineError::OutOfMemory { .. }), Ok(()), Ok(v)) if v == "0" => {}
+                (
+                    Err(EngineError::Failed(why)),
+                    Ok(()) | Err(EngineError::OutOfMemory { .. }),
+                    Ok(v),
+                ) if v == "0" && why.ends_with("is already loaded") => {}
                 (Ok(()), Err(EngineError::OutOfMemory { .. }), Ok(v)) if v == "0" => {}
                 other => panic!(
                     "{} failpoint {k}: unexpected module retry state {other:?}",

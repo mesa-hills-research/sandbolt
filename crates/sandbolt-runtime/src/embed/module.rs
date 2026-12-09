@@ -6,8 +6,8 @@ use crate::atom::PropKey;
 use crate::ledger::TrackedVec;
 use crate::root::Handle;
 
-use super::value::IntoJs;
-use super::{JsError, JsResult, Scope};
+use super::value::{FromJs, IntoJs};
+use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()> + Send + Sync;
 
@@ -28,8 +28,7 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 /// use std::sync::Arc;
 ///
 /// use sandbolt_runtime::embed::{
-///     EvalOptions, Engine, ModuleLoader, ModuleRequest, ResolvedModule,
-///     SyntheticModule,
+///     Engine, ModuleLoader, ModuleRequest, ResolvedModule, SyntheticModule,
 /// };
 ///
 /// struct Host;
@@ -54,10 +53,9 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 ///
 /// let mut engine = Engine::new().unwrap();
 /// engine.set_module_loader(Arc::new(Host));
-/// let source = "import { add, version } from 'host:math'; globalThis.out = add(2, 3) + ' ' + version;";
-/// engine.eval(source, EvalOptions::default().with_module(true)).unwrap();
-/// engine.run_jobs().unwrap();
-/// assert_eq!(engine.eval_to_string("out", EvalOptions::default()).unwrap(), "5 1.0");
+/// let source = "import { add, version } from 'host:math'; export const out = add(2, 3) + ' ' + version;";
+/// let out = engine.eval_module_with("main.js", source, |scope, exports| scope.get::<String>(exports, "out"));
+/// assert_eq!(out.unwrap(), "5 1.0");
 /// ```
 #[derive(Clone)]
 pub struct SyntheticModule(Arc<Build>);
@@ -133,5 +131,73 @@ impl<'s> ModuleExports<'s> {
 
     pub(crate) fn entries(&self) -> &[(PropKey, Handle<'s>)] {
         &self.entries
+    }
+}
+
+impl Engine {
+    /// Runs `source` as the module `name` and reads the namespace object that
+    /// holds its exports as `T`. See [`Self::eval_module_with`].
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.eval_module::<()>("setup.js", "globalThis.ready = true").unwrap();
+    /// ```
+    pub fn eval_module<T: for<'s> FromJs<'s>>(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<T, EngineError> {
+        self.eval_module_with(name, source, |scope, exports| scope.from_js(exports))
+    }
+
+    /// Runs `source` as the module `name`, waits for its top-level await to
+    /// finish, and passes the namespace object that holds its exports to
+    /// `read` in a scope.
+    ///
+    /// The name is the module's identity in the engine, so other modules
+    /// and `import()` reach the same module by it. A name the engine already
+    /// holds, for a module the host ran or one an import loaded, gives
+    /// [`EngineError::Failed`] and runs nothing. A module that fails to
+    /// parse or link isn't kept, so its name can be used again, while one
+    /// that threw is kept with its error, as JavaScript keeps it for every
+    /// later import.
+    ///
+    /// While a top-level await waits, the engine runs jobs and applies
+    /// settlements, and waits for a [`PromiseResolver`] that another thread
+    /// holds, as [`PromiseFuture`] does. A rejection that ends it is
+    /// [`EngineError::Thrown`].
+    ///
+    /// [`PromiseResolver`]: crate::embed::PromiseResolver
+    /// [`PromiseFuture`]: crate::embed::PromiseFuture
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let source = "export const answer = await Promise.resolve(42)";
+    /// let answer = engine.eval_module_with("main.js", source, |scope, exports| {
+    ///     scope.get::<f64>(exports, "answer")
+    /// });
+    /// assert_eq!(answer, Ok(42.0));
+    ///
+    /// let again = engine.eval_module::<()>("main.js", "export const answer = 0");
+    /// assert!(matches!(again, Err(EngineError::Failed(_))));
+    /// ```
+    pub fn eval_module_with<R>(
+        &mut self,
+        name: &str,
+        source: &str,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
+        let (pending, exports) = self.0.start_module(name, source)?;
+        if let Some(pending) = pending {
+            self.await_promise(pending, |_, _| Ok(())).block()?;
+        }
+        self.0.scope_public(|scope| {
+            let exports = scope.load_persistent(&exports)?;
+            read(scope, exports)
+        })
     }
 }

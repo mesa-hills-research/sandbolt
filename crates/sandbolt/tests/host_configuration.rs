@@ -67,12 +67,10 @@ fn a_loader_can_supply_a_source_only_module() {
     let mut engine = Engine::new().unwrap();
     engine.set_module_loader(Arc::new(Loader));
     engine
-        .eval(
+        .eval_module::<()>(
+            "main.js",
             "import source rules from 'example:rules';\n\
              globalThis.source = Object.prototype.toString.call(rules);",
-            EvalOptions::default()
-                .with_module(true)
-                .with_filename("main.js"),
         )
         .unwrap();
     assert_eq!(read(&mut engine, "source"), "[object Rules]");

@@ -12,6 +12,7 @@
 - An uncaught stack overflow returns `EngineError::StackOverflow` rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too. Each limit's variant, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever `Error.stackTraceLimit` says, and none where no script ran. Match them as `EngineError::OutOfMemory { .. }`.
 - `Engine::set_deadline` stops calls once a time has passed on the engine's clock, with no watchdog thread, and the call returns `EngineError::DeadlineExceeded`. The deadline stands for later calls until `set_deadline` or `clear_deadline`.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
+- `Engine::eval_module(name, source)` runs a module and reads its namespace as a Rust type, and `eval_module_with` lends a scope with the namespace, so a host reads exports directly. Both return once the module's top-level await has finished. They replace `EvalOptions::with_module`, and compiled modules go with it.
 
 ### WebAssembly
 
@@ -24,6 +25,7 @@
 
 ### Fixes
 
+- Evaluating a module under a name the engine already holds returns `EngineError::Failed` and runs nothing, and imports of the name keep giving the first module. It used to return success with the first module in place, so a second unnamed module, changed source or a fix for a module that threw never ran. A module that fails to parse or link leaves its name free.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 
 ## 0.2.0 (2026-12-02)
