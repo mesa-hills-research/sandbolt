@@ -1118,6 +1118,24 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
 }
 
 #[test]
+fn a_reader_can_hold_state_that_stays_on_its_thread() {
+    let mut engine = Engine::new().unwrap();
+    let promise = engine
+        .eval_with("Promise.resolve(5)", EvalOptions::default(), persist)
+        .unwrap();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let into = seen.clone();
+    engine
+        .await_promise_with(promise, move |scope, value| {
+            into.set(scope.from_js::<u32>(value)?);
+            Ok(())
+        })
+        .wait()
+        .unwrap();
+    assert_eq!(seen.get(), 5);
+}
+
+#[test]
 fn awaiting_ends_when_nothing_can_settle_the_promise() {
     let mut engine = Engine::new().unwrap();
     let options = EvalOptions::default;

@@ -157,7 +157,7 @@
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
-//! | Await a script's promise in Rust | [`Engine::await_promise`] and [`PromiseFuture::wait`], or `.await` on any executor |
+//! | Await a script's promise in Rust | [`Engine::await_promise`], then `wait()` or `.await` on the [`PromiseFuture`] |
 //! | Run a module and read its exports | [`Engine::eval_module`], [`Engine::eval_module_with`] |
 //! | Supply imported modules, from source or from Rust values | [`EngineBuilder::module_loader`] with a [`ModuleLoader`] returning a [`ModuleSource`] |
 //! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |

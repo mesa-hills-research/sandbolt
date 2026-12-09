@@ -1,6 +1,7 @@
 //! Promises made and settled from Rust, and promises awaited as futures.
 
 use std::future::Future;
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -457,13 +458,10 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     scope.call(function, this, &[value]).map(drop)
 }
 
-/// Reads a fulfilled promise's value in a scope.
-type Read<'e, T> = Box<dyn for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T> + Send + 'e>;
-
 /// Waits for a promise to settle, driving its engine, and reads its value.
 /// [`Engine::await_promise`] and [`Engine::await_promise_with`] make one.
-/// Call [`wait`](Self::wait) to block the thread until the promise settles,
-/// or `.await` it in async Rust on any executor.
+/// Call `wait()` to block the thread until the promise settles, on targets
+/// with threads, or `.await` it in async Rust on any executor.
 ///
 /// Each poll applies queued settlements and runs pending jobs, as
 /// [`Engine::run_jobs`] does, until the promise settles or nothing is
@@ -485,14 +483,24 @@ type Read<'e, T> = Box<dyn for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResul
 /// engine.run_jobs().unwrap();
 /// drop(future);
 /// ```
+///
+/// `T` is the type the value is read as. `F` is the reader that
+/// [`Engine::await_promise_with`] took, and the future is `Send` when it is.
 #[must_use = "a future does nothing unless polled or waited on"]
-pub struct PromiseFuture<'e, T> {
+pub struct PromiseFuture<'e, T, F = for<'s> fn(&mut Scope<'s>, Handle<'s>) -> JsResult<T>> {
     engine: &'e mut Engine,
     promise: Persistent,
-    read: Option<Read<'e, T>>,
+    read: Option<F>,
+    value: PhantomData<fn() -> T>,
 }
 
-impl<T> Drop for PromiseFuture<'_, T> {
+// A future that reads a Rust type can move to another executor's thread.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<PromiseFuture<'static, u32>>();
+};
+
+impl<T, F> Drop for PromiseFuture<'_, T, F> {
     /// Gives up the stored waker, since nothing waits on it any more.
     fn drop(&mut self) {
         let settlements = self.engine.0.runtime().adapters.settlements.clone();
@@ -503,13 +511,19 @@ impl<T> Drop for PromiseFuture<'_, T> {
     }
 }
 
-impl<T> std::fmt::Debug for PromiseFuture<'_, T> {
+impl<T, F> std::fmt::Debug for PromiseFuture<'_, T, F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PromiseFuture").finish_non_exhaustive()
     }
 }
 
-impl<T> Future for PromiseFuture<'_, T> {
+// The future never pins the reader in place, so it can move between polls.
+impl<T, F> Unpin for PromiseFuture<'_, T, F> {}
+
+impl<T, F> Future for PromiseFuture<'_, T, F>
+where
+    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T>,
+{
     type Output = Result<T, EngineError>;
 
     /// # Panics
@@ -527,7 +541,10 @@ impl<T> Future for PromiseFuture<'_, T> {
     }
 }
 
-impl<T> PromiseFuture<'_, T> {
+impl<T, F> PromiseFuture<'_, T, F>
+where
+    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T>,
+{
     /// Blocks the thread until the promise settles, and returns its value
     /// or its rejection. While nothing is left to run it parks the thread
     /// until a [`PromiseResolver`] on another thread settles something or
@@ -632,7 +649,7 @@ impl Wake for Signal {
 
 impl Engine {
     /// Returns a future that drives the engine until `promise` settles and
-    /// reads its value as `T`. [`PromiseFuture::wait`] blocks for it, and
+    /// reads its value as `T`. `PromiseFuture::wait` blocks for it, and
     /// `.await` waits in async Rust. A rejection becomes
     /// [`EngineError::Thrown`] with the reason's message and frames. A value
     /// that isn't a promise is resolved into one first, as `await` does, so
@@ -651,7 +668,7 @@ impl Engine {
         &mut self,
         promise: Persistent,
     ) -> PromiseFuture<'_, T> {
-        self.await_promise_with(promise, |scope, value| scope.from_js(value))
+        self.await_promise_with(promise, read_as::<T>)
     }
 
     /// Returns a future that drives the engine until `promise` settles and
@@ -669,15 +686,24 @@ impl Engine {
     ///     .wait();
     /// assert_eq!(items, Ok(vec![3, 4]));
     /// ```
-    pub fn await_promise_with<'e, T>(
-        &'e mut self,
+    pub fn await_promise_with<T, F>(
+        &mut self,
         promise: Persistent,
-        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T> + Send + 'e,
-    ) -> PromiseFuture<'e, T> {
+        read: F,
+    ) -> PromiseFuture<'_, T, F>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T>,
+    {
         PromiseFuture {
             engine: self,
             promise,
-            read: Some(Box::new(read)),
+            read: Some(read),
+            value: PhantomData,
         }
     }
+}
+
+/// Reads a value as `T`, the reader of [`Engine::await_promise`].
+fn read_as<'s, T: for<'a> FromJs<'a>>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<T> {
+    scope.from_js(value)
 }
