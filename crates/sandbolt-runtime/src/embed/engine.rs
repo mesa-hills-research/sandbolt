@@ -133,6 +133,36 @@ impl Engine {
         self.0.clear_interrupt();
     }
 
+    /// Stops calls once `after` has passed from now on the engine's clock.
+    /// A script past the deadline stops as an interrupt stops it, with no
+    /// `catch` or `finally`, and the call returns
+    /// [`EngineError::DeadlineExceeded`]. The deadline stands for later calls,
+    /// which also return that error, until the host sets another or calls
+    /// [`Self::clear_deadline`]. The engine judges it at the polls an
+    /// interrupt uses, so it needs no thread. Under a clock that stands
+    /// still, such as [`FixedClock`](super::FixedClock), it never comes.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.set_deadline(Duration::from_millis(20));
+    /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    /// assert_eq!(looped, Err(EngineError::DeadlineExceeded));
+    /// engine.clear_deadline();
+    /// assert_eq!(engine.eval_to_string("1 + 1", EvalOptions::default()).unwrap(), "2");
+    /// ```
+    pub fn set_deadline(&mut self, after: std::time::Duration) {
+        self.0.set_deadline(after);
+    }
+
+    /// Removes the deadline, so calls run without one.
+    pub fn clear_deadline(&mut self) {
+        self.0.clear_deadline();
+    }
+
     /// Sets the function polled while code runs. Returning `true` stops execution.
     /// The engine polls it every thousand backward jumps or calls, after each
     /// garbage collection, and within long built-ins.

@@ -2056,3 +2056,89 @@ fn a_clock_that_panics_as_it_is_set_leaves_the_old_one() {
         Ok("0,30".into())
     );
 }
+
+/// A clock whose monotonic time moves `step` milliseconds each read.
+struct Stepping {
+    now: u64,
+    step: u64,
+}
+
+impl Clock for Stepping {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+    }
+    fn monotonic(&mut self) -> std::time::Duration {
+        self.now += self.step;
+        std::time::Duration::from_millis(self.now)
+    }
+}
+
+#[test]
+fn a_deadline_ends_calls_until_it_is_cleared() {
+    use std::time::Duration;
+    let mut engine = Engine::builder()
+        .clock(Stepping { now: 0, step: 1 })
+        .build()
+        .unwrap();
+    let options = EvalOptions::default;
+    engine.set_deadline(Duration::from_millis(50));
+    assert_eq!(
+        engine.eval(
+            "try { for (;;) {} } finally { globalThis.ran = true; }",
+            options()
+        ),
+        Err(EngineError::DeadlineExceeded)
+    );
+    // The deadline stands, for scripts and for jobs.
+    assert_eq!(
+        engine.eval("1", options()),
+        Err(EngineError::DeadlineExceeded)
+    );
+    assert_eq!(engine.run_jobs(), Err(EngineError::DeadlineExceeded));
+    engine.clear_deadline();
+    assert_eq!(
+        engine.eval_to_string("typeof ran", options()),
+        Ok("undefined".into())
+    );
+    // A new deadline counts from when it's set.
+    engine.set_deadline(Duration::from_secs(3600));
+    assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
+    engine.set_deadline(Duration::ZERO);
+    assert_eq!(
+        engine.eval("1", options()),
+        Err(EngineError::DeadlineExceeded)
+    );
+}
+
+#[test]
+fn an_interrupt_before_the_deadline_is_an_interrupt() {
+    use std::time::Duration;
+    let mut engine = Engine::new().unwrap();
+    engine.set_deadline(Duration::from_secs(3600));
+    let stop = engine.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        stop.interrupt();
+    });
+    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    watchdog.join().unwrap();
+    assert_eq!(looped, Err(EngineError::Interrupted));
+}
+
+#[test]
+fn a_deadline_never_comes_on_a_clock_that_stands_still() {
+    use std::time::Duration;
+    let mut engine = Engine::builder()
+        .clock(FixedClock::new(std::time::UNIX_EPOCH))
+        .build()
+        .unwrap();
+    engine.set_deadline(Duration::from_millis(1));
+    let stop = engine.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        stop.interrupt();
+    });
+    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    watchdog.join().unwrap();
+    assert_eq!(looped, Err(EngineError::Interrupted));
+}

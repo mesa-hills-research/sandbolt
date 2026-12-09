@@ -10,6 +10,7 @@
 - `heap_bytes()` is now `heap_used()`, beside `heap_limit()`.
 - `EngineError` and `Frame` are `#[non_exhaustive]`. `EngineError::Thrown` holds an `Exception` with the error's `name`, `message` and `frames`, and displays as `TypeError: bad input`. Match `EngineError::Thrown(exception)` and read `exception.name` and `exception.message` where you read the combined `message` before.
 - An uncaught stack overflow returns `EngineError::StackOverflow` with the frames where the stack ran out, rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too.
+- `Engine::set_deadline` stops calls once a time has passed on the engine's clock, with no watchdog thread, and the call returns `EngineError::DeadlineExceeded`. The deadline stands for later calls until `set_deadline` or `clear_deadline`.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
 
 ### WebAssembly

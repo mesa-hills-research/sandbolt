@@ -41,6 +41,24 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Deadlines
+
+`set_deadline` stops calls once a time has passed on the engine's clock, so a sandbox needs no watchdog thread, on wasm too. A script past it stops with no `catch` or `finally`, and the call returns `EngineError::DeadlineExceeded`. Later calls return it as well until the host sets another deadline or calls `clear_deadline`.
+
+```rust
+use std::time::Duration;
+
+use sandbolt::{Engine, EngineError, EvalOptions};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.set_deadline(Duration::from_millis(50));
+    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    assert_eq!(looped, Err(EngineError::DeadlineExceeded));
+    Ok(())
+}
+```
+
 ## WebAssembly
 
 On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:

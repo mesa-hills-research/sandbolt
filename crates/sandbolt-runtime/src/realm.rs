@@ -856,7 +856,7 @@ impl Runtime {
             #[cfg(feature = "gc_stress")]
             stress_countdown: 1,
         };
-        runtime.vm.start_clock(clock);
+        runtime.vm.interrupts.start_clock(clock);
         runtime.create_realm_inner(keep_building)?;
         if let Err(err) = runtime
             .vm

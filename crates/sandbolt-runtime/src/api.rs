@@ -170,31 +170,31 @@ pub struct EvalFailure {
 }
 
 /// What a host call returns, which a stop raised during the call turns
-/// into an interruption.
+/// into the stop's error.
 trait Outcome {
-    fn interrupted(self) -> Self;
+    fn stopped(self, error: EngineError) -> Self;
 }
 
 impl Outcome for () {
-    fn interrupted(self) {}
+    fn stopped(self, _: EngineError) {}
 }
 
 impl<T> Outcome for Result<T, EngineError> {
-    fn interrupted(self) -> Self {
-        Err(EngineError::Interrupted)
+    fn stopped(self, error: EngineError) -> Self {
+        Err(error)
     }
 }
 
 impl<T> Outcome for Result<T, EvalFailure> {
-    fn interrupted(self) -> Self {
+    fn stopped(self, error: EngineError) -> Self {
         let phase = self.as_ref().err().map_or(EvalPhase::Runtime, |e| e.phase);
-        Err(eval_failure(EngineError::Interrupted, phase, None, None))
+        Err(eval_failure(error, phase, None, None))
     }
 }
 
 impl<T> Outcome for Poll<Result<T, EngineError>> {
-    fn interrupted(self) -> Self {
-        Poll::Ready(Err(EngineError::Interrupted))
+    fn stopped(self, error: EngineError) -> Self {
+        Poll::Ready(Err(error))
     }
 }
 
@@ -284,7 +284,7 @@ impl JsEngine {
     /// system clock again with `None`. The engine's time goes on from the
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        self.runtime.vm.set_clock(clock);
+        self.runtime.vm.interrupts.set_clock(clock);
     }
 
     /// Sets where `Math.random` draws from, or the engine's own stream again
@@ -426,12 +426,22 @@ impl JsEngine {
         self.runtime.vm.interrupts.clear_requests();
     }
 
+    /// Stops calls once `after` has passed on the engine's clock.
+    pub fn set_deadline(&mut self, after: std::time::Duration) {
+        self.runtime.vm.interrupts.set_deadline(after);
+    }
+
+    pub fn clear_deadline(&mut self) {
+        self.runtime.vm.interrupts.clear_deadline();
+    }
+
     /// Runs one call from the host, the only place that settles how it
     /// ends. A stop left from an earlier call is forgotten. A host panic that
     /// stopped the script resumes here, after the VM has unwound, so the
     /// engine stays usable. Otherwise a stop raised during the call, at any
-    /// poll, makes the call return [`EngineError::Interrupted`], even if the
-    /// code it ran finished.
+    /// poll, makes the call return its error, [`EngineError::Interrupted`]
+    /// or [`EngineError::DeadlineExceeded`], even if the code it ran
+    /// finished.
     fn entry<T: Outcome>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.runtime.vm.interrupts.begin();
         let ledger = self.runtime.heap.ledger.clone();
@@ -446,10 +456,9 @@ impl JsEngine {
             std::panic::resume_unwind(payload);
         }
         let result = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-        if interrupts.raised() {
-            result.interrupted()
-        } else {
-            result
+        match interrupts.stop() {
+            Some(stop) => result.stopped(stop.error()),
+            None => result,
         }
     }
 
