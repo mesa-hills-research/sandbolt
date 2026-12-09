@@ -73,6 +73,19 @@ impl fmt::Display for Outcome {
 /// script's `print` output. A run that never returns is left to the
 /// caller's own timeout, since nothing in the process can end it.
 pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'static) -> Outcome {
+    run_with(source, limits, |engine| {
+        engine.set_print_callback(Box::new(print));
+        Ok(())
+    })
+}
+
+/// Runs `source` like [`run`], in an engine that `setup` prepares first,
+/// for a harness that installs its own globals.
+pub fn run_with(
+    source: &str,
+    limits: Limits,
+    setup: impl FnOnce(&mut Engine) -> Result<(), EngineError>,
+) -> Outcome {
     let built = Engine::builder()
         .heap_limit(limits.heap)
         .stack_limit(limits.stack)
@@ -83,7 +96,9 @@ pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'stati
         Ok(engine) => engine,
         Err(error) => return Outcome::Stopped(error),
     };
-    engine.set_print_callback(Box::new(print));
+    if let Err(error) = setup(&mut engine) {
+        return Outcome::Stopped(error);
+    }
     let stop = engine.interrupt_handle();
     let (done, finished) = mpsc::channel::<()>();
     let deadline = limits.deadline;
@@ -105,22 +120,39 @@ pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'stati
     let returned = Instant::now();
     drop(done);
     let asked = watchdog.join().ok().flatten();
-    // The engine drops outside catch_unwind on purpose, as a host's would.
-    drop(engine);
-    match result {
+    let outcome = match result {
         Err(payload) => Outcome::Panicked(panic_message(&*payload)),
-        Ok(result) => {
-            if let Some(asked) = asked {
-                let late = returned.saturating_duration_since(asked);
-                if late > limits.grace {
-                    return Outcome::Late(late);
-                }
+        Ok(result) => match asked {
+            Some(asked) if returned.saturating_duration_since(asked) > limits.grace => {
+                Outcome::Late(returned.saturating_duration_since(asked))
             }
-            match result {
+            _ => match result {
                 Ok(()) => Outcome::Completed,
                 Err(error) => Outcome::Stopped(error),
-            }
+            },
+        },
+    };
+    if matches!(outcome, Outcome::Panicked(_)) {
+        // A panic leaves the engine in no promised state. A host drops it.
+        drop(engine);
+        return outcome;
+    }
+    // However the run ended, the host may go on using the engine.
+    let aftermath = catch_unwind(AssertUnwindSafe(|| {
+        engine.clear_interrupt();
+        // The script's pending jobs stay queued, since they may never end.
+        let _ = engine.eval_to_string("[typeof Object, 1 + 1].join()", EvalOptions::default());
+        engine.collect_garbage();
+        engine.heap_used()
+    }));
+    // The engine drops outside catch_unwind on purpose, as a host's would.
+    drop(engine);
+    match aftermath {
+        Err(payload) => {
+            let message = panic_message(&*payload);
+            Outcome::Panicked(format!("after the run ({outcome}): {message}"))
         }
+        Ok(_) => outcome,
     }
 }
 
