@@ -100,13 +100,17 @@ Running out of stack throws a RangeError that a script can catch. If it doesn't,
 
 ## Running out of memory
 
-A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call ran out of memory. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
+A call that reaches the heap cap ends with `EngineError::OutOfMemory`. No `catch` or `finally` runs, and the engine stays usable. `EngineBuilder::catchable_out_of_memory(true)` gives scripts the `InternalError: out of memory` to catch instead, and `out_of_memory_count` still tells the host that a call ran out. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
 
 ```rust
 use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
+    let refused = engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default());
+    assert_eq!(refused, Err(EngineError::OutOfMemory));
+
+    let mut engine = Engine::builder().catchable_out_of_memory(true).build()?;
     let before = engine.out_of_memory_count();
     engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default())?;
     assert_eq!(engine.out_of_memory_count(), before + 1);

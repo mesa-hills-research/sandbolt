@@ -426,6 +426,12 @@ impl JsEngine {
         self.runtime.vm.interrupts.clear_requests();
     }
 
+    /// Sets whether running out of memory ends the call, which no script can
+    /// catch, rather than throwing the out-of-memory error.
+    pub fn set_out_of_memory_stops(&mut self, stops: bool) {
+        self.runtime.vm.oom_stops = stops;
+    }
+
     /// Stops calls once `after` has passed on the engine's clock.
     pub fn set_deadline(&mut self, after: std::time::Duration) {
         self.runtime.vm.interrupts.set_deadline(after);

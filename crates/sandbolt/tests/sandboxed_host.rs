@@ -1032,7 +1032,7 @@ fn waiting_for_a_tool_isnt_computing() {
 }
 
 #[test]
-fn the_heap_cap_ends_a_run_and_code_may_catch_it() {
+fn the_heap_cap_ends_a_run_even_inside_a_try() {
     let mut small = limits(Duration::from_secs(20));
     small.heap_bytes = 32 * MB;
     let ran = run_with(
@@ -1052,7 +1052,11 @@ fn the_heap_cap_ends_a_run_and_code_may_catch_it() {
         small,
         Arc::default(),
     );
-    assert_eq!(returned(&ran), "threw out of memory");
+    assert!(
+        matches!(&ran.done.ended, Ended::OutOfMemory { .. }),
+        "{:?}",
+        ran.done.ended
+    );
 }
 
 #[test]

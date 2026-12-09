@@ -218,7 +218,7 @@ impl Engine {
     /// ```
     /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = Engine::new().unwrap();
+    /// let mut engine = Engine::builder().catchable_out_of_memory(true).build().unwrap();
     /// let before = engine.out_of_memory_count();
     /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
     /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
@@ -309,6 +309,7 @@ pub struct EngineBuilder {
     limits: EngineLimits,
     clock: Option<Box<dyn Clock>>,
     random: Option<Random>,
+    catchable_out_of_memory: bool,
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
     locale: Option<String>,
@@ -332,7 +333,9 @@ impl std::fmt::Debug for EngineBuilder {
 
 impl EngineBuilder {
     /// Caps the bytes the heap may hold, 64 MiB unless set. Strings, objects,
-    /// compiled code and buffers all count, and so do host charges.
+    /// compiled code and buffers all count, and so do host charges. A call
+    /// that runs out ends with [`EngineError::OutOfMemory`], with no `catch`
+    /// or `finally` run, unless [`Self::catchable_out_of_memory`] says so.
     pub fn heap_limit(mut self, bytes: usize) -> Self {
         self.limits.heap_bytes = bytes;
         self
@@ -342,6 +345,15 @@ impl EngineBuilder {
     /// set. A script that runs past it gets a RangeError.
     pub fn stack_limit(mut self, bytes: usize) -> Self {
         self.limits.stack_bytes = bytes;
+        self
+    }
+
+    /// Lets scripts catch the error for running out of memory, as
+    /// `InternalError: out of memory`, rather than ending the call with
+    /// [`EngineError::OutOfMemory`]. A script can then recover, and
+    /// [`Engine::out_of_memory_count`] still tells the host it happened.
+    pub fn catchable_out_of_memory(mut self, catchable: bool) -> Self {
+        self.catchable_out_of_memory = catchable;
         self
     }
 
@@ -398,6 +410,7 @@ impl EngineBuilder {
             ));
         }
         let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
+        engine.set_out_of_memory_stops(!self.catchable_out_of_memory);
         match self.random {
             Some(Random::Seed(seed)) => engine.seed_random(seed),
             Some(Random::Source(source)) => engine.set_random_source(Some(source)),

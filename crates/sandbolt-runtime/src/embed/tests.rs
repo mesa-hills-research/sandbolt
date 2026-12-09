@@ -627,14 +627,29 @@ fn long_arrays_convert_without_growing_the_root_stack() {
 
 #[test]
 fn a_vast_sparse_array_runs_out_of_heap_not_host_memory() {
-    eval("const a = []; a.length = 4e9; a", |scope, sparse| {
-        let error = scope.from_js::<Vec<Option<u64>>>(sparse).unwrap_err();
-        assert!(error.is_thrown());
-        let exception = scope.take_exception()?.unwrap();
-        let message = scope.to_string(exception)?;
-        assert_eq!(message, "InternalError: out of memory");
-        Ok(())
-    });
+    let mut engine = Engine::builder()
+        .catchable_out_of_memory(true)
+        .build()
+        .unwrap();
+    let read = engine.eval_with(
+        "const a = []; a.length = 4e9; a",
+        EvalOptions::default(),
+        |scope, sparse| {
+            let error = scope.from_js::<Vec<Option<u64>>>(sparse).unwrap_err();
+            assert!(error.is_thrown());
+            let exception = scope.take_exception()?.unwrap();
+            scope.to_string(exception)
+        },
+    );
+    assert_eq!(read, Ok("InternalError: out of memory".into()));
+    // By default, running out ends the call.
+    let mut engine = Engine::new().unwrap();
+    let read = engine.eval_with(
+        "const a = []; a.length = 4e9; a",
+        EvalOptions::default(),
+        |scope, sparse| scope.from_js::<Vec<Option<u64>>>(sparse),
+    );
+    assert_eq!(read, Err(EngineError::OutOfMemory));
 }
 
 #[test]
@@ -850,6 +865,7 @@ fn new_typed_array_validates_like_the_constructor() {
 fn buffers_over_the_heap_cap_throw_the_out_of_memory_error() {
     let mut engine = Engine::builder()
         .heap_limit(2 * 1024 * 1024)
+        .catchable_out_of_memory(true)
         .build()
         .unwrap();
     let samples = vec![0.5_f64; 1024 * 1024];
@@ -1854,7 +1870,11 @@ fn a_builder_reports_a_bad_setting() {
 /// by a script or through promises, doesn't count again.
 #[test]
 fn the_out_of_memory_count_counts_each_refusal_once() {
-    let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
+    let mut engine = Engine::builder()
+        .heap_limit(1 << 20)
+        .catchable_out_of_memory(true)
+        .build()
+        .unwrap();
     let mut run = |script: &str| {
         let before = engine.out_of_memory_count();
         let result = engine
@@ -2141,4 +2161,44 @@ fn a_deadline_never_comes_on_a_clock_that_stands_still() {
     let looped = engine.eval("for (;;) {}", EvalOptions::default());
     watchdog.join().unwrap();
     assert_eq!(looped, Err(EngineError::Interrupted));
+}
+
+/// By default the heap cap ends the call. No `catch` or `finally` runs, the
+/// count still moves, and the engine stays usable.
+#[test]
+fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
+    let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
+    let options = EvalOptions::default;
+    let fill = "globalThis.ran = []; \
+        try { const a = []; for (;;) a.push({}); } \
+        catch { ran.push('catch'); } finally { ran.push('finally'); }";
+    for script in [fill, "try { new ArrayBuffer(1e9); } catch { 'caught' }"] {
+        let before = engine.out_of_memory_count();
+        assert_eq!(
+            engine.eval(script, options()),
+            Err(EngineError::OutOfMemory)
+        );
+        assert_eq!(engine.out_of_memory_count(), before + 1);
+    }
+    assert_eq!(
+        engine.eval_to_string("ran.join()", options()),
+        Ok(String::new())
+    );
+    // A promise job that runs out ends the call that runs it.
+    engine
+        .eval(
+            "Promise.resolve().then(() => new ArrayBuffer(1e9));",
+            options(),
+        )
+        .unwrap();
+    assert_eq!(engine.run_jobs(), Err(EngineError::OutOfMemory));
+    // A host scope sees the stop as an error it can't catch, and the call
+    // reports the cap.
+    let scoped = engine.scope(|scope| {
+        let error = scope.new_array_buffer(&vec![0; 4 << 20]).unwrap_err();
+        assert!(!error.is_thrown());
+        Err::<(), _>(error)
+    });
+    assert_eq!(scoped, Err(EngineError::OutOfMemory));
+    assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
 }

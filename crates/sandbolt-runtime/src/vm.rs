@@ -615,6 +615,9 @@ pub(crate) enum Stop {
     Interrupt,
     /// The engine's deadline passed.
     Deadline,
+    /// The heap cap or the system allocator refused memory, and the engine
+    /// ends the call rather than throw an error a script could catch.
+    OutOfMemory,
 }
 
 impl Stop {
@@ -623,6 +626,7 @@ impl Stop {
         match self {
             Self::Interrupt => crate::EngineError::Interrupted,
             Self::Deadline => crate::EngineError::DeadlineExceeded,
+            Self::OutOfMemory => crate::EngineError::OutOfMemory,
         }
     }
 }
@@ -729,6 +733,12 @@ impl Interrupts {
         self.running = false;
     }
 
+    /// Whether a host call is running code.
+    #[inline]
+    pub(crate) fn running(&self) -> bool {
+        self.running
+    }
+
     /// Whether the code a host call runs must stop.
     #[inline]
     pub(crate) fn stopping(&self) -> bool {
@@ -770,7 +780,7 @@ impl Interrupts {
     }
 
     /// Records a stop and why, unless one was already recorded.
-    fn raise_for(&mut self, stop: Stop) {
+    pub(crate) fn raise_for(&mut self, stop: Stop) {
         if self.raised.is_none() {
             self.raised = Some(stop);
             self.refresh();
@@ -1033,6 +1043,9 @@ pub struct VmState {
     /// How many refused allocations or compiles have ended in the
     /// out-of-memory error since the engine started.
     pub(crate) oom_count: u64,
+    /// Whether running out of memory ends the call, as an interrupt does,
+    /// rather than throwing the out-of-memory error.
+    pub(crate) oom_stops: bool,
     pub(crate) stack_capture: Option<(Value, Option<Value>)>,
     pub(crate) interrupts: Interrupts,
     pub can_block: bool,
@@ -1058,6 +1071,7 @@ impl VmState {
             exception: None,
             oom_thrown: false,
             oom_count: 0,
+            oom_stops: false,
             stack_capture: None,
             interrupts: Interrupts::new(),
             can_block: false,
