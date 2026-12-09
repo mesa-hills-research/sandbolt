@@ -166,7 +166,7 @@ fn build_stack_inner(
     save_frames: Option<ObjId>,
 ) -> JsResult<Value> {
     let value = ctx.realm().error_stack_limit;
-    let overflow = target == Value::object(ctx.realm().stack_error.object);
+    let overflow = ctx.heap().emergency_kind(target) == Some(ErrorKind::Range);
     let limit = if let Some(n) = value.as_number() {
         n
     } else if overflow {
@@ -472,11 +472,16 @@ fn host_frame(heap: &Heap, frame: &ErrorFrame) -> Option<crate::Frame> {
     })
 }
 
+/// The frames an error saved when its stack was captured, as many as
+/// `Error.stackTraceLimit` allowed, or `None` for a value that captured none.
 pub(crate) fn saved_frames(ctx: &ExecCtx<'_, '_>, error: Value) -> Option<Vec<crate::Frame>> {
     let id = error.as_object()?;
     let ObjectData::Error(data) = &ctx.heap().object(id).data else {
         return None;
     };
+    if data.stack == Value::UNDEFINED {
+        return None;
+    }
     Some(
         data.frames
             .iter()

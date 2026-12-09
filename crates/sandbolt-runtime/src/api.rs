@@ -1255,10 +1255,10 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
     let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
     let result = runtime.with_scope(runtime.default_realm(), |ctx| {
         let handle = ctx.root(value)?;
-        if let Some(origin) = exec::saved_frames(ctx, value)
-            && !origin.is_empty()
-        {
-            frames = origin;
+        // An error keeps the frames its capture saved, even none, as when
+        // `Error.stackTraceLimit` is 0.
+        if let Some(saved) = exec::saved_frames(ctx, value) {
+            frames = saved;
         }
         if overflow {
             return Ok(None);
