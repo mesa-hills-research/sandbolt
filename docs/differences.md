@@ -8,7 +8,7 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 - Limits match V8 rather than QuickJS-ng. BigInts hold up to 1,073,741,760 bits (QuickJS-ng caps at 1,048,576), RegExp patterns hold up to 32,767 capture groups (QuickJS-ng caps at 254), and functions can contain more than 65,535 lexical scopes.
 - `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment runs to the end of the text, and text directly after whole minutes or seconds must start with a space, `Z` or an offset sign, so strings such as `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"` return `NaN` where QuickJS-ng parses them. Invalid ISO dates with day or month `00` are rejected.
 - `Date.prototype.getTimezoneOffset` preserves fractional minutes for historical offsets that include seconds (for example, Paris in 1890 returns `-9.35`, where QuickJS-ng and Node.js truncate to `-9`), and DST gaps and overlaps use full-second zone rules. Passing `NaN` or infinity to Date component setters stores `NaN` rather than leaving the previous time intact.
-- The RegExp matcher's backtracking state counts against the engine's stack budget (`EngineLimits::stack_bytes`), so a runaway pattern throws a catchable `RangeError` instead of stalling or overflowing the native stack. Long matches also poll `InterruptHandle`.
+- The RegExp matcher's backtracking state counts against the engine's stack budget (`EngineBuilder::stack_limit`), so a runaway pattern throws a catchable `RangeError` instead of stalling or overflowing the native stack. Long matches also poll `InterruptHandle`.
 - Several ECMA-262 edge cases match the current specification rather than QuickJS-ng v0.17.0. Mixed BigInt and Number relational comparisons compare mathematical values on negative operands. Powers of two use their shortest decimal spelling in number formatting and `JSON.stringify`. `JSON.parse` revivers receive `context.source` for the final value of a repeated key. `Array.prototype.sort` writes each occupied index with `Set` even when the same value is inherited at that index. Resized out-of-bounds typed-array views return `+0` for `byteLength` and `byteOffset` instead of throwing. Strict and sloppy assignments to arrays with non-writable `length`, and `Proxy` `[[DefineOwnProperty]]` and `[[Set]]` checks on non-configurable or non-extensible targets, follow ECMA-262 (see [differential test cases](../crates/sandbolt-runtime/tests/differential/README.md)).
 - Iterating `for (k in ta)` on an empty typed array whose prototype is an array visits the prototype's enumerable indexes, where QuickJS-ng and V8 filter them out. ECMA-262 leaves `for-in` behaviour with a typed array in the chain implementation-defined.
 - Functions with more than 65,535 parameters or 65,534 or more `var` declarations throw `InternalError: out of memory` during compilation instead of QuickJS-ng's `SyntaxError` (see [Open edge cases](#open-edge-cases)).
@@ -28,8 +28,8 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 | String length | 1,073,741,823 (`2^30 - 1`) code units | Exceeding the limit throws `RangeError` |
 | BigInt size | 1,073,741,760 bits | Matches V8 (QuickJS-ng caps at 1,048,576). Scratch space counts against the heap cap and long operations poll interrupts |
 | RegExp capture groups | 32,767 | Matches V8 (QuickJS-ng caps at 254) |
-| Default heap cap | 64 MiB | Configurable through `EngineLimits::heap_bytes` |
-| Default stack budget | 1 MiB | Configurable through `EngineLimits::stack_bytes` and shared with RegExp backtracking |
+| Default heap cap | 64 MiB | Configurable through `EngineBuilder::heap_limit` |
+| Default stack budget | 1 MiB | Configurable through `EngineBuilder::stack_limit` and shared with RegExp backtracking |
 
 ## Intl differences
 

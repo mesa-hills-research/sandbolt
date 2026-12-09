@@ -110,8 +110,8 @@ pub trait ModuleLoader: Send + Sync {
     /// use std::sync::Arc;
     ///
     /// use sandbolt_runtime::embed::{
-    ///     EngineLimits, EvalOptions, Handle, JsEngine, JsResult, ModuleLoader, ModuleRequest,
-    ///     ResolvedModule, Scope,
+    ///     Engine, EvalOptions, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule,
+    ///     Scope,
     /// };
     ///
     /// struct Files;
@@ -127,7 +127,7 @@ pub trait ModuleLoader: Send + Sync {
     ///     }
     /// }
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.set_module_loader(Arc::new(Files));
     /// let options = EvalOptions::default().with_module(true).with_filename("main.js");
     /// engine.eval("globalThis.meta = import.meta.url + ' ' + import.meta.main", options).unwrap();
@@ -150,8 +150,6 @@ pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
 pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
 /// Polled while a script runs. Returning `true` stops it uncatchably.
 pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
-/// Gives the current time, in place of the system clock.
-pub type Clock = Box<dyn FnMut() -> std::time::SystemTime + Send>;
 /// Gives 64 random bits for each `Math.random` call, in place of the
 /// engine's own stream.
 pub type RandomSource = Box<dyn FnMut() -> u64 + Send>;
@@ -213,14 +211,14 @@ pub struct JsEngine {
 /// A request stops the script the engine is running at its next poll, as
 /// the interrupt handler does. No `catch` or `finally` runs, and the call
 /// that ran the script returns [`EngineError::Interrupted`]. The request
-/// stands until [`clear_interrupt`](crate::embed::JsEngine::clear_interrupt),
+/// stands until [`clear_interrupt`](crate::embed::Engine::clear_interrupt),
 /// so it also stops later calls, including jobs a script left. Clearing
 /// disarms older handles so a watchdog left over from one task can't stop the next.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
+/// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let stop = engine.interrupt_handle();
 /// let watchdog = std::thread::spawn(move || {
 ///     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -284,7 +282,7 @@ impl JsEngine {
 
     /// Sets the clock the engine reads the current time from, or the
     /// system clock again with `None`.
-    pub fn set_clock(&mut self, clock: Option<Clock>) {
+    pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
         self.runtime.vm.clock = clock;
     }
 
@@ -292,6 +290,11 @@ impl JsEngine {
     /// with `None`.
     pub fn set_random_source(&mut self, source: Option<RandomSource>) {
         self.runtime.vm.random_source = source;
+    }
+
+    /// Seeds the engine's own `Math.random` stream.
+    pub fn seed_random(&mut self, seed: u64) {
+        self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {

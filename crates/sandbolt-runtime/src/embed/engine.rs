@@ -4,12 +4,11 @@ use crate::api;
 use crate::host::HostData;
 use crate::{EngineError, EngineLimits};
 
-use super::{JsResult, Scope};
+use super::{Clock, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
 use crate::api::{
-    Clock, HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback,
-    RandomSource, TimeZoneError,
+    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
 };
 use crate::root::Handle;
 
@@ -45,12 +44,33 @@ impl EvalOptions {
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
-pub struct JsEngine(pub(crate) api::JsEngine);
+pub struct Engine(pub(crate) api::JsEngine);
 
-impl JsEngine {
-    /// Starts an engine with the given heap and stack limits.
-    pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
-        api::JsEngine::new(limits).map(Self)
+impl Engine {
+    /// Starts an engine with a 64 MiB heap, a 1 MiB stack budget and the
+    /// system's clock. Use [`Self::builder`] for other settings.
+    pub fn new() -> Result<Self, EngineError> {
+        Self::builder().build()
+    }
+
+    /// Starts the settings for an engine, with the defaults of [`Self::new`].
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::builder()
+    ///     .heap_limit(16 << 20)
+    ///     .stack_limit(256 << 10)
+    ///     .random_seed(42)
+    ///     .time_zone("UTC")
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(engine.heap_limit(), 16 << 20);
+    /// let hours = engine.eval_to_string("new Date(0).getHours()", Default::default());
+    /// assert_eq!(hours.unwrap(), "0");
+    /// ```
+    pub fn builder() -> EngineBuilder {
+        EngineBuilder::default()
     }
 
     /// Evaluates a script or module, discarding its result. Call [`Self::run_jobs`]
@@ -144,9 +164,14 @@ impl JsEngine {
         self.0.can_block()
     }
 
-    /// Reports the engine's current heap use in bytes.
-    pub fn heap_bytes(&self) -> u64 {
-        self.0.heap_bytes()
+    /// The bytes the engine's heap holds now.
+    pub fn heap_used(&self) -> usize {
+        self.0.heap_bytes() as usize
+    }
+
+    /// The most bytes the engine's heap may hold.
+    pub fn heap_limit(&self) -> usize {
+        self.0.runtime().vm.limits.heap_bytes
     }
 
     /// Counts the times the engine ran out of memory since it started. Each
@@ -158,9 +183,9 @@ impl JsEngine {
     /// ran out of memory.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let before = engine.out_of_memory_count();
     /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
     /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
@@ -188,62 +213,35 @@ impl JsEngine {
         self.0.clear_time_zone();
     }
 
-    /// Sets the clock that `Date.now`, `Date()`, `new Date()`, the default
-    /// date of `Intl.DateTimeFormat` and `Temporal.Now` read, or the system
-    /// clock again with `None`. Only the instant counts; the time zone comes
-    /// from [`Self::set_time_zone`]. `performance.now` and the timeouts of
-    /// `Atomics.wait` and `Atomics.waitAsync` keep measuring real time. The
-    /// clock is called on the thread running JavaScript, as often as scripts
-    /// ask for the time, and a panic in it stops the script and resumes in
-    /// the host.
+    /// Replaces the clock the engine reads, which [`EngineBuilder::clock`]
+    /// set or which is the system's. Only the instant counts; the time zone
+    /// comes from [`Self::set_time_zone`]. The clock is called on the thread
+    /// running JavaScript, as often as scripts ask for the time, and a panic
+    /// in it stops the script and resumes in the host.
     ///
     /// ```
-    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use std::time::{Duration, SystemTime, UNIX_EPOCH};
     ///
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Clock, Engine, EvalOptions, SystemClock};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    /// let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    /// let mut ticks = 0;
-    /// engine.set_clock(Some(Box::new(move || {
-    ///     ticks += 1;
-    ///     start + Duration::from_millis(ticks)
-    /// })));
-    /// let options = EvalOptions::default;
-    /// assert_eq!(engine.eval_to_string("Date.now()", options()).unwrap(), "1700000000001");
-    /// let iso = engine.eval_to_string("new Date().toISOString()", options()).unwrap();
-    /// assert_eq!(iso, "2023-11-14T22:13:20.002Z");
+    /// struct Stopped(SystemTime);
+    /// impl Clock for Stopped {
+    ///     fn system_time(&mut self) -> SystemTime {
+    ///         self.0
+    ///     }
+    ///     fn monotonic(&mut self) -> Duration {
+    ///         Duration::ZERO
+    ///     }
+    /// }
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.set_clock(Stopped(UNIX_EPOCH + Duration::from_secs(1_700_000_000)));
+    /// let iso = engine.eval_to_string("new Date().toISOString()", EvalOptions::default());
+    /// assert_eq!(iso.unwrap(), "2023-11-14T22:13:20.000Z");
+    /// engine.set_clock(SystemClock);
     /// ```
-    pub fn set_clock(&mut self, clock: Option<Clock>) {
-        self.0.set_clock(clock);
-    }
-
-    /// Sets where `Math.random` draws from, or the engine's own randomly
-    /// seeded stream again with `None`. Each call takes 64 bits and keeps the
-    /// top 53, so a seeded generator makes scripts repeatable. The source is
-    /// called on the thread running JavaScript, and a panic in it stops the
-    /// script and resumes in the host.
-    ///
-    /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
-    ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    /// let mut state = 42_u64;
-    /// engine.set_random_source(Some(Box::new(move || {
-    ///     // SplitMix64, enough for a repeatable test.
-    ///     state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    ///     let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    ///     let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    ///     z ^ (z >> 31)
-    /// })));
-    /// let first = engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap();
-    /// assert_eq!(first, "0.7415648787718233");
-    /// engine.set_random_source(Some(Box::new(|| u64::MAX)));
-    /// let top = engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap();
-    /// assert_eq!(top, "0.9999999999999999");
-    /// ```
-    pub fn set_random_source(&mut self, source: Option<RandomSource>) {
-        self.0.set_random_source(source);
+    pub fn set_clock(&mut self, clock: impl Clock) {
+        self.0.set_clock(Some(Box::new(clock)));
     }
 
     /// Sets the locale used by new Intl objects. An invalid tag leaves the previous setting in place.
@@ -264,13 +262,122 @@ impl JsEngine {
     }
 }
 
+/// The settings an [`Engine`] starts with, from [`Engine::builder`]. A
+/// setting the engine reads as it starts, such as the clock, can only be
+/// given here.
+#[must_use]
+#[derive(Default)]
+pub struct EngineBuilder {
+    limits: EngineLimits,
+    clock: Option<Box<dyn Clock>>,
+    random: Option<Random>,
+    time_zone: Option<String>,
+    #[cfg(feature = "_intl")]
+    locale: Option<String>,
+}
+
+/// Where `Math.random` draws from.
+enum Random {
+    Seed(u64),
+    Source(Box<dyn FnMut() -> u64 + Send>),
+}
+
+impl std::fmt::Debug for EngineBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineBuilder")
+            .field("heap_limit", &self.limits.heap_bytes)
+            .field("stack_limit", &self.limits.stack_bytes)
+            .field("time_zone", &self.time_zone)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EngineBuilder {
+    /// Caps the bytes the heap may hold, 64 MiB unless set. Strings, objects,
+    /// compiled code and buffers all count, and so do host charges.
+    pub fn heap_limit(mut self, bytes: usize) -> Self {
+        self.limits.heap_bytes = bytes;
+        self
+    }
+
+    /// Caps the stack that calls and RegExp backtracking use, 1 MiB unless
+    /// set. A script that runs past it gets a RangeError.
+    pub fn stack_limit(mut self, bytes: usize) -> Self {
+        self.limits.stack_bytes = bytes;
+        self
+    }
+
+    /// Sets the clock the engine reads instead of the system's.
+    pub fn clock(mut self, clock: impl Clock) -> Self {
+        self.clock = Some(Box::new(clock));
+        self
+    }
+
+    /// Seeds the engine's own `Math.random` stream, so scripts draw the same
+    /// numbers on every run. Without a seed or [`Self::random`], each engine
+    /// seeds its stream from the standard library's hash keys.
+    pub fn random_seed(mut self, seed: u64) -> Self {
+        self.random = Some(Random::Seed(seed));
+        self
+    }
+
+    /// Sets where `Math.random` draws from. Each call takes 64 bits and keeps
+    /// the top 53. The source is called on the thread running JavaScript,
+    /// and a panic in it stops the script and resumes in the host.
+    pub fn random(mut self, source: impl FnMut() -> u64 + Send + 'static) -> Self {
+        self.random = Some(Random::Source(Box::new(source)));
+        self
+    }
+
+    /// Sets the time zone for Date and Temporal, an IANA identifier or a
+    /// signed `±HH:MM` offset, in place of the host's.
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Sets the locale for new Intl objects in place of the host's.
+    #[cfg(feature = "_intl")]
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
+        self
+    }
+
+    /// Starts the engine. A heap limit too small for the built-ins gives
+    /// [`EngineError::OutOfMemory`], and an unknown time zone or locale
+    /// gives [`EngineError::Failed`].
+    pub fn build(self) -> Result<Engine, EngineError> {
+        let mut engine = api::JsEngine::new(self.limits)?;
+        if let Some(clock) = self.clock {
+            engine.set_clock(Some(clock));
+        }
+        match self.random {
+            Some(Random::Seed(seed)) => engine.seed_random(seed),
+            Some(Random::Source(source)) => engine.set_random_source(Some(source)),
+            None => {}
+        }
+        if let Some(zone) = self.time_zone {
+            engine
+                .set_time_zone(&zone)
+                .map_err(|error| EngineError::Failed(format!("time zone {zone:?}: {error}")))?;
+        }
+        #[cfg(feature = "_intl")]
+        if let Some(locale) = self.locale {
+            engine
+                .set_locale(&locale)
+                .map_err(|error| EngineError::Failed(format!("locale {locale:?}: {error}")))?;
+        }
+        Ok(Engine(engine))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn eval_with_reads_a_rooted_result() {
-        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let mut engine = Engine::new().unwrap();
         let result = engine.eval_with("6 * 7", EvalOptions::default(), |scope, value| {
             Ok(scope.as_f64(value))
         });
@@ -279,7 +386,7 @@ mod tests {
 
     #[test]
     fn taking_an_exception_leaves_no_frames_on_the_next_throw() {
-        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let mut engine = Engine::new().unwrap();
         let error = engine
             .eval_with(
                 "(function firstThrow() { throw 1; })",

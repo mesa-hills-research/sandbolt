@@ -1,6 +1,6 @@
 // Date generator tables and skeleton mappings follow Ekuma's 0BSD adapters.
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::list::array;
 use super::source::{Options, Row, Source, columns, from, literal, literals, table, uchars};
@@ -22,7 +22,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Checks {
-    vm: JsEngine,
+    vm: Engine,
     observe: Persistent,
 }
 

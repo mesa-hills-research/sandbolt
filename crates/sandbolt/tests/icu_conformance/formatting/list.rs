@@ -1,6 +1,6 @@
 // List fixtures and field mappings follow Ekuma's 0BSD ICU adapters.
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::source::{Row, Source, columns, from, literal, literals, table, uchars};
 use crate::runner::{Group, Release, Suite, call, engine, function};
@@ -12,7 +12,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Lists {
-    vm: JsEngine,
+    vm: Engine,
     fmt: Persistent,
 }
 

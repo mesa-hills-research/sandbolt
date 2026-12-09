@@ -1,7 +1,7 @@
-use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
 
 fn eval_error(source: &str) -> String {
-    let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");
+    let mut engine = Engine::new().expect("engine");
     match engine.eval(source, EvalOptions::default()) {
         Err(EngineError::Thrown(exception)) => exception.to_string(),
         Ok(value) => panic!("expected error for `{source}`, got value `{value:?}`"),
@@ -62,7 +62,7 @@ fn undeclared_and_tdz_bindings_name_the_identifier() {
 
 #[test]
 fn global_redeclaration_and_constant_writes_name_the_binding() {
-    let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");
+    let mut engine = Engine::new().expect("engine");
     engine
         .eval("let taken = 1;", EvalOptions::default())
         .expect("initial script");
@@ -338,7 +338,7 @@ fn syntax_and_validation_errors_name_the_offending_token_or_binding() {
 /// one it catches is the RangeError a script expects.
 #[test]
 fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
-    let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");
+    let mut engine = Engine::new().expect("engine");
     let options = EvalOptions::default;
     assert_eq!(
         engine.eval("function f() { f(); } f();", options()),

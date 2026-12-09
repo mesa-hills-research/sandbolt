@@ -1,4 +1,4 @@
-use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EvalOptions};
 
 const INTL: bool = cfg!(feature = "_intl");
 const NUMBER: bool = cfg!(feature = "intl-number");
@@ -8,7 +8,7 @@ const DISPLAYNAMES: bool = cfg!(feature = "intl-displaynames");
 const SEGMENTER: bool = cfg!(feature = "intl-segmenter");
 const CALENDARS: bool = cfg!(feature = "intl-calendars");
 
-fn eval(engine: &mut JsEngine, source: &str) -> String {
+fn eval(engine: &mut Engine, source: &str) -> String {
     engine
         .eval_to_string(source, EvalOptions::default())
         .unwrap()
@@ -16,7 +16,7 @@ fn eval(engine: &mut JsEngine, source: &str) -> String {
 
 #[test]
 fn intl_exposes_only_built_services() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     assert_eq!(eval(&mut engine, "'Intl' in globalThis"), INTL.to_string());
     if !INTL {
         return;
@@ -60,7 +60,7 @@ fn supported_values_reflect_the_built_services() {
     if !INTL {
         return;
     }
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     for (key, has_values) in [
         ("collation", COLLATOR),
         ("currency", NUMBER || DISPLAYNAMES),
@@ -102,7 +102,7 @@ fn supported_values_reflect_the_built_services() {
 
 #[test]
 fn locale_methods_fall_back_without_their_service() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine.set_time_zone("UTC").unwrap();
     assert_eq!(
         eval(
@@ -143,7 +143,7 @@ fn locale_methods_fall_back_without_their_service() {
 
 #[test]
 fn temporal_calendar_switch_is_independent_of_date_formatting() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     assert_eq!(
         eval(
             &mut engine,

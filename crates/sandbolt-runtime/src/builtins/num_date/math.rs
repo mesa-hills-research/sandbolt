@@ -315,7 +315,11 @@ pub(crate) struct RandomStream([u64; 4]);
 
 impl RandomStream {
     pub(crate) fn new() -> Self {
-        let mut seed = RandomState::new().hash_one(0_u64);
+        Self::from_seed(RandomState::new().hash_one(0_u64))
+    }
+
+    /// The stream a seed starts, the same on every run.
+    pub(crate) fn from_seed(mut seed: u64) -> Self {
         Self(std::array::from_fn(|_| {
             seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
             let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

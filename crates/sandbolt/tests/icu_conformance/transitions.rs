@@ -1,7 +1,7 @@
 // The fixture mappings come from Ekuma's ICU adapters (0BSD).
 use std::fmt::Display;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::runner::{Group, Release, Suite, call, engine, function};
 use super::source::{from, quoted, resource, table};
@@ -22,7 +22,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Zones {
-    js: JsEngine,
+    js: Engine,
     utc: Persistent,
     wall: Persistent,
     instant: Persistent,

@@ -83,7 +83,7 @@ fn raw_key<'s>(scope: &mut Scope<'s>, key: impl IntoKey<'s>) -> JsResult<PropKey
 /// ```
 ///
 /// ```
-/// use sandbolt_runtime::embed::{FromJs, IntoKey, JsResult, Handle, Scope};
+/// use sandbolt_runtime::embed::{FromJs, Handle, IntoKey, JsResult, Scope};
 /// fn read_twice<'s, T: FromJs<'s>>(
 ///     scope: &mut Scope<'s>,
 ///     object: Handle<'s>,
@@ -106,9 +106,9 @@ impl<'s, K: sealed::Key<'s>> IntoKey<'s> for K {}
 /// its kind.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, JsEngine, PropertyDescriptor};
+/// use sandbolt_runtime::embed::{Engine, PropertyDescriptor};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// engine.scope(|scope| {
 ///     let object = scope.new_object()?;
 ///     let one = scope.to_js(1)?;
@@ -223,9 +223,9 @@ impl<'s> Scope<'s> {
     /// before the key converts.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, Handle, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions, Handle};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let found = engine.eval_with("({ list: [3, 4] })", EvalOptions::default(), |scope, object| {
     ///     let list: Handle = scope.get(object, "list")?;
     ///     let second: f64 = scope.get(list, 1)?;
@@ -248,9 +248,9 @@ impl<'s> Scope<'s> {
     /// TypeError. `null` and `undefined` throw before the key converts.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let config = scope.new_object()?;
     ///     scope.set(config, "name", "demo")?;
@@ -297,9 +297,9 @@ impl<'s> Scope<'s> {
     /// indices, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let object = scope.new_object()?;
     ///     scope.set(object, "own", true)?;
@@ -322,9 +322,9 @@ impl<'s> Scope<'s> {
     /// for `delete`, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let object = scope.new_object()?;
     ///     scope.set(object, "temporary", 1)?;
@@ -353,9 +353,9 @@ impl<'s> Scope<'s> {
     /// allow throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, PropertyDescriptor};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions, PropertyDescriptor};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let object = scope.new_object()?;
     ///     let getter = scope.new_function("get area", 0, |scope, _| scope.to_js(12))?;
@@ -403,9 +403,9 @@ impl<'s> Scope<'s> {
     /// its wrapper object first, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let pi = engine.eval_with("Math", EvalOptions::default(), |scope, math| {
     ///     let pi = scope.own_property_descriptor(math, "PI")?.unwrap();
     ///     assert_eq!(pi.writable(), Some(false));
@@ -448,9 +448,9 @@ impl<'s> Scope<'s> {
     /// TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let source = "({ b: 1, a: 2, 1: 3, [Symbol('s')]: 4 })";
     /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
     ///     let keys = scope.own_keys(object)?;
@@ -463,9 +463,9 @@ impl<'s> Scope<'s> {
     /// The keys are handles in this scope, so they can't leave it:
     ///
     /// ```compile_fail
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let keys = engine.scope(|scope| {
     ///     let object = scope.new_object()?;
     ///     scope.own_keys(object)
@@ -486,9 +486,9 @@ impl<'s> Scope<'s> {
     /// object first.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let source = "Object.defineProperty({ x: 1, y: 2 }, 'hidden', { value: 3 })";
     /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
     ///     let keys = scope.keys(object)?;
@@ -518,9 +518,9 @@ impl<'s> Scope<'s> {
     /// Calls `constructor` with `new` and the given arguments.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let size = engine.scope(|scope| {
     ///     let global = scope.global()?;
     ///     let map_class = scope.get(global, "Map")?;

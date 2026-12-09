@@ -225,9 +225,9 @@ impl<'s> Scope<'s> {
     /// Throws a JavaScript RangeError with `message`.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let percent = scope.new_function("percent", 1, |scope, call| {
     ///         let n: f64 = scope.arg(call.args, 0)?;

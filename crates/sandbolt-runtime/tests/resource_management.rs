@@ -1,7 +1,7 @@
-use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt_runtime::embed::{Engine, EvalOptions};
 
 fn run(script: &str, result: &str) -> String {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine.eval(script, EvalOptions::default()).unwrap();
     engine.run_jobs().unwrap();
     engine

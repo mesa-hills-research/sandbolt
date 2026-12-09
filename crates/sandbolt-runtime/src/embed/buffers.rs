@@ -21,9 +21,9 @@ const POLL_EVERY: usize = 4096;
 /// The element type of a typed array.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, TypedArrayKind};
+/// use sandbolt_runtime::embed::{Engine, EvalOptions, TypedArrayKind};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let kind = engine.eval_with("new Float32Array(4)", EvalOptions::default(), |scope, array| {
 ///     Ok(scope.typed_array_kind(array))
 /// });
@@ -177,9 +177,9 @@ impl<'s> Scope<'s> {
     /// Makes an empty array.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let length = engine.scope(|scope| {
     ///     let array = scope.new_array()?;
     ///     scope.set(array, 2, "c")?;
@@ -194,9 +194,9 @@ impl<'s> Scope<'s> {
     /// Makes an array of the given values.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let global = scope.global()?;
     ///     let pair = scope.new_array_from(&[global, global])?;
@@ -218,9 +218,9 @@ impl<'s> Scope<'s> {
     /// proxies. A revoked proxy throws a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let found = engine.eval_with("[[], new Proxy([], {}), new Uint8Array(1)]", EvalOptions::default(), |scope, list| {
     ///     let mut found = Vec::new();
     ///     for i in 0..3 {
@@ -252,9 +252,9 @@ impl<'s> Scope<'s> {
     /// RangeError, as `new ArrayBuffer` does.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(b"\x01\x02\x03")?;
     ///     scope.define_global("buffer", buffer)
@@ -306,9 +306,9 @@ impl<'s> Scope<'s> {
     /// thread may write, throws a TypeError, and so does any other value.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let source = "new Uint8Array([104, 105]).buffer";
     /// let copied = engine.eval_with(source, EvalOptions::default(), |scope, buffer| {
     ///     Ok(scope.array_buffer_bytes(buffer)?.to_vec())
@@ -328,9 +328,9 @@ impl<'s> Scope<'s> {
     /// JavaScript:
     ///
     /// ```compile_fail
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(&[0; 4])?;
     ///     let callback = scope.new_function("f", 0, |scope, _| scope.undefined())?;
@@ -342,9 +342,9 @@ impl<'s> Scope<'s> {
     /// ```
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(&[0; 4])?;
     ///     scope.array_buffer_bytes_mut(buffer)?.copy_from_slice(&7_u32.to_le_bytes());
@@ -372,9 +372,9 @@ impl<'s> Scope<'s> {
     /// a RangeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine, TypedArrayKind};
+    /// use sandbolt_runtime::embed::{Engine, TypedArrayKind};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let tail = engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(&[1, 0, 2, 0, 3, 0])?;
     ///     let view = scope.new_typed_array(TypedArrayKind::Uint16, buffer, 2, Some(2))?;
@@ -411,9 +411,9 @@ impl<'s> Scope<'s> {
     /// Makes a typed array holding a copy of `elements`, with its own buffer.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let samples = scope.new_typed_array_from(&[0.5_f32, -1.0, 2.0])?;
     ///     scope.define_global("samples", samples)
@@ -456,9 +456,9 @@ impl<'s> Scope<'s> {
     /// to copy one.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let source = "new Uint8Array([9, 8, 7, 6]).subarray(1, 3)";
     /// let bytes = engine.eval_with(source, EvalOptions::default(), |scope, view| {
     ///     Ok(scope.view_bytes(view)?.to_vec())
@@ -479,9 +479,9 @@ impl<'s> Scope<'s> {
     /// A view of an immutable buffer throws a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let pixels = scope.new_typed_array_from(&[0_u8; 4])?;
     ///     scope.view_bytes_mut(pixels)?.fill(255);
@@ -514,9 +514,9 @@ impl<'s> Scope<'s> {
     /// read under the buffer's lock.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let source = "new BigInt64Array([-1n, 2n ** 40n])";
     /// let read = engine.eval_with(source, EvalOptions::default(), |scope, array| {
     ///     scope.typed_array_to_vec::<i64>(array)

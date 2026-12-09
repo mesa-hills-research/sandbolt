@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
 
 const AREAS: &[(&str, &str)] = &[
     ("bigint", include_str!("differential/bigint.js")),
@@ -201,7 +201,7 @@ fn take_counts(counts: &mut BTreeMap<String, u64>) {
 
 /// Runs a batch in Sandbolt, stopping it after `SB_DIFF_TIMEOUT` seconds.
 fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
-    let mut engine = JsEngine::new(EngineLimits::default()).map_err(io::Error::other)?;
+    let mut engine = Engine::new().map_err(io::Error::other)?;
     engine.set_time_zone(zone).map_err(io::Error::other)?;
     let (sender, receiver) = mpsc::channel();
     engine.set_print_callback(Box::new(move |row| sender.send(row.to_owned()).unwrap()));

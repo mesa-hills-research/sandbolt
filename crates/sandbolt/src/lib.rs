@@ -1,22 +1,22 @@
 //! Sandbolt is an embeddable JavaScript engine written in Rust with no unsafe
 //! code or external dependencies. Intl is on by default.
 //!
-//! Use [`EngineLimits`] to cap the heap and stack of a [`JsEngine`]. Its heap
-//! ledger charges owned capacity before allocation. Use a [`Scope`] to create
+//! Use [`Engine::builder`] to cap the heap and stack of an [`Engine`]. Its
+//! heap ledger charges owned capacity before allocation. Use a [`Scope`] to create
 //! values and install Rust functions and objects. Scripts have no filesystem,
 //! network or OS globals by default.
 //!
 //! ```
-//! use sandbolt::{EngineError, EngineLimits, EvalOptions, HostData, JsEngine};
+//! use sandbolt::{Engine, EngineError, EvalOptions, HostData};
 //!
 //! struct Counter(i32);
 //! impl HostData for Counter {}
 //!
 //! fn main() -> Result<(), EngineError> {
-//!     let mut engine = JsEngine::new(EngineLimits {
-//!         heap_bytes: 4 * 1024 * 1024,
-//!         stack_bytes: 256 * 1024,
-//!     })?;
+//!     let mut engine = Engine::builder()
+//!         .heap_limit(4 * 1024 * 1024)
+//!         .stack_limit(256 * 1024)
+//!         .build()?;
 //!
 //!     engine.scope(|scope| {
 //!         let twice = scope.new_function("twice", 1, |scope, call| {
@@ -53,7 +53,7 @@
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Call [`JsEngine::run_jobs`] when you
+//! A stop cannot be caught in JavaScript. Call [`Engine::run_jobs`] when you
 //! are ready to run pending jobs. An engine can move between threads between
 //! calls, but cannot be used by two threads at once. Share its
 //! [`InterruptHandle`] to stop a script from another thread.
@@ -69,9 +69,9 @@
 //! [`Scope::define_property`] take a string, an index or a handle as the key:
 //!
 //! ```
-//! use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+//! use sandbolt::{Engine, EvalOptions};
 //!
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let mut engine = Engine::new().unwrap();
 //! let total = engine.eval_with("({ prices: [3, 4.5] })", EvalOptions::default(), |scope, cart| {
 //!     let prices = scope.get(cart, "prices")?;
 //!     let count: u32 = scope.get(prices, "length")?;
@@ -88,17 +88,17 @@
 //! A handle cannot escape its scope:
 //!
 //! ```compile_fail
-//! use sandbolt::{EngineLimits, JsEngine};
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! use sandbolt::{Engine};
+//! let mut engine = Engine::new().unwrap();
 //! let _escaped = engine.scope(|scope| scope.undefined());
 //! ```
 //!
 //! A handle from one engine cannot be used with another:
 //!
 //! ```compile_fail
-//! use sandbolt::{EngineLimits, JsEngine};
-//! let mut a = JsEngine::new(EngineLimits::default()).unwrap();
-//! let mut b = JsEngine::new(EngineLimits::default()).unwrap();
+//! use sandbolt::{Engine};
+//! let mut a = Engine::new().unwrap();
+//! let mut b = Engine::new().unwrap();
 //! a.scope(|a| {
 //!     let value = a.number(1.0)?;
 //!     b.scope(|b| Ok(b.as_f64(value))).unwrap();
@@ -110,8 +110,8 @@
 //! [`Scope::with_scope`] or [`Scope::with_scope_escape`]:
 //!
 //! ```compile_fail
-//! use sandbolt::{EngineLimits, JsEngine};
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! use sandbolt::{Engine};
+//! let mut engine = Engine::new().unwrap();
 //! engine.scope(|outer| {
 //!     let value = outer.number(1.0)?;
 //!     outer.with_scope([], |inner, []| Ok(inner.as_f64(value)))
@@ -123,10 +123,10 @@
 //! of host data before calling into JavaScript:
 //!
 //! ```compile_fail
-//! use sandbolt::{EngineLimits, HostData, JsEngine};
+//! use sandbolt::{Engine, HostData};
 //! struct Counter(i32);
 //! impl HostData for Counter {}
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
 //!     let object = scope.new_host_object(None, Counter(0))?;
 //!     let function = scope.new_function("f", 0, |scope, _| scope.undefined())?;
@@ -157,10 +157,10 @@
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
-//! | Await a script's promise in Rust | [`JsEngine::await_promise`], a future for any executor |
+//! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
 //! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
-//! | Compile once and run in many engines | [`CompiledScript`] and [`JsEngine::execute`] |
-//! | Make runs repeat | [`JsEngine::set_clock`], [`JsEngine::set_random_source`], [`JsEngine::set_time_zone`] |
+//! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |
+//! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
 //! host awaits the script's result:
@@ -170,9 +170,9 @@
 //! use std::sync::Arc;
 //! use std::task::{Context, Poll, Wake, Waker};
 //!
-//! use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+//! use sandbolt::{Engine, EvalOptions};
 //!
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
 //!     let lookup = scope.new_function("lookup", 1, |scope, call| {
 //!         let key: String = scope.arg(call.args, 0)?;
@@ -209,7 +209,7 @@
 //!
 //! `intl` is on by default and includes every service below. Each service also
 //! includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and
-//! `Intl.supportedValuesOf`. Use `JsEngine::set_locale` to set the default locale.
+//! `Intl.supportedValuesOf`. Use `Engine::set_locale` to set the default locale.
 //!
 //! | Feature | Service | All locales (MiB) | Example subset (MiB) |
 //! |---|---|---:|---:|
@@ -247,10 +247,10 @@
 pub use sandbolt_runtime::embed::LocaleError;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, CompiledScript, EngineError, EngineLimits, EvalOptions, Frame, FromJs, Handle,
-    HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
-    InterruptHandler, IntoJs, IntoKey, JsEngine, JsError, JsResult, ModuleExports, ModuleLoader,
+    Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception, Frame,
+    FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
+    InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports, ModuleLoader,
     ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
-    PropertyDescriptor, RandomSource, ResolvedModule, Scope, Stored, SyntheticModule,
-    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule, SystemClock, TimeZoneError,
+    Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

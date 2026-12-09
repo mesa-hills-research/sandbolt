@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions};
 
 struct Unpark(Thread);
 
@@ -30,8 +30,8 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn engine_with_fetch() -> JsEngine {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+fn engine_with_fetch() -> Engine {
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let fetch = scope.new_function("fetchText", 1, |scope, call| {

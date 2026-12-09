@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::runner::{Group, Release, Suite, call, engine, function, rows};
 
@@ -24,7 +24,7 @@ pub(super) fn register(suite: &mut Suite) {
 
 struct Segmenter {
     check: Persistent,
-    engine: JsEngine,
+    engine: Engine,
 }
 
 impl Segmenter {

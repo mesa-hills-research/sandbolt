@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::number::{scale, skeleton_options};
 use super::source::{
@@ -24,7 +24,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Checks {
-    vm: JsEngine,
+    vm: Engine,
     fmt: Persistent,
 }
 

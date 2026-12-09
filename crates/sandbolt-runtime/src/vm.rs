@@ -874,7 +874,7 @@ pub struct VmState {
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,
     /// The host's clock, when it set one, for the current time.
-    pub(crate) clock: Option<crate::api::Clock>,
+    pub(crate) clock: Option<Box<dyn crate::embed::Clock>>,
     /// The host's random source, when it set one, for `Math.random`.
     pub(crate) random_source: Option<crate::api::RandomSource>,
 }

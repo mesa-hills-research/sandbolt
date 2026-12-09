@@ -3,23 +3,29 @@
 
 #![deny(unsafe_code)]
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Clock, Engine, EvalOptions};
 
-fn fixed_engine() -> JsEngine {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let noon = UNIX_EPOCH + Duration::from_secs(1_767_268_800);
-    engine.set_clock(Some(Box::new(move || noon)));
-    engine.set_time_zone("UTC").unwrap();
-    let mut state = 7_u64;
-    engine.set_random_source(Some(Box::new(move || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        state
-    })));
-    engine
+/// Noon on 1 January 2026, standing still.
+struct Noon;
+
+impl Clock for Noon {
+    fn system_time(&mut self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_767_268_800)
+    }
+    fn monotonic(&mut self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+fn fixed_engine() -> Engine {
+    Engine::builder()
+        .clock(Noon)
+        .time_zone("UTC")
+        .random_seed(7)
+        .build()
+        .unwrap()
 }
 
 #[test]

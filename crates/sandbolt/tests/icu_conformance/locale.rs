@@ -289,7 +289,7 @@ fn zone_services() -> [(&'static str, &'static str); 2] {
     ]
 }
 
-fn zone_resolver(engine: &mut sandbolt::JsEngine, expression: &str) -> sandbolt::Persistent {
+fn zone_resolver(engine: &mut sandbolt::Engine, expression: &str) -> sandbolt::Persistent {
     function(
         engine,
         &format!(

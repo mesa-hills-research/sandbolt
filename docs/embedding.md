@@ -1,17 +1,37 @@
 # Embedding Sandbolt
 
+## Starting an engine
+
+`Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget and the system's clock. `Engine::builder()` sets the limits and what the engine takes from its host: a clock, a seed or a generator for `Math.random`, a time zone and a locale.
+
+```rust
+use sandbolt::{Engine, EngineError, EvalOptions};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::builder()
+        .heap_limit(16 << 20)
+        .stack_limit(256 << 10)
+        .random_seed(42)
+        .time_zone("UTC")
+        .build()?;
+    let hours = engine.eval_to_string("new Date(0).getHours()", EvalOptions::default())?;
+    assert_eq!(hours, "0");
+    Ok(())
+}
+```
+
 ## Exceptions
 
 An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.
 
 ```rust
-use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
-    let mut engine = JsEngine::new(EngineLimits {
-        heap_bytes: 4 * 1024 * 1024,
-        stack_bytes: 256 * 1024,
-    })?;
+    let mut engine = Engine::builder()
+        .heap_limit(4 * 1024 * 1024)
+        .stack_limit(256 * 1024)
+        .build()?;
 
     let err = engine.eval_to_string(
         "throw new TypeError('bad input')",
@@ -35,10 +55,10 @@ Running out of stack throws a RangeError that a script can catch. If it doesn't,
 A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call ran out of memory. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
 
 ```rust
-use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
-    let mut engine = JsEngine::new(EngineLimits::default())?;
+    let mut engine = Engine::new()?;
     let before = engine.out_of_memory_count();
     engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default())?;
     assert_eq!(engine.out_of_memory_count(), before + 1);
@@ -51,10 +71,10 @@ fn main() -> Result<(), EngineError> {
 This script calls the Rust function `add` twice. The host reads the result as a `Vec<f64>` before the scope closes.
 
 ```rust
-use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
-    let mut engine = JsEngine::new(EngineLimits::default())?;
+    let mut engine = Engine::new()?;
     engine.scope(|scope| {
         let add = scope.new_function("add", 2, |scope, call| {
             let a: f64 = scope.arg(call.args, 0)?;

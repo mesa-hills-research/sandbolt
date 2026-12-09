@@ -15,7 +15,7 @@
 //!
 //! ```
 //! use sandbolt_runtime::embed::{
-//!     EngineError, EngineLimits, EvalOptions, HostData, JsEngine, Stored, Tracer,
+//!     EngineError, EvalOptions, HostData, Engine, Stored, Tracer,
 //! };
 //!
 //! struct Counter {
@@ -29,7 +29,7 @@
 //!     }
 //! }
 //!
-//! let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+//! let mut engine = Engine::new().unwrap();
 //! engine
 //!     .scope(|ctx| {
 //!         let proto = ctx.new_object()?;
@@ -138,7 +138,7 @@ pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 pub(crate) fn now_nanos(ctx: &mut ExecCtx<'_, '_>) -> JsResult<i128> {
     let vm = &mut ctx.runtime.vm;
     let now = match vm.clock.as_mut() {
-        Some(clock) => vm.interrupts.run_host(clock)?,
+        Some(clock) => vm.interrupts.run_host(|| clock.system_time())?,
         None => std::time::SystemTime::now(),
     };
     Ok(match now.duration_since(std::time::UNIX_EPOCH) {
@@ -177,9 +177,9 @@ pub trait HostData: Send + 'static {
 /// closure, which must be `Sync`, can't capture one:
 ///
 /// ```compile_fail
-/// use sandbolt_runtime::embed::{EngineLimits, JsEngine};
+/// use sandbolt_runtime::embed::{Engine};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// engine.scope(|ctx| {
 ///     let object = ctx.new_object()?;
 ///     let stored = ctx.store(object);
@@ -801,7 +801,7 @@ impl<'s> ExecCtx<'_, 's> {
         }
     }
 
-    /// The engine's state of type `T`, set with `JsEngine::set_state`.
+    /// The engine's state of type `T`, set with `Engine::set_state`.
     pub fn state<T: HostData>(&self) -> Option<&T> {
         self.heap().state.get()
     }

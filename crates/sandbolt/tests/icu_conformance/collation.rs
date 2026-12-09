@@ -2,7 +2,7 @@
 use std::cmp::Ordering;
 use std::fmt::Display;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::runner::{Group, Release, Suite, engine, function, rows};
 use super::source::{from, quoted, table, uchar};
@@ -65,7 +65,7 @@ pub(super) fn register(suite: &mut Suite) {
 
 struct Collator {
     compare: Persistent,
-    engine: JsEngine,
+    engine: Engine,
 }
 
 impl Collator {

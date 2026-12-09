@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::source::{Row, Source, Span, columns, from, literal, literals, positioned_parts, table};
 use crate::runner::{Group, Release, Suite, call, engine, function};
@@ -22,7 +22,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Intervals {
-    vm: JsEngine,
+    vm: Engine,
     format: Persistent,
 }
 

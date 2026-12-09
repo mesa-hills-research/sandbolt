@@ -36,7 +36,7 @@ Each ratio is Sandbolt 0.2.0's time divided by the comparison engine's time. Bel
 
 ## Startup and heap (5 rounds)
 
-Cold start times engine creation using `JsEngine::new`. Each round gives the p50 of 50 calls in one process, and the table gives the median across rounds. Bootstrap heap is the ledger's use after creation and a collection.
+Cold start times engine creation using `Engine::new`. Each round gives the p50 of 50 calls in one process, and the table gives the median across rounds. Bootstrap heap is the ledger's use after creation and a collection.
 
 | Architecture | Metric | Sandbolt 0.2.0 |
 |---|---|---:|

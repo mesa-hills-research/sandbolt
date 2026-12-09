@@ -8,7 +8,7 @@ use sandbolt_syntax::SourceText;
 use crate::api;
 use crate::root::Handle;
 
-use super::{EngineError, EvalOptions, JsEngine, JsResult, Scope};
+use super::{Engine, EngineError, EvalOptions, JsResult, Scope};
 
 /// A script or module compiled once, for any number of engines on any
 /// threads to run. Cloning it is cheap, and it can't change once made.
@@ -21,7 +21,7 @@ use super::{EngineError, EvalOptions, JsEngine, JsResult, Scope};
 /// ```
 /// use std::thread;
 ///
-/// use sandbolt_runtime::embed::{CompiledScript, EngineLimits, EvalOptions, JsEngine};
+/// use sandbolt_runtime::embed::{CompiledScript, Engine, EvalOptions};
 ///
 /// let options = EvalOptions::default().with_filename("rules.js");
 /// let rules = CompiledScript::compile("function fee(n) { return n * 0.02; } fee(500)", options).unwrap();
@@ -30,7 +30,7 @@ use super::{EngineError, EvalOptions, JsEngine, JsResult, Scope};
 ///     .map(|_| {
 ///         let rules = rules.clone();
 ///         thread::spawn(move || {
-///             let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+///             let mut engine = Engine::new().unwrap();
 ///             engine.execute_with(&rules, |scope, fee| scope.from_js::<f64>(fee))
 ///         })
 ///     })
@@ -56,7 +56,7 @@ const _: () = {
 impl CompiledScript {
     /// Compiles `source` as `options` say: its name, strict mode, Annex B,
     /// and whether it's a module. A syntax error is the
-    /// [`EngineError::Thrown`] that [`JsEngine::eval`] would give for it.
+    /// [`EngineError::Thrown`] that [`Engine::eval`] would give for it.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{CompiledScript, EngineError, EvalOptions};
@@ -96,7 +96,7 @@ impl std::fmt::Debug for CompiledScript {
     }
 }
 
-impl JsEngine {
+impl Engine {
     /// Runs a compiled script or module, discarding its result, as
     /// [`Self::eval`] runs source. Call [`Self::run_jobs`] separately to run
     /// pending jobs. A script declaring top-level `let`, `const` or `class`
@@ -104,10 +104,10 @@ impl JsEngine {
     /// evaluating its source again would.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{CompiledScript, EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{CompiledScript, Engine, EvalOptions};
     ///
     /// let setup = CompiledScript::compile("var calls = (globalThis.calls ?? 0) + 1;", EvalOptions::default()).unwrap();
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.execute(&setup).unwrap();
     /// engine.execute(&setup).unwrap();
     /// assert_eq!(engine.eval_to_string("calls", EvalOptions::default()).unwrap(), "2");

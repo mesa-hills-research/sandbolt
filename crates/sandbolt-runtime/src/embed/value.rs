@@ -9,9 +9,9 @@ use super::{JsError, JsResult, Scope};
 /// The type of a JavaScript value, as `typeof` names it, with `null` apart.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, ValueType};
+/// use sandbolt_runtime::embed::{Engine, EvalOptions, ValueType};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let kind = engine.eval_with("[1, 2]", EvalOptions::default(), |scope, value| {
 ///     Ok(scope.type_of(value))
 /// });
@@ -64,7 +64,7 @@ impl ValueType {
 /// 2<sup>53</sup> can't be represented exactly, so it throws a RangeError.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, IntoJs, JsEngine, JsResult, Handle, Scope};
+/// use sandbolt_runtime::embed::{Engine, Handle, IntoJs, JsResult, Scope};
 ///
 /// struct Point { x: f64, y: f64 }
 ///
@@ -77,7 +77,7 @@ impl ValueType {
 ///     }
 /// }
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let sum = engine.scope(|scope| {
 ///     let point = scope.to_js(Point { x: 1.0, y: 2.5 })?;
 ///     let x: f64 = scope.get(point, "x")?;
@@ -101,9 +101,9 @@ pub trait IntoJs<'s> {
 /// any value, and a [`Handle`] reads itself.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+/// use sandbolt_runtime::embed::{Engine, EvalOptions};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let read = engine.eval_with("({ name: 'ada', age: 36 })", EvalOptions::default(), |scope, person| {
 ///     let name: String = scope.get(person, "name")?;
 ///     let age: u8 = scope.get(person, "age")?;
@@ -139,9 +139,9 @@ impl<'s> Scope<'s> {
     /// Makes a JavaScript value from a Rust value.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine, ValueType};
+    /// use sandbolt_runtime::embed::{Engine, ValueType};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let text = scope.to_js("hi")?;
     ///     let nothing = scope.to_js(None::<f64>)?;
@@ -157,9 +157,9 @@ impl<'s> Scope<'s> {
     /// Reads a Rust value from a JavaScript value, without coercion. See [`FromJs`].
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let n = engine.eval_with("6 * 7", EvalOptions::default(), |scope, value| {
     ///     scope.from_js::<i32>(value)
     /// });
@@ -173,9 +173,9 @@ impl<'s> Scope<'s> {
     /// argument reads as `undefined`, as it does in JavaScript.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let greet = scope.new_function("greet", 1, |scope, call| {
     ///         let name: Option<String> = scope.arg(call.args, 0)?;

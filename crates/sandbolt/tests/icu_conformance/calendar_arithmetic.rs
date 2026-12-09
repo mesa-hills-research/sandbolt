@@ -1,5 +1,5 @@
 // The fixture mappings come from Ekuma's ICU adapters (0BSD).
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::runner::{Group, Release, Suite, call, engine, function};
 use super::source::{from, quoted, resource, resource_entries, table};
@@ -140,7 +140,7 @@ fn unit(name: &str) -> &'static str {
 }
 
 struct DateAdd {
-    js: JsEngine,
+    js: Engine,
     add: Persistent,
 }
 

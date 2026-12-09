@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use sandbolt::{EngineLimits, EvalOptions, JsEngine, Persistent};
+use sandbolt::{Engine, EvalOptions, Persistent};
 
 const PINS: &str = include_str!("../../../sandbolt-intl/tools/icu-revisions.txt");
 const EXPECTED: &str = include_str!("expected-differences.tsv");
@@ -328,14 +328,14 @@ pub(super) fn rows(text: &str) -> impl Iterator<Item = (usize, &str)> {
         })
 }
 
-pub(super) fn engine() -> JsEngine {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+pub(super) fn engine() -> Engine {
+    let mut engine = Engine::new().unwrap();
     engine.set_locale("en-US").unwrap();
     engine.set_time_zone("UTC").unwrap();
     engine
 }
 
-pub(super) fn function(engine: &mut JsEngine, source: &str) -> Persistent {
+pub(super) fn function(engine: &mut Engine, source: &str) -> Persistent {
     engine
         .eval_with(source, EvalOptions::default(), |scope, value| {
             scope.persist(value)
@@ -343,7 +343,7 @@ pub(super) fn function(engine: &mut JsEngine, source: &str) -> Persistent {
         .unwrap_or_else(|err| panic!("{source}: {err}"))
 }
 
-pub(super) fn call(engine: &mut JsEngine, function: &Persistent, args: &[&str]) -> String {
+pub(super) fn call(engine: &mut Engine, function: &Persistent, args: &[&str]) -> String {
     engine
         .scope(|scope| {
             let function = scope.load_persistent(function)?;

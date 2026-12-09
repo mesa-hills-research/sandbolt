@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt::{EngineError, EngineLimits, EvalOptions, Frame, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions, Frame};
 use sandbolt_runtime::internal::SANDBOX_PRELUDE;
 
 const MB: u64 = 1024 * 1024;
@@ -385,6 +385,7 @@ enum Ended {
     OutOfMemory {
         line: Option<u32>,
     },
+    StackLimit,
     ComputeLimit,
     CallLimit,
     Unsettled,
@@ -486,7 +487,7 @@ fn line_in(frames: &[Frame], file: &str) -> Option<u32> {
         .map(|frame| frame.line)
 }
 
-fn eval_strict(engine: &mut JsEngine, file: &str, source: &str) -> Result<(), EngineError> {
+fn eval_strict(engine: &mut Engine, file: &str, source: &str) -> Result<(), EngineError> {
     engine.eval(
         source,
         EvalOptions::default().with_filename(file).with_strict(true),
@@ -524,18 +525,18 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
         let (state, clock, calls) = (state.clone(), clock.clone(), calls.clone());
         move |text: &str| hear(text, &state, &clock, &calls, limits)
     };
-    let engine_limits = EngineLimits {
-        heap_bytes: usize::try_from(limits.heap_bytes).unwrap_or(usize::MAX),
-        stack_bytes: usize::try_from(limits.stack_bytes).unwrap_or(usize::MAX),
-    };
-    let (ended, heap_bytes) = match JsEngine::new(engine_limits).and_then(|mut engine| {
+    let engine = Engine::builder()
+        .heap_limit(usize::try_from(limits.heap_bytes).unwrap_or(usize::MAX))
+        .stack_limit(usize::try_from(limits.stack_bytes).unwrap_or(usize::MAX))
+        .build();
+    let (ended, heap_bytes) = match engine.and_then(|mut engine| {
         engine.set_interrupt_handler(Some(Box::new(polled)));
         engine.install_host_bridge(Box::new(to_host))?;
         Ok(engine)
     }) {
         Ok(mut engine) => {
             let ended = drive(&mut engine, start, &state, &clock, &calls);
-            let heap = engine.heap_bytes();
+            let heap = engine.heap_used() as u64;
             (ended, heap)
         }
         Err(error) => (
@@ -556,7 +557,7 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
 }
 
 fn drive(
-    engine: &mut JsEngine,
+    engine: &mut Engine,
     start: &Start,
     state: &Mutex<State>,
     clock: &Clock,
@@ -736,6 +737,7 @@ fn ended_by(error: EngineError, compiling: bool, clock: &Clock) -> Ended {
             tool: None,
         },
         EngineError::OutOfMemory => Ended::OutOfMemory { line: None },
+        EngineError::StackOverflow => Ended::StackLimit,
         EngineError::Interrupted => Ended::Failed {
             message: "The engine stopped the code without a reason.".into(),
         },
@@ -875,7 +877,7 @@ fn returned(ran: &Ran) -> String {
 fn pending_calls_survive_collection_across_host_turns() {
     for fail in [false, true] {
         let messages = Arc::new(Mutex::new(Vec::new()));
-        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let mut engine = Engine::new().unwrap();
         engine
             .install_host_bridge(Box::new({
                 let messages = messages.clone();
@@ -1052,13 +1054,7 @@ fn the_heap_cap_ends_a_run_and_code_may_catch_it() {
 #[test]
 fn the_stack_cap_ends_endless_recursion() {
     let ran = run("function f(n) { return f(n + 1) + 1; }\nreturn f(0);");
-    match ran.done.ended {
-        Ended::Threw { message, line, .. } => {
-            assert_eq!(message, "RangeError: Maximum call stack size exceeded");
-            assert_eq!(line, Some(1));
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(ran.done.ended, Ended::StackLimit);
 }
 
 #[test]

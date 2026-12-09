@@ -1,6 +1,6 @@
 // The relative-time fixture selection follows Ekuma's 0BSD adapters.
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::source::{Row, Source, columns, from, literal, literals, table};
 use crate::runner::{Group, Release, Suite, call, engine, function};
@@ -16,7 +16,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Checks {
-    vm: JsEngine,
+    vm: Engine,
     fmt: Persistent,
 }
 

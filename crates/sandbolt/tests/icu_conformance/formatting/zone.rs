@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::list::array;
 use super::source::{Row, Source, columns, from, literal, literals, table};
@@ -24,7 +24,7 @@ pub(super) fn register(suite: &mut Suite) {
 }
 
 struct Display {
-    vm: JsEngine,
+    vm: Engine,
     text: Persistent,
 }
 

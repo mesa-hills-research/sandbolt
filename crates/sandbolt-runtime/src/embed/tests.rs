@@ -7,7 +7,7 @@ fn eval<R>(
     source: &str,
     read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
 ) -> R {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .eval_with(source, EvalOptions::default(), read)
         .unwrap()
@@ -148,7 +148,7 @@ fn other_rust_types_convert_strictly() {
 
 #[test]
 fn arguments_read_as_undefined_when_missing() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let add = scope.new_function("add", 2, |scope, call| {
@@ -419,7 +419,7 @@ fn keys_ask_a_proxy_for_each_descriptor() {
 
 #[test]
 fn construct_calls_with_new() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let result = engine.eval_with(
         "[class Point { constructor(x) { this.x = x; } }, () => 1]",
         EvalOptions::default(),
@@ -441,7 +441,7 @@ fn construct_calls_with_new() {
 
 #[test]
 fn values_from_conversions_survive_collection() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let result = engine.scope(|scope| {
         let object = scope.new_object()?;
         for i in 0..64_u32 {
@@ -599,11 +599,7 @@ fn vecs_read_arrays_and_proxies_of_arrays() {
 fn long_arrays_convert_without_growing_the_root_stack() {
     // 64 KiB of stack holds about 8,000 roots, so rooting every element in
     // one scope would overflow it.
-    let limits = EngineLimits {
-        stack_bytes: 64 * 1024,
-        ..EngineLimits::default()
-    };
-    let mut engine = JsEngine::new(limits).unwrap();
+    let mut engine = Engine::builder().stack_limit(64 * 1024).build().unwrap();
     let length = 20_000;
     let values: Vec<u32> = (0..length).collect();
     let result = engine.scope(|scope| {
@@ -643,7 +639,7 @@ fn a_vast_sparse_array_runs_out_of_heap_not_host_memory() {
 
 #[test]
 fn a_stop_ends_a_long_conversion() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     engine
         .scope(|scope| {
@@ -661,7 +657,7 @@ fn a_stop_ends_a_long_conversion() {
 
 #[test]
 fn array_buffer_bytes_are_shared_with_javascript() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let buffer = scope.new_array_buffer(&[1, 2, 3, 4])?;
@@ -699,7 +695,7 @@ fn array_buffer_bytes_are_shared_with_javascript() {
 
 #[test]
 fn an_immutable_buffer_lends_its_bytes_only_to_read() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let source = "const b = new ArrayBuffer(2); new Uint8Array(b)[1] = 5; \
                   const fixed = b.transferToImmutable(); [fixed, new Uint8Array(fixed)]";
     let result = engine.eval_with(source, EvalOptions::default(), |scope, list| {
@@ -852,11 +848,10 @@ fn new_typed_array_validates_like_the_constructor() {
 
 #[test]
 fn buffers_over_the_heap_cap_throw_the_out_of_memory_error() {
-    let limits = EngineLimits {
-        heap_bytes: 2 * 1024 * 1024,
-        ..EngineLimits::default()
-    };
-    let mut engine = JsEngine::new(limits).unwrap();
+    let mut engine = Engine::builder()
+        .heap_limit(2 * 1024 * 1024)
+        .build()
+        .unwrap();
     let samples = vec![0.5_f64; 1024 * 1024];
     let bytes = vec![7_u8; 4 * 1024 * 1024];
     let result = engine.scope(|scope| {
@@ -905,7 +900,7 @@ fn persist<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Persistent>
 #[test]
 fn a_scope_settles_promises_as_resolving_functions_do() {
     let source = "({ then(ok) { ok('adopted'); } })";
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let promises = engine
         .eval_with(source, EvalOptions::default(), |scope, thenable| {
             let (plain, resolver) = scope.new_promise()?;
@@ -946,7 +941,7 @@ fn a_scope_settles_promises_as_resolving_functions_do() {
 
 #[test]
 fn settlements_from_other_threads_apply_at_run_jobs() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let resolvers = engine
         .scope(|scope| {
             let mut resolvers = Vec::new();
@@ -998,8 +993,8 @@ fn settlements_from_other_threads_apply_at_run_jobs() {
 
 #[test]
 fn a_resolver_belongs_to_its_engine() {
-    let mut first = JsEngine::new(EngineLimits::default()).unwrap();
-    let mut second = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut first = Engine::new().unwrap();
+    let mut second = Engine::new().unwrap();
     let resolver = first.scope(|scope| Ok(scope.new_promise()?.1)).unwrap();
     let error = second
         .scope(|scope| scope.resolve(resolver, 1))
@@ -1016,7 +1011,7 @@ fn a_resolver_belongs_to_its_engine() {
 
 #[test]
 fn a_panic_while_making_a_settlement_resumes_in_the_host() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let (late, resolver) = engine
         .scope(|scope| {
             let (promise, resolver) = scope.new_promise()?;
@@ -1045,7 +1040,7 @@ fn a_panic_while_making_a_settlement_resumes_in_the_host() {
 
 #[test]
 fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     let resolver = engine
         .scope(|scope| {
@@ -1068,7 +1063,7 @@ fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
 
 #[test]
 fn awaiting_reads_a_value_or_reports_a_rejection() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let options = EvalOptions::default;
     let sum = engine.eval_with(
         "Promise.all([1, 2]).then(([a, b]) => a + b)",
@@ -1107,7 +1102,7 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
 
 #[test]
 fn awaiting_ends_when_nothing_can_settle_the_promise() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let options = EvalOptions::default;
     let never = engine
         .eval_with("new Promise(() => {})", options(), |scope, p| {
@@ -1135,7 +1130,7 @@ fn awaiting_ends_when_nothing_can_settle_the_promise() {
 
 #[test]
 fn a_stop_ends_a_wait_on_a_resolver() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     let (promise, resolver) = engine
         .scope(|scope| {
@@ -1155,7 +1150,7 @@ fn a_stop_ends_a_wait_on_a_resolver() {
 
 #[test]
 fn awaiting_polls_pending_async_waits() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let source = "const view = new Int32Array(new SharedArrayBuffer(4)); \
                   Atomics.waitAsync(view, 0, 0, 30).value";
     let wait = engine
@@ -1168,7 +1163,7 @@ fn awaiting_polls_pending_async_waits() {
 
 #[test]
 fn many_threads_settle_while_a_future_waits() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let count = 64_u32;
     let (all, resolvers) = engine
         .scope(|scope| {
@@ -1203,11 +1198,7 @@ fn many_threads_settle_while_a_future_waits() {
 
 #[test]
 fn a_settlement_that_fills_the_stack_rejects_and_the_rest_still_apply() {
-    let limits = EngineLimits {
-        stack_bytes: 64 * 1024,
-        ..EngineLimits::default()
-    };
-    let mut engine = JsEngine::new(limits).unwrap();
+    let mut engine = Engine::builder().stack_limit(64 * 1024).build().unwrap();
     let (greedy, plain) = engine
         .scope(|scope| {
             let (first, greedy) = scope.new_promise()?;
@@ -1233,7 +1224,7 @@ fn a_settlement_that_fills_the_stack_rejects_and_the_rest_still_apply() {
 
 #[test]
 fn run_jobs_applies_settlements_queued_by_its_jobs() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let later = scope.new_function("later", 0, |scope, _| {
@@ -1253,7 +1244,7 @@ fn run_jobs_applies_settlements_queued_by_its_jobs() {
 
 #[test]
 fn a_stop_requested_while_making_a_settlement_ends_the_run() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     let (first, second) = engine
         .scope(|scope| {
@@ -1292,7 +1283,7 @@ fn dropping_a_waiting_future_releases_its_waker() {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let (promise, resolver) = engine
         .scope(|scope| {
             let (promise, resolver) = scope.new_promise()?;
@@ -1313,7 +1304,7 @@ fn dropping_a_waiting_future_releases_its_waker() {
 
 #[test]
 fn awaiting_a_thenable_adopts_it_as_await_does() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let thenable = engine
         .eval_with(
             "({ then(ok) { ok(77); } })",
@@ -1342,7 +1333,7 @@ fn awaiting_a_thenable_adopts_it_as_await_does() {
 
 #[test]
 fn a_host_error_has_the_stack_of_new_error() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let make = scope.new_function("make", 0, |scope, _| scope.new_error("from Rust"))?;
@@ -1443,13 +1434,13 @@ impl ModuleLoader for HostModules {
     }
 }
 
-fn module_engine(loader: std::sync::Arc<HostModules>) -> JsEngine {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
+    let mut engine = Engine::new().unwrap();
     engine.set_module_loader(loader);
     engine
 }
 
-fn run_module(engine: &mut JsEngine, name: &str, source: &str) -> Result<(), EngineError> {
+fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
     let options = EvalOptions::default().with_module(true).with_filename(name);
     engine.eval(source, options)?;
     engine.run_jobs()
@@ -1563,11 +1554,10 @@ fn import_meta_read_inside_the_hook_is_the_same_object() {
 
 #[test]
 fn export_names_count_toward_the_heap_cap() {
-    let limits = EngineLimits {
-        heap_bytes: 2 * 1024 * 1024,
-        ..EngineLimits::default()
-    };
-    let mut engine = JsEngine::new(limits).unwrap();
+    let mut engine = Engine::builder()
+        .heap_limit(2 * 1024 * 1024)
+        .build()
+        .unwrap();
     engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
     let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
     assert_eq!(error, EngineError::OutOfMemory);
@@ -1584,7 +1574,7 @@ fn a_compiled_script_runs_in_many_engines_at_once() {
         .map(|_| {
             let script = script.clone();
             std::thread::spawn(move || {
-                let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+                let mut engine = Engine::new().unwrap();
                 let first =
                     engine.execute_with(&script, |scope, value| scope.from_js::<u32>(value));
                 let text = engine.eval_to_string("fib.toString()", EvalOptions::default());
@@ -1607,7 +1597,7 @@ fn a_compiled_script_reports_errors_as_eval_does() {
         options,
     )
     .unwrap();
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let error = engine.execute(&script).unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
@@ -1681,20 +1671,16 @@ fn loading_a_compiled_script_counts_toward_the_heap_cap() {
     }
     source.push_str("];");
     let script = CompiledScript::compile(&source, EvalOptions::default()).unwrap();
-    let limits = EngineLimits {
-        heap_bytes: 512 * 1024,
-        ..EngineLimits::default()
-    };
-    let mut engine = JsEngine::new(limits).unwrap();
+    let mut engine = Engine::builder().heap_limit(512 * 1024).build().unwrap();
     assert_eq!(engine.execute(&script), Err(EngineError::OutOfMemory));
-    let mut roomy = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut roomy = Engine::new().unwrap();
     roomy.execute(&script).unwrap();
 }
 
 #[test]
 fn a_stop_ends_a_compiled_script() {
     let script = CompiledScript::compile("for (;;) {}", EvalOptions::default()).unwrap();
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     let watchdog = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1705,19 +1691,44 @@ fn a_stop_ends_a_compiled_script() {
 }
 
 /// A clock that starts at `start` and moves one millisecond each read.
-fn ticking_clock(start: std::time::SystemTime) -> crate::api::Clock {
-    let mut ticks = 0;
-    Box::new(move || {
-        ticks += 1;
-        start + std::time::Duration::from_millis(ticks)
-    })
+struct Ticking {
+    start: std::time::SystemTime,
+    ticks: u64,
+}
+
+impl Clock for Ticking {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        self.ticks += 1;
+        self.start + std::time::Duration::from_millis(self.ticks)
+    }
+    fn monotonic(&mut self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.ticks)
+    }
+}
+
+fn ticking_clock(start: std::time::SystemTime) -> Ticking {
+    Ticking { start, ticks: 0 }
+}
+
+/// A clock that reads `f` for the wall time.
+struct WallTime<F>(F);
+
+impl<F: FnMut() -> std::time::SystemTime + Send + 'static> Clock for WallTime<F> {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        (self.0)()
+    }
+    fn monotonic(&mut self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 #[test]
 fn the_host_clock_drives_dates_and_temporal_now() {
     use std::time::{Duration, UNIX_EPOCH};
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_clock(Some(ticking_clock(UNIX_EPOCH + Duration::from_secs(1_000))));
+    let mut engine = Engine::builder()
+        .clock(ticking_clock(UNIX_EPOCH + Duration::from_secs(1_000)))
+        .build()
+        .unwrap();
     let options = EvalOptions::default;
     let source = "[Date.now(), new Date().getTime(), Date().length > 0, \
                   Temporal.Now.instant().epochMilliseconds].join()";
@@ -1728,54 +1739,63 @@ fn the_host_clock_drives_dates_and_temporal_now() {
                   for (let i = 0; i < 5000; i++) last = Date.now(); return last - first; })()";
     assert_eq!(engine.eval_to_string(source, options()).unwrap(), "5000");
 
-    engine.set_clock(Some(Box::new(|| UNIX_EPOCH - Duration::from_micros(1500))));
+    engine.set_clock(WallTime(|| UNIX_EPOCH - Duration::from_micros(1500)));
     assert_eq!(
         engine.eval_to_string("Date.now()", options()).unwrap(),
         "-2"
     );
 
-    engine.set_clock(None);
+    engine.set_clock(SystemClock);
     let now = engine.eval_to_string("Date.now()", options()).unwrap();
     assert!(now.parse::<f64>().unwrap() > 1.7e12, "{now}");
 }
 
 #[test]
 fn a_host_random_source_drives_math_random() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let mut next = 0_u64;
-    engine.set_random_source(Some(Box::new(move || {
-        next += 1 << 11;
-        next
-    })));
+    let mut engine = Engine::builder()
+        .random(move || {
+            next += 1 << 11;
+            next
+        })
+        .build()
+        .unwrap();
     let options = EvalOptions::default;
     let source = "[Math.random(), Math.random()].map(x => x * 2 ** 53).join()";
     assert_eq!(engine.eval_to_string(source, options()).unwrap(), "1,2");
     let source = "(function () { let s = 0; for (let i = 0; i < 1000; i++) s += Math.random() * 2 ** 53; return s; })()";
     assert_eq!(engine.eval_to_string(source, options()).unwrap(), "502500");
-    engine.set_random_source(None);
-    let value: f64 = engine
-        .eval_to_string("Math.random()", options())
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((0.0..1.0).contains(&value));
+}
+
+#[test]
+fn a_random_seed_repeats_the_engine_stream() {
+    let draw = |seed| {
+        let mut engine = Engine::builder().random_seed(seed).build().unwrap();
+        let source = "[Math.random(), Math.random(), Math.random()].join()";
+        engine
+            .eval_to_string(source, EvalOptions::default())
+            .unwrap()
+    };
+    assert_eq!(draw(42), draw(42));
+    assert_ne!(draw(42), draw(43));
 }
 
 #[test]
 fn a_panicking_clock_or_random_source_resumes_in_the_host() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_clock(Some(Box::new(|| panic!("clock bug"))));
+    let mut engine = Engine::builder()
+        .random(|| panic!("random bug"))
+        .build()
+        .unwrap();
+    engine.set_clock(WallTime(|| panic!("clock bug")));
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         engine.eval("try { Date.now(); } catch {}", EvalOptions::default())
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"clock bug"));
-    engine.set_clock(None);
-    engine.set_random_source(Some(Box::new(|| panic!("random bug"))));
+    engine.set_clock(SystemClock);
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         engine.eval("try { Math.random(); } catch {}", EvalOptions::default())
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"random bug"));
-    engine.set_random_source(None);
     assert_eq!(
         engine
             .eval_to_string("typeof Date.now()", EvalOptions::default())
@@ -1787,8 +1807,10 @@ fn a_panicking_clock_or_random_source_resumes_in_the_host() {
 #[test]
 fn a_clock_moves_with_its_engine() {
     use std::time::{Duration, UNIX_EPOCH};
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_clock(Some(ticking_clock(UNIX_EPOCH + Duration::from_secs(5))));
+    let mut engine = Engine::builder()
+        .clock(ticking_clock(UNIX_EPOCH + Duration::from_secs(5)))
+        .build()
+        .unwrap();
     let read = std::thread::spawn(move || {
         engine
             .eval_to_string("Date.now()", EvalOptions::default())
@@ -1800,13 +1822,30 @@ fn a_clock_moves_with_its_engine() {
 #[test]
 fn a_clock_past_the_range_of_dates_reads_as_an_invalid_date() {
     use std::time::{Duration, UNIX_EPOCH};
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_time_zone("+01:00").unwrap();
     let far = UNIX_EPOCH + Duration::from_secs(10_000_000_000_000_000);
-    engine.set_clock(Some(Box::new(move || far)));
+    let mut engine = Engine::builder()
+        .time_zone("+01:00")
+        .clock(WallTime(move || far))
+        .build()
+        .unwrap();
     let source = "[Date(), String(new Date()), Date.now() > 8.64e15].join()";
     let text = engine.eval_to_string(source, EvalOptions::default());
     assert_eq!(text.unwrap(), "Invalid Date,Invalid Date,true");
+}
+
+/// The builder reports a setting it can't use as the engine's error.
+#[test]
+fn a_builder_reports_a_bad_setting() {
+    let error = Engine::builder().time_zone("Mars/Base").build().err();
+    assert!(
+        matches!(error, Some(EngineError::Failed(ref text)) if text.starts_with("time zone \"Mars/Base\": ")),
+        "{error:?}"
+    );
+    let tiny = Engine::builder().heap_limit(1024).build().err();
+    assert_eq!(tiny, Some(EngineError::OutOfMemory));
+    let engine = Engine::builder().heap_limit(8 << 20).build().unwrap();
+    assert_eq!(engine.heap_limit(), 8 << 20);
+    assert!(engine.heap_used() > 0 && engine.heap_used() < 8 << 20);
 }
 
 /// Each refusal by the heap cap that ends in the out-of-memory error counts
@@ -1814,11 +1853,7 @@ fn a_clock_past_the_range_of_dates_reads_as_an_invalid_date() {
 /// by a script or through promises, doesn't count again.
 #[test]
 fn the_out_of_memory_count_counts_each_refusal_once() {
-    let mut engine = JsEngine::new(EngineLimits {
-        heap_bytes: 1 << 20,
-        ..EngineLimits::default()
-    })
-    .unwrap();
+    let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
     let mut run = |script: &str| {
         let before = engine.out_of_memory_count();
         let result = engine

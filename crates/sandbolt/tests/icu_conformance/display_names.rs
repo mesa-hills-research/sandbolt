@@ -23,7 +23,7 @@ pub(super) fn register(suite: &mut Suite) {
     }
 }
 
-fn display() -> (sandbolt::JsEngine, Persistent) {
+fn display() -> (sandbolt::Engine, Persistent) {
     let mut js = engine();
     let of = function(
         &mut js,
@@ -41,7 +41,7 @@ fn strings(source: &str) -> Vec<String> {
 
 fn compare(
     group: &mut Group,
-    (js, of): &mut (sandbolt::JsEngine, Persistent),
+    (js, of): &mut (sandbolt::Engine, Persistent),
     line: usize,
     args @ [_, _, code, style, fallback]: [&str; 5],
     want: &str,
@@ -56,7 +56,7 @@ fn compare(
 
 fn missing(
     group: &mut Group,
-    (js, of): &mut (sandbolt::JsEngine, Persistent),
+    (js, of): &mut (sandbolt::Engine, Persistent),
     line: usize,
     locale: &str,
     kind: &str,
@@ -82,7 +82,7 @@ fn spanish(group: &mut Group) {
 
 fn names(
     group: &mut Group,
-    js: &mut (sandbolt::JsEngine, Persistent),
+    js: &mut (sandbolt::Engine, Persistent),
     source: &str,
     key: &str,
     locale: &str,
@@ -488,7 +488,7 @@ fn c_locale_names(group: &mut Group) {
     c_keyword_names(group, &mut js, &source);
 }
 
-fn c_keyword_names(group: &mut Group, js: &mut (sandbolt::JsEngine, Persistent), source: &str) {
+fn c_keyword_names(group: &mut Group, js: &mut (sandbolt::Engine, Persistent), source: &str) {
     let (offset, cases) = from(source, "TestDisplayKeywordValues(void){");
     let rows = table(cases, "} testCases[] =");
     for pair in rows.windows(2) {

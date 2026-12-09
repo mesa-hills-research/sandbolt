@@ -1,7 +1,7 @@
 // The fixture mappings and contextual samples come from Ekuma (0BSD).
 use std::collections::HashMap;
 
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 use super::runner::{Group, Release, Suite, call, engine, function, rows};
 use super::source::{from, quoted};
@@ -21,7 +21,7 @@ pub(super) fn register(suite: &mut Suite) {
 struct Casing {
     lower: Persistent,
     upper: Persistent,
-    engine: JsEngine,
+    engine: Engine,
 }
 
 impl Casing {

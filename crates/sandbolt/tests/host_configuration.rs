@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
-use sandbolt::{
-    EngineLimits, EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule, TimeZoneError,
-};
+use sandbolt::{Engine, EvalOptions, ModuleLoader, ModuleRequest, ResolvedModule, TimeZoneError};
 
-fn read(engine: &mut JsEngine, script: &str) -> String {
+fn read(engine: &mut Engine, script: &str) -> String {
     engine
         .eval_to_string(script, EvalOptions::default())
         .unwrap()
@@ -12,8 +10,8 @@ fn read(engine: &mut JsEngine, script: &str) -> String {
 
 #[test]
 fn date_and_temporal_share_the_engines_time_zone() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let mut other = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
+    let mut other = Engine::new().unwrap();
     let snapshot = "[new Date(0).getTimezoneOffset(), Temporal.Now.timeZoneId()].join(',')";
     let platform = read(&mut engine, snapshot);
     engine.set_time_zone("+05:45").unwrap();
@@ -32,7 +30,7 @@ fn date_and_temporal_share_the_engines_time_zone() {
 
 #[test]
 fn the_host_can_poll_until_wait_async_completes() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     assert!(!engine.has_pending_async_waits());
     engine
         .eval(
@@ -66,7 +64,7 @@ fn a_loader_can_supply_a_source_only_module() {
         }
     }
 
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine.set_module_loader(Arc::new(Loader));
     engine
         .eval(
@@ -85,7 +83,7 @@ fn a_loader_can_supply_a_source_only_module() {
 fn intl_locale_can_be_overridden_and_restored() {
     use sandbolt::LocaleError;
 
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let locale = "new Intl.ListFormat().resolvedOptions().locale";
     let platform = read(&mut engine, locale);
     engine.set_locale("fr-FR").unwrap();

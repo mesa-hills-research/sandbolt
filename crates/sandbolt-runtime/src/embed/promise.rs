@@ -13,14 +13,14 @@ use crate::root::{Handle, Persistent};
 use crate::value::{Abrupt, Value};
 
 use super::value::IntoJs;
-use super::{EngineError, JsEngine, JsError, JsResult, Scope};
+use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 /// The state of a promise.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine, PromiseState};
+/// use sandbolt_runtime::embed::{Engine, EvalOptions, PromiseState};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let state = engine.eval_with("Promise.reject(7)", EvalOptions::default(), |scope, promise| {
 ///     Ok(match scope.promise_state(promise)? {
 ///         PromiseState::Rejected(reason) => scope.from_js::<u8>(reason)?,
@@ -107,15 +107,15 @@ pub(crate) fn wake(settlements: &Mutex<Settlements>) {
 /// Settle in a scope with [`Scope::resolve`] and [`Scope::reject`], or
 /// from anywhere, without the engine, with [`PromiseResolver::resolve`] and
 /// the others, which take effect at the engine's next
-/// [`JsEngine::run_jobs`]. A resolver can move to another thread, which
+/// [`Engine::run_jobs`]. A resolver can move to another thread, which
 /// makes it the way back from work a host does asynchronously. A dropped
 /// resolver leaves its promise pending, as a JavaScript promise that is
 /// never resolved stays.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+/// use sandbolt_runtime::embed::{Engine, EvalOptions};
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// let resolver = engine.scope(|scope| {
 ///     let (promise, resolver) = scope.new_promise()?;
 ///     scope.define_global("ready", promise)?;
@@ -164,9 +164,9 @@ impl PromiseResolver {
     /// made where they live.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let resolver = engine.scope(|scope| {
     ///     let (promise, resolver) = scope.new_promise()?;
     ///     scope.define_global("response", promise)?;
@@ -192,9 +192,9 @@ impl PromiseResolver {
     /// [`Self::resolve_with`] resolves.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let resolver = engine.scope(|scope| {
     ///     let (promise, resolver) = scope.new_promise()?;
     ///     scope.define_global("saved", promise)?;
@@ -261,9 +261,9 @@ impl<'s> Scope<'s> {
     /// Makes a pending promise and the resolver that settles it.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let delay = scope.new_function("ready", 0, |scope, _| {
     ///         let (promise, resolver) = scope.new_promise()?;
@@ -303,9 +303,9 @@ impl<'s> Scope<'s> {
     /// Rejects a promise now with `reason`.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, JsEngine, PromiseState};
+    /// use sandbolt_runtime::embed::{Engine, PromiseState};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let (promise, resolver) = scope.new_promise()?;
     ///     let error = scope.new_error("not found")?;
@@ -356,9 +356,9 @@ impl<'s> Scope<'s> {
     /// throwing it.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let fail = scope.new_function("fail", 0, |scope, _| {
     ///         let error = scope.new_error("quota exceeded")?;
@@ -456,10 +456,10 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
 }
 
 /// Waits for a promise to settle, driving its engine, and reads its value.
-/// [`JsEngine::await_promise`] makes one.
+/// [`Engine::await_promise`] makes one.
 ///
 /// Each poll applies queued settlements and runs pending jobs, as
-/// [`JsEngine::run_jobs`] does, until the promise settles or nothing is
+/// [`Engine::run_jobs`] does, until the promise settles or nothing is
 /// left to run. Then it waits for a [`PromiseResolver`] to settle something
 /// or a stop to be requested, and either wakes it. While `Atomics.waitAsync`
 /// waits are pending it asks to be polled again at once, since those settle
@@ -469,7 +469,7 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
 /// leaves the engine usable.
 #[must_use = "a future does nothing unless polled"]
 pub struct PromiseFuture<'e, F> {
-    engine: &'e mut JsEngine,
+    engine: &'e mut Engine,
     promise: Persistent,
     read: Option<F>,
 }
@@ -515,7 +515,7 @@ where
     }
 }
 
-impl JsEngine {
+impl Engine {
     /// Returns a future that drives the engine until `promise` settles, then
     /// reads its value in a scope. A rejection becomes
     /// [`EngineError::Thrown`] with the reason's message and frames. A value
@@ -528,7 +528,7 @@ impl JsEngine {
     /// use std::sync::Arc;
     /// use std::task::{Context, Poll, Wake, Waker};
     ///
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
     /// // A host's own executor, or any async runtime's.
     /// struct Thread(std::thread::Thread);
@@ -548,7 +548,7 @@ impl JsEngine {
     ///     }
     /// }
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let resolver = engine.scope(|scope| {
     ///     let (input, resolver) = scope.new_promise()?;
     ///     scope.define_global("input", input)?;
@@ -566,9 +566,9 @@ impl JsEngine {
     /// The future holds the engine until it's dropped:
     ///
     /// ```compile_fail
-    /// use sandbolt_runtime::embed::{EngineLimits, EvalOptions, JsEngine};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    /// let mut engine = Engine::new().unwrap();
     /// let promise = engine.eval_with("Promise.resolve(1)", EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
     /// let future = engine.await_promise(promise, |_, _| Ok(()));
     /// engine.run_jobs().unwrap();

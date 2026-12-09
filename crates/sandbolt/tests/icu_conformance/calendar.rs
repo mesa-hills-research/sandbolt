@@ -245,22 +245,21 @@ fn resource(group: &mut Group) {
         let input = fields(input, &Fields::new());
         let output = fields(output, &input);
         let target = if unit.is_empty() { "gregory" } else { calendar };
-        let check =
-            |group: &mut Group, engine: &mut sandbolt::JsEngine, from, to, input, output| {
-                let (y, era, m, d) = calendar_result(from, input);
-                let (want_y, want_era, want_m, want_d) = calendar_result(to, output);
-                let want = if want_era.is_empty() {
-                    format!("{want_y} {want_m} {want_d}")
-                } else {
-                    format!("{want_era} {want_y} {want_m} {want_d}")
-                };
-                let got = call(
-                    engine,
-                    &plain,
-                    &[from, &y, &era, &m, &d, to, &want_era, amount, unit],
-                );
-                group.compare(format_args!("{first}:{from}"), want, got);
+        let check = |group: &mut Group, engine: &mut sandbolt::Engine, from, to, input, output| {
+            let (y, era, m, d) = calendar_result(from, input);
+            let (want_y, want_era, want_m, want_d) = calendar_result(to, output);
+            let want = if want_era.is_empty() {
+                format!("{want_y} {want_m} {want_d}")
+            } else {
+                format!("{want_era} {want_y} {want_m} {want_d}")
             };
+            let got = call(
+                engine,
+                &plain,
+                &[from, &y, &era, &m, &d, to, &want_era, amount, unit],
+            );
+            group.compare(format_args!("{first}:{from}"), want, got);
+        };
         check(group, &mut engine, calendar, target, &input, &output);
         if unit.is_empty() {
             check(group, &mut engine, target, calendar, &output, &input);

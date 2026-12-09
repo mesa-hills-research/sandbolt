@@ -28,7 +28,7 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 /// use std::sync::Arc;
 ///
 /// use sandbolt_runtime::embed::{
-///     EngineLimits, EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
+///     EvalOptions, Engine, ModuleLoader, ModuleRequest, ResolvedModule,
 ///     SyntheticModule,
 /// };
 ///
@@ -52,7 +52,7 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 ///     }
 /// }
 ///
-/// let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+/// let mut engine = Engine::new().unwrap();
 /// engine.set_module_loader(Arc::new(Host));
 /// let source = "import { add, version } from 'host:math'; globalThis.out = add(2, 3) + ' ' + version;";
 /// engine.eval(source, EvalOptions::default().with_module(true)).unwrap();

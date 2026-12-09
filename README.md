@@ -22,13 +22,13 @@ cargo add sandbolt
 ## Example
 
 ```rust
-use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
-    let mut engine = JsEngine::new(EngineLimits {
-        heap_bytes: 4 * 1024 * 1024,
-        stack_bytes: 256 * 1024,
-    })?;
+    let mut engine = Engine::builder()
+        .heap_limit(4 * 1024 * 1024)
+        .stack_limit(256 * 1024)
+        .build()?;
 
     let sum = engine.eval_to_string(
         "[1, 2, 3].reduce((a, b) => a + b, 0)",
@@ -51,7 +51,7 @@ Ratios are Sandbolt's time divided by QuickJS-ng's (below 1 is faster). On ARM64
 | V8 suite v7 (geomean) | 0.964 | 1.138 |
 | `microbench.js` (geomean) | 0.798 | 0.950 |
 
-An engine starts (`JsEngine::new`) in 0.080 ms on x86-64 and 0.126 ms on ARM64. Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1, pinned to one core, over 10 V8 and 20 microbench rounds. See [full benchmark tables and setup](docs/benchmarks.md).
+An engine starts (`Engine::new`) in 0.080 ms on x86-64 and 0.126 ms on ARM64. Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1, pinned to one core, over 10 V8 and 20 microbench rounds. See [full benchmark tables and setup](docs/benchmarks.md).
 
 ## Build size
 

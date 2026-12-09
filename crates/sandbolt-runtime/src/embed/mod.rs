@@ -1,6 +1,7 @@
 //! Types for embedding Sandbolt without using the runtime directly.
 
 mod buffers;
+mod clock;
 mod engine;
 mod module;
 mod promise;
@@ -13,7 +14,8 @@ mod tests;
 mod value;
 
 pub use buffers::{TypedArrayElement, TypedArrayKind};
-pub use engine::{EvalOptions, JsEngine};
+pub use clock::{Clock, SystemClock};
+pub use engine::{Engine, EngineBuilder, EvalOptions};
 pub use module::{ModuleExports, SyntheticModule};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
@@ -25,10 +27,10 @@ pub use value::{FromJs, IntoJs, ValueType};
 #[cfg(feature = "_intl")]
 pub use crate::LocaleError;
 pub use crate::api::{
-    Clock, HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, ModuleRequest,
-    PrintCallback, RandomSource, ResolvedModule, TimeZoneError,
+    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, ModuleRequest, PrintCallback,
+    ResolvedModule, TimeZoneError,
 };
 pub use crate::gc::Tracer;
 pub use crate::host::{HostCall, HostData, Stored};
 pub use crate::root::{Args, Handle, Persistent};
-pub use crate::{EngineError, EngineLimits, Frame};
+pub use crate::{EngineError, Exception, Frame};

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::source::{Options, Source, columns, from, lines, literal, literals, table};
 use crate::runner::{Group, Release, Suite, call, engine, function};
-use sandbolt::{JsEngine, Persistent};
+use sandbolt::{Engine, Persistent};
 
 const FORMAT: &str = r#"(locale, options, input, plural) => plural
     ? new Intl.PluralRules(locale, JSON.parse(options)).select(Number(input))
@@ -421,7 +421,7 @@ fn decimal_options<'a>(mut pattern: &str, get: impl Fn(&str) -> &'a str) -> Opti
 }
 
 struct Checks {
-    vm: JsEngine,
+    vm: Engine,
     fun: Persistent,
 }
 

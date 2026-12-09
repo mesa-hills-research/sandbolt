@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use sandbolt::{
-    EngineError, EngineLimits, EvalOptions, FromJs, Handle, HostData, IntoJs, IntoKey, JsEngine,
-    JsResult, PropertyDescriptor, Scope, ValueType,
+    Engine, EngineError, EvalOptions, FromJs, Handle, HostData, IntoJs, IntoKey, JsResult,
+    PropertyDescriptor, Scope, ValueType,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,7 @@ impl HostData for Saved {}
 #[test]
 fn a_rust_struct_round_trips_through_javascript() {
     let saved = Arc::new(Mutex::new(Vec::new()));
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine.set_state(Saved(saved.clone()));
     let initial = Settings {
         name: "nightly".into(),
@@ -97,7 +97,7 @@ fn a_rust_struct_round_trips_through_javascript() {
 
 #[test]
 fn properties_can_be_listed_and_redefined() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     let keys = engine.eval_with(
         "({ visible: 1, also: 2 })",
         EvalOptions::default(),
@@ -117,7 +117,7 @@ fn properties_can_be_listed_and_redefined() {
 
 #[test]
 fn host_functions_work_on_buffers_in_place_and_return_vecs() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
             let invert = scope.new_function("invert", 1, |scope, call| {

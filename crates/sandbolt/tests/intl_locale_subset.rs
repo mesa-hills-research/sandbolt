@@ -1,9 +1,9 @@
 #![cfg(feature = "intl")]
 
-use sandbolt::{EngineLimits, EvalOptions, JsEngine};
+use sandbolt::{Engine, EvalOptions};
 
 fn eval(source: &str) -> String {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = Engine::new().unwrap();
     engine.set_locale("ja-JP").unwrap();
     engine
         .eval_to_string(source, EvalOptions::default())
