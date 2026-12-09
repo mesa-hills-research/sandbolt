@@ -88,9 +88,10 @@ fn a_rust_struct_round_trips_through_javascript() {
     let error = engine
         .eval("save({ name: 'x', retries: 300 })", EvalOptions::default())
         .unwrap_err();
-    let EngineError::Thrown { message, .. } = error else {
+    let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
+    let message = exception.to_string();
     assert_eq!(message, "RangeError: expected an integer from 0 to 255");
 }
 

@@ -63,9 +63,9 @@ impl CompiledScript {
     ///
     /// let options = EvalOptions::default().with_filename("broken.js");
     /// let error = CompiledScript::compile("let = ;", options).unwrap_err();
-    /// let EngineError::Thrown { message, frames } = error else { unreachable!() };
-    /// assert!(message.starts_with("SyntaxError"));
-    /// assert_eq!(frames[0].file, "broken.js");
+    /// let EngineError::Thrown(exception) = error else { unreachable!() };
+    /// assert_eq!(exception.name, "SyntaxError");
+    /// assert_eq!(exception.frames[0].file, "broken.js");
     /// ```
     pub fn compile(source: &str, options: EvalOptions) -> Result<Self, EngineError> {
         let (image, source) = api::compile_script(source, &options.0)?;

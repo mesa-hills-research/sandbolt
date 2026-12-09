@@ -488,7 +488,7 @@ fn bytecode(
         RUNS.set(0);
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         let out = match engine.execute_image(&image, None) {
-            Err(crate::EngineError::Thrown { message, .. }) => message,
+            Err(crate::EngineError::Thrown(exception)) => exception.to_string(),
             other => format!("{other:?}"),
         };
         OFF.set(false);

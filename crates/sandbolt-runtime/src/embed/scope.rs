@@ -239,7 +239,7 @@ impl<'s> Scope<'s> {
     ///     scope.define_global("percent", percent)
     /// }).unwrap();
     /// let error = engine.eval("percent(120)", EvalOptions::default()).unwrap_err();
-    /// assert!(matches!(error, EngineError::Thrown { message, .. } if message == "RangeError: expected 0 to 100"));
+    /// assert_eq!(error.to_string(), "RangeError: expected 0 to 100");
     /// ```
     pub fn throw_range_error(&mut self, message: &str) -> JsError {
         JsError(self.0.throw_range_error(message))

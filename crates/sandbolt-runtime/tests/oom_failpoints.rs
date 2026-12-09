@@ -123,7 +123,7 @@ fn run_sweep(case: SweepCase) {
     match case.outcome {
         OomOutcome::OrThrownFallback => {
             assert!(
-                matches!(base_res, Err(EngineError::Thrown { .. })),
+                matches!(base_res, Err(EngineError::Thrown(_))),
                 "{} baseline expected Thrown, got {base_res:?}",
                 case.name
             );
@@ -207,7 +207,7 @@ fn run_sweep(case: SweepCase) {
         if !fired {
             match case.outcome {
                 OomOutcome::OrThrownFallback => {
-                    assert!(matches!(res, Err(EngineError::Thrown { .. })));
+                    assert!(matches!(res, Err(EngineError::Thrown(_))));
                 }
                 _ => assert_eq!(res, Ok(case.expected.into())),
             }
@@ -251,7 +251,7 @@ fn run_sweep(case: SweepCase) {
                 ),
             },
             OomOutcome::OrThrownFallback => match &res {
-                Err(EngineError::OutOfMemory) | Err(EngineError::Thrown { .. }) => {}
+                Err(EngineError::OutOfMemory) | Err(EngineError::Thrown(_)) => {}
                 other => panic!(
                     "{} failpoint {k}: expected OutOfMemory or Thrown fallback, got {other:?}",
                     case.name

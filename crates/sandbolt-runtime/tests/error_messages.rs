@@ -3,7 +3,7 @@ use sandbolt_runtime::embed::{EngineError, EngineLimits, EvalOptions, JsEngine};
 fn eval_error(source: &str) -> String {
     let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");
     match engine.eval(source, EvalOptions::default()) {
-        Err(EngineError::Thrown { message, .. }) => message,
+        Err(EngineError::Thrown(exception)) => exception.to_string(),
         Ok(value) => panic!("expected error for `{source}`, got value `{value:?}`"),
         Err(other) => panic!("expected thrown error for `{source}`, got `{other:?}`"),
     }
@@ -70,8 +70,11 @@ fn global_redeclaration_and_constant_writes_name_the_binding() {
         .eval("let taken = 2;", EvalOptions::default())
         .unwrap_err();
     match err {
-        EngineError::Thrown { message, .. } => {
-            assert_eq!(message, "SyntaxError: redeclaration of 'taken'");
+        EngineError::Thrown(exception) => {
+            assert_eq!(
+                exception.to_string(),
+                "SyntaxError: redeclaration of 'taken'"
+            );
         }
         other => panic!("expected thrown error, got {other:?}"),
     }
@@ -326,11 +329,30 @@ fn syntax_and_validation_errors_name_the_offending_token_or_binding() {
             "SyntaxError: Unexpected identifier 'Promise'",
         ),
         ("const x = @;", "SyntaxError: unexpected token: '@'"),
-        (
-            "function f() { f(); } f();",
-            "RangeError: Maximum call stack size exceeded",
-        ),
     ] {
         assert_eq!(eval_error(source), expected, "{source}");
     }
+}
+
+/// An overflow the script doesn't catch reaches the host as the limit, and
+/// one it catches is the RangeError a script expects.
+#[test]
+fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
+    let mut engine = JsEngine::new(EngineLimits::default()).expect("engine");
+    let options = EvalOptions::default;
+    assert_eq!(
+        engine.eval("function f() { f(); } f();", options()),
+        Err(EngineError::StackOverflow)
+    );
+    assert_eq!(
+        engine.eval_to_string(
+            "function g() { g(); } try { g(); } catch (e) { String(e) }",
+            options()
+        ),
+        Ok("RangeError: Maximum call stack size exceeded".into())
+    );
+    assert_eq!(
+        eval_error("throw new RangeError('Maximum call stack size exceeded')"),
+        "RangeError: Maximum call stack size exceeded"
+    );
 }

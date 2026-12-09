@@ -294,8 +294,8 @@ mod tests {
             )
             .unwrap_err();
         assert!(
-            matches!(error, EngineError::Thrown { ref message, ref frames }
-            if message == "2" && frames.is_empty()),
+            matches!(error, EngineError::Thrown(ref exception)
+            if exception.to_string() == "2" && exception.frames.is_empty()),
             "{error:?}"
         );
     }

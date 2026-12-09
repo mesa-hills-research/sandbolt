@@ -73,6 +73,7 @@ impl Default for EngineLimits {
 
 /// A JavaScript stack frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Frame {
     /// The script or module name.
     pub file: String,
@@ -84,18 +85,43 @@ pub struct Frame {
     pub column: u32,
 }
 
+/// A value a script threw and didn't catch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Exception {
+    /// The error's `name`, such as `TypeError`, or empty when the value
+    /// isn't an `Error`.
+    pub name: String,
+    /// The error's `message`, or the value as text when it isn't an `Error`.
+    pub message: String,
+    /// The JavaScript frames, innermost first.
+    pub frames: Vec<Frame>,
+}
+
+impl std::fmt::Display for Exception {
+    /// Writes `TypeError: bad input`, as `String(error)` does.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.name.is_empty(), self.message.is_empty()) {
+            (true, _) => f.write_str(&self.message),
+            (false, true) => f.write_str(&self.name),
+            (false, false) => write!(f, "{}: {}", self.name, self.message),
+        }
+    }
+}
+
 /// A failure reported when control returns to the embedder.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EngineError {
     /// An uncaught JavaScript exception.
-    Thrown {
-        /// A description of the thrown value.
-        message: String,
-        /// The JavaScript frames, innermost first.
-        frames: Vec<Frame>,
-    },
+    Thrown(Exception),
     /// An allocation could not fit in the heap or in the available memory.
     OutOfMemory,
+    /// The stack budget ran out, and the script didn't catch the RangeError
+    /// that reports it.
+    StackOverflow,
+    /// The deadline passed before the call finished.
+    DeadlineExceeded,
     /// A stop reached the engine before execution finished.
     Interrupted,
     /// The engine could not complete the operation for another reason.
@@ -105,8 +131,11 @@ pub enum EngineError {
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Thrown { message, .. } | Self::Failed(message) => f.write_str(message),
+            Self::Thrown(exception) => exception.fmt(f),
+            Self::Failed(message) => f.write_str(message),
             Self::OutOfMemory => f.write_str("JavaScript ran out of memory"),
+            Self::StackOverflow => f.write_str("JavaScript ran out of stack"),
+            Self::DeadlineExceeded => f.write_str("JavaScript ran past its deadline"),
             Self::Interrupted => f.write_str("JavaScript execution was interrupted"),
         }
     }

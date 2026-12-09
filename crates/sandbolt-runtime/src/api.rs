@@ -18,7 +18,7 @@ use crate::ops::{call, convert, property};
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
-use crate::{EngineError, EngineLimits, Frame, Runtime};
+use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 
 pub use crate::builtins::time_zone::TimeZoneError;
 
@@ -1191,24 +1191,22 @@ pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOp
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
     let (error, kind, name) = match error {
         CompileError::Syntax { message, line, col } => (
-            EngineError::Thrown {
-                message: format!("SyntaxError: {message}"),
+            EngineError::Thrown(Exception {
+                name: "SyntaxError".into(),
+                message,
                 frames: vec![Frame {
                     file: source.filename.clone(),
                     function: String::new(),
                     line,
                     column: col,
                 }],
-            },
+            }),
             Some(ErrorKind::Syntax),
             Some("SyntaxError".into()),
         ),
         CompileError::OutOfMemory => (EngineError::OutOfMemory, None, None),
         CompileError::StackOverflow => (
-            EngineError::Thrown {
-                message: "RangeError: Maximum call stack size exceeded".into(),
-                frames: Vec::new(),
-            },
+            EngineError::StackOverflow,
             Some(ErrorKind::Range),
             Some("RangeError".into()),
         ),
@@ -1248,6 +1246,16 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
         );
     }
     let value = runtime.pending_exception().unwrap_or(Value::UNDEFINED);
+    if is_stack_error(runtime, value) {
+        runtime.vm.exception = None;
+        runtime.vm.thrown_frames.clear();
+        return eval_failure(
+            EngineError::StackOverflow,
+            phase,
+            Some(ErrorKind::Range),
+            Some("RangeError".into()),
+        );
+    }
     let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
     let result = runtime.with_scope(runtime.default_realm(), |ctx| {
         let handle = ctx.root(value)?;
@@ -1275,8 +1283,7 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
         } else {
             None
         };
-        let message = if let Some(kind) = kind {
-            let name = name.as_deref().unwrap_or(kind.name());
+        let (error_name, message) = if let Some(kind) = kind {
             let value = property::get_property(
                 ctx,
                 handle,
@@ -1288,15 +1295,14 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
                 let value = ctx.root(value)?;
                 display_value(ctx, value)?
             };
-            if name.is_empty() {
-                text
-            } else if text.is_empty() {
-                name.into()
-            } else {
-                format!("{name}: {text}")
-            }
+            (name.clone().unwrap_or_else(|| kind.name().into()), text)
         } else {
-            display_exception(ctx, handle)?
+            (String::new(), display_exception(ctx, handle)?)
+        };
+        let exception = Exception {
+            name: error_name,
+            message,
+            frames: Vec::new(),
         };
         let class = if let Some(kind) = kind {
             Some(kind.name().into())
@@ -1320,25 +1326,44 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
         } else {
             None
         };
-        Ok((message, kind, class))
+        Ok((exception, kind, class))
     });
     runtime.vm.exception = None;
     runtime.vm.oom_thrown = false;
     match result {
-        Ok((message, kind, name)) => {
-            eval_failure(EngineError::Thrown { message, frames }, phase, kind, name)
-        }
+        Ok((exception, kind, name)) => eval_failure(
+            EngineError::Thrown(Exception {
+                frames,
+                ..exception
+            }),
+            phase,
+            kind,
+            name,
+        ),
         Err(Abrupt::Interrupted) => eval_failure(EngineError::Interrupted, phase, None, None),
         Err(Abrupt::Thrown) => eval_failure(
-            EngineError::Thrown {
+            EngineError::Thrown(Exception {
+                name: String::new(),
                 message: "JavaScript exception".into(),
                 frames,
-            },
+            }),
             phase,
             None,
             None,
         ),
     }
+}
+
+/// Whether `value` is a realm's own error for a stack that ran out, which
+/// reaches the host as [`EngineError::StackOverflow`] rather than as the
+/// RangeError a script could throw itself.
+fn is_stack_error(runtime: &Runtime, value: Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        runtime
+            .realms
+            .iter()
+            .any(|realm| runtime.heap.realm(*realm).stack_error.object == object)
+    })
 }
 
 fn display_exception<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<String> {

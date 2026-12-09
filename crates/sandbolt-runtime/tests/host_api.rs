@@ -469,7 +469,7 @@ fn a_host_function_gets_this_and_its_arguments() {
     assert!(
         engine
             .eval("new add()", EvalOptions::default())
-            .is_err_and(|error| matches!(error, EngineError::Thrown { message, .. } if message.contains("not a constructor")))
+            .is_err_and(|error| matches!(error, EngineError::Thrown(exception) if exception.message.contains("not a constructor")))
     );
 }
 
@@ -695,7 +695,7 @@ fn a_throw_in_a_scope_becomes_an_engine_error() {
     let thrown = engine
         .scope(|ctx| -> JsResult<()> { Err(ctx.throw_type_error("from the host")) })
         .unwrap_err();
-    assert!(matches!(thrown, EngineError::Thrown { .. }));
+    assert!(matches!(thrown, EngineError::Thrown(_)));
     let error: &dyn std::error::Error = &thrown;
     assert_eq!(error.to_string(), "TypeError: from the host");
     let stop = engine.interrupt_handle();
@@ -879,7 +879,7 @@ fn a_dead_or_foreign_stored_value_throws_rather_than_panics() {
         })
         .unwrap();
     let message = |result: Result<(), EngineError>| match result {
-        Err(EngineError::Thrown { message, .. }) => message,
+        Err(EngineError::Thrown(exception)) => exception.to_string(),
         other => panic!("{other:?}"),
     };
     let foreign = second.scope(|ctx| ctx.load(stored).map(drop));

@@ -2,7 +2,7 @@
 
 ## Exceptions
 
-An uncaught JavaScript exception returns `EngineError::Thrown` to Rust.
+An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.
 
 ```rust
 use sandbolt::{EngineError, EngineLimits, EvalOptions, JsEngine};
@@ -17,14 +17,18 @@ fn main() -> Result<(), EngineError> {
         "throw new TypeError('bad input')",
         EvalOptions::default(),
     );
-    assert!(matches!(
-        err,
-        Err(EngineError::Thrown { ref message, .. }) if message == "TypeError: bad input"
-    ));
+    let Err(EngineError::Thrown(exception)) = err else {
+        panic!("expected a throw, got {err:?}");
+    };
+    assert_eq!(exception.name, "TypeError");
+    assert_eq!(exception.message, "bad input");
+    assert_eq!(exception.to_string(), "TypeError: bad input");
 
     Ok(())
 }
 ```
+
+Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself.
 
 ## Running out of memory
 

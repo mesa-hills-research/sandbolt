@@ -163,9 +163,10 @@ fn arguments_read_as_undefined_when_missing() {
     assert_eq!(engine.eval_to_string("add(1, 2)", options()).unwrap(), "3");
     assert_eq!(engine.eval_to_string("add(1)", options()).unwrap(), "11");
     let error = engine.eval("add()", options()).unwrap_err();
-    let EngineError::Thrown { message, .. } = error else {
+    let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
+    let message = exception.to_string();
     assert_eq!(message, "TypeError: expected a number, got undefined");
 }
 
@@ -1004,8 +1005,8 @@ fn a_resolver_belongs_to_its_engine() {
         .scope(|scope| scope.resolve(resolver, 1))
         .unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message == "TypeError: the root belongs to another engine"),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string() == "TypeError: the root belongs to another engine"),
         "{error:?}"
     );
     let resolver = first.scope(|scope| Ok(scope.new_promise()?.1)).unwrap();
@@ -1082,9 +1083,11 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
     let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
     let failing = engine.eval_with(source, options(), persist).unwrap();
     let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
-    let EngineError::Thrown { message, frames } = error else {
+    let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
+    let message = exception.to_string();
+    let frames = exception.frames;
     assert_eq!(message, "RangeError: too far");
     assert_eq!(
         frames.first().map(|frame| frame.function.as_str()),
@@ -1096,8 +1099,8 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
         .unwrap();
     let error = block_on(engine.await_promise(thrown, read_number)).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message == "TypeError: expected a number, got string"),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string() == "TypeError: expected a number, got string"),
         "{error:?}"
     );
 }
@@ -1331,8 +1334,8 @@ fn awaiting_a_thenable_adopts_it_as_await_does() {
         .unwrap();
     let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message == "Error: no then"),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string() == "Error: no then"),
         "{error:?}"
     );
 }
@@ -1485,8 +1488,8 @@ fn a_failed_build_fails_the_import_and_the_next_one_retries() {
     let source = "import { ok } from 'host:flaky'; globalThis.flaky = ok;";
     let error = run_module(&mut engine, "first.js", source).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message == "RangeError: not yet"),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string() == "RangeError: not yet"),
         "{error:?}"
     );
     run_module(&mut engine, "second.js", source).unwrap();
@@ -1606,9 +1609,11 @@ fn a_compiled_script_reports_errors_as_eval_does() {
     .unwrap();
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let error = engine.execute(&script).unwrap_err();
-    let EngineError::Thrown { message, frames } = error else {
+    let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
+    let message = exception.to_string();
+    let frames = exception.frames;
     assert_eq!(message, "TypeError: bad");
     assert_eq!(
         (
@@ -1623,8 +1628,8 @@ fn a_compiled_script_reports_errors_as_eval_does() {
     engine.execute(&lexical).unwrap();
     let error = engine.execute(&lexical).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message.starts_with("SyntaxError")),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string().starts_with("SyntaxError")),
         "{error:?}"
     );
 
@@ -1633,8 +1638,8 @@ fn a_compiled_script_reports_errors_as_eval_does() {
             .unwrap();
     let error = engine.execute(&strict).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message.starts_with("ReferenceError")),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string().starts_with("ReferenceError")),
         "{error:?}"
     );
 }
@@ -1662,8 +1667,8 @@ fn a_compiled_module_imports_through_the_loader() {
     assert_eq!(builds, ["1", "2"]);
     let error = CompiledScript::compile("import x from 'y'", EvalOptions::default()).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-        if message.starts_with("SyntaxError")),
+        matches!(error, EngineError::Thrown(ref exception)
+        if exception.to_string().starts_with("SyntaxError")),
         "{error:?}"
     );
 }

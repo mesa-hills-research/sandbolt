@@ -591,12 +591,9 @@ fn drive(
         if let Some((refused, tool)) = current.failed.take() {
             drop(current);
             return match clock.computing(|| engine.call_global("__rethrow", "")) {
-                Err(EngineError::Thrown {
-                    message: text,
-                    frames,
-                }) => Ended::Threw {
-                    line: line_in(&frames, CODE_FILE),
-                    message: message(text),
+                Err(EngineError::Thrown(exception)) => Ended::Threw {
+                    line: line_in(&exception.frames, CODE_FILE),
+                    message: message(exception.to_string()),
                     compiling: false,
                     refused,
                     tool,
@@ -731,12 +728,9 @@ fn ended_by(error: EngineError, compiling: bool, clock: &Clock) -> Ended {
         return limit_ended(stopped);
     }
     match error {
-        EngineError::Thrown {
-            message: text,
-            frames,
-        } => Ended::Threw {
-            line: line_in(&frames, CODE_FILE),
-            message: message(text),
+        EngineError::Thrown(exception) => Ended::Threw {
+            line: line_in(&exception.frames, CODE_FILE),
+            message: message(exception.to_string()),
             compiling,
             refused: false,
             tool: None,
@@ -746,6 +740,9 @@ fn ended_by(error: EngineError, compiling: bool, clock: &Clock) -> Ended {
             message: "The engine stopped the code without a reason.".into(),
         },
         EngineError::Failed(message) => Ended::Failed { message },
+        other => Ended::Failed {
+            message: other.to_string(),
+        },
     }
 }
 
@@ -931,7 +928,7 @@ fn pending_calls_survive_collection_across_host_turns() {
             );
             assert!(matches!(
                 engine.call_global("__rethrow", ""),
-                Err(EngineError::Thrown { message, .. }) if message == "Error: timer failed"
+                Err(EngineError::Thrown(exception)) if exception.to_string() == "Error: timer failed"
             ));
         } else {
             assert_eq!(

@@ -53,12 +53,12 @@ fn functions_keep_their_shared_metadata_after_collection() {
     );
     engine.eval("first = null", EvalOptions::default()).unwrap();
     engine.collect_garbage();
-    let Err(EngineError::Thrown { message, frames }) =
-        engine.eval("second()", EvalOptions::default())
+    let Err(EngineError::Thrown(exception)) = engine.eval("second()", EvalOptions::default())
     else {
         panic!("expected a throw");
     };
-    assert_eq!(message, "5");
+    assert_eq!(exception.to_string(), "5");
+    let frames = exception.frames;
     assert_eq!((frames[0].file.as_str(), frames[0].line), ("shared.js", 3));
     engine
         .eval("second = null", EvalOptions::default())
@@ -104,11 +104,11 @@ fn bytecode_uses_utf8_columns() {
     };
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let source = SourceText::from_utf8("example.js", "éé!!");
-    let Err(EngineError::Thrown { message, frames }) = engine.execute_image(&image, Some(&source))
-    else {
+    let Err(EngineError::Thrown(exception)) = engine.execute_image(&image, Some(&source)) else {
         panic!("expected a throw");
     };
-    assert_eq!(message, "1");
+    assert_eq!(exception.to_string(), "1");
+    let frames = exception.frames;
     assert_eq!(frames[0].file, "example.js");
     assert_eq!((frames[0].line, frames[0].column), (1, 5));
 }
@@ -1594,7 +1594,7 @@ fn initial_yield_requires_a_generator_frame() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     assert!(matches!(
         engine.execute_image(&image, None),
-        Err(EngineError::Thrown { message, .. }) if message.contains("function cannot suspend")
+        Err(EngineError::Thrown(exception)) if exception.message.contains("function cannot suspend")
     ));
 }
 
@@ -2571,22 +2571,25 @@ fn rethrow_keeps_error_creation_frames() {
             },
         )
         .unwrap();
-    let Err(EngineError::Thrown { message, frames }) = engine.call_global("rethrow", "") else {
+    let Err(EngineError::Thrown(exception)) = engine.call_global("rethrow", "") else {
         panic!("expected a throw");
     };
-    assert_eq!(message, "Error: origin");
+    assert_eq!(exception.to_string(), "Error: origin");
+    let frames = exception.frames;
     assert!(
         frames
             .iter()
             .any(|frame| frame.file == "user.js" && frame.function == "create" && frame.line == 1)
     );
     assert!(!frames.iter().any(|frame| frame.file == "adapter.js"));
-    let Err(EngineError::Thrown { message, .. }) =
-        engine.eval("throw { n: 1 }", EvalOptions::default())
+    let Err(EngineError::Thrown(exception)) = engine.eval("throw { n: 1 }", EvalOptions::default())
     else {
         panic!("expected a throw");
     };
-    assert_eq!(message, "{\"n\":1}");
+    assert_eq!(
+        (exception.name.as_str(), exception.message.as_str()),
+        ("", "{\"n\":1}")
+    );
 }
 
 #[test]
@@ -2749,14 +2752,13 @@ fn trampoline_calls_do_not_consume_native_reentry_budget() {
         ..Default::default()
     })
     .unwrap();
-    let Err(EngineError::Thrown { message, frames }) = engine.eval(
-        "function f() { return f.call(null); } f()",
-        EvalOptions::default(),
-    ) else {
-        panic!("expected stack overflow");
-    };
-    assert_eq!(message, "RangeError: Maximum call stack size exceeded");
-    assert_eq!(frames[0].function, "f");
+    assert_eq!(
+        engine.eval(
+            "function f() { return f.call(null); } f()",
+            EvalOptions::default(),
+        ),
+        Err(EngineError::StackOverflow)
+    );
 }
 
 #[test]
@@ -3230,9 +3232,8 @@ fn global_updates_keep_reference_semantics() {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         let got = match engine.eval_to_string(script, EvalOptions::default()) {
             Ok(value) => value,
-            Err(EngineError::Thrown { message, .. }) => {
-                message.split(':').next().unwrap().to_string()
-            }
+            Err(EngineError::Thrown(exception)) => exception.name,
+            Err(EngineError::StackOverflow) => "RangeError".into(),
             Err(other) => panic!("{other:?}"),
         };
         assert_eq!(got, expected.split(':').next().unwrap(), "{script}");

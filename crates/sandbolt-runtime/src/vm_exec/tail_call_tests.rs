@@ -24,12 +24,7 @@ fn run(script: &str) -> Result<String, EngineError> {
 
 fn overflows(script: &str) {
     match run(script) {
-        Err(EngineError::Thrown { message, .. }) => {
-            assert_eq!(
-                message, "RangeError: Maximum call stack size exceeded",
-                "{script}"
-            );
-        }
+        Err(EngineError::StackOverflow) => {}
         other => panic!("{script}\nexpected a stack overflow, got {other:?}"),
     }
 }
@@ -426,7 +421,8 @@ fn error_stacks_lose_replaced_frames() {
             ..Default::default()
         };
         match engine.eval(script, options) {
-            Err(EngineError::Thrown { frames, .. }) => frames
+            Err(EngineError::Thrown(exception)) => exception
+                .frames
                 .iter()
                 .map(|f| format!("{}:{}", f.function, f.line))
                 .collect::<Vec<_>>()

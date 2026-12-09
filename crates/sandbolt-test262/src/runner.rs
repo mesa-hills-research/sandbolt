@@ -529,14 +529,22 @@ fn observation(
         EvalPhase::Runtime => Phase::Runtime,
     };
     match failure.error {
-        EngineError::Thrown { message, frames } => Outcome::Exception(Exception {
+        EngineError::Thrown(exception) => Outcome::Exception(Exception {
             phase,
             name: error_name,
-            message,
-            line: frames
+            message: exception.to_string(),
+            line: exception
+                .frames
                 .iter()
                 .find(|frame| frame.file == name)
                 .map_or(line, |frame| frame.line),
+        }),
+        // Tests see the RangeError a script would catch.
+        EngineError::StackOverflow => Outcome::Exception(Exception {
+            phase,
+            name: error_name,
+            message: "RangeError: Maximum call stack size exceeded".into(),
+            line,
         }),
         error => stopped(&error),
     }
@@ -553,9 +561,10 @@ fn stopped(error: &EngineError) -> Outcome {
 
 fn engine_message(error: &EngineError) -> String {
     match error {
-        EngineError::Thrown { message, .. } | EngineError::Failed(message) => message.clone(),
+        EngineError::Failed(message) => message.clone(),
         EngineError::Interrupted => "execution interrupted".into(),
         EngineError::OutOfMemory => "engine ran out of memory".into(),
+        error => error.to_string(),
     }
 }
 

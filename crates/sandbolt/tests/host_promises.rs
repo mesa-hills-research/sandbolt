@@ -82,8 +82,8 @@ fn a_rejection_from_host_work_reaches_the_host_as_an_error() {
         .unwrap();
     let error = block_on(engine.await_promise(main, |_, _| Ok(()))).unwrap_err();
     assert!(
-        matches!(error, EngineError::Thrown { ref message, .. }
-            if message == "Error: no route to ftp://elsewhere"),
+        matches!(error, EngineError::Thrown(ref exception)
+            if exception.to_string() == "Error: no route to ftp://elsewhere"),
         "{error:?}"
     );
 }
