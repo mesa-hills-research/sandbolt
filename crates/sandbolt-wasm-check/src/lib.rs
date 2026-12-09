@@ -5,7 +5,7 @@
 
 #![cfg(all(target_family = "wasm", target_os = "unknown"))]
 // Crossing the wasm boundary takes `no_mangle` exports and an import block.
-// The engine itself has no unsafe code.
+// This crate isn't published, and no published crate uses unsafe code.
 #![allow(unsafe_code)]
 
 use std::sync::Mutex;

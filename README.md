@@ -7,7 +7,7 @@
 
 Sandbolt is an embeddable JavaScript engine in pure Rust from Mesa Hills Research.
 
-- No unsafe code (`#![deny(unsafe_code)]`) and no external dependencies.
+- No unsafe code in any published crate (`#![deny(unsafe_code)]`) and no external dependencies.
 - Passes 53,792 of 53,795 [Test262](https://github.com/tc39/test262/tree/2e58f87) files with Intl. [V8's four suites](crates/sandbolt/tests/v8_conformance/README.md) have zero unexpected results, and 549,149 [ICU cases](crates/sandbolt-intl/README.md#icu-conformance) have zero unexpected differences.
 - Intl (ECMA-402) and Temporal are on by default across six `intl-*` feature flags, with build-time [locale subsetting](crates/sandbolt-intl/README.md#locale-subsets).
 - Scripts run in a sandbox with no OS globals, an exact heap cap charged before allocation, a stack budget, and cross-thread interrupts JavaScript cannot catch.
