@@ -281,8 +281,8 @@ impl JsEngine {
     }
 
     /// Sets the clock the engine reads the current time from, or the
-    /// system clock again with `None`. The engine's time goes on from where
-    /// the old clock left it.
+    /// system clock again with `None`. The engine's time goes on from the
+    /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
         self.runtime.vm.set_clock(clock);
     }

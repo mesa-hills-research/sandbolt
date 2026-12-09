@@ -218,8 +218,11 @@ impl Engine {
 
     /// Replaces the clock the engine reads, which [`EngineBuilder::clock`]
     /// set or which is the system's. The engine's own monotonic time, which
-    /// `performance.now` and timeouts read, goes on from where it was rather
-    /// than jumping to the new clock's. The time zone comes from
+    /// `performance.now` and timeouts read, goes on from the last time the
+    /// engine read it, without asking the old clock, which may be broken.
+    /// Time the old clock counted since that reading doesn't count, so a
+    /// pending `Atomics.waitAsync` timeout waits that much longer. The time
+    /// zone comes from
     /// [`Self::set_time_zone`]. The clock is called on the thread running
     /// JavaScript, as often as scripts ask for the time, and a panic in it
     /// stops the script and resumes in the host.
