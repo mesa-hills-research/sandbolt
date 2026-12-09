@@ -282,6 +282,32 @@ impl Engine {
         self.0.set_clock(Some(Box::new(clock)));
     }
 
+    /// Seeds the engine's own `Math.random` stream, as
+    /// [`EngineBuilder::random_seed`] does, in place of the generator or
+    /// seed it had. Reseeding before each run of a reused engine makes the
+    /// runs repeat.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let mut draw = |engine: &mut Engine| {
+    ///     engine.set_random_seed(42);
+    ///     engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap()
+    /// };
+    /// assert_eq!(draw(&mut engine), draw(&mut engine));
+    /// ```
+    pub fn set_random_seed(&mut self, seed: u64) {
+        self.0.set_random_source(None);
+        self.0.seed_random(seed);
+    }
+
+    /// Sets where `Math.random` draws from, as [`EngineBuilder::random`]
+    /// does, in place of the generator or seed it had.
+    pub fn set_random(&mut self, source: impl FnMut() -> u64 + Send + 'static) {
+        self.0.set_random_source(Some(Box::new(source)));
+    }
+
     /// Sets the locale used by new Intl objects. An invalid tag leaves the previous setting in place.
     #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), LocaleError> {

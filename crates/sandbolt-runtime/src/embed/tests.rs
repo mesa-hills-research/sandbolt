@@ -2202,3 +2202,29 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
     assert_eq!(scoped, Err(EngineError::OutOfMemory));
     assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
 }
+
+#[test]
+fn the_random_source_can_change_during_the_engine_s_life() {
+    let mut engine = Engine::new().unwrap();
+    let options = EvalOptions::default;
+    let draw = |engine: &mut Engine| {
+        engine
+            .eval_to_string("[Math.random(), Math.random()].join()", options())
+            .unwrap()
+    };
+    engine.set_random_seed(7);
+    let seeded = draw(&mut engine);
+    engine.set_random(|| 1 << 11);
+    let source = "[Math.random(), Math.random()].map(x => x * 2 ** 53).join()";
+    assert_eq!(engine.eval_to_string(source, options()), Ok("1,1".into()));
+    engine.set_random_seed(7);
+    assert_eq!(draw(&mut engine), seeded);
+    // A generator that panicked can be replaced.
+    engine.set_random(|| panic!("random bug"));
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.eval("Math.random()", options())
+    }));
+    assert!(run.is_err());
+    engine.set_random_seed(7);
+    assert_eq!(draw(&mut engine), seeded);
+}
