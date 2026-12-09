@@ -66,6 +66,41 @@ impl HeapCharge {
     }
 }
 
+mod sealed {
+    use super::{Handle, JsError, JsResult, Persistent, Scope, Stored};
+    pub(super) use crate::embed::sealed::Token;
+
+    pub trait Kept {
+        fn root<'s>(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>>;
+    }
+
+    impl Kept for &Persistent {
+        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+            scope.load_persistent(self)
+        }
+    }
+
+    impl Kept for Persistent {
+        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+            scope.load_persistent(&self)
+        }
+    }
+
+    impl Kept for Stored {
+        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+            scope.0.load(self).map_err(JsError)
+        }
+    }
+}
+
+use sealed::Token;
+
+/// A value kept outside a scope, which [`Scope::load`] roots in one: a
+/// [`Persistent`], a reference to one, or a [`Stored`]. The trait is sealed.
+pub trait Kept: sealed::Kept {}
+
+impl<K: sealed::Kept> Kept for K {}
+
 /// Access to JavaScript values for one call into the engine.
 ///
 /// Handles stay valid until their scope ends. For work in a loop, use
@@ -203,7 +238,18 @@ impl<'s> Scope<'s> {
 
     /// Sets the exception to `value` and returns the error to propagate.
     pub fn throw(&mut self, value: Handle<'s>) -> JsError {
+        self.0.discard_exception();
         JsError(self.0.throw(value))
+    }
+
+    /// Ends a host closure's run with `result`. When it returns normally, a
+    /// throw it dropped ends with it, so nothing of it reaches a later throw
+    /// or call.
+    pub(crate) fn end<R>(&mut self, result: JsResult<R>) -> JsResult<R> {
+        if result.is_ok() {
+            self.0.discard_exception();
+        }
+        result
     }
 
     /// Throws a JavaScript `Error` with `message`.
@@ -216,11 +262,13 @@ impl<'s> Scope<'s> {
     /// assert_eq!(error.unwrap_err().to_string(), "Error: quota exceeded");
     /// ```
     pub fn throw_error(&mut self, message: &str) -> JsError {
+        self.0.discard_exception();
         JsError(self.0.throw_error(ErrorKind::Error, message))
     }
 
     /// Throws a JavaScript TypeError with `message`.
     pub fn throw_type_error(&mut self, message: &str) -> JsError {
+        self.0.discard_exception();
         JsError(self.0.throw_type_error(message))
     }
 
@@ -244,11 +292,46 @@ impl<'s> Scope<'s> {
     /// assert_eq!(error.to_string(), "RangeError: expected 0 to 100");
     /// ```
     pub fn throw_range_error(&mut self, message: &str) -> JsError {
+        self.0.discard_exception();
         JsError(self.0.throw_range_error(message))
     }
 
+    /// Hands back the value that `result` threw, as a JavaScript `catch`
+    /// would, so Rust can read or ignore it. A value is `Ok(value)`, and a
+    /// throw is `Err(thrown)`. A stop, such as an interrupt, isn't a throw
+    /// and stays an error, so the scope's caller still ends.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, Handle};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let code = engine.eval_with("() => { throw { code: 7 } }", |scope, handler| {
+    ///     let called = scope.call::<Handle>(handler, (), ());
+    ///     match scope.catch(called)? {
+    ///         Ok(_) => Ok(None),
+    ///         Err(thrown) => scope.get::<Option<u32>>(thrown, "code"),
+    ///     }
+    /// });
+    /// assert_eq!(code, Ok(Some(7)));
+    /// ```
+    ///
+    /// Catch a throw right after the call that failed. A throw the host
+    /// drops without catching ends with it, as one a `catch` block ignores
+    /// does, and leaves nothing for a later throw or call.
+    pub fn catch<T>(&mut self, result: JsResult<T>) -> JsResult<Result<T, Handle<'s>>> {
+        let error = match result {
+            Ok(value) => return Ok(Ok(value)),
+            Err(error) if error.is_thrown() => error,
+            Err(error) => return Err(error),
+        };
+        match self.take_exception()? {
+            Some(thrown) => Ok(Err(thrown)),
+            None => Err(error),
+        }
+    }
+
     /// Takes the pending exception. A stop cannot be caught this way.
-    pub fn take_exception(&mut self) -> JsResult<Option<Handle<'s>>> {
+    pub(crate) fn take_exception(&mut self) -> JsResult<Option<Handle<'s>>> {
         if self.0.runtime.vm.interrupts.raised() {
             return Err(JsError(Abrupt::Interrupted));
         }
@@ -271,8 +354,27 @@ impl<'s> Scope<'s> {
         self.0.persist(value).map_err(JsError)
     }
 
+    /// Roots a value kept outside a scope, a [`Persistent`] or a
+    /// [`Stored`], in this one. A value from another engine, or a stored
+    /// value that has been collected, throws a TypeError.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, Persistent};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let kept: Persistent = engine.eval("({ n: 1 })").unwrap();
+    /// let n = engine.scope(|scope| {
+    ///     let object = scope.load(&kept)?;
+    ///     scope.get::<u32>(object, "n")
+    /// });
+    /// assert_eq!(n, Ok(1));
+    /// ```
+    pub fn load(&mut self, value: impl Kept) -> JsResult<Handle<'s>> {
+        value.root(self, Token(()))
+    }
+
     /// Roots a persistent value in this scope. A foreign root throws a TypeError.
-    pub fn load_persistent(&mut self, value: &Persistent) -> JsResult<Handle<'s>> {
+    pub(crate) fn load_persistent(&mut self, value: &Persistent) -> JsResult<Handle<'s>> {
         self.0
             .get_persistent(value)
             .and_then(|root| {
@@ -331,11 +433,6 @@ impl<'s> Scope<'s> {
     /// Makes an edge for host data to keep and trace.
     pub fn store(&self, value: Handle<'s>) -> Stored {
         self.0.store(value)
-    }
-
-    /// Roots a stored value. A dead value or a value from another engine throws a TypeError.
-    pub fn load(&mut self, stored: Stored) -> JsResult<Handle<'s>> {
-        self.0.load(stored).map_err(JsError)
     }
 
     /// Counts bytes that the host owns toward the engine's heap cap.

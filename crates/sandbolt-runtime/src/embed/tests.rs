@@ -13,10 +13,8 @@ fn eval<R>(
 
 /// The message of the error `result` threw, taking the exception.
 fn thrown_message<T: std::fmt::Debug>(scope: &mut Scope<'_>, result: JsResult<T>) -> String {
-    let error = result.unwrap_err();
-    assert!(error.is_thrown(), "{error:?}");
-    let exception = scope.take_exception().unwrap().unwrap();
-    scope.to_string(exception).unwrap()
+    let thrown = scope.catch(result).unwrap().unwrap_err();
+    scope.to_string(thrown).unwrap()
 }
 
 macro_rules! thrown {
@@ -1645,6 +1643,86 @@ fn a_panic_in_a_typed_function_resumes_in_the_host() {
         engine.eval::<bool>("globalThis.ran === undefined"),
         Ok(true)
     );
+}
+
+#[test]
+fn catch_hands_back_a_thrown_value_and_passes_a_stop() {
+    let mut engine = Engine::new().unwrap();
+    let read = engine.eval_with("[() => { throw { code: 7 } }, () => 5]", |scope, list| {
+        let throws = scope.get(list, 0)?;
+        let returns = scope.get(list, 1)?;
+        let called = scope.call::<Handle>(throws, (), ());
+        let code: u32 = match scope.catch(called)? {
+            Ok(_) => panic!("no throw"),
+            Err(thrown) => scope.get(thrown, "code")?,
+        };
+        let returned = scope.call::<f64>(returns, (), ());
+        let five = scope.catch(returned)?.unwrap();
+        Ok((code, five))
+    });
+    assert_eq!(read, Ok((7, 5.0)));
+
+    let stop = engine.interrupt_handle();
+    let result = engine.eval_with("() => { for (;;) {} }", move |scope, spin| {
+        stop.interrupt();
+        let spun = scope.call::<()>(spin, (), ());
+        let caught = scope.catch(spun);
+        assert!(caught.as_ref().is_err_and(JsError::is_interrupted));
+        caught.map(drop)
+    });
+    assert_eq!(result, Err(EngineError::Interrupted));
+    engine.clear_interrupt();
+}
+
+#[test]
+fn a_dropped_throw_leaves_nothing_behind() {
+    let mut engine = Engine::new().unwrap();
+    let source = Source::new("(function firstThrow() { throw 1; })").name("dropped.js");
+    let error = engine.eval_with(source, |scope, function| -> JsResult<()> {
+        let dropped = scope.call::<()>(function, (), ());
+        assert!(dropped.unwrap_err().is_thrown());
+        let two = scope.to_js(2)?;
+        Err(scope.throw(two))
+    });
+    let Err(EngineError::Thrown(exception)) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(exception.message, "2");
+    assert!(exception.frames.is_empty(), "{:?}", exception.frames);
+
+    engine
+        .scope(|scope| {
+            let swallow = scope.new_raw_function("swallow", 1, |scope, call| {
+                let function: Handle<'_> = scope.arg(call.args, 0)?;
+                let _ = scope.call::<()>(function, (), ());
+                scope.undefined()
+            })?;
+            scope.define_global("swallow", swallow)
+        })
+        .unwrap();
+    let source =
+        Source::new("function inner() { throw 1 }\nswallow(inner);\nthrow 2").name("main.js");
+    let Err(EngineError::Thrown(exception)) = engine.run(source) else {
+        panic!("no throw");
+    };
+    assert_eq!(exception.message, "2");
+    let frames: Vec<_> = exception
+        .frames
+        .iter()
+        .map(|f| (f.function.as_str(), f.line))
+        .collect();
+    assert_eq!(frames, [("", 3)]);
+
+    engine
+        .scope(|scope| {
+            let global = scope.global()?;
+            let inner = scope.get(global, "inner")?;
+            let _ = scope.call::<()>(inner, (), ());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(engine.0.runtime().pending_exception(), None);
+    assert!(engine.0.runtime().vm.thrown_frames.is_empty());
 }
 
 /// An engine whose console lines collect in the returned list.

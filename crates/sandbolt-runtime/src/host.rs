@@ -457,7 +457,7 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
         match returned {
             Ok(Ok(value)) => {
                 // A throw the closure caught and dropped ends with it.
-                ctx.take_exception();
+                ctx.discard_exception();
                 let value = ctx.get(value);
                 if constructing && value.as_object().is_none() {
                     return Err(ctx.throw_type_error("a host constructor must return an object"));
@@ -784,6 +784,13 @@ impl<'s> ExecCtx<'_, 's> {
     /// next call into JS.
     pub fn state_mut<T: HostData>(&mut self) -> Option<&mut T> {
         self.runtime.heap.state.get_mut()
+    }
+
+    /// Drops the pending exception with what was saved of its throw, as
+    /// when host code returns normally after a throw it didn't propagate.
+    pub(crate) fn discard_exception(&mut self) {
+        self.take_exception();
+        self.runtime.vm.thrown_frames.clear();
     }
 
     /// `value`, to keep in host data.

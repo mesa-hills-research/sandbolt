@@ -344,7 +344,7 @@ pub(super) fn function(engine: &mut Engine, source: &str) -> Persistent {
 pub(super) fn call(engine: &mut Engine, function: &Persistent, args: &[&str]) -> String {
     engine
         .scope(|scope| {
-            let function = scope.load_persistent(function)?;
+            let function = scope.load(function)?;
             let this = scope.undefined()?;
             let args = args
                 .iter()

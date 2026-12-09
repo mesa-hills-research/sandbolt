@@ -149,6 +149,7 @@
 //! |---|---|
 //! | Convert between Rust and JavaScript values | [`Scope::to_js`], [`Scope::from_js`], [`Scope::arg`], and [`IntoJs`] and [`FromJs`] for your own types |
 //! | Expose a Rust function to scripts | [`Engine::define_function`], [`Scope::new_function`], or [`Scope::new_raw_function`] for handles and `this` |
+//! | Handle a script's throw in Rust | [`Scope::catch`], [`Scope::throw_error`] |
 //! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`] and [`IntoArgs`] |
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
@@ -249,7 +250,7 @@ pub use sandbolt_runtime::embed::SystemClock;
 pub use sandbolt_runtime::embed::{
     Args, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception, FixedClock,
     Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostData, HostFunction,
-    HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
+    HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey, JsError, JsResult, Kept, ModuleExports,
     ModuleLoader, ModuleRequest, Persistent, PromiseFuture, PromiseResolver, PromiseState,
     PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
     TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,

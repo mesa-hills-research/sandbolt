@@ -452,16 +452,15 @@ mod tests {
     }
 
     #[test]
-    fn taking_an_exception_leaves_no_frames_on_the_next_throw() {
+    fn catching_an_exception_leaves_no_frames_on_the_next_throw() {
         let mut engine = Engine::new().unwrap();
         let error = engine
             .eval_with(
                 Source::new("(function firstThrow() { throw 1; })").name("caught.js"),
                 |scope, function| -> JsResult<()> {
                     let this = scope.undefined()?;
-                    let error = scope.call::<()>(function, this, ()).unwrap_err();
-                    assert!(error.is_thrown());
-                    let first = scope.take_exception()?.unwrap();
+                    let called = scope.call::<()>(function, this, ());
+                    let first = scope.catch(called)?.unwrap_err();
                     assert_eq!(scope.as_f64(first), Some(1.0));
                     let second = scope.number(2.0)?;
                     Err(scope.throw(second))

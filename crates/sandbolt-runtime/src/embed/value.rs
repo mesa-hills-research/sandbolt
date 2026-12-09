@@ -110,9 +110,8 @@ pub trait IntoJs<'s> {
 ///     let name: String = scope.get(person, "name")?;
 ///     let age: u8 = scope.get(person, "age")?;
 ///     let email: Option<String> = scope.get(person, "email")?;
-///     let wrong = scope.get::<u8>(person, "name").unwrap_err();
-///     assert!(wrong.is_thrown());
-///     scope.take_exception()?;
+///     let wrong = scope.get::<u8>(person, "name");
+///     assert!(scope.catch(wrong)?.is_err());
 ///     Ok((name, age, email))
 /// });
 /// assert_eq!(read, Ok(("ada".to_string(), 36, None)));

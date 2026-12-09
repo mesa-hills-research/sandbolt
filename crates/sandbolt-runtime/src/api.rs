@@ -514,7 +514,8 @@ impl JsEngine {
             engine.eval_source(source, options, |ctx, value| {
                 RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
                     let result = scope.0.root(value)?;
-                    read(scope, result).map_err(|error| error.0)
+                    let read = read(scope, result);
+                    scope.end(read).map_err(|error| error.0)
                 })
             })
         })
@@ -606,7 +607,8 @@ impl JsEngine {
             engine.run_image(image, source, |ctx, value| {
                 RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
                     let result = scope.0.root(value)?;
-                    read(scope, result).map_err(|error| error.0)
+                    let read = read(scope, result);
+                    scope.end(read).map_err(|error| error.0)
                 })
             })
         })
@@ -921,7 +923,10 @@ impl JsEngine {
     ) -> Result<R, EngineError> {
         self.scope_entry(|runtime, realm| {
             RootScope::new(runtime, realm)
-                .run_scope(run)
+                .run_scope(|scope| {
+                    let result = run(scope);
+                    scope.end(result)
+                })
                 .map_err(|error| error.0)
         })
     }

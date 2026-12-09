@@ -119,8 +119,8 @@ impl<'s, K: sealed::Key<'s>> IntoKey<'s> for K {}
 ///     assert_eq!(read.writable(), Some(false));
 ///     assert_eq!(read.enumerable(), Some(true));
 ///     assert_eq!(read.configurable(), Some(false));
-///     assert!(scope.set(object, "id", 2).is_err());
-///     scope.take_exception()?;
+///     let failed = scope.set(object, "id", 2);
+///     assert!(scope.catch(failed)?.is_err());
 ///     Ok(())
 /// }).unwrap();
 /// ```
@@ -332,8 +332,8 @@ impl<'s> Scope<'s> {
     ///     scope.delete(object, "temporary")?;
     ///     assert!(!scope.has_own(object, "temporary")?);
     ///     let global = scope.global()?;
-    ///     assert!(scope.delete(global, "undefined").is_err());
-    ///     scope.take_exception()?;
+    ///     let failed = scope.delete(global, "undefined");
+    ///     assert!(scope.catch(failed)?.is_err());
     ///     Ok(())
     /// }).unwrap();
     /// ```
