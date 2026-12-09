@@ -522,15 +522,15 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
     };
     let to_host = {
         let (state, clock, calls) = (state.clone(), clock.clone(), calls.clone());
-        move |text: &str| hear(text, &state, &clock, &calls, limits)
+        move |text: String| hear(&text, &state, &clock, &calls, limits)
     };
     let engine = Engine::builder()
         .heap_limit(usize::try_from(limits.heap_bytes).unwrap_or(usize::MAX))
         .stack_limit(usize::try_from(limits.stack_bytes).unwrap_or(usize::MAX))
         .build();
     let (ended, heap_bytes) = match engine.and_then(|mut engine| {
-        engine.set_interrupt_handler(Some(Box::new(polled)));
-        engine.install_host_bridge(Box::new(to_host))?;
+        engine.set_interrupt_handler(polled);
+        engine.define_function("__host", to_host)?;
         Ok(engine)
     }) {
         Ok(mut engine) => {
@@ -882,13 +882,13 @@ fn pending_calls_survive_collection_across_host_turns() {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let mut engine = Engine::new().unwrap();
         engine
-            .install_host_bridge(Box::new({
+            .define_function("__host", {
                 let messages = messages.clone();
-                move |text| {
-                    messages.lock().unwrap().push(text.to_owned());
+                move |text: String| {
+                    messages.lock().unwrap().push(text);
                     String::new()
                 }
-            }))
+            })
             .unwrap();
         eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
         engine.call::<()>("__setup", (r#"["timer"]"#,)).unwrap();

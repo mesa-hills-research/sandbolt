@@ -33,10 +33,7 @@ pub use value::{FromJs, IntoJs, ValueType};
 
 #[cfg(feature = "_intl")]
 pub use crate::LocaleError;
-pub use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, ModuleRequest, PrintCallback,
-    ResolvedModule, TimeZoneError,
-};
+pub use crate::api::{InterruptHandle, ModuleLoader, ModuleRequest, ResolvedModule, TimeZoneError};
 pub use crate::gc::Tracer;
 pub use crate::host::{HostCall, HostData, Stored};
 pub use crate::root::{Args, Handle, Persistent};

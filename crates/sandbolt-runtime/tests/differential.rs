@@ -204,7 +204,9 @@ fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
     let mut engine = Engine::new().map_err(io::Error::other)?;
     engine.set_time_zone(zone).map_err(io::Error::other)?;
     let (sender, receiver) = mpsc::channel();
-    engine.set_print_callback(Box::new(move |row| sender.send(row.to_owned()).unwrap()));
+    engine
+        .define_function("print", move |row: String| sender.send(row).unwrap())
+        .map_err(io::Error::other)?;
     let stop = engine.interrupt_handle();
     let (done, finished) = mpsc::channel::<()>();
     let limit = time_limit();

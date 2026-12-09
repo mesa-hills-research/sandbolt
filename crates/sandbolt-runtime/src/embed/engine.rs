@@ -7,9 +7,7 @@ use crate::{EngineError, EngineLimits};
 use super::{Clock, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
-use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
-};
+use crate::api::{InterruptHandle, ModuleLoader, TimeZoneError};
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
@@ -102,21 +100,31 @@ impl Engine {
         self.0.clear_deadline();
     }
 
-    /// Sets the function polled while code runs. Returning `true` stops execution.
-    /// The engine polls it every thousand backward jumps or calls, after each
-    /// garbage collection, and within long built-ins.
-    pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
-        self.0.set_interrupt_handler(handler);
+    /// Sets the function polled while code runs, in place of any set before.
+    /// Returning `true` stops execution. The engine polls it every thousand
+    /// backward jumps or calls, after each garbage collection, and within
+    /// long built-ins. It runs on the thread running JavaScript, and a panic
+    /// in it stops the script and resumes in the host.
+    ///
+    /// ```
+    /// use std::time::{Duration, Instant};
+    ///
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let until = Instant::now() + Duration::from_millis(20);
+    /// engine.set_interrupt_handler(move || Instant::now() >= until);
+    /// assert_eq!(engine.run("for (;;) {}"), Err(EngineError::Interrupted));
+    /// engine.clear_interrupt_handler();
+    /// assert_eq!(engine.eval::<f64>("1 + 1"), Ok(2.0));
+    /// ```
+    pub fn set_interrupt_handler(&mut self, handler: impl FnMut() -> bool + Send + 'static) {
+        self.0.set_interrupt_handler(Some(Box::new(handler)));
     }
 
-    /// Installs `__host`, a JavaScript function that takes and returns a string.
-    pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {
-        self.0.install_host_bridge(callback)
-    }
-
-    /// Installs `print` at the next engine entry and directs its output to `callback`.
-    pub fn set_print_callback(&mut self, callback: PrintCallback) {
-        self.0.set_print_callback(callback);
+    /// Removes the function [`Self::set_interrupt_handler`] set.
+    pub fn clear_interrupt_handler(&mut self) {
+        self.0.set_interrupt_handler(None);
     }
 
     /// Sets the loader that supplies imported modules.

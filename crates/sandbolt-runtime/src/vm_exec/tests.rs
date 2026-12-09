@@ -391,13 +391,21 @@ fn interrupt_during_stack_preparation_escapes_javascript_handlers() {
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let interrupt = Shared::new(false);
-    engine.set_print_callback(Box::new({
-        let interrupt = interrupt.clone();
-        move |_| interrupt.set(true)
-    }));
+    let realm = engine.default_realm();
+    engine
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let interrupt = interrupt.clone();
+            let signal = ctx.new_function("signal", 0, move |ctx, _| {
+                interrupt.set(true);
+                ctx.root(crate::value::Value::UNDEFINED)
+            })?;
+            ctx.define_global("signal", signal)
+        })
+        .unwrap();
     engine.set_interrupt_handler(Some(Box::new(move || interrupt.replace(false))));
     let result = engine.eval(
-        "Error.prepareStackTrace = () => { print('interrupt'); while (true) {} };
+        "Error.prepareStackTrace = () => { signal(); while (true) {} };
          try { noSuchGlobal; } catch {}",
         EvalOptions::default(),
     );
@@ -2865,23 +2873,18 @@ fn regexp_literals_share_code_but_not_last_index() {
 }
 
 #[test]
-fn host_bridge_and_print_are_opt_in() {
+fn scripts_get_no_host_globals_by_default() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let opts = EvalOptions::default();
     assert_eq!(
         engine
-            .eval_to_string("typeof print + ':' + typeof __host", opts.clone())
+            .eval_to_string(
+                "typeof print + ':' + typeof __host + ':' + typeof console",
+                opts
+            )
             .unwrap(),
-        "undefined:undefined"
+        "undefined:undefined:undefined"
     );
-    engine
-        .install_host_bridge(Box::new(|text| format!("echo {text}")))
-        .unwrap();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
-    engine.eval("print(__host('text'), 42)", opts).unwrap();
-    assert_eq!(&*lines.lock().unwrap(), &["echo text 42"]);
 }
 
 #[test]

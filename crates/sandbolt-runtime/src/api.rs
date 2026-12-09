@@ -144,15 +144,11 @@ pub trait ModuleLoader: Send + Sync {
     }
 }
 
-/// The Rust callback behind the `__host` string bridge.
-pub type HostCallback = Box<dyn FnMut(&str) -> String + Send>;
-/// Receives the arguments to `print`, converted to text and separated by spaces.
-pub type PrintCallback = Box<dyn FnMut(&str) + Send>;
 /// Polled while a script runs. Returning `true` stops it uncatchably.
-pub type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
+pub(crate) type InterruptHandler = Box<dyn FnMut() -> bool + Send>;
 /// Gives 64 random bits for each `Math.random` call, in place of the
 /// engine's own stream.
-pub type RandomSource = Box<dyn FnMut() -> u64 + Send>;
+pub(crate) type RandomSource = Box<dyn FnMut() -> u64 + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
@@ -202,7 +198,6 @@ impl<T> Outcome for Poll<Result<T, EngineError>> {
 /// another thread between calls, but two threads can't use it at once.
 pub struct JsEngine {
     runtime: Runtime,
-    print_installed: bool,
 }
 
 /// Asks the script an engine is running to stop. Any thread can hold one,
@@ -343,10 +338,7 @@ impl JsEngine {
             runtime
                 .install_builtins(realm)
                 .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-            Ok(Self {
-                runtime,
-                print_installed: false,
-            })
+            Ok(Self { runtime })
         })
     }
 
@@ -373,10 +365,7 @@ impl JsEngine {
         runtime
             .install_builtins(realm)
             .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-        Ok(Self {
-            runtime,
-            print_installed: false,
-        })
+        Ok(Self { runtime })
     }
 
     /// Sets the default locale for new Intl objects in every realm.
@@ -470,14 +459,6 @@ impl JsEngine {
         }
     }
 
-    pub fn set_host_callback(&mut self, callback: HostCallback) {
-        self.runtime.adapters.bridge = Some(callback);
-    }
-
-    pub fn set_print_callback(&mut self, callback: PrintCallback) {
-        self.runtime.adapters.print = Some(callback);
-    }
-
     pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
         self.runtime.vm.module_loader = Some(loader);
     }
@@ -487,14 +468,6 @@ impl JsEngine {
     }
     pub fn can_block(&self) -> bool {
         self.runtime.can_block()
-    }
-    #[cfg(feature = "internal")]
-    pub fn host_callback_mut(&mut self) -> Option<&mut HostCallback> {
-        self.runtime.adapters.bridge.as_mut()
-    }
-    #[cfg(feature = "internal")]
-    pub fn print_callback_mut(&mut self) -> Option<&mut PrintCallback> {
-        self.runtime.adapters.print.as_mut()
     }
     pub fn heap_bytes(&self) -> u64 {
         self.runtime.heap().ledger.used_bytes() as u64
@@ -666,13 +639,6 @@ impl JsEngine {
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();
         self.runtime.vm.resolution_failed = false;
-        if self.runtime.adapters.print.is_some() && !self.print_installed {
-            let realm = self.default_realm();
-            self.runtime
-                .with_scope(realm, crate::host::install_print)
-                .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            self.print_installed = true;
-        }
         let realm = self.default_realm();
         self.runtime
             .with_scope(realm, |ctx| ctx.check_interrupt())
@@ -887,18 +853,6 @@ impl JsEngine {
         }
     }
 
-    pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {
-        self.entry(|engine| {
-            let realm = engine.default_realm();
-            engine
-                .runtime
-                .with_scope(realm, crate::host::install_bridge)
-                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
-        })?;
-        self.set_host_callback(callback);
-        Ok(())
-    }
-
     pub fn collect_garbage(&mut self) {
         self.entry(|engine| engine.runtime.collect());
     }
@@ -1015,13 +969,7 @@ impl<'s> ExecCtx<'_, 's> {
             .runtime
             .create_realm_for_builtins()
             .map_err(|_| self.throw_oom())?;
-        let setup = (|| {
-            self.runtime.install_builtins(realm)?;
-            if self.runtime.adapters.print.is_some() {
-                self.runtime.with_scope(realm, crate::host::install_print)?;
-            }
-            Ok(())
-        })();
+        let setup = self.runtime.install_builtins(realm);
         if let Err(error) = setup {
             let oom = self.is_oom();
             self.runtime.unroot_realm(realm);

@@ -12,10 +12,11 @@ use sandbolt_runtime::internal::api::{
 };
 use sandbolt_runtime::internal::object::{JsObject, ObjectData};
 use sandbolt_runtime::internal::ops::call::construct;
+use sandbolt_runtime::internal::ops::convert;
 use sandbolt_runtime::internal::ops::property::get_property;
 use sandbolt_runtime::internal::shape::Shape;
 use sandbolt_runtime::internal::string::JsString;
-use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, SANDBOX_PRELUDE, Value};
+use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, SANDBOX_PRELUDE, Value, ValueKind};
 
 struct MicrobenchLoader;
 
@@ -438,11 +439,24 @@ fn bench_microbench(path: &str, filter: &[String]) {
     let source = fs::read_to_string(path).expect("read microbench.js");
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     engine.set_module_loader(std::sync::Arc::new(MicrobenchLoader));
-    engine.set_print_callback(Box::new(|line| {
-        use std::io::Write;
-        println!("{line}");
-        let _ = std::io::stdout().flush();
-    }));
+    engine
+        .scope(|ctx| {
+            let print = ctx.new_function("print", 1, |ctx, call| {
+                use std::io::Write;
+                let line = convert::to_string(ctx, call.args.get(0).unwrap())?;
+                let ValueKind::String(id) = ctx.get(line).decode() else {
+                    unreachable!("ToString gives a string")
+                };
+                let line: String = char::decode_utf16(ctx.heap().string_units(id))
+                    .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect();
+                println!("{line}");
+                let _ = std::io::stdout().flush();
+                ctx.root(Value::UNDEFINED)
+            })?;
+            ctx.define_global("print", print)
+        })
+        .unwrap();
     let args_json = std::iter::once("microbench.js")
         .chain(filter.iter().map(String::as_str))
         .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))

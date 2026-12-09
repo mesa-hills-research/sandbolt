@@ -12,7 +12,22 @@ fn main() {
         .stack_limit(8 << 20)
         .build()
         .expect("create the engine");
-    engine.set_print_callback(Box::new(|line| println!("{line}")));
+    engine
+        .scope(|scope| {
+            let print = scope.new_raw_function("print", 1, |scope, call| {
+                let mut line = String::new();
+                for i in 0..call.args.len() {
+                    if i != 0 {
+                        line.push(' ');
+                    }
+                    line.push_str(&scope.to_string(call.args.get(i).unwrap())?);
+                }
+                println!("{line}");
+                scope.undefined()
+            })?;
+            scope.define_global("print", print)
+        })
+        .expect("define print");
     if let Err(error) = engine.run(Source::new(source).name(&path)) {
         eprintln!("{path}: {error:?}");
         std::process::exit(1);

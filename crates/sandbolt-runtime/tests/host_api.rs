@@ -5,7 +5,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sandbolt_runtime::internal::api::{
@@ -24,6 +24,19 @@ fn eval(engine: &mut JsEngine, source: &str) -> String {
     engine
         .eval_to_string(source, EvalOptions::default())
         .unwrap()
+}
+
+/// Defines a global function that runs `run` and returns `undefined`.
+fn define_hook(engine: &mut JsEngine, name: &'static str, run: impl Fn() + Send + Sync + 'static) {
+    engine
+        .scope(|ctx| {
+            let function = ctx.new_function(name, 0, move |ctx, _| {
+                run();
+                ctx.root(Value::UNDEFINED)
+            })?;
+            ctx.define_global(name, function)
+        })
+        .unwrap();
 }
 
 #[test]
@@ -59,10 +72,10 @@ fn interrupt_once_started(engine: &mut JsEngine) -> mpsc::Sender<()> {
 fn another_thread_stops_a_loop_past_catch_and_finally() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let started = interrupt_once_started(&mut engine);
-    engine.set_print_callback(Box::new(move |_| started.send(()).unwrap()));
+    define_hook(&mut engine, "started", move || started.send(()).unwrap());
     let result = engine.eval(
         "var after = 'nothing';
-         try { print('go'); for (;;) {} } catch { after = 'catch'; } finally { after = 'finally'; }",
+         try { started(); for (;;) {} } catch { after = 'catch'; } finally { after = 'finally'; }",
         EvalOptions::default(),
     );
     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
@@ -75,9 +88,9 @@ fn a_moved_engine_is_stopped_from_the_thread_it_left() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let stop = engine.interrupt_handle();
     let (started, wait) = mpsc::channel();
-    engine.set_print_callback(Box::new(move |_| started.send(()).unwrap()));
+    define_hook(&mut engine, "started", move || started.send(()).unwrap());
     let worker = std::thread::spawn(move || {
-        let result = engine.eval("print(); while (true) {}", EvalOptions::default());
+        let result = engine.eval("started(); while (true) {}", EvalOptions::default());
         (engine, result)
     });
     wait.recv().unwrap();
@@ -121,30 +134,28 @@ fn a_request_stands_until_cleared_and_clearing_disarms_old_handles() {
 }
 
 #[test]
-fn a_panic_in_the_host_bridge_reaches_the_host_and_leaves_the_engine_usable() {
+fn a_panic_in_a_host_function_reaches_the_host_and_leaves_the_engine_usable() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine
-        .install_host_bridge(Box::new(|_| panic!("bridge panic")))
-        .unwrap();
+    define_hook(&mut engine, "host", || panic!("host panic"));
     let first = catch_unwind(AssertUnwindSafe(|| {
         engine.eval(
             "var after = 'nothing';
              (function () {
                  let captured = 41;
                  globalThis.saved = () => captured;
-                 try { __host('x'); } finally { after = 'finally'; }
+                 try { host(); } finally { after = 'finally'; }
              })();",
             EvalOptions::default(),
         )
     }));
     let payload = first.expect_err("the panic reaches the host");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"bridge panic"));
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"host panic"));
     assert_eq!(eval(&mut engine, "saved() + 1"), "42");
     assert_eq!(eval(&mut engine, "after"), "nothing");
 }
 
 #[test]
-fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
+fn a_panicking_interrupt_handler_unwinds_the_script_first() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let mut polls = 0;
     engine.set_interrupt_handler(Some(Box::new(move || {
@@ -160,96 +171,15 @@ fn a_panicking_interrupt_handler_or_print_callback_unwinds_the_script_first() {
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"handler panic"));
     engine.set_interrupt_handler(None);
     assert_eq!(eval(&mut engine, "f()"), "1");
-
-    engine.set_print_callback(Box::new(|_| panic!("print panic")));
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        engine.eval("try { print(1) } catch {}", EvalOptions::default())
-    }))
-    .unwrap_err();
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"print panic"));
-    assert_eq!(eval(&mut engine, "f() + 1"), "2");
-}
-
-#[test]
-fn the_callback_adapters_install_ordinary_host_functions() {
-    use sandbolt_runtime::internal::object::ObjectData;
-
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_print_callback(Box::new(|_| {}));
-    engine.install_host_bridge(Box::new(str::to_owned)).unwrap();
-    engine
-        .scope(|ctx| {
-            let global = ctx.root(Value::object(ctx.realm().global_object))?;
-            for name in ["print", "__host"] {
-                let key = ctx.intern_str(name)?;
-                let function = get_property(ctx, global, key)?.as_object().unwrap();
-                assert!(
-                    matches!(
-                        ctx.heap().object(function).data,
-                        ObjectData::HostFunction(_)
-                    ),
-                    "{name}"
-                );
-            }
-            Ok(())
-        })
-        .unwrap();
-}
-
-#[test]
-fn print_converts_arguments_before_borrowing_its_callback() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    assert_eq!(eval(&mut engine, "typeof print"), "undefined");
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    engine.set_print_callback(Box::new({
-        let lines = lines.clone();
-        move |line| lines.lock().unwrap().push(line.to_owned())
-    }));
-    eval(
-        &mut engine,
-        "const savedPrint = print; print({ toString() { print('inner'); return 'outer'; } }, 42)",
-    );
-    engine.set_print_callback(Box::new({
-        let lines = lines.clone();
-        move |line| lines.lock().unwrap().push(format!("new: {line}"))
-    }));
-    eval(&mut engine, "savedPrint('same function')");
-    assert_eq!(
-        *lines.lock().unwrap(),
-        ["inner", "outer 42", "new: same function"]
-    );
-}
-
-#[test]
-fn the_host_bridge_polls_the_handler_before_resuming_javascript() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let returned = Arc::new(AtomicBool::new(false));
-    engine
-        .install_host_bridge(Box::new({
-            let returned = returned.clone();
-            move |_| {
-                returned.store(true, Ordering::Relaxed);
-                "done".into()
-            }
-        }))
-        .unwrap();
-    engine.set_interrupt_handler(Some(Box::new(move || returned.load(Ordering::Relaxed))));
-    let result = engine.eval(
-        "var after = false; try { __host(''); } finally { after = true; }",
-        EvalOptions::default(),
-    );
-    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
-    engine.set_interrupt_handler(None);
-    assert_eq!(eval(&mut engine, "after"), "false");
 }
 
 #[test]
 fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let stop = engine.interrupt_handle();
-    engine.set_print_callback(Box::new(move |_| stop.interrupt()));
+    define_hook(&mut engine, "stop", move || stop.interrupt());
     let printed = engine.eval(
-        "var after = 'nothing'; try { print(1); after = 'print'; } finally { after = 'finally'; }",
+        "var after = 'nothing'; try { stop(); after = 'stop'; } finally { after = 'finally'; }",
         EvalOptions::default(),
     );
     assert!(matches!(printed, Err(EngineError::Interrupted { .. })));
@@ -1451,7 +1381,7 @@ fn a_host_panic_in_a_collection_an_allocation_needed_stops_the_script_uncatchabl
 }
 
 #[test]
-fn installing_the_host_bridge_resumes_a_panic_from_its_collection() {
+fn defining_a_host_function_resumes_a_panic_from_its_collection() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let drops = Drops::default();
     let never = Arc::new(AtomicBool::new(false));
@@ -1459,10 +1389,8 @@ fn installing_the_host_bridge_resumes_a_panic_from_its_collection() {
     let dead = touchy_held_by_host(&mut engine, 1, true);
     release(&mut engine, dead);
     engine.runtime().heap().ledger.set_gc_threshold(1);
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        engine.install_host_bridge(Box::new(|text| text.to_owned()))
-    }))
-    .unwrap_err();
+    let payload =
+        catch_unwind(AssertUnwindSafe(|| define_hook(&mut engine, "noop", || {}))).unwrap_err();
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"finalizer panic"));
     assert_eq!(drops.count(), 1);
 }
