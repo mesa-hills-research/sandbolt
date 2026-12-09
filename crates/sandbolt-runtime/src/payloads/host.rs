@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
 use crate::value::{ModId, Value};
@@ -34,7 +32,8 @@ impl Trace for DomExceptionData {
 
 #[derive(Debug)]
 pub struct PerformanceData {
-    pub(crate) start: Instant,
+    /// The engine time `performance.now` counts from.
+    pub(crate) start: std::time::Duration,
 }
 
 impl Trace for PerformanceData {

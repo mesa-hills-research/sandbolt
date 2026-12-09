@@ -99,7 +99,7 @@ pub(crate) fn create_dom_exception(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 
 pub(crate) fn create_performance(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let parent = ctx.realm().object_proto;
-    let start = ctx.realm().time_origin_instant;
+    let start = ctx.realm().time_origin;
     let performance = ctx.make_object(Some(parent), ObjectFlags::EXTENSIBLE, |ledger| {
         Ok(ObjectKind::Performance(TrackedBox::new(
             ledger,
@@ -144,9 +144,9 @@ pub(super) fn dispatch<'s>(
             let ObjectData::Performance(performance) = &ctx.heap().object(performance).data else {
                 unreachable!()
             };
-            Ok(Value::number(
-                performance.start.elapsed().as_secs_f64() * 1e3,
-            ))
+            let start = performance.start;
+            let now = ctx.runtime.vm.engine_time()?;
+            Ok(Value::number(now.saturating_sub(start).as_secs_f64() * 1e3))
         }
         ATOB | BTOA => base64(ctx, args, id == BTOA),
         QUEUE_MICROTASK => {

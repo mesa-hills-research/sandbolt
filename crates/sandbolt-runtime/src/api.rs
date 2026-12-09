@@ -281,9 +281,10 @@ impl JsEngine {
     }
 
     /// Sets the clock the engine reads the current time from, or the
-    /// system clock again with `None`.
+    /// system clock again with `None`. The engine's time goes on from where
+    /// the old clock left it.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        self.runtime.vm.clock = clock;
+        self.runtime.vm.set_clock(clock);
     }
 
     /// Sets where `Math.random` draws from, or the engine's own stream again
@@ -297,13 +298,23 @@ impl JsEngine {
         self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
+        Self::with_clock(limits, None)
+    }
+
+    /// An engine that reads `clock` from the start, or the standard
+    /// library's clocks with `None`.
+    pub fn with_clock(
+        limits: EngineLimits,
+        clock: Option<Box<dyn crate::embed::Clock>>,
+    ) -> Result<Self, EngineError> {
         let ledger = crate::ledger::HeapLedger::new_local(
             limits.heap_bytes,
             (limits.heap_bytes / 32).min(4096),
         )
         .map_err(|_| EngineError::OutOfMemory)?;
-        Self::from_ledger(limits, ledger)
+        Self::from_ledger(limits, ledger, clock)
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -316,16 +327,17 @@ impl JsEngine {
                 "A dedicated ledger belongs to one engine".into(),
             ));
         }
-        Self::from_ledger(limits, ledger)
+        Self::from_ledger(limits, ledger, None)
     }
 
     fn from_ledger(
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
+        clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
         let owner = ledger.clone();
         owner.with_local_counts(|| {
-            let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
+            let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
                 .map_err(|_| EngineError::OutOfMemory)?;
             let realm = runtime.default_realm();
             runtime
@@ -353,7 +365,7 @@ impl JsEngine {
         let ledger =
             crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
                 .map_err(|_| EngineError::OutOfMemory)?;
-        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger)
+        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, None)
             .map_err(|_| EngineError::OutOfMemory)?;
         runtime.test_families = test_families;
         runtime.test_skip_temporal = skip_temporal;

@@ -136,11 +136,7 @@ pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 /// clock when it set one. The clock is host code, so a panic in it stops the
 /// script.
 pub(crate) fn now_nanos(ctx: &mut ExecCtx<'_, '_>) -> JsResult<i128> {
-    let vm = &mut ctx.runtime.vm;
-    let now = match vm.clock.as_mut() {
-        Some(clock) => vm.interrupts.run_host(|| clock.system_time())?,
-        None => std::time::SystemTime::now(),
-    };
+    let now = ctx.runtime.vm.read_clock(|clock| clock.system_time())?;
     Ok(match now.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => after.as_nanos() as i128,
         Err(before) => -(before.duration().as_nanos() as i128),

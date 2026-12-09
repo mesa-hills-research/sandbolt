@@ -1,4 +1,4 @@
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
@@ -134,7 +134,11 @@ macro_rules! intrinsics {
             pub(crate) callsite_proto: ObjId,
             pub(crate) error_stack_limit: Value,
             pub(crate) error_prepare_stack: Value,
-            pub time_origin_instant: Instant,
+            /// The engine time when the realm was made, which
+            /// `performance.now` counts from.
+            pub time_origin: Duration,
+            /// The wall time when the realm was made, in milliseconds since
+            /// the epoch, for `performance.timeOrigin`.
             pub time_origin_epoch_ms: f64,
             pub(crate) oom_error: EmergencyError,
             pub(crate) stack_error: EmergencyError,
@@ -259,11 +263,9 @@ macro_rules! intrinsics {
             let callsite_proto = heap.insert_object(Some($object), proto, ObjectKind::Ordinary)?;
             let oom_error = EmergencyError::new(heap, $internal_error, ErrorKind::Internal, "out of memory")?;
             let stack_error = EmergencyError::new(heap, $range_error, ErrorKind::Range, "Maximum call stack size exceeded")?;
-            let time_origin_instant = Instant::now();
-            let time_origin_epoch_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64() * 1000.0)
-                .unwrap_or(0.0);
+            // The runtime sets the time origin once the realm exists.
+            let time_origin = Duration::ZERO;
+            let time_origin_epoch_ms = 0.0;
 
             // Constructor identity is installed after the realm has an ID.
             let realm = heap.realms.insert_reserved(Realm {
@@ -284,7 +286,7 @@ macro_rules! intrinsics {
                 callsite_proto,
                 error_stack_limit: Value::int32(10),
                 error_prepare_stack: Value::UNDEFINED,
-                time_origin_instant,
+                time_origin,
                 time_origin_epoch_ms,
                 oom_error, stack_error,
                 native_fn_shape, ctor_proto_shape, ctor_shape,
@@ -810,19 +812,21 @@ impl Runtime {
         if !ledger.is_shared() {
             return Err(AllocError::Limit);
         }
-        Self::with_ledger_inner(limits, ledger, false)
+        Self::with_ledger_inner(limits, ledger, None, false)
     }
 
     pub(crate) fn with_ledger_for_builtins(
         limits: EngineLimits,
         ledger: HeapLedger,
+        clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> AllocResult<Self> {
-        Self::with_ledger_inner(limits, ledger, true)
+        Self::with_ledger_inner(limits, ledger, clock, true)
     }
 
     fn with_ledger_inner(
         limits: EngineLimits,
         ledger: HeapLedger,
+        clock: Option<Box<dyn crate::embed::Clock>>,
         keep_building: bool,
     ) -> AllocResult<Self> {
         let mut runtime = Self {
@@ -852,6 +856,7 @@ impl Runtime {
             #[cfg(feature = "gc_stress")]
             stress_countdown: 1,
         };
+        runtime.vm.start_clock(clock);
         runtime.create_realm_inner(keep_building)?;
         if let Err(err) = runtime
             .vm
@@ -894,8 +899,15 @@ impl Runtime {
     pub fn can_block(&self) -> bool {
         self.vm.can_block
     }
+    /// Lets `Atomics.wait` block where a thread can. On wasm32-unknown-unknown
+    /// without threads, nothing could wake a blocked thread, so it stays off.
     pub fn set_can_block(&mut self, can_block: bool) {
-        self.vm.can_block = can_block;
+        self.vm.can_block = can_block
+            && !cfg!(all(
+                target_family = "wasm",
+                target_os = "unknown",
+                not(target_feature = "atomics")
+            ));
     }
     pub fn pending_exception(&self) -> Option<Value> {
         self.vm.exception
@@ -918,12 +930,25 @@ impl Runtime {
     }
 
     fn create_realm_inner(&mut self, keep_building: bool) -> AllocResult<RealmId> {
-        self.allocate(|runtime| {
+        // Both readings come first, so a clock that panics leaves no realm.
+        let (origin, wall) = self
+            .vm
+            .engine_time()
+            .and_then(|origin| Ok((origin, self.vm.read_clock(|clock| clock.system_time())?)))
+            .map_err(|_| AllocError::Interrupted)?;
+        let realm = self.allocate(|runtime| {
             runtime.realms.try_reserve(&runtime.heap.ledger, 1)?;
             let realm = bootstrap(&mut runtime.heap, keep_building)?;
             runtime.realms.push_reserved(realm);
             Ok(realm)
-        })
+        })?;
+        let record = self.heap.realms.write(realm).unwrap();
+        record.time_origin = origin;
+        record.time_origin_epoch_ms = match wall.duration_since(UNIX_EPOCH) {
+            Ok(after) => after.as_secs_f64() * 1000.0,
+            Err(before) => -before.duration().as_secs_f64() * 1000.0,
+        };
+        Ok(realm)
     }
 
     pub(crate) fn unroot_realm(&mut self, realm: RealmId) {
@@ -1029,10 +1054,16 @@ impl Runtime {
     }
 
     fn queue_ready_async_waits(&mut self) -> JsResult<()> {
+        // The engine reads its clock only for a wait that can time out.
+        let now = if self.async_waits.iter().any(|w| w.wait.has_deadline()) {
+            Some(self.vm.engine_time()?)
+        } else {
+            None
+        };
         let mut i = 0;
         while i < self.async_waits.len() {
             let pending = &self.async_waits[i];
-            if let Some(status) = pending.wait.status() {
+            if let Some(status) = pending.wait.status(now) {
                 let resolve = pending.resolve;
                 self.with_scope(pending.realm, |ctx| {
                     let resolve = ctx.root(resolve)?;

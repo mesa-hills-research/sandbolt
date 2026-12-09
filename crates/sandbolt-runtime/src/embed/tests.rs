@@ -1733,7 +1733,8 @@ fn the_host_clock_drives_dates_and_temporal_now() {
     let source = "[Date.now(), new Date().getTime(), Date().length > 0, \
                   Temporal.Now.instant().epochMilliseconds].join()";
     let read = engine.eval_to_string(source, options()).unwrap();
-    assert_eq!(read, "1000001,1000002,true,1000004");
+    // The engine read the clock once as it started, for timeOrigin.
+    assert_eq!(read, "1000002,1000003,true,1000005");
     // A loop the fast path runs reads the host clock too.
     let source = "(function () { let first = Date.now(), last = first; \
                   for (let i = 0; i < 5000; i++) last = Date.now(); return last - first; })()";
@@ -1816,7 +1817,7 @@ fn a_clock_moves_with_its_engine() {
             .eval_to_string("Date.now()", EvalOptions::default())
             .unwrap()
     });
-    assert_eq!(read.join().unwrap(), "5001");
+    assert_eq!(read.join().unwrap(), "5002");
 }
 
 #[test]
@@ -1889,4 +1890,139 @@ fn the_out_of_memory_count_counts_each_refusal_once() {
     let big = format!("'{}'", "x".repeat(2 << 20));
     assert_eq!(run(&big), (Err(EngineError::OutOfMemory), 1));
     assert_eq!(run("'fits'"), (Ok("fits".into()), 0));
+}
+
+/// A clock the test moves by hand, in milliseconds.
+#[derive(Clone, Default)]
+struct Manual(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl Manual {
+    fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn set(&self, ms: u64) {
+        self.0.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Clock for Manual {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000 + self.ms())
+    }
+    fn monotonic(&mut self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.ms())
+    }
+}
+
+#[test]
+fn performance_measures_on_the_engine_clock() {
+    let clock = Manual::default();
+    clock.set(500);
+    let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
+    let read = |engine: &mut Engine| {
+        engine
+            .eval_to_string(
+                "[performance.timeOrigin, performance.now()].join()",
+                EvalOptions::default(),
+            )
+            .unwrap()
+    };
+    assert_eq!(read(&mut engine), "1000500,0");
+    clock.advance(250);
+    assert_eq!(read(&mut engine), "1000500,250");
+    // A clock that goes back, or a new one that starts lower, doesn't take
+    // the engine's time back with it.
+    clock.set(100);
+    assert_eq!(read(&mut engine), "1000500,250");
+    let other = Manual::default();
+    engine.set_clock(other.clone());
+    assert_eq!(read(&mut engine), "1000500,250");
+    other.advance(40);
+    assert_eq!(read(&mut engine), "1000500,290");
+}
+
+#[test]
+fn an_async_wait_times_out_on_the_engine_clock() {
+    let clock = Manual::default();
+    let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
+    let options = EvalOptions::default;
+    engine
+        .eval(
+            "globalThis.cells = new Int32Array(new SharedArrayBuffer(8)); \
+             globalThis.results = []; \
+             Atomics.waitAsync(cells, 0, 0, 50).value.then((r) => results.push('a ' + r)); \
+             Atomics.waitAsync(cells, 1, 0, 50).value.then((r) => results.push('b ' + r));",
+            options(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    assert!(engine.has_pending_async_waits());
+    clock.advance(49);
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval_to_string("results.join()", options()),
+        Ok(String::new())
+    );
+    clock.advance(1);
+    // Past its deadline, a wait still wakes for a notify that comes before
+    // the engine runs its jobs, as before its timeout job would run.
+    assert_eq!(
+        engine.eval_to_string("Atomics.notify(cells, 1)", options()),
+        Ok("1".into())
+    );
+    engine.run_jobs().unwrap();
+    assert!(!engine.has_pending_async_waits());
+    assert_eq!(
+        engine.eval_to_string("results.sort().join()", options()),
+        Ok("a timed-out,b ok".into())
+    );
+}
+
+#[test]
+fn a_blocking_wait_times_out_on_the_engine_clock() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    /// Moves 5 ms each time the engine reads it.
+    struct Stepping(AtomicU64);
+    impl Clock for Stepping {
+        fn system_time(&mut self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+        fn monotonic(&mut self) -> std::time::Duration {
+            std::time::Duration::from_millis(self.0.fetch_add(5, Relaxed))
+        }
+    }
+    let mut engine = Engine::builder()
+        .clock(Stepping(AtomicU64::new(0)))
+        .build()
+        .unwrap();
+    engine.set_can_block(true);
+    let options = EvalOptions::default;
+    let waited = engine.eval_to_string(
+        "const cells = new Int32Array(new SharedArrayBuffer(4)); \
+         const start = performance.now(); \
+         [Atomics.wait(cells, 0, 0, 20), performance.now() - start >= 20].join()",
+        options(),
+    );
+    assert_eq!(waited, Ok("timed-out,true".into()));
+
+    // A clock that stands still never ends a timed wait, but a stop does.
+    let mut engine = Engine::builder()
+        .clock(FixedClock::new(std::time::UNIX_EPOCH))
+        .build()
+        .unwrap();
+    engine.set_can_block(true);
+    let stop = engine.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        stop.interrupt();
+    });
+    let waited = engine.eval(
+        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)",
+        options(),
+    );
+    watchdog.join().unwrap();
+    assert_eq!(waited, Err(EngineError::Interrupted));
 }

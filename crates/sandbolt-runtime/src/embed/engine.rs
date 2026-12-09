@@ -48,7 +48,8 @@ pub struct Engine(pub(crate) api::JsEngine);
 
 impl Engine {
     /// Starts an engine with a 64 MiB heap, a 1 MiB stack budget and the
-    /// system's clock. Use [`Self::builder`] for other settings.
+    /// system's clock. Use [`Self::builder`] for other settings, and for a
+    /// clock on wasm32-unknown-unknown, where this fails for want of one.
     pub fn new() -> Result<Self, EngineError> {
         Self::builder().build()
     }
@@ -154,7 +155,9 @@ impl Engine {
         self.0.set_module_loader(loader);
     }
 
-    /// Sets whether JavaScript may block this thread with `Atomics.wait`.
+    /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
+    /// wasm32-unknown-unknown without threads nothing could wake it, so it
+    /// stays off there.
     pub fn set_can_block(&mut self, can_block: bool) {
         self.0.set_can_block(can_block);
     }
@@ -214,10 +217,12 @@ impl Engine {
     }
 
     /// Replaces the clock the engine reads, which [`EngineBuilder::clock`]
-    /// set or which is the system's. Only the instant counts; the time zone
-    /// comes from [`Self::set_time_zone`]. The clock is called on the thread
-    /// running JavaScript, as often as scripts ask for the time, and a panic
-    /// in it stops the script and resumes in the host.
+    /// set or which is the system's. The engine's own monotonic time, which
+    /// `performance.now` and timeouts read, goes on from where it was rather
+    /// than jumping to the new clock's. The time zone comes from
+    /// [`Self::set_time_zone`]. The clock is called on the thread running
+    /// JavaScript, as often as scripts ask for the time, and a panic in it
+    /// stops the script and resumes in the host.
     ///
     /// ```
     /// use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -307,7 +312,11 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets the clock the engine reads instead of the system's.
+    /// Sets the clock the engine reads instead of the system's. The engine
+    /// reads it as it starts, for its realm's `performance.timeOrigin`. On
+    /// wasm32-unknown-unknown, which has no system clock, an engine starts
+    /// only with one, such as a clock that asks the page for `Date.now()`
+    /// and `performance.now()`.
     pub fn clock(mut self, clock: impl Clock) -> Self {
         self.clock = Some(Box::new(clock));
         self
@@ -347,10 +356,15 @@ impl EngineBuilder {
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
     pub fn build(self) -> Result<Engine, EngineError> {
-        let mut engine = api::JsEngine::new(self.limits)?;
-        if let Some(clock) = self.clock {
-            engine.set_clock(Some(clock));
+        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+        if self.clock.is_none() {
+            return Err(EngineError::Failed(
+                "wasm32-unknown-unknown has no system clock, so give the engine one with \
+                 EngineBuilder::clock"
+                    .into(),
+            ));
         }
+        let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
         match self.random {
             Some(Random::Seed(seed)) => engine.seed_random(seed),
             Some(Random::Source(source)) => engine.set_random_source(Some(source)),

@@ -14,7 +14,10 @@ mod tests;
 mod value;
 
 pub use buffers::{TypedArrayElement, TypedArrayKind};
-pub use clock::{Clock, SystemClock};
+pub(crate) use clock::StdClock;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+pub use clock::SystemClock;
+pub use clock::{Clock, FixedClock};
 pub use engine::{Engine, EngineBuilder, EvalOptions};
 pub use module::{ModuleExports, SyntheticModule};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};

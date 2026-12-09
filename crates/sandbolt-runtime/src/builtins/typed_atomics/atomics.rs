@@ -140,8 +140,13 @@ pub(super) fn dispatch<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -
         }
         let ledger = ctx.heap().ledger.clone();
         let status = backing
-            .wait(&ledger, offset, size, bits, timeout, || {
-                ctx.check_interrupt().is_err()
+            .wait(&ledger, offset, size, bits, timeout, |read_time| {
+                ctx.check_interrupt().ok()?;
+                if read_time {
+                    ctx.runtime.vm.engine_time().ok()
+                } else {
+                    Some(Duration::ZERO)
+                }
             })
             .map_err(|_| ctx.throw_oom())?;
         let result = status.text().ok_or(crate::Abrupt::Interrupted)?;
@@ -194,8 +199,20 @@ fn wait_async<'s>(
     bits: u64,
     timeout: Option<Duration>,
 ) -> JsResult<Value> {
+    // The deadline is in this engine's time, which only it reads.
+    let deadline = match timeout {
+        Some(delay) if !delay.is_zero() => ctx.runtime.vm.engine_time()?.checked_add(delay),
+        _ => None,
+    };
     let wait = ctx.allocate(|rt| {
-        backing.wait_async(&rt.heap.ledger, offset, view.kind.size(), bits, timeout)
+        backing.wait_async(
+            &rt.heap.ledger,
+            offset,
+            view.kind.size(),
+            bits,
+            timeout,
+            deadline,
+        )
     })?;
     let (asynchronous, value, pending) = match wait {
         Ok(wait) => {

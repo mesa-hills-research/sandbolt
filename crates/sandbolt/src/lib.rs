@@ -245,12 +245,15 @@
 #[cfg(feature = "_intl")]
 #[doc(inline)]
 pub use sandbolt_runtime::embed::LocaleError;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#[doc(inline)]
+pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception, Frame,
-    FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
-    InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports, ModuleLoader,
-    ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
-    PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule, SystemClock, TimeZoneError,
-    Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception,
+    FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback,
+    HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
+    ModuleLoader, ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
+    PromiseState, PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule,
+    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

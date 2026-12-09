@@ -20,6 +20,27 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Time
+
+The engine reads the time from a `Clock`: wall time for `Date`, `Temporal.Now` and `performance.timeOrigin`, and monotonic time for `performance.now` and the timeouts of `Atomics.wait` and `Atomics.waitAsync`. `SystemClock` is the default. Give `EngineBuilder::clock` your own to make runs repeat, or `FixedClock` to stop time at one instant.
+
+```rust
+use std::time::{Duration, UNIX_EPOCH};
+
+use sandbolt::{Engine, EngineError, EvalOptions, FixedClock};
+
+fn main() -> Result<(), EngineError> {
+    let noon = UNIX_EPOCH + Duration::from_secs(1_767_268_800);
+    let mut engine = Engine::builder()
+        .clock(FixedClock::new(noon))
+        .time_zone("UTC")
+        .build()?;
+    let now = engine.eval_to_string("new Date().toISOString()", EvalOptions::default())?;
+    assert_eq!(now, "2026-01-01T12:00:00.000Z");
+    Ok(())
+}
+```
+
 ## Exceptions
 
 An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.

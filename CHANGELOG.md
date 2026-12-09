@@ -5,12 +5,16 @@
 ### Host API
 
 - `JsEngine` is now `Engine`. Start one with `Engine::new()`, or with `Engine::builder()` and its `heap_limit`, `stack_limit`, `clock`, `random_seed` or `random`, `time_zone` and `locale`, then `build()`. `EngineLimits` is gone. `build()` reports a bad time zone or locale as `EngineError::Failed`.
-- `Clock` is a trait with `system_time` and `monotonic`, given to `EngineBuilder::clock` or `Engine::set_clock`. `SystemClock` reads the system's clocks and is the default, so `set_clock(None)` becomes `set_clock(SystemClock)`.
+- `Clock` is a trait with `system_time` for dates and `monotonic` for `performance.now` and the timeouts of `Atomics.wait` and `Atomics.waitAsync`, which used to read the system's time whatever the clock. Give one to `EngineBuilder::clock`, which the engine reads from the start, or to `Engine::set_clock` later. The engine's own time goes on from where it was when the clock changes, and never goes back. `SystemClock` reads the system's clocks and is the default, so `set_clock(None)` becomes `set_clock(SystemClock)`. `FixedClock` stands still at one instant.
 - `EngineBuilder::random_seed` makes `Math.random` repeat from a seed, and `EngineBuilder::random` takes the host's generator. They replace `set_random_source` and `RandomSource`.
 - `heap_bytes()` is now `heap_used()`, beside `heap_limit()`.
 - `EngineError` and `Frame` are `#[non_exhaustive]`. `EngineError::Thrown` holds an `Exception` with the error's `name`, `message` and `frames`, and displays as `TypeError: bad input`. Match `EngineError::Thrown(exception)` and read `exception.name` and `exception.message` where you read the combined `message` before.
 - An uncaught stack overflow returns `EngineError::StackOverflow` with the frames where the stack ran out, rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
+
+### Behaviour changes
+
+- `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
 
 ### Fixes
 

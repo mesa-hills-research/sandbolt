@@ -1,7 +1,7 @@
 use std::collections::LinkedList;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
@@ -99,7 +99,10 @@ struct Waiter {
     id: u64,
     offset: usize,
     notified: bool,
-    async_deadline: Option<Instant>,
+    /// When an `Atomics.waitAsync` times out, in the waiting engine's time.
+    /// Only that engine reads it, since engines sharing the buffer may have
+    /// different clocks.
+    async_deadline: Option<Duration>,
 }
 
 pub(crate) struct AsyncWait {
@@ -109,7 +112,6 @@ pub(crate) struct AsyncWait {
 }
 
 impl AsyncWait {
-    #[cfg(feature = "internal")]
     pub(crate) fn has_deadline(&self) -> bool {
         let state = self.backing.state.lock().unwrap();
         state
@@ -118,14 +120,17 @@ impl AsyncWait {
             .any(|waiter| waiter.id == self.id && waiter.async_deadline.is_some())
     }
 
-    pub(crate) fn status(&self) -> Option<WaitResult> {
+    /// How the wait ended, if it has, with `now` the waiting engine's time
+    /// when the wait has a deadline. A notify before the engine sees its
+    /// deadline still wakes it, as the timeout's job hasn't run.
+    pub(crate) fn status(&self, now: Option<Duration>) -> Option<WaitResult> {
         let state = self.backing.state.lock().unwrap();
         let waiter = state.waiters.iter().find(|w| w.id == self.id).unwrap();
         if waiter.notified {
             Some(WaitResult::Ok)
         } else if waiter
             .async_deadline
-            .is_some_and(|end| Instant::now() >= end)
+            .is_some_and(|end| now.is_some_and(|now| now >= end))
         {
             Some(WaitResult::TimedOut)
         } else {
@@ -141,7 +146,7 @@ impl Drop for AsyncWait {
 }
 
 impl SharedState {
-    fn push(&mut self, offset: usize, async_deadline: Option<Instant>) -> u64 {
+    fn push(&mut self, offset: usize, async_deadline: Option<Duration>) -> u64 {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         self.waiters.push_back(Waiter {
@@ -253,18 +258,12 @@ impl SharedBufferBacking {
 
     pub(crate) fn notify(&self, offset: usize, count: usize) -> usize {
         let mut state = self.state.lock().unwrap();
-        let mut now = None;
         let mut n = 0;
         for waiter in &mut state.waiters {
             if n == count {
                 break;
             }
-            if waiter.offset == offset
-                && !waiter.notified
-                && waiter
-                    .async_deadline
-                    .is_none_or(|end| *now.get_or_insert_with(Instant::now) < end)
-            {
+            if waiter.offset == offset && !waiter.notified {
                 waiter.notified = true;
                 n += 1;
             }
@@ -282,6 +281,7 @@ impl SharedBufferBacking {
         size: usize,
         expected: u64,
         timeout: Option<Duration>,
+        deadline: Option<Duration>,
     ) -> AllocResult<Result<AsyncWait, WaitResult>> {
         let mut state = self.state.lock().unwrap();
         if self.word_locked(offset, size) != expected {
@@ -291,7 +291,6 @@ impl SharedBufferBacking {
             return Ok(Err(WaitResult::TimedOut));
         }
         let charge = charge_waiter(ledger)?;
-        let deadline = timeout.and_then(|delay| Instant::now().checked_add(delay));
         let id = state.push(offset, deadline);
         Ok(Ok(AsyncWait {
             backing: self.clone(),
@@ -300,6 +299,11 @@ impl SharedBufferBacking {
         }))
     }
 
+    /// Blocks until a notify, the timeout or a stop. `poll` checks for a
+    /// stop, giving `None` to end the wait, and otherwise gives the engine's
+    /// time when asked for it, as it is whenever there's a timeout. It runs
+    /// outside the lock, between real sleeps of at most 10 ms, so a clock
+    /// that runs slow or stands still stretches the timeout to match.
     pub(crate) fn wait(
         &self,
         ledger: &HeapLedger,
@@ -307,9 +311,12 @@ impl SharedBufferBacking {
         size: usize,
         expected: u64,
         timeout: Option<Duration>,
-        mut interrupted: impl FnMut() -> bool,
+        mut poll: impl FnMut(bool) -> Option<Duration>,
     ) -> AllocResult<WaitResult> {
-        let start = Instant::now();
+        let timed = timeout.is_some_and(|limit| !limit.is_zero());
+        let Some(start) = poll(timed) else {
+            return Ok(WaitResult::Interrupted);
+        };
         let mut state = self.state.lock().unwrap();
         if self.word_locked(offset, size) != expected {
             return Ok(WaitResult::NotEqual);
@@ -319,11 +326,12 @@ impl SharedBufferBacking {
         }
         let _charge = charge_waiter(ledger)?;
         let id = state.push(offset, None);
+        let mut now = start;
         let result = loop {
             if state.waiters.iter().any(|w| w.id == id && w.notified) {
                 break WaitResult::Ok;
             }
-            let remaining = timeout.map(|limit| limit.saturating_sub(start.elapsed()));
+            let remaining = timeout.map(|limit| limit.saturating_sub(now.saturating_sub(start)));
             if remaining == Some(Duration::ZERO) {
                 break WaitResult::TimedOut;
             }
@@ -331,10 +339,11 @@ impl SharedBufferBacking {
             let delay = remaining.map_or(poll_after, |d| d.min(poll_after));
             let (guard, _) = self.changed.wait_timeout(state, delay).unwrap();
             drop(guard);
-            let stop = interrupted();
+            let polled = poll(timed);
             state = self.state.lock().unwrap();
-            if stop {
-                break WaitResult::Interrupted;
+            match polled {
+                Some(time) => now = time,
+                None => break WaitResult::Interrupted,
             }
         };
         state.remove(id);

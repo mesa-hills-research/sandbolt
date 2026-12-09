@@ -3,6 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
@@ -696,6 +697,12 @@ impl Interrupts {
         self.running = false;
     }
 
+    /// Whether a host call is running code.
+    #[inline]
+    pub(crate) fn running(&self) -> bool {
+        self.running
+    }
+
     /// Whether the code a host call runs must stop.
     #[inline]
     pub(crate) fn stopping(&self) -> bool {
@@ -843,6 +850,26 @@ impl Interrupts {
     }
 }
 
+/// How the engine's monotonic time follows the clock's: `offset` plus what
+/// the clock has counted since `base`, and never less than `last`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Timeline {
+    base: Duration,
+    offset: Duration,
+    last: Duration,
+}
+
+impl Timeline {
+    fn at(&mut self, reading: Duration) -> Duration {
+        let now = self
+            .offset
+            .saturating_add(reading.saturating_sub(self.base))
+            .max(self.last);
+        self.last = now;
+        now
+    }
+}
+
 pub struct VmState {
     pub(crate) stack: TrackedVec<Value>,
     pub(crate) frames: TrackedVec<CallFrame>,
@@ -873,8 +900,10 @@ pub struct VmState {
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,
-    /// The host's clock, when it set one, for the current time.
+    /// The host's clock, when it gave one, else the standard library's.
     pub(crate) clock: Option<Box<dyn crate::embed::Clock>>,
+    /// The engine's own monotonic time, measured from the clock's.
+    timeline: Timeline,
     /// The host's random source, when it set one, for `Math.random`.
     pub(crate) random_source: Option<crate::api::RandomSource>,
 }
@@ -901,14 +930,68 @@ impl VmState {
             global_lexical_epoch: 0,
             random: crate::builtins::num_date::math::RandomStream::new(),
             clock: None,
+            timeline: Timeline::default(),
             random_source: None,
         }
     }
 
+    /// Reads the clock, or the standard library's without one. While code
+    /// runs, the clock is host code, so a panic in it stops the script and
+    /// resumes in the host. Otherwise a panic unwinds to the host's call.
+    pub(crate) fn read_clock<R>(
+        &mut self,
+        read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
+    ) -> JsResult<R> {
+        let clock: &mut dyn crate::embed::Clock = match self.clock.as_mut() {
+            Some(clock) => clock.as_mut(),
+            None => &mut crate::embed::StdClock,
+        };
+        if self.interrupts.running() {
+            self.interrupts.run_host(|| read(clock))
+        } else {
+            Ok(read(clock))
+        }
+    }
+
+    /// The engine's monotonic time: the clock's, counted from where it
+    /// stood when the engine started or took the clock, and never going
+    /// back, even if the clock does.
+    pub(crate) fn engine_time(&mut self) -> JsResult<Duration> {
+        let reading = self.read_clock(|clock| clock.monotonic())?;
+        Ok(self.timeline.at(reading))
+    }
+
+    /// Takes the clock the engine starts with, whose time starts at zero.
+    pub(crate) fn start_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
+        self.clock = clock;
+        let base = self
+            .read_clock(|clock| clock.monotonic())
+            .unwrap_or_default();
+        self.timeline = Timeline {
+            base,
+            ..Timeline::default()
+        };
+    }
+
+    /// Replaces the clock, or returns to the standard library's with `None`.
+    /// The engine's time goes on from where the old clock left it.
+    pub(crate) fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
+        let now = self.engine_time().unwrap_or(self.timeline.last);
+        self.clock = clock;
+        // A panic in the new clock reaches the host before it's in place.
+        let base = self
+            .read_clock(|clock| clock.monotonic())
+            .unwrap_or_default();
+        self.timeline = Timeline {
+            base,
+            offset: now,
+            last: now,
+        };
+    }
+
     /// Counts a refused allocation or compile that ends in the out-of-memory
-    /// error.
-    /// Once the running code is stopping, the stop replaces the error, which
-    /// then doesn't count.
+    /// error. Once the running code is stopping, the stop replaces the
+    /// error, which then doesn't count.
     pub(crate) fn count_oom(&mut self) {
         if !self.interrupts.raised() {
             self.oom_count += 1;
