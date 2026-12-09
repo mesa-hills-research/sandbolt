@@ -7,7 +7,7 @@
 //! network or OS globals by default.
 //!
 //! ```
-//! use sandbolt::{Engine, EngineError, EvalOptions, HostData};
+//! use sandbolt::{Engine, EngineError, HostData, Source};
 //!
 //! struct Counter(i32);
 //! impl HostData for Counter {}
@@ -37,15 +37,15 @@
 //!         scope.define_global("counter", counter)
 //!     })?;
 //!
-//!     let options = EvalOptions::default().with_filename("example.js");
-//!     assert_eq!(engine.eval_to_string("twice(counter.increment())", options)?, "2");
+//!     let source = Source::new("twice(counter.increment())").name("example.js");
+//!     assert_eq!(engine.eval::<f64>(source)?, 2.0);
 //!
 //!     let stop = engine.interrupt_handle();
 //!     let watchdog = std::thread::spawn(move || {
 //!         std::thread::sleep(std::time::Duration::from_millis(20));
 //!         stop.interrupt();
 //!     });
-//!     let result = engine.eval("for (;;) {}", EvalOptions::default());
+//!     let result = engine.run("for (;;) {}");
 //!     watchdog.join().unwrap();
 //!     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //!     engine.clear_interrupt();
@@ -69,10 +69,10 @@
 //! [`Scope::define_property`] take a string, an index or a handle as the key:
 //!
 //! ```
-//! use sandbolt::{Engine, EvalOptions};
+//! use sandbolt::{Engine};
 //!
 //! let mut engine = Engine::new().unwrap();
-//! let total = engine.eval_with("({ prices: [3, 4.5] })", EvalOptions::default(), |scope, cart| {
+//! let total = engine.eval_with("({ prices: [3, 4.5] })", |scope, cart| {
 //!     let prices = scope.get(cart, "prices")?;
 //!     let count: u32 = scope.get(prices, "length")?;
 //!     let mut total = 0.0;
@@ -159,7 +159,7 @@
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
 //! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
 //! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
-//! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |
+//! | Compile once and run in many engines | [`Script::compile`], then [`Engine::run`] or [`Engine::eval`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
@@ -170,7 +170,7 @@
 //! use std::sync::Arc;
 //! use std::task::{Context, Poll, Wake, Waker};
 //!
-//! use sandbolt::{Engine, EvalOptions};
+//! use sandbolt::{Engine};
 //!
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
@@ -184,7 +184,7 @@
 //! }).unwrap();
 //!
 //! let source = "(async () => (await lookup('abc')).reduce((a, b) => a + b))()";
-//! let result = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+//! let result = engine.eval_with(source, |scope, p| scope.persist(p)).unwrap();
 //! let future = engine.await_promise(result, |scope, sum| scope.from_js::<u32>(sum));
 //!
 //! // Any executor drives the future. This one parks the thread between polls.
@@ -250,10 +250,18 @@ pub use sandbolt_runtime::embed::LocaleError;
 pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception,
-    FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback,
-    HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
-    ModuleLoader, ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
-    PromiseState, PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule,
+    Args, Clock, Code, Engine, EngineBuilder, EngineError, Exception, FixedClock, Frame, FromJs,
+    Handle, HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
+    InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports, ModuleLoader,
+    ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
+    PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
     TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeExamples;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/embedding.md")]
+struct EmbeddingExamples;

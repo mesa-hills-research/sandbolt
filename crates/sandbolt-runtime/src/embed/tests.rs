@@ -8,9 +8,7 @@ fn eval<R>(
     read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
 ) -> R {
     let mut engine = Engine::new().unwrap();
-    engine
-        .eval_with(source, EvalOptions::default(), read)
-        .unwrap()
+    engine.eval_with(source, read).unwrap()
 }
 
 /// The message of the error `result` threw, taking the exception.
@@ -159,10 +157,9 @@ fn arguments_read_as_undefined_when_missing() {
             scope.define_global("add", add)
         })
         .unwrap();
-    let options = EvalOptions::default;
-    assert_eq!(engine.eval_to_string("add(1, 2)", options()).unwrap(), "3");
-    assert_eq!(engine.eval_to_string("add(1)", options()).unwrap(), "11");
-    let error = engine.eval("add()", options()).unwrap_err();
+    assert_eq!(engine.eval_to_string("add(1, 2)").unwrap(), "3");
+    assert_eq!(engine.eval_to_string("add(1)").unwrap(), "11");
+    let error = engine.run("add()").unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -422,7 +419,6 @@ fn construct_calls_with_new() {
     let mut engine = Engine::new().unwrap();
     let result = engine.eval_with(
         "[class Point { constructor(x) { this.x = x; } }, () => 1]",
-        EvalOptions::default(),
         |scope, list| {
             let class = scope.get(list, 0)?;
             let arrow = scope.get(list, 1)?;
@@ -631,24 +627,18 @@ fn a_vast_sparse_array_runs_out_of_heap_not_host_memory() {
         .catchable_out_of_memory(true)
         .build()
         .unwrap();
-    let read = engine.eval_with(
-        "const a = []; a.length = 4e9; a",
-        EvalOptions::default(),
-        |scope, sparse| {
-            let error = scope.from_js::<Vec<Option<u64>>>(sparse).unwrap_err();
-            assert!(error.is_thrown());
-            let exception = scope.take_exception()?.unwrap();
-            scope.to_string(exception)
-        },
-    );
+    let read = engine.eval_with("const a = []; a.length = 4e9; a", |scope, sparse| {
+        let error = scope.from_js::<Vec<Option<u64>>>(sparse).unwrap_err();
+        assert!(error.is_thrown());
+        let exception = scope.take_exception()?.unwrap();
+        scope.to_string(exception)
+    });
     assert_eq!(read, Ok("InternalError: out of memory".into()));
     // By default, running out ends the call.
     let mut engine = Engine::new().unwrap();
-    let read = engine.eval_with(
-        "const a = []; a.length = 4e9; a",
-        EvalOptions::default(),
-        |scope, sparse| scope.from_js::<Vec<Option<u64>>>(sparse),
-    );
+    let read = engine.eval_with("const a = []; a.length = 4e9; a", |scope, sparse| {
+        scope.from_js::<Vec<Option<u64>>>(sparse)
+    });
     assert!(matches!(read, Err(EngineError::OutOfMemory { .. })));
 }
 
@@ -666,7 +656,7 @@ fn a_stop_ends_a_long_conversion() {
             scope.define_global("read", read)
         })
         .unwrap();
-    let result = engine.eval("read(new Array(100000).fill(1))", EvalOptions::default());
+    let result = engine.run("read(new Array(100000).fill(1))");
     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 }
 
@@ -681,12 +671,10 @@ fn array_buffer_bytes_are_shared_with_javascript() {
             scope.define_global("buffer", buffer)
         })
         .unwrap();
-    let options = EvalOptions::default;
-    let text = engine.eval_to_string("new Uint8Array(buffer).join()", options());
+    let text = engine.eval_to_string("new Uint8Array(buffer).join()");
     assert_eq!(text.unwrap(), "9,2,3,4");
     let result = engine.eval_with(
         "[buffer, buffer.transfer(8), new SharedArrayBuffer(2), 1]",
-        options(),
         |scope, list| {
             let detached = scope.get(list, 0)?;
             assert_eq!(scope.array_buffer_bytes(detached)?, []);
@@ -713,7 +701,7 @@ fn an_immutable_buffer_lends_its_bytes_only_to_read() {
     let mut engine = Engine::new().unwrap();
     let source = "const b = new ArrayBuffer(2); new Uint8Array(b)[1] = 5; \
                   const fixed = b.transferToImmutable(); [fixed, new Uint8Array(fixed)]";
-    let result = engine.eval_with(source, EvalOptions::default(), |scope, list| {
+    let result = engine.eval_with(source, |scope, list| {
         let fixed = scope.get(list, 0)?;
         assert_eq!(scope.array_buffer_bytes(fixed)?, [0, 5]);
         let message = thrown!(scope, scope.array_buffer_bytes_mut(fixed));
@@ -918,7 +906,7 @@ fn a_scope_settles_promises_as_resolving_functions_do() {
     let source = "({ then(ok) { ok('adopted'); } })";
     let mut engine = Engine::new().unwrap();
     let promises = engine
-        .eval_with(source, EvalOptions::default(), |scope, thenable| {
+        .eval_with(source, |scope, thenable| {
             let (plain, resolver) = scope.new_promise()?;
             assert!(matches!(scope.promise_state(plain)?, PromiseState::Pending));
             scope.resolve(resolver, 5)?;
@@ -973,7 +961,7 @@ fn settlements_from_other_threads_apply_at_run_jobs() {
         .unwrap();
     let script = "globalThis.log = []; \
                   list.forEach((p, i) => p.then(v => log.push(i + ':' + v), e => log.push(i + '!' + e)));";
-    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run(script).unwrap();
     let mut resolvers = resolvers.into_iter();
     let (a, b, c, d) = (
         resolvers.next().unwrap(),
@@ -989,16 +977,11 @@ fn settlements_from_other_threads_apply_at_run_jobs() {
     })
     .join()
     .unwrap();
-    assert_eq!(
-        engine
-            .eval_to_string("log.join()", EvalOptions::default())
-            .unwrap(),
-        ""
-    );
+    assert_eq!(engine.eval_to_string("log.join()").unwrap(), "");
     engine.run_jobs().unwrap();
-    let text = engine.eval_to_string("log.join()", EvalOptions::default());
+    let text = engine.eval_to_string("log.join()");
     assert_eq!(text.unwrap(), "0:one,1!2,2!TypeError: made badly");
-    let pending = engine.eval_with("list[3]", EvalOptions::default(), |scope, promise| {
+    let pending = engine.eval_with("list[3]", |scope, promise| {
         Ok(matches!(
             scope.promise_state(promise)?,
             PromiseState::Pending
@@ -1045,7 +1028,7 @@ fn a_panic_while_making_a_settlement_resumes_in_the_host() {
     // The engine still works, and the settlement queued after the panic
     // waits for the next run.
     engine.run_jobs().unwrap();
-    let state = engine.eval_with("late", EvalOptions::default(), |scope, late| {
+    let state = engine.eval_with("late", |scope, late| {
         Ok(matches!(
             scope.promise_state(late)?,
             PromiseState::Fulfilled(_)
@@ -1065,9 +1048,7 @@ fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
             Ok(resolver)
         })
         .unwrap();
-    engine
-        .eval("p.then(v => globalThis.seen = v)", EvalOptions::default())
-        .unwrap();
+    engine.run("p.then(v => globalThis.seen = v)").unwrap();
     resolver.resolve(3);
     stop.interrupt();
     assert!(matches!(
@@ -1076,26 +1057,21 @@ fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
     ));
     engine.clear_interrupt();
     engine.run_jobs().unwrap();
-    let seen = engine.eval_to_string("seen", EvalOptions::default());
+    let seen = engine.eval_to_string("seen");
     assert_eq!(seen.unwrap(), "3");
 }
 
 #[test]
 fn awaiting_reads_a_value_or_reports_a_rejection() {
     let mut engine = Engine::new().unwrap();
-    let options = EvalOptions::default;
-    let sum = engine.eval_with(
-        "Promise.all([1, 2]).then(([a, b]) => a + b)",
-        options(),
-        persist,
-    );
+    let sum = engine.eval_with("Promise.all([1, 2]).then(([a, b]) => a + b)", persist);
     let sum = block_on(engine.await_promise(sum.unwrap(), read_number));
     assert_eq!(sum, Ok(3.0));
-    let plain = engine.eval_with("4", options(), persist).unwrap();
+    let plain = engine.eval_with("4", persist).unwrap();
     assert_eq!(block_on(engine.await_promise(plain, read_number)), Ok(4.0));
 
     let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
-    let failing = engine.eval_with(source, options(), persist).unwrap();
+    let failing = engine.eval_with(source, persist).unwrap();
     let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
@@ -1108,9 +1084,7 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
         Some("failing")
     );
 
-    let thrown = engine
-        .eval_with("Promise.resolve('x')", options(), persist)
-        .unwrap();
+    let thrown = engine.eval_with("Promise.resolve('x')", persist).unwrap();
     let error = block_on(engine.await_promise(thrown, read_number)).unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
@@ -1122,11 +1096,8 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
 #[test]
 fn awaiting_ends_when_nothing_can_settle_the_promise() {
     let mut engine = Engine::new().unwrap();
-    let options = EvalOptions::default;
     let never = engine
-        .eval_with("new Promise(() => {})", options(), |scope, p| {
-            scope.persist(p)
-        })
+        .eval_with("new Promise(() => {})", |scope, p| scope.persist(p))
         .unwrap();
     let error = block_on(engine.await_promise(never, read_number)).unwrap_err();
     assert!(matches!(error, EngineError::Failed(ref message) if message.contains("can't settle")));
@@ -1173,7 +1144,7 @@ fn awaiting_polls_pending_async_waits() {
     let source = "const view = new Int32Array(new SharedArrayBuffer(4)); \
                   Atomics.waitAsync(view, 0, 0, 30).value";
     let wait = engine
-        .eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p))
+        .eval_with(source, |scope, p| scope.persist(p))
         .unwrap();
     let result =
         block_on(engine.await_promise(wait, |scope, value| scope.from_js::<String>(value)));
@@ -1229,7 +1200,7 @@ fn a_settlement_that_fills_the_stack_rejects_and_the_rest_still_apply() {
         .unwrap();
     let script = "globalThis.log = []; first.catch(e => log.push(e.name)); \
                   second.then(v => log.push(v));";
-    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run(script).unwrap();
     greedy.resolve_with(|scope| {
         loop {
             scope.to_js(1)?;
@@ -1237,7 +1208,7 @@ fn a_settlement_that_fills_the_stack_rejects_and_the_rest_still_apply() {
     });
     plain.resolve(42);
     engine.run_jobs().unwrap();
-    let log = engine.eval_to_string("log.join()", EvalOptions::default());
+    let log = engine.eval_to_string("log.join()");
     assert_eq!(log.unwrap(), "RangeError,42");
 }
 
@@ -1255,9 +1226,9 @@ fn run_jobs_applies_settlements_queued_by_its_jobs() {
         })
         .unwrap();
     let script = "Promise.resolve().then(() => later()).then(v => globalThis.got = v)";
-    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run(script).unwrap();
     engine.run_jobs().unwrap();
-    let got = engine.eval_to_string("got", EvalOptions::default());
+    let got = engine.eval_to_string("got");
     assert_eq!(got.unwrap(), "42");
 }
 
@@ -1328,22 +1299,14 @@ fn dropping_a_waiting_future_releases_its_waker() {
 fn awaiting_a_thenable_adopts_it_as_await_does() {
     let mut engine = Engine::new().unwrap();
     let thenable = engine
-        .eval_with(
-            "({ then(ok) { ok(77); } })",
-            EvalOptions::default(),
-            persist,
-        )
+        .eval_with("({ then(ok) { ok(77); } })", persist)
         .unwrap();
     assert_eq!(
         block_on(engine.await_promise(thenable, read_number)),
         Ok(77.0)
     );
     let failing = engine
-        .eval_with(
-            "({ get then() { throw new Error('no then'); } })",
-            EvalOptions::default(),
-            persist,
-        )
+        .eval_with("({ get then() { throw new Error('no then'); } })", persist)
         .unwrap();
     let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
     assert!(
@@ -1365,7 +1328,7 @@ fn a_host_error_has_the_stack_of_new_error() {
     let source = "function outer() { return inner(); } function inner() { return make(); } \
                   const e = outer(); [typeof e.stack, e.stack.includes('inner'), e.message, \
                   Object.getPrototypeOf(e) === Error.prototype].join()";
-    let text = engine.eval_to_string(source, EvalOptions::default());
+    let text = engine.eval_to_string(source);
     assert_eq!(text.unwrap(), "string,true,from Rust,true");
 }
 
@@ -1463,8 +1426,7 @@ fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
 }
 
 fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
-    let options = EvalOptions::default().with_module(true).with_filename(name);
-    engine.eval(source, options)?;
+    engine.run(Source::new(source).name(name).module(true))?;
     engine.run_jobs()
 }
 
@@ -1475,22 +1437,15 @@ fn a_synthetic_module_is_built_once_per_engine() {
     let source = "import value, * as ns from 'host:values'; import { again } from './reexport.js'; \
                   globalThis.out = [value, ns.build, again, ns.zeta, ns.alpha, Object.keys(ns)].join();";
     run_module(&mut engine, "main.js", source).unwrap();
-    let out = engine
-        .eval_to_string("out", EvalOptions::default())
-        .unwrap();
+    let out = engine.eval_to_string("out").unwrap();
     assert_eq!(out, "the default,1,1,replaced,1,alpha,build,default,zeta");
     let dynamic = "import('host:values').then(ns => globalThis.later = ns.build);";
     run_module(&mut engine, "dynamic.js", dynamic).unwrap();
-    assert_eq!(
-        engine
-            .eval_to_string("later", EvalOptions::default())
-            .unwrap(),
-        "1"
-    );
+    assert_eq!(engine.eval_to_string("later").unwrap(), "1");
 
     let mut other = module_engine(loader.clone());
     run_module(&mut other, "main.js", source).unwrap();
-    let out = other.eval_to_string("out", EvalOptions::default()).unwrap();
+    let out = other.eval_to_string("out").unwrap();
     assert!(out.starts_with("the default,2,2,"), "{out}");
     assert_eq!(loader.builds.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
@@ -1506,12 +1461,7 @@ fn a_failed_build_fails_the_import_and_the_next_one_retries() {
         "{error:?}"
     );
     run_module(&mut engine, "second.js", source).unwrap();
-    assert_eq!(
-        engine
-            .eval_to_string("flaky", EvalOptions::default())
-            .unwrap(),
-        "true"
-    );
+    assert_eq!(engine.eval_to_string("flaky").unwrap(), "true");
 }
 
 #[test]
@@ -1521,12 +1471,7 @@ fn a_panicking_build_resumes_in_the_host() {
         run_module(&mut engine, "main.js", "import 'host:panics';")
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"build bug"));
-    assert_eq!(
-        engine
-            .eval_to_string("1 + 1", EvalOptions::default())
-            .unwrap(),
-        "2"
-    );
+    assert_eq!(engine.eval_to_string("1 + 1").unwrap(), "2");
 }
 
 #[test]
@@ -1536,9 +1481,7 @@ fn the_import_meta_hook_runs_once_per_module() {
     let source = "import { meta } from './meta.js'; \
                   globalThis.out = [import.meta.url, import.meta.seen, import.meta.seen, meta.url, meta.seen].join();";
     run_module(&mut engine, "main.js", source).unwrap();
-    let out = engine
-        .eval_to_string("out", EvalOptions::default())
-        .unwrap();
+    let out = engine.eval_to_string("out").unwrap();
     assert_eq!(out, "main.js,main.js #2,main.js #2,./meta.js,./meta.js #1");
     assert_eq!(loader.metas.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
@@ -1549,9 +1492,7 @@ fn a_throwing_import_meta_hook_is_retried() {
     let source = "let first; try { import.meta; } catch (e) { first = e.message; } \
                   globalThis.out = first + ' then ' + import.meta.seen;";
     run_module(&mut engine, "throws.js", source).unwrap();
-    let out = engine
-        .eval_to_string("out", EvalOptions::default())
-        .unwrap();
+    let out = engine.eval_to_string("out").unwrap();
     assert_eq!(out, "meta not ready then throws.js #2");
 
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1567,9 +1508,7 @@ fn import_meta_read_inside_the_hook_is_the_same_object() {
     let source = "globalThis.readMeta = () => import.meta; \
                   globalThis.out = [import.meta.inner === import.meta, import.meta.seen].join();";
     run_module(&mut engine, "reenter.js", source).unwrap();
-    let out = engine
-        .eval_to_string("out", EvalOptions::default())
-        .unwrap();
+    let out = engine.eval_to_string("out").unwrap();
     assert_eq!(out, "true,reenter.js #1");
     assert_eq!(loader.metas.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
@@ -1586,20 +1525,62 @@ fn export_names_count_toward_the_heap_cap() {
 }
 
 #[test]
+fn eval_reads_a_rust_type_or_keeps_the_value() {
+    let mut engine = Engine::new().unwrap();
+    assert_eq!(engine.eval::<Option<String>>("null"), Ok(None));
+    assert_eq!(engine.eval::<()>(String::from("1 + 1")), Ok(()));
+    let kept: Persistent = engine.eval("({ n: 5 })").unwrap();
+    let n = engine.scope(|scope| {
+        let object = scope.to_js(&kept)?;
+        scope.get::<f64>(object, "n")
+    });
+    assert_eq!(n, Ok(5.0));
+    let Err(EngineError::Thrown(exception)) = engine.eval::<f64>("'text'") else {
+        panic!("a string read as a number");
+    };
+    assert_eq!(
+        exception.to_string(),
+        "TypeError: expected a number, got string"
+    );
+}
+
+#[test]
+fn a_source_sets_the_name_and_how_to_parse() {
+    let mut engine = Engine::new().unwrap();
+    let named = Source::new("\nnull.x").name("named.js");
+    let Err(EngineError::Thrown(exception)) = engine.run(&named) else {
+        panic!("no throw");
+    };
+    assert_eq!(
+        (exception.frames[0].file.as_str(), exception.frames[0].line),
+        ("named.js", 2)
+    );
+    assert_eq!(engine.eval::<f64>("<!-- a comment\n1"), Ok(1.0));
+    let web = Source::new("<!-- a comment\n1").annex_b(false);
+    let Err(EngineError::Thrown(exception)) = engine.run(web) else {
+        panic!("HTML comment without Annex B");
+    };
+    assert_eq!(exception.name, "SyntaxError");
+    assert!(
+        engine
+            .run(Source::new("undeclared = 1").strict(true))
+            .is_err()
+    );
+    assert_eq!(engine.run("undeclared = 1"), Ok(()));
+}
+
+#[test]
 fn a_compiled_script_runs_in_many_engines_at_once() {
     let source = "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(20)";
-    let options = EvalOptions::default().with_filename("fib.js");
-    let script = CompiledScript::compile(source, options).unwrap();
+    let script = Script::compile(Source::new(source).name("fib.js")).unwrap();
     assert_eq!(script.name(), "fib.js");
-    assert!(!script.is_module());
     let workers: Vec<_> = (0..4)
         .map(|_| {
             let script = script.clone();
             std::thread::spawn(move || {
                 let mut engine = Engine::new().unwrap();
-                let first =
-                    engine.execute_with(&script, |scope, value| scope.from_js::<u32>(value));
-                let text = engine.eval_to_string("fib.toString()", EvalOptions::default());
+                let first = engine.eval::<u32>(&script);
+                let text = engine.eval_to_string("fib.toString()");
                 (first, text)
             })
         })
@@ -1613,14 +1594,10 @@ fn a_compiled_script_runs_in_many_engines_at_once() {
 
 #[test]
 fn a_compiled_script_reports_errors_as_eval_does() {
-    let options = EvalOptions::default().with_filename("thrower.js");
-    let script = CompiledScript::compile(
-        "\n(function boom() { throw new TypeError('bad'); })()",
-        options,
-    )
-    .unwrap();
+    let source = Source::new("\n(function boom() { throw new TypeError('bad'); })()");
+    let script = Script::compile(source.name("thrower.js")).unwrap();
     let mut engine = Engine::new().unwrap();
-    let error = engine.execute(&script).unwrap_err();
+    let error = engine.run(&script).unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -1636,19 +1613,17 @@ fn a_compiled_script_reports_errors_as_eval_does() {
         ("thrower.js", "boom", 2)
     );
 
-    let lexical = CompiledScript::compile("let once = 1;", EvalOptions::default()).unwrap();
-    engine.execute(&lexical).unwrap();
-    let error = engine.execute(&lexical).unwrap_err();
+    let lexical = Script::compile("let once = 1;").unwrap();
+    engine.run(&lexical).unwrap();
+    let error = engine.run(&lexical).unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string().starts_with("SyntaxError")),
         "{error:?}"
     );
 
-    let strict =
-        CompiledScript::compile("undeclared = 1", EvalOptions::default().with_strict(true))
-            .unwrap();
-    let error = engine.execute(&strict).unwrap_err();
+    let strict = Script::compile(Source::new("undeclared = 1").strict(true)).unwrap();
+    let error = engine.run(&strict).unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string().starts_with("ReferenceError")),
@@ -1657,27 +1632,8 @@ fn a_compiled_script_reports_errors_as_eval_does() {
 }
 
 #[test]
-fn a_compiled_module_imports_through_the_loader() {
-    let options = EvalOptions::default()
-        .with_module(true)
-        .with_filename("main.js");
-    let source = "import { build } from 'host:values'; globalThis.built = build;";
-    let script = CompiledScript::compile(source, options).unwrap();
-    assert!(script.is_module());
-    let loader = std::sync::Arc::new(HostModules::new());
-    let mut builds = Vec::new();
-    for _ in 0..2 {
-        let mut engine = module_engine(loader.clone());
-        engine.execute(&script).unwrap();
-        engine.run_jobs().unwrap();
-        builds.push(
-            engine
-                .eval_to_string("built", EvalOptions::default())
-                .unwrap(),
-        );
-    }
-    assert_eq!(builds, ["1", "2"]);
-    let error = CompiledScript::compile("import x from 'y'", EvalOptions::default()).unwrap_err();
+fn a_script_cannot_import_statically() {
+    let error = Script::compile("import x from 'y'").unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string().starts_with("SyntaxError")),
@@ -1692,19 +1648,19 @@ fn loading_a_compiled_script_counts_toward_the_heap_cap() {
         source.push_str(&format!("'entry number {i}',"));
     }
     source.push_str("];");
-    let script = CompiledScript::compile(&source, EvalOptions::default()).unwrap();
+    let script = Script::compile(&source).unwrap();
     let mut engine = Engine::builder().heap_limit(512 * 1024).build().unwrap();
     assert!(matches!(
-        engine.execute(&script),
+        engine.run(&script),
         Err(EngineError::OutOfMemory { .. })
     ));
     let mut roomy = Engine::new().unwrap();
-    roomy.execute(&script).unwrap();
+    roomy.run(&script).unwrap();
 }
 
 #[test]
 fn a_stop_ends_a_compiled_script() {
-    let script = CompiledScript::compile("for (;;) {}", EvalOptions::default()).unwrap();
+    let script = Script::compile("for (;;) {}").unwrap();
     let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
     let watchdog = std::thread::spawn(move || {
@@ -1712,7 +1668,7 @@ fn a_stop_ends_a_compiled_script() {
         stop.interrupt();
     });
     assert!(matches!(
-        engine.execute(&script),
+        engine.run(&script),
         Err(EngineError::Interrupted { .. })
     ));
     watchdog.join().unwrap();
@@ -1757,25 +1713,21 @@ fn the_host_clock_drives_dates_and_temporal_now() {
         .clock(ticking_clock(UNIX_EPOCH + Duration::from_secs(1_000)))
         .build()
         .unwrap();
-    let options = EvalOptions::default;
     let source = "[Date.now(), new Date().getTime(), Date().length > 0, \
                   Temporal.Now.instant().epochMilliseconds].join()";
-    let read = engine.eval_to_string(source, options()).unwrap();
+    let read = engine.eval_to_string(source).unwrap();
     // The engine read the clock once as it started, for timeOrigin.
     assert_eq!(read, "1000002,1000003,true,1000005");
     // A loop the fast path runs reads the host clock too.
     let source = "(function () { let first = Date.now(), last = first; \
                   for (let i = 0; i < 5000; i++) last = Date.now(); return last - first; })()";
-    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "5000");
+    assert_eq!(engine.eval_to_string(source).unwrap(), "5000");
 
     engine.set_clock(WallTime(|| UNIX_EPOCH - Duration::from_micros(1500)));
-    assert_eq!(
-        engine.eval_to_string("Date.now()", options()).unwrap(),
-        "-2"
-    );
+    assert_eq!(engine.eval_to_string("Date.now()").unwrap(), "-2");
 
     engine.set_clock(SystemClock);
-    let now = engine.eval_to_string("Date.now()", options()).unwrap();
+    let now = engine.eval_to_string("Date.now()").unwrap();
     assert!(now.parse::<f64>().unwrap() > 1.7e12, "{now}");
 }
 
@@ -1789,11 +1741,10 @@ fn a_host_random_source_drives_math_random() {
         })
         .build()
         .unwrap();
-    let options = EvalOptions::default;
     let source = "[Math.random(), Math.random()].map(x => x * 2 ** 53).join()";
-    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "1,2");
+    assert_eq!(engine.eval_to_string(source).unwrap(), "1,2");
     let source = "(function () { let s = 0; for (let i = 0; i < 1000; i++) s += Math.random() * 2 ** 53; return s; })()";
-    assert_eq!(engine.eval_to_string(source, options()).unwrap(), "502500");
+    assert_eq!(engine.eval_to_string(source).unwrap(), "502500");
 }
 
 #[test]
@@ -1801,9 +1752,7 @@ fn a_random_seed_repeats_the_engine_stream() {
     let draw = |seed| {
         let mut engine = Engine::builder().random_seed(seed).build().unwrap();
         let source = "[Math.random(), Math.random(), Math.random()].join()";
-        engine
-            .eval_to_string(source, EvalOptions::default())
-            .unwrap()
+        engine.eval_to_string(source).unwrap()
     };
     assert_eq!(draw(42), draw(42));
     assert_ne!(draw(42), draw(43));
@@ -1817,18 +1766,16 @@ fn a_panicking_clock_or_random_source_resumes_in_the_host() {
         .unwrap();
     engine.set_clock(WallTime(|| panic!("clock bug")));
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.eval("try { Date.now(); } catch {}", EvalOptions::default())
+        engine.run("try { Date.now(); } catch {}")
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"clock bug"));
     engine.set_clock(SystemClock);
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.eval("try { Math.random(); } catch {}", EvalOptions::default())
+        engine.run("try { Math.random(); } catch {}")
     }));
     assert_eq!(run.unwrap_err().downcast_ref::<&str>(), Some(&"random bug"));
     assert_eq!(
-        engine
-            .eval_to_string("typeof Date.now()", EvalOptions::default())
-            .unwrap(),
+        engine.eval_to_string("typeof Date.now()").unwrap(),
         "number"
     );
 }
@@ -1840,11 +1787,7 @@ fn a_clock_moves_with_its_engine() {
         .clock(ticking_clock(UNIX_EPOCH + Duration::from_secs(5)))
         .build()
         .unwrap();
-    let read = std::thread::spawn(move || {
-        engine
-            .eval_to_string("Date.now()", EvalOptions::default())
-            .unwrap()
-    });
+    let read = std::thread::spawn(move || engine.eval_to_string("Date.now()").unwrap());
     assert_eq!(read.join().unwrap(), "5002");
 }
 
@@ -1858,7 +1801,7 @@ fn a_clock_past_the_range_of_dates_reads_as_an_invalid_date() {
         .build()
         .unwrap();
     let source = "[Date(), String(new Date()), Date.now() > 8.64e15].join()";
-    let text = engine.eval_to_string(source, EvalOptions::default());
+    let text = engine.eval_to_string(source);
     assert_eq!(text.unwrap(), "Invalid Date,Invalid Date,true");
 }
 
@@ -1890,7 +1833,7 @@ fn the_out_of_memory_count_counts_each_refusal_once() {
     let mut run = |script: &str| {
         let before = engine.out_of_memory_count();
         let result = engine
-            .eval_to_string(script, EvalOptions::default())
+            .eval_to_string(script)
             .and_then(|value| engine.run_jobs().map(|()| value));
         (result, engine.out_of_memory_count() - before)
     };
@@ -1962,10 +1905,7 @@ fn performance_measures_on_the_engine_clock() {
     let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
     let read = |engine: &mut Engine| {
         engine
-            .eval_to_string(
-                "[performance.timeOrigin, performance.now()].join()",
-                EvalOptions::default(),
-            )
+            .eval_to_string("[performance.timeOrigin, performance.now()].join()")
             .unwrap()
     };
     assert_eq!(read(&mut engine), "1000500,0");
@@ -1986,35 +1926,30 @@ fn performance_measures_on_the_engine_clock() {
 fn an_async_wait_times_out_on_the_engine_clock() {
     let clock = Manual::default();
     let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
-    let options = EvalOptions::default;
     engine
-        .eval(
+        .run(
             "globalThis.cells = new Int32Array(new SharedArrayBuffer(8)); \
              globalThis.results = []; \
              Atomics.waitAsync(cells, 0, 0, 50).value.then((r) => results.push('a ' + r)); \
              Atomics.waitAsync(cells, 1, 0, 50).value.then((r) => results.push('b ' + r));",
-            options(),
         )
         .unwrap();
     engine.run_jobs().unwrap();
     assert!(engine.has_pending_async_waits());
     clock.advance(49);
     engine.run_jobs().unwrap();
-    assert_eq!(
-        engine.eval_to_string("results.join()", options()),
-        Ok(String::new())
-    );
+    assert_eq!(engine.eval_to_string("results.join()"), Ok(String::new()));
     clock.advance(1);
     // Past its deadline, a wait still wakes for a notify that comes before
     // the engine runs its jobs, as before its timeout job would run.
     assert_eq!(
-        engine.eval_to_string("Atomics.notify(cells, 1)", options()),
+        engine.eval_to_string("Atomics.notify(cells, 1)"),
         Ok("1".into())
     );
     engine.run_jobs().unwrap();
     assert!(!engine.has_pending_async_waits());
     assert_eq!(
-        engine.eval_to_string("results.sort().join()", options()),
+        engine.eval_to_string("results.sort().join()"),
         Ok("a timed-out,b ok".into())
     );
 }
@@ -2037,12 +1972,10 @@ fn a_blocking_wait_times_out_on_the_engine_clock() {
         .build()
         .unwrap();
     engine.set_can_block(true);
-    let options = EvalOptions::default;
     let waited = engine.eval_to_string(
         "const cells = new Int32Array(new SharedArrayBuffer(4)); \
          const start = performance.now(); \
          [Atomics.wait(cells, 0, 0, 20), performance.now() - start >= 20].join()",
-        options(),
     );
     assert_eq!(waited, Ok("timed-out,true".into()));
 
@@ -2057,10 +1990,7 @@ fn a_blocking_wait_times_out_on_the_engine_clock() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         stop.interrupt();
     });
-    let waited = engine.eval(
-        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)",
-        options(),
-    );
+    let waited = engine.run("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)");
     watchdog.join().unwrap();
     assert!(matches!(waited, Err(EngineError::Interrupted { .. })));
 }
@@ -2083,14 +2013,10 @@ fn a_clock_that_panics_as_it_is_set_leaves_the_old_one() {
     let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.set_clock(Broken)));
     assert!(set.is_err());
     clock.advance(30);
-    let options = EvalOptions::default;
-    assert_eq!(
-        engine.eval_to_string("performance.now()", options()),
-        Ok("30".into())
-    );
+    assert_eq!(engine.eval_to_string("performance.now()"), Ok("30".into()));
     engine.set_clock(FixedClock::new(std::time::UNIX_EPOCH));
     assert_eq!(
-        engine.eval_to_string("[Date.now(), performance.now()].join()", options()),
+        engine.eval_to_string("[Date.now(), performance.now()].join()"),
         Ok("0,30".into())
     );
 }
@@ -2118,18 +2044,14 @@ fn a_deadline_ends_calls_until_it_is_cleared() {
         .clock(Stepping { now: 0, step: 1 })
         .build()
         .unwrap();
-    let options = EvalOptions::default;
     engine.set_deadline(Duration::from_millis(50));
     assert!(matches!(
-        engine.eval(
-            "try { for (;;) {} } finally { globalThis.ran = true; }",
-            options()
-        ),
+        engine.run("try { for (;;) {} } finally { globalThis.ran = true; }"),
         Err(EngineError::DeadlineExceeded { .. })
     ));
     // The deadline stands, for scripts and for jobs.
     assert!(matches!(
-        engine.eval("1", options()),
+        engine.run("1"),
         Err(EngineError::DeadlineExceeded { .. })
     ));
     assert!(matches!(
@@ -2137,16 +2059,13 @@ fn a_deadline_ends_calls_until_it_is_cleared() {
         Err(EngineError::DeadlineExceeded { .. })
     ));
     engine.clear_deadline();
-    assert_eq!(
-        engine.eval_to_string("typeof ran", options()),
-        Ok("undefined".into())
-    );
+    assert_eq!(engine.eval_to_string("typeof ran"), Ok("undefined".into()));
     // A new deadline counts from when it's set.
     engine.set_deadline(Duration::from_secs(3600));
-    assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
+    assert_eq!(engine.eval_to_string("6 * 7"), Ok("42".into()));
     engine.set_deadline(Duration::ZERO);
     assert!(matches!(
-        engine.eval("1", options()),
+        engine.run("1"),
         Err(EngineError::DeadlineExceeded { .. })
     ));
 }
@@ -2161,7 +2080,7 @@ fn an_interrupt_before_the_deadline_is_an_interrupt() {
         std::thread::sleep(Duration::from_millis(20));
         stop.interrupt();
     });
-    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    let looped = engine.run("for (;;) {}");
     watchdog.join().unwrap();
     assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 }
@@ -2179,7 +2098,7 @@ fn a_deadline_never_comes_on_a_clock_that_stands_still() {
         std::thread::sleep(Duration::from_millis(30));
         stop.interrupt();
     });
-    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    let looped = engine.run("for (;;) {}");
     watchdog.join().unwrap();
     assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 }
@@ -2189,28 +2108,21 @@ fn a_deadline_never_comes_on_a_clock_that_stands_still() {
 #[test]
 fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
     let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
-    let options = EvalOptions::default;
     let fill = "globalThis.ran = []; \
         try { const a = []; for (;;) a.push({}); } \
         catch { ran.push('catch'); } finally { ran.push('finally'); }";
     for script in [fill, "try { new ArrayBuffer(1e9); } catch { 'caught' }"] {
         let before = engine.out_of_memory_count();
         assert!(matches!(
-            engine.eval(script, options()),
+            engine.run(script),
             Err(EngineError::OutOfMemory { .. })
         ));
         assert_eq!(engine.out_of_memory_count(), before + 1);
     }
-    assert_eq!(
-        engine.eval_to_string("ran.join()", options()),
-        Ok(String::new())
-    );
+    assert_eq!(engine.eval_to_string("ran.join()"), Ok(String::new()));
     // A promise job that runs out ends the call that runs it.
     engine
-        .eval(
-            "Promise.resolve().then(() => new ArrayBuffer(1e9));",
-            options(),
-        )
+        .run("Promise.resolve().then(() => new ArrayBuffer(1e9));")
         .unwrap();
     assert!(matches!(
         engine.run_jobs(),
@@ -2224,30 +2136,28 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         Err::<(), _>(error)
     });
     assert!(matches!(scoped, Err(EngineError::OutOfMemory { .. })));
-    assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
+    assert_eq!(engine.eval_to_string("6 * 7"), Ok("42".into()));
 }
 
 #[test]
 fn the_random_source_can_change_during_the_engine_s_life() {
     let mut engine = Engine::new().unwrap();
-    let options = EvalOptions::default;
     let draw = |engine: &mut Engine| {
         engine
-            .eval_to_string("[Math.random(), Math.random()].join()", options())
+            .eval_to_string("[Math.random(), Math.random()].join()")
             .unwrap()
     };
     engine.set_random_seed(7);
     let seeded = draw(&mut engine);
     engine.set_random(|| 1 << 11);
     let source = "[Math.random(), Math.random()].map(x => x * 2 ** 53).join()";
-    assert_eq!(engine.eval_to_string(source, options()), Ok("1,1".into()));
+    assert_eq!(engine.eval_to_string(source), Ok("1,1".into()));
     engine.set_random_seed(7);
     assert_eq!(draw(&mut engine), seeded);
     // A generator that panicked can be replaced.
     engine.set_random(|| panic!("random bug"));
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.eval("Math.random()", options())
-    }));
+    let run =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.run("Math.random()")));
     assert!(run.is_err());
     engine.set_random_seed(7);
     assert_eq!(draw(&mut engine), seeded);
@@ -2267,15 +2177,13 @@ fn a_limit_s_error_says_where_the_script_stopped() {
         }
         _ => None,
     };
-    let options = || EvalOptions::default().with_filename("limits.js");
-
     let mut engine = Engine::builder()
         .clock(Stepping { now: 0, step: 1 })
         .build()
         .unwrap();
     engine.set_deadline(Duration::from_millis(20));
     let error = engine
-        .eval("function spin() { for (;;) {} } spin();", options())
+        .run("function spin() { for (;;) {} } spin();")
         .unwrap_err();
     assert!(
         matches!(error, EngineError::DeadlineExceeded { .. }),
@@ -2290,7 +2198,7 @@ fn a_limit_s_error_says_where_the_script_stopped() {
         stop.interrupt();
     });
     let error = engine
-        .eval("function busy() { for (;;) {} } busy();", options())
+        .run("function busy() { for (;;) {} } busy();")
         .unwrap_err();
     watchdog.join().unwrap();
     assert!(
@@ -2302,10 +2210,7 @@ fn a_limit_s_error_says_where_the_script_stopped() {
 
     let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
     let error = engine
-        .eval(
-            "function grow() { const a = []; for (;;) a.push({}); } grow();",
-            options(),
-        )
+        .run("function grow() { const a = []; for (;;) a.push({}); } grow();")
         .unwrap_err();
     assert!(
         matches!(error, EngineError::OutOfMemory { .. }),
@@ -2314,7 +2219,7 @@ fn a_limit_s_error_says_where_the_script_stopped() {
     assert_eq!(function(&error).as_deref(), Some("grow"));
     let big = format!("'{}'", "x".repeat(2 << 20));
     assert_eq!(
-        engine.eval(&big, options()),
+        engine.run(&big),
         Err(EngineError::OutOfMemory { frames: Vec::new() })
     );
 }

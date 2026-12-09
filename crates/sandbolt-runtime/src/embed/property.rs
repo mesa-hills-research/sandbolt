@@ -223,10 +223,10 @@ impl<'s> Scope<'s> {
     /// before the key converts.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions, Handle};
+    /// use sandbolt_runtime::embed::{Engine, Handle};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let found = engine.eval_with("({ list: [3, 4] })", EvalOptions::default(), |scope, object| {
+    /// let found = engine.eval_with("({ list: [3, 4] })", |scope, object| {
     ///     let list: Handle = scope.get(object, "list")?;
     ///     let second: f64 = scope.get(list, 1)?;
     ///     let length: u32 = scope.get(list, "length")?;
@@ -257,7 +257,7 @@ impl<'s> Scope<'s> {
     ///     scope.set(config, "retries", 3)?;
     ///     scope.define_global("config", config)
     /// }).unwrap();
-    /// let text = engine.eval_to_string("JSON.stringify(config)", Default::default());
+    /// let text = engine.eval_to_string("JSON.stringify(config)");
     /// assert_eq!(text.unwrap(), r#"{"name":"demo","retries":3}"#);
     /// ```
     pub fn set(
@@ -353,7 +353,7 @@ impl<'s> Scope<'s> {
     /// allow throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions, PropertyDescriptor};
+    /// use sandbolt_runtime::embed::{Engine, PropertyDescriptor};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -363,7 +363,7 @@ impl<'s> Scope<'s> {
     ///     scope.define_property(object, "area", area)?;
     ///     scope.define_global("rect", object)
     /// }).unwrap();
-    /// assert_eq!(engine.eval_to_string("rect.area", EvalOptions::default()).unwrap(), "12");
+    /// assert_eq!(engine.eval_to_string("rect.area").unwrap(), "12");
     /// ```
     pub fn define_property(
         &mut self,
@@ -403,10 +403,10 @@ impl<'s> Scope<'s> {
     /// its wrapper object first, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let pi = engine.eval_with("Math", EvalOptions::default(), |scope, math| {
+    /// let pi = engine.eval_with("Math", |scope, math| {
     ///     let pi = scope.own_property_descriptor(math, "PI")?.unwrap();
     ///     assert_eq!(pi.writable(), Some(false));
     ///     scope.from_js::<f64>(pi.value().unwrap())
@@ -448,11 +448,11 @@ impl<'s> Scope<'s> {
     /// TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "({ b: 1, a: 2, 1: 3, [Symbol('s')]: 4 })";
-    /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
+    /// let keys = engine.eval_with(source, |scope, object| {
     ///     let keys = scope.own_keys(object)?;
     ///     Ok(keys.into_iter().map(|key| scope.as_utf8_lossy(key)).collect::<Vec<_>>())
     /// });
@@ -486,11 +486,11 @@ impl<'s> Scope<'s> {
     /// object first.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "Object.defineProperty({ x: 1, y: 2 }, 'hidden', { value: 3 })";
-    /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
+    /// let keys = engine.eval_with(source, |scope, object| {
     ///     let keys = scope.keys(object)?;
     ///     keys.into_iter().map(|key| scope.from_js::<String>(key)).collect::<Result<Vec<_>, _>>()
     /// });

@@ -10,37 +10,6 @@ use crate::LocaleError;
 use crate::api::{
     HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
 };
-use crate::root::Handle;
-
-/// Settings for evaluating a script or module.
-#[derive(Clone, Debug, Default)]
-pub struct EvalOptions(pub(crate) api::EvalOptions);
-
-impl EvalOptions {
-    /// Names the source for diagnostics and as a referrer for imports.
-    pub fn with_filename(mut self, name: impl Into<String>) -> Self {
-        self.0.filename = name.into();
-        self
-    }
-
-    /// Sets whether a script runs in strict mode. Modules are always strict.
-    pub fn with_strict(mut self, strict: bool) -> Self {
-        self.0.strict = strict;
-        self
-    }
-
-    /// Evaluates the source as a module when enabled, rather than a script.
-    pub fn with_module(mut self, module: bool) -> Self {
-        self.0.module = module;
-        self
-    }
-
-    /// Sets whether Annex B web-compatibility syntax is accepted.
-    pub fn with_annex_b(mut self, annex_b: bool) -> Self {
-        self.0.annex_b = annex_b;
-        self
-    }
-}
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
@@ -67,36 +36,10 @@ impl Engine {
     ///     .build()
     ///     .unwrap();
     /// assert_eq!(engine.heap_limit(), 16 << 20);
-    /// let hours = engine.eval_to_string("new Date(0).getHours()", Default::default());
-    /// assert_eq!(hours.unwrap(), "0");
+    /// assert_eq!(engine.eval::<f64>("new Date(0).getHours()"), Ok(0.0));
     /// ```
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
-    }
-
-    /// Evaluates a script or module, discarding its result. Call [`Self::run_jobs`]
-    /// separately to run pending jobs.
-    pub fn eval(&mut self, source: &str, options: EvalOptions) -> Result<(), EngineError> {
-        self.0.eval(source, options.0)
-    }
-
-    /// Evaluates a script or module and reads its result as text.
-    pub fn eval_to_string(
-        &mut self,
-        source: &str,
-        options: EvalOptions,
-    ) -> Result<String, EngineError> {
-        self.0.eval_to_string(source, options.0)
-    }
-
-    /// Evaluates a script or module and passes its result to `read` in a scope.
-    pub fn eval_with<R>(
-        &mut self,
-        source: &str,
-        options: EvalOptions,
-        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
-    ) -> Result<R, EngineError> {
-        self.0.eval_public(source, options.0, read)
     }
 
     /// Runs pending jobs, such as promise reactions.
@@ -146,14 +89,14 @@ impl Engine {
     /// ```
     /// use std::time::Duration;
     ///
-    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_deadline(Duration::from_millis(20));
-    /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    /// let looped = engine.run("for (;;) {}");
     /// assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
     /// engine.clear_deadline();
-    /// assert_eq!(engine.eval_to_string("1 + 1", EvalOptions::default()).unwrap(), "2");
+    /// assert_eq!(engine.eval_to_string("1 + 1").unwrap(), "2");
     /// ```
     pub fn set_deadline(&mut self, after: std::time::Duration) {
         self.0.set_deadline(after);
@@ -217,12 +160,12 @@ impl Engine {
     /// ran out of memory.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::Engine;
     ///
     /// let mut engine = Engine::builder().catchable_out_of_memory(true).build().unwrap();
     /// let before = engine.out_of_memory_count();
     /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
-    /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
+    /// assert_eq!(engine.eval_to_string(script).unwrap(), "caught");
     /// assert_eq!(engine.out_of_memory_count(), before + 1);
     /// ```
     pub fn out_of_memory_count(&self) -> u64 {
@@ -261,7 +204,7 @@ impl Engine {
     /// ```
     /// use std::time::{Duration, SystemTime, UNIX_EPOCH};
     ///
-    /// use sandbolt_runtime::embed::{Clock, Engine, EvalOptions, SystemClock};
+    /// use sandbolt_runtime::embed::{Clock, Engine, SystemClock};
     ///
     /// struct Stopped(SystemTime);
     /// impl Clock for Stopped {
@@ -275,7 +218,7 @@ impl Engine {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_clock(Stopped(UNIX_EPOCH + Duration::from_secs(1_700_000_000)));
-    /// let iso = engine.eval_to_string("new Date().toISOString()", EvalOptions::default());
+    /// let iso = engine.eval_to_string("new Date().toISOString()");
     /// assert_eq!(iso.unwrap(), "2023-11-14T22:13:20.000Z");
     /// engine.set_clock(SystemClock);
     /// ```
@@ -289,12 +232,12 @@ impl Engine {
     /// runs repeat.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let mut draw = |engine: &mut Engine| {
     ///     engine.set_random_seed(42);
-    ///     engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap()
+    ///     engine.eval_to_string("Math.random()").unwrap()
     /// };
     /// assert_eq!(draw(&mut engine), draw(&mut engine));
     /// ```
@@ -463,13 +406,12 @@ impl EngineBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embed::Source;
 
     #[test]
     fn eval_with_reads_a_rooted_result() {
         let mut engine = Engine::new().unwrap();
-        let result = engine.eval_with("6 * 7", EvalOptions::default(), |scope, value| {
-            Ok(scope.as_f64(value))
-        });
+        let result = engine.eval_with("6 * 7", |scope, value| Ok(scope.as_f64(value)));
         assert_eq!(result, Ok(Some(42.0)));
     }
 
@@ -478,8 +420,7 @@ mod tests {
         let mut engine = Engine::new().unwrap();
         let error = engine
             .eval_with(
-                "(function firstThrow() { throw 1; })",
-                EvalOptions::default().with_filename("caught.js"),
+                Source::new("(function firstThrow() { throw 1; })").name("caught.js"),
                 |scope, function| -> JsResult<()> {
                     let this = scope.undefined()?;
                     let error = scope.call(function, this, &[]).unwrap_err();

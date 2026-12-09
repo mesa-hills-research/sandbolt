@@ -110,7 +110,7 @@ pub trait ModuleLoader: Send + Sync {
     /// use std::sync::Arc;
     ///
     /// use sandbolt_runtime::embed::{
-    ///     Engine, EvalOptions, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule,
+    ///     Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Source,
     ///     Scope,
     /// };
     ///
@@ -129,9 +129,9 @@ pub trait ModuleLoader: Send + Sync {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_module_loader(Arc::new(Files));
-    /// let options = EvalOptions::default().with_module(true).with_filename("main.js");
-    /// engine.eval("globalThis.meta = import.meta.url + ' ' + import.meta.main", options).unwrap();
-    /// assert_eq!(engine.eval_to_string("meta", EvalOptions::default()).unwrap(), "main.js true");
+    /// let source = Source::new("globalThis.meta = import.meta.url + ' ' + import.meta.main");
+    /// engine.run(source.name("main.js").module(true)).unwrap();
+    /// assert_eq!(engine.eval_to_string("meta").unwrap(), "main.js true");
     /// ```
     fn import_meta<'s>(
         &self,
@@ -216,7 +216,7 @@ pub struct JsEngine {
 /// disarms older handles so a watchdog left over from one task can't stop the next.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+/// use sandbolt_runtime::embed::{Engine, EngineError};
 ///
 /// let mut engine = Engine::new().unwrap();
 /// let stop = engine.interrupt_handle();
@@ -224,7 +224,7 @@ pub struct JsEngine {
 ///     std::thread::sleep(std::time::Duration::from_millis(20));
 ///     stop.interrupt();
 /// });
-/// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+/// let looped = engine.run("for (;;) {}");
 /// assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 /// watchdog.join().unwrap();
 /// ```

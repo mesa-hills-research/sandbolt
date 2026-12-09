@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt::{Engine, EngineError, EvalOptions, Frame};
+use sandbolt::{Engine, EngineError, Frame, Source};
 use sandbolt_runtime::internal::SANDBOX_PRELUDE;
 
 const MB: u64 = 1024 * 1024;
@@ -490,10 +490,7 @@ fn line_in(frames: &[Frame], file: &str) -> Option<u32> {
 }
 
 fn eval_strict(engine: &mut Engine, file: &str, source: &str) -> Result<(), EngineError> {
-    engine.eval(
-        source,
-        EvalOptions::default().with_filename(file).with_strict(true),
-    )
+    engine.run(Source::new(source).name(file).strict(true))
 }
 
 fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {

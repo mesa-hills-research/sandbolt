@@ -28,8 +28,7 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 /// use std::sync::Arc;
 ///
 /// use sandbolt_runtime::embed::{
-///     EvalOptions, Engine, ModuleLoader, ModuleRequest, ResolvedModule,
-///     SyntheticModule,
+///     Engine, ModuleLoader, ModuleRequest, ResolvedModule, Source, SyntheticModule,
 /// };
 ///
 /// struct Host;
@@ -55,9 +54,9 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 /// let mut engine = Engine::new().unwrap();
 /// engine.set_module_loader(Arc::new(Host));
 /// let source = "import { add, version } from 'host:math'; globalThis.out = add(2, 3) + ' ' + version;";
-/// engine.eval(source, EvalOptions::default().with_module(true)).unwrap();
+/// engine.run(Source::new(source).module(true)).unwrap();
 /// engine.run_jobs().unwrap();
-/// assert_eq!(engine.eval_to_string("out", EvalOptions::default()).unwrap(), "5 1.0");
+/// assert_eq!(engine.eval_to_string("out").unwrap(), "5 1.0");
 /// ```
 #[derive(Clone)]
 pub struct SyntheticModule(Arc<Build>);

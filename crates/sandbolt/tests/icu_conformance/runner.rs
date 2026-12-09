@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use sandbolt::{Engine, EvalOptions, Persistent};
+use sandbolt::{Engine, Persistent};
 
 const PINS: &str = include_str!("../../../sandbolt-intl/tools/icu-revisions.txt");
 const EXPECTED: &str = include_str!("expected-differences.tsv");
@@ -337,9 +337,7 @@ pub(super) fn engine() -> Engine {
 
 pub(super) fn function(engine: &mut Engine, source: &str) -> Persistent {
     engine
-        .eval_with(source, EvalOptions::default(), |scope, value| {
-            scope.persist(value)
-        })
+        .eval_with(source, |scope, value| scope.persist(value))
         .unwrap_or_else(|err| panic!("{source}: {err}"))
 }
 

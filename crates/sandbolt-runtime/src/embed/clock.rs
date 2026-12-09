@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 /// let clock = Steps::default();
 /// let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
 /// clock.0.fetch_add(1500, Relaxed);
-/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()", Default::default());
+/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()");
 /// assert_eq!(read.unwrap(), "1700000001500,1500");
 /// ```
 pub trait Clock: Send + 'static {

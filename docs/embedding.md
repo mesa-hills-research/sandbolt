@@ -5,7 +5,7 @@
 `Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget and the system's clock. `Engine::builder()` sets the limits and what the engine takes from its host: a clock, a seed or a generator for `Math.random`, a time zone and a locale.
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::builder()
@@ -14,8 +14,8 @@ fn main() -> Result<(), EngineError> {
         .random_seed(42)
         .time_zone("UTC")
         .build()?;
-    let hours = engine.eval_to_string("new Date(0).getHours()", EvalOptions::default())?;
-    assert_eq!(hours, "0");
+    let hours: f64 = engine.eval("new Date(0).getHours()")?;
+    assert_eq!(hours, 0.0);
     Ok(())
 }
 ```
@@ -27,7 +27,7 @@ The engine reads the time from a `Clock`: wall time for `Date`, `Temporal.Now` a
 ```rust
 use std::time::{Duration, UNIX_EPOCH};
 
-use sandbolt::{Engine, EngineError, EvalOptions, FixedClock};
+use sandbolt::{Engine, EngineError, FixedClock};
 
 fn main() -> Result<(), EngineError> {
     let noon = UNIX_EPOCH + Duration::from_secs(1_767_268_800);
@@ -35,7 +35,7 @@ fn main() -> Result<(), EngineError> {
         .clock(FixedClock::new(noon))
         .time_zone("UTC")
         .build()?;
-    let now = engine.eval_to_string("new Date().toISOString()", EvalOptions::default())?;
+    let now = engine.eval_to_string("new Date().toISOString()")?;
     assert_eq!(now, "2026-01-01T12:00:00.000Z");
     Ok(())
 }
@@ -48,12 +48,12 @@ fn main() -> Result<(), EngineError> {
 ```rust
 use std::time::Duration;
 
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
     engine.set_deadline(Duration::from_millis(50));
-    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    let looped = engine.run("for (;;) {}");
     assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
     Ok(())
 }
@@ -73,7 +73,7 @@ On wasm32-unknown-unknown the standard library has no clock, so an engine there 
 An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::builder()
@@ -81,12 +81,9 @@ fn main() -> Result<(), EngineError> {
         .stack_limit(256 * 1024)
         .build()?;
 
-    let err = engine.eval_to_string(
-        "throw new TypeError('bad input')",
-        EvalOptions::default(),
-    );
-    let Err(EngineError::Thrown(exception)) = err else {
-        panic!("expected a throw, got {err:?}");
+    let result = engine.run("throw new TypeError('bad input')");
+    let Err(EngineError::Thrown(exception)) = result else {
+        panic!("expected a throw, got {result:?}");
     };
     assert_eq!(exception.name, "TypeError");
     assert_eq!(exception.message, "bad input");
@@ -103,16 +100,16 @@ Running out of stack throws a RangeError that a script can catch. If it doesn't,
 A call that reaches the heap cap ends with `EngineError::OutOfMemory`. No `catch` or `finally` runs, and the engine stays usable. `EngineBuilder::catchable_out_of_memory(true)` gives scripts the `InternalError: out of memory` to catch instead, and `out_of_memory_count` still tells the host that a call ran out. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
-    let refused = engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default());
+    let refused = engine.run("try { new ArrayBuffer(1e9); } catch {}");
     assert!(matches!(refused, Err(EngineError::OutOfMemory { .. })));
 
     let mut engine = Engine::builder().catchable_out_of_memory(true).build()?;
     let before = engine.out_of_memory_count();
-    engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default())?;
+    engine.run("try { new ArrayBuffer(1e9); } catch {}")?;
     assert_eq!(engine.out_of_memory_count(), before + 1);
     Ok(())
 }
@@ -120,10 +117,10 @@ fn main() -> Result<(), EngineError> {
 
 ## Calling Rust from JavaScript
 
-This script calls the Rust function `add` twice. The host reads the result as a `Vec<f64>` before the scope closes.
+This script calls the Rust function `add` twice, and the host reads the result as a `Vec<f64>`.
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
@@ -136,9 +133,7 @@ fn main() -> Result<(), EngineError> {
         scope.define_global("add", add)
     })?;
 
-    let sums = engine.eval_with("[add(1, 2), add(3, 4)]", EvalOptions::default(), |scope, list| {
-        scope.from_js::<Vec<f64>>(list)
-    })?;
+    let sums: Vec<f64> = engine.eval("[add(1, 2), add(3, 4)]")?;
     assert_eq!(sums, [3.0, 7.0]);
     Ok(())
 }

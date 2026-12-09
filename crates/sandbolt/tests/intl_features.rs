@@ -1,4 +1,4 @@
-use sandbolt::{Engine, EvalOptions};
+use sandbolt::Engine;
 
 const INTL: bool = cfg!(feature = "_intl");
 const NUMBER: bool = cfg!(feature = "intl-number");
@@ -9,9 +9,7 @@ const SEGMENTER: bool = cfg!(feature = "intl-segmenter");
 const CALENDARS: bool = cfg!(feature = "intl-calendars");
 
 fn eval(engine: &mut Engine, source: &str) -> String {
-    engine
-        .eval_to_string(source, EvalOptions::default())
-        .unwrap()
+    engine.eval_to_string(source).unwrap()
 }
 
 #[test]

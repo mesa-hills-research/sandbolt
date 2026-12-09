@@ -15,7 +15,7 @@
 //!
 //! ```
 //! use sandbolt_runtime::embed::{
-//!     EngineError, EvalOptions, HostData, Engine, Stored, Tracer,
+//!     EngineError, HostData, Engine, Stored, Tracer,
 //! };
 //!
 //! struct Counter {
@@ -61,7 +61,7 @@
 //!     stop.interrupt();
 //! });
 //! let script = "const c = new Counter(n => n); for (;;) c.tick();";
-//! let result = engine.eval(script, EvalOptions::default());
+//! let result = engine.run(script);
 //! assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //! engine.clear_interrupt();
 //! ```

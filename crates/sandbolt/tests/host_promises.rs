@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 struct Unpark(Thread);
 
@@ -62,9 +62,7 @@ fn a_script_awaits_host_work_and_the_host_awaits_the_script() {
                                                       fetchText('https://example.test/b')]); \
                     return a + ' / ' + b; })()";
     let main = engine
-        .eval_with(source, EvalOptions::default(), |scope, promise| {
-            scope.persist(promise)
-        })
+        .eval_with(source, |scope, promise| scope.persist(promise))
         .unwrap();
     let text = block_on(engine.await_promise(main, |scope, value| scope.from_js::<String>(value)));
     assert_eq!(text.as_deref(), Ok("body of a / body of b"));
@@ -74,11 +72,9 @@ fn a_script_awaits_host_work_and_the_host_awaits_the_script() {
 fn a_rejection_from_host_work_reaches_the_host_as_an_error() {
     let mut engine = engine_with_fetch();
     let main = engine
-        .eval_with(
-            "fetchText('ftp://elsewhere')",
-            EvalOptions::default(),
-            |scope, promise| scope.persist(promise),
-        )
+        .eval_with("fetchText('ftp://elsewhere')", |scope, promise| {
+            scope.persist(promise)
+        })
         .unwrap();
     let error = block_on(engine.await_promise(main, |_, _| Ok(()))).unwrap_err();
     assert!(

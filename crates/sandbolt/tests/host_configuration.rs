@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use sandbolt::{Engine, EvalOptions, ModuleLoader, ModuleRequest, ResolvedModule, TimeZoneError};
+use sandbolt::{Engine, ModuleLoader, ModuleRequest, ResolvedModule, Source, TimeZoneError};
 
 fn read(engine: &mut Engine, script: &str) -> String {
-    engine
-        .eval_to_string(script, EvalOptions::default())
-        .unwrap()
+    engine.eval_to_string(script).unwrap()
 }
 
 #[test]
@@ -33,11 +31,10 @@ fn the_host_can_poll_until_wait_async_completes() {
     let mut engine = Engine::new().unwrap();
     assert!(!engine.has_pending_async_waits());
     engine
-        .eval(
+        .run(
             "const shared = new Int32Array(new SharedArrayBuffer(4));\n\
          let result = 'pending';\n\
          Atomics.waitAsync(shared, 0, 0).value.then(value => result = value);",
-            EvalOptions::default(),
         )
         .unwrap();
     assert!(engine.has_pending_async_waits());
@@ -67,12 +64,13 @@ fn a_loader_can_supply_a_source_only_module() {
     let mut engine = Engine::new().unwrap();
     engine.set_module_loader(Arc::new(Loader));
     engine
-        .eval(
-            "import source rules from 'example:rules';\n\
-             globalThis.source = Object.prototype.toString.call(rules);",
-            EvalOptions::default()
-                .with_module(true)
-                .with_filename("main.js"),
+        .run(
+            Source::new(
+                "import source rules from 'example:rules';\n\
+                 globalThis.source = Object.prototype.toString.call(rules);",
+            )
+            .name("main.js")
+            .module(true),
         )
         .unwrap();
     assert_eq!(read(&mut engine, "source"), "[object Rules]");

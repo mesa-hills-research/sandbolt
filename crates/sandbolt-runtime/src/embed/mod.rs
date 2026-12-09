@@ -18,13 +18,13 @@ pub(crate) use clock::StdClock;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use clock::SystemClock;
 pub use clock::{Clock, FixedClock};
-pub use engine::{Engine, EngineBuilder, EvalOptions};
+pub use engine::{Engine, EngineBuilder};
 pub use module::{ModuleExports, SyntheticModule};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Scope};
-pub use script::CompiledScript;
+pub use script::{Code, Script, Source};
 pub use value::{FromJs, IntoJs, ValueType};
 
 #[cfg(feature = "_intl")]

@@ -2,7 +2,7 @@
 
 #![deny(unsafe_code)]
 
-use sandbolt_runtime::embed::{Engine, EvalOptions};
+use sandbolt_runtime::embed::{Engine, Source};
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: v8bench FILE");
@@ -13,8 +13,7 @@ fn main() {
         .build()
         .expect("create the engine");
     engine.set_print_callback(Box::new(|line| println!("{line}")));
-    let options = EvalOptions::default().with_filename(&path);
-    if let Err(error) = engine.eval(&source, options) {
+    if let Err(error) = engine.run(Source::new(source).name(&path)) {
         eprintln!("{path}: {error:?}");
         std::process::exit(1);
     }

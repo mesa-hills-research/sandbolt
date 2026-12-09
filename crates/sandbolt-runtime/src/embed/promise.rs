@@ -18,10 +18,10 @@ use super::{Engine, EngineError, JsError, JsResult, Scope};
 /// The state of a promise.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EvalOptions, PromiseState};
+/// use sandbolt_runtime::embed::{Engine, PromiseState};
 ///
 /// let mut engine = Engine::new().unwrap();
-/// let state = engine.eval_with("Promise.reject(7)", EvalOptions::default(), |scope, promise| {
+/// let state = engine.eval_with("Promise.reject(7)", |scope, promise| {
 ///     Ok(match scope.promise_state(promise)? {
 ///         PromiseState::Rejected(reason) => scope.from_js::<u8>(reason)?,
 ///         _ => 0,
@@ -113,7 +113,7 @@ pub(crate) fn wake(settlements: &Mutex<Settlements>) {
 /// never resolved stays.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EvalOptions};
+/// use sandbolt_runtime::embed::{Engine};
 ///
 /// let mut engine = Engine::new().unwrap();
 /// let resolver = engine.scope(|scope| {
@@ -121,11 +121,11 @@ pub(crate) fn wake(settlements: &Mutex<Settlements>) {
 ///     scope.define_global("ready", promise)?;
 ///     Ok(resolver)
 /// }).unwrap();
-/// engine.eval("ready.then(n => globalThis.got = n)", EvalOptions::default()).unwrap();
+/// engine.run("ready.then(n => globalThis.got = n)").unwrap();
 ///
 /// std::thread::spawn(move || resolver.resolve(42)).join().unwrap();
 /// engine.run_jobs().unwrap();
-/// assert_eq!(engine.eval_to_string("got", EvalOptions::default()).unwrap(), "42");
+/// assert_eq!(engine.eval_to_string("got").unwrap(), "42");
 /// ```
 ///
 /// A resolver is `Send` but not `Sync`, so one thread at a time holds it:
@@ -164,7 +164,7 @@ impl PromiseResolver {
     /// made where they live.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let resolver = engine.scope(|scope| {
@@ -172,14 +172,14 @@ impl PromiseResolver {
     ///     scope.define_global("response", promise)?;
     ///     Ok(resolver)
     /// }).unwrap();
-    /// engine.eval("response.then(r => globalThis.status = r.status)", EvalOptions::default()).unwrap();
+    /// engine.run("response.then(r => globalThis.status = r.status)").unwrap();
     /// resolver.resolve_with(|scope| {
     ///     let response = scope.new_object()?;
     ///     scope.set(response, "status", 200)?;
     ///     Ok(response)
     /// });
     /// engine.run_jobs().unwrap();
-    /// assert_eq!(engine.eval_to_string("status", EvalOptions::default()).unwrap(), "200");
+    /// assert_eq!(engine.eval_to_string("status").unwrap(), "200");
     /// ```
     pub fn resolve_with(
         self,
@@ -192,7 +192,7 @@ impl PromiseResolver {
     /// [`Self::resolve_with`] resolves.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let resolver = engine.scope(|scope| {
@@ -200,10 +200,10 @@ impl PromiseResolver {
     ///     scope.define_global("saved", promise)?;
     ///     Ok(resolver)
     /// }).unwrap();
-    /// engine.eval("saved.catch(e => globalThis.why = e.message)", EvalOptions::default()).unwrap();
+    /// engine.run("saved.catch(e => globalThis.why = e.message)").unwrap();
     /// resolver.reject_with(|scope| scope.new_error("disk full"));
     /// engine.run_jobs().unwrap();
-    /// assert_eq!(engine.eval_to_string("why", EvalOptions::default()).unwrap(), "disk full");
+    /// assert_eq!(engine.eval_to_string("why").unwrap(), "disk full");
     /// ```
     pub fn reject_with(
         self,
@@ -261,7 +261,7 @@ impl<'s> Scope<'s> {
     /// Makes a pending promise and the resolver that settles it.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -272,9 +272,9 @@ impl<'s> Scope<'s> {
     ///     })?;
     ///     scope.define_global("ready", delay)
     /// }).unwrap();
-    /// engine.eval("ready().then(v => globalThis.result = v)", EvalOptions::default()).unwrap();
+    /// engine.run("ready().then(v => globalThis.result = v)").unwrap();
     /// engine.run_jobs().unwrap();
-    /// assert_eq!(engine.eval_to_string("result", EvalOptions::default()).unwrap(), "done");
+    /// assert_eq!(engine.eval_to_string("result").unwrap(), "done");
     /// ```
     pub fn new_promise(&mut self) -> JsResult<(Handle<'s>, PromiseResolver)> {
         let constructor = self.0.intrinsic(family::PROMISE_CTOR).map_err(JsError)?;
@@ -356,7 +356,7 @@ impl<'s> Scope<'s> {
     /// throwing it.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -367,7 +367,7 @@ impl<'s> Scope<'s> {
     ///     scope.define_global("fail", fail)
     /// }).unwrap();
     /// let source = "try { fail(); } catch (e) { e instanceof Error && e.message }";
-    /// assert_eq!(engine.eval_to_string(source, EvalOptions::default()).unwrap(), "quota exceeded");
+    /// assert_eq!(engine.eval_to_string(source).unwrap(), "quota exceeded");
     /// ```
     pub fn new_error(&mut self, message: &str) -> JsResult<Handle<'s>> {
         let constructor = self.0.realm().error_ctor;
@@ -528,7 +528,7 @@ impl Engine {
     /// use std::sync::Arc;
     /// use std::task::{Context, Poll, Wake, Waker};
     ///
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// // A host's own executor, or any async runtime's.
     /// struct Thread(std::thread::Thread);
@@ -555,7 +555,7 @@ impl Engine {
     ///     Ok(resolver)
     /// }).unwrap();
     /// let source = "(async () => (await input) * 2)()";
-    /// let doubled = engine.eval_with(source, EvalOptions::default(), |scope, promise| scope.persist(promise)).unwrap();
+    /// let doubled = engine.eval_with(source, |scope, promise| scope.persist(promise)).unwrap();
     ///
     /// let worker = std::thread::spawn(move || resolver.resolve(21));
     /// let result = block_on(engine.await_promise(doubled, |scope, value| scope.from_js::<f64>(value)));
@@ -566,10 +566,10 @@ impl Engine {
     /// The future holds the engine until it's dropped:
     ///
     /// ```compile_fail
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let promise = engine.eval_with("Promise.resolve(1)", EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+    /// let promise = engine.eval_with("Promise.resolve(1)", |scope, p| scope.persist(p)).unwrap();
     /// let future = engine.await_promise(promise, |_, _| Ok(()));
     /// engine.run_jobs().unwrap();
     /// drop(future);

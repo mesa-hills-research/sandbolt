@@ -22,7 +22,7 @@ cargo add sandbolt
 ## Example
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::builder()
@@ -30,11 +30,8 @@ fn main() -> Result<(), EngineError> {
         .stack_limit(256 * 1024)
         .build()?;
 
-    let sum = engine.eval_to_string(
-        "[1, 2, 3].reduce((a, b) => a + b, 0)",
-        EvalOptions::default(),
-    )?;
-    assert_eq!(sum, "6");
+    let sum: f64 = engine.eval("[1, 2, 3].reduce((a, b) => a + b, 0)")?;
+    assert_eq!(sum, 6.0);
 
     Ok(())
 }

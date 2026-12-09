@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 
 use sandbolt::{
-    Engine, EvalOptions, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope,
+    Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope, Source,
     SyntheticModule,
 };
 
@@ -50,14 +50,10 @@ impl ModuleLoader for Host {
 fn run(engine: &mut Engine) -> String {
     let source = "import { tenant, limits } from 'host:env'; \
                   globalThis.out = `${tenant} ${limits.at(-1)} ${import.meta.dirname}`;";
-    let options = EvalOptions::default()
-        .with_module(true)
-        .with_filename("/srv/app/main.js");
-    engine.eval(source, options).unwrap();
+    let source = Source::new(source).name("/srv/app/main.js").module(true);
+    engine.run(source).unwrap();
     engine.run_jobs().unwrap();
-    engine
-        .eval_to_string("out", EvalOptions::default())
-        .unwrap()
+    engine.eval_to_string("out").unwrap()
 }
 
 #[test]

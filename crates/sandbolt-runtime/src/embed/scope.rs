@@ -225,7 +225,7 @@ impl<'s> Scope<'s> {
     /// Throws a JavaScript RangeError with `message`.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -238,7 +238,7 @@ impl<'s> Scope<'s> {
     ///     })?;
     ///     scope.define_global("percent", percent)
     /// }).unwrap();
-    /// let error = engine.eval("percent(120)", EvalOptions::default()).unwrap_err();
+    /// let error = engine.run("percent(120)").unwrap_err();
     /// assert_eq!(error.to_string(), "RangeError: expected 0 to 100");
     /// ```
     pub fn throw_range_error(&mut self, message: &str) -> JsError {
