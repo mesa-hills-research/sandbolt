@@ -151,7 +151,7 @@ impl<L: ModuleLoader + ?Sized> ModuleLoader for Arc<L> {
 pub(crate) type Build =
     dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()> + Send + Sync;
 
-/// What a [`ModuleLoader`] supplies for a module. It's cheap to clone.
+/// What a [`ModuleLoader`] supplies for a module.
 #[derive(Clone)]
 pub struct ModuleSource(pub(crate) Content);
 
@@ -162,8 +162,6 @@ pub(crate) enum Content {
     Text(String),
     Bytes(Vec<u8>),
     Host(Arc<Build>),
-    /// Made only for conformance tests, through the `internal` feature.
-    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
     SourceObject(String),
 }
 
@@ -232,8 +230,9 @@ impl ModuleSource {
     }
 
     /// A module with only a source phase, whose source object has
-    /// `class_name` as its `Symbol.toStringTag`.
-    #[cfg(feature = "internal")]
+    /// `class_name` as its `Symbol.toStringTag`. Scripts reach it with
+    /// `import source` and `import.source()`, and importing it to run it
+    /// throws a TypeError.
     pub fn source_object(class_name: impl Into<String>) -> Self {
         Self(Content::SourceObject(class_name.into()))
     }

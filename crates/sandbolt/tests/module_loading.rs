@@ -99,6 +99,23 @@ fn a_module_type_is_part_of_a_modules_identity() {
 }
 
 #[test]
+fn a_host_module_cannot_take_a_name_held_under_a_type() {
+    let mut engine = Engine::builder()
+        .module_loader(Files::default())
+        .build()
+        .unwrap();
+    let source = "import data from 'config' with { type: 'json' }; export const from = data.from;";
+    engine.eval_module::<()>("main.js", source).unwrap();
+    let host = engine.eval_module::<()>("config", "export default 'host';");
+    assert_eq!(
+        host,
+        Err(EngineError::Failed(
+            "a module named \"config\" is already loaded".into()
+        ))
+    );
+}
+
+#[test]
 fn a_typed_import_of_code_throws_without_running_it() {
     let mut engine = Engine::builder()
         .module_loader(Files::default())
