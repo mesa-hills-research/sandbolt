@@ -53,7 +53,7 @@ fn with_host<R>(
     ctx: &mut ExecCtx<'_, '_>,
     mut run: impl FnMut(&mut Heap, &mut Host<'_>) -> Result<R, BigIntError>,
 ) -> JsResult<R> {
-    ctx.runtime.allocation_point();
+    ctx.allocation_point()?;
     for attempt in 0..2 {
         let (result, failpoint) = {
             let ledger = ctx.heap().ledger.clone();
@@ -68,7 +68,7 @@ fn with_host<R>(
         };
         match result {
             Ok(value) => return Ok(value),
-            Err(BigIntError::OutOfMemory) if attempt == 0 && !failpoint => ctx.collect(),
+            Err(BigIntError::OutOfMemory) if attempt == 0 && !failpoint => ctx.collect_or_stop()?,
             Err(error) => {
                 return Err(match error {
                     BigIntError::OutOfMemory => ctx.throw_oom(),

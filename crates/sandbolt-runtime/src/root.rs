@@ -407,6 +407,30 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn collect(&mut self) {
         self.runtime.collect();
     }
+
+    /// Collects, as code that ran out of room does before it tries again,
+    /// and is interrupted if the poll at the collection's end says stop.
+    pub(crate) fn collect_or_stop(&mut self) -> JsResult<()> {
+        self.runtime.collect();
+        self.stop_if_raised()
+    }
+
+    /// Collects if the heap's schedule asks for it before code allocates
+    /// outside [`Self::allocate`], and is interrupted as that is.
+    pub(crate) fn allocation_point(&mut self) -> JsResult<()> {
+        self.runtime
+            .allocation_point()
+            .map_err(|error| self.throw_alloc_error(error))
+    }
+
+    /// Ends the running code if a poll at a collection said stop.
+    fn stop_if_raised(&mut self) -> JsResult<()> {
+        if self.runtime.vm.interrupts.stopping() {
+            self.take_exception();
+            return Err(Abrupt::Interrupted);
+        }
+        Ok(())
+    }
     #[cfg(any(test, feature = "internal"))]
     pub fn clear_kept_objects(&mut self) {
         self.runtime.clear_kept_objects();
@@ -498,6 +522,10 @@ impl<'s> ExecCtx<'_, 's> {
         match error {
             AllocError::StringLength => self.throw_string_length(),
             AllocError::Limit | AllocError::Failpoint | AllocError::Allocator => self.throw_oom(),
+            AllocError::Interrupted => {
+                self.take_exception();
+                Abrupt::Interrupted
+            }
         }
     }
 

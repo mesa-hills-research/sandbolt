@@ -157,7 +157,7 @@ fn retry(
     start: usize,
     last: usize,
 ) -> JsResult<Option<(usize, usize)>> {
-    ctx.collect();
+    ctx.collect_or_stop()?;
     let copied = units(ctx, Value::string(input))?;
     let mut pending = LegacyRegExpState::new();
     let found = sandbolt_regexp::visit_spans_within(

@@ -588,7 +588,9 @@ fn load_in_context(
     let failpoint = ledger.failpoint_armed();
     let result = load(ctx, &ledger);
     if matches!(result, Err(TimeZoneError::HeapLimit)) && !failpoint {
-        ctx.collect();
+        if ctx.collect_or_stop().is_err() {
+            return Err(TimeZoneError::Interrupted);
+        }
         load(ctx, &ledger)
     } else {
         result

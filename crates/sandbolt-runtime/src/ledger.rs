@@ -13,6 +13,9 @@ pub enum AllocError {
     /// The string would be longer than [`crate::string::MAX_STRING_LEN`].
     /// A collection can't help, and scripts see a RangeError.
     StringLength,
+    /// A collection made for the allocation found that the running code
+    /// must stop, so the operation ends without it.
+    Interrupted,
 }
 
 pub type AllocResult<T> = Result<T, AllocError>;

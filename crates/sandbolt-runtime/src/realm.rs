@@ -942,7 +942,7 @@ impl Runtime {
         self.stress_countdown = self.stress_interval;
     }
 
-    pub(crate) fn allocation_point(&mut self) {
+    pub(crate) fn allocation_point(&mut self) -> AllocResult<()> {
         // At the ceiling, let a failed allocation request a collection.
         let collect = self.heap.ledger.should_collect();
         #[cfg(feature = "gc_stress")]
@@ -956,18 +956,29 @@ impl Runtime {
             }
         };
         if collect {
-            self.collect();
+            self.collect_for_allocation()?;
         }
+        Ok(())
+    }
+
+    /// Collects for an allocation, which fails instead if the poll at the
+    /// collection's end says the running code must stop.
+    fn collect_for_allocation(&mut self) -> AllocResult<()> {
+        self.collect();
+        if self.vm.interrupts.stopping() {
+            return Err(AllocError::Interrupted);
+        }
+        Ok(())
     }
 
     pub(crate) fn allocate<T>(
         &mut self,
         mut f: impl FnMut(&mut Self) -> AllocResult<T>,
     ) -> AllocResult<T> {
-        self.allocation_point();
+        self.allocation_point()?;
         match f(self) {
             Err(AllocError::Limit | AllocError::Allocator) => {
-                self.collect();
+                self.collect_for_allocation()?;
                 f(self)
             }
             result => result,

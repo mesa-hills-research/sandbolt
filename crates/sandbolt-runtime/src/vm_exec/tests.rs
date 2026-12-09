@@ -3569,3 +3569,86 @@ fn a_collection_between_runs_leaves_no_stop() {
         Ok("42".into())
     );
 }
+
+/// A stop that a collection's poll raises ends the run, though the script
+/// that collected would finish with no tick or throw after it.
+#[test]
+fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let stop = Arc::new(AtomicBool::new(false));
+    engine.set_interrupt_handler(Some(Box::new({
+        let stop = stop.clone();
+        move || stop.load(Relaxed)
+    })));
+    let traced = Arc::new(AtomicUsize::new(0));
+    let at = Arc::new(AtomicUsize::new(usize::MAX));
+    let trigger = StopTrigger {
+        traced: traced.clone(),
+        at: at.clone(),
+        request: Box::new(move || stop.store(true, Relaxed)),
+    };
+    engine
+        .scope_public(|scope| {
+            let trigger = scope.new_host_object(None, trigger)?;
+            scope.define_global("trigger", trigger)?;
+            // Asks for a stop during the collection at the next allocation.
+            let arm = scope.new_function("arm", 0, move |scope, _| {
+                at.store(traced.load(Relaxed) + 1, Relaxed);
+                scope.0.heap().ledger.set_gc_threshold(0);
+                scope.undefined()
+            })?;
+            scope.define_global("arm", arm)
+        })
+        .unwrap();
+    assert_eq!(
+        engine.eval_to_string("arm(); [{}, {}, {}].length", EvalOptions::default()),
+        Err(EngineError::Interrupted)
+    );
+}
+
+/// The host call is what reports a stop: one raised while it ran ends it as
+/// interrupted, though the code it ran returned normally.
+#[test]
+fn a_host_call_that_raised_a_stop_returns_interrupted() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine.scope_public(|scope| {
+        scope.0.runtime.vm.interrupts.raise();
+        Ok(())
+    });
+    assert_eq!(result, Err(EngineError::Interrupted));
+    assert_eq!(
+        engine.eval_to_string("1 + 1", EvalOptions::default()),
+        Ok("2".into())
+    );
+}
+
+/// A host callback that unwinds out of a call, caught by the embedder, leaves
+/// the engine out of its run, so a collection after it doesn't poll.
+#[test]
+fn a_collection_after_an_unwound_call_doesnt_poll() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = crate::tests::Shared::new(0u32);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.scope_public(|_| -> crate::embed::JsResult<()> { panic!("host") })
+    }));
+    assert!(unwound.is_err());
+    let polls_before = polls.get();
+    engine.collect_garbage();
+    assert_eq!(polls.get(), polls_before);
+    assert_eq!(
+        engine.eval_to_string("1 + 1", EvalOptions::default()),
+        Ok("2".into())
+    );
+}

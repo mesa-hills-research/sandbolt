@@ -171,6 +171,35 @@ pub struct EvalFailure {
     pub error_name: Option<String>,
 }
 
+/// What a host call returns, which a stop raised during the call turns
+/// into an interruption.
+trait Outcome {
+    fn interrupted(self) -> Self;
+}
+
+impl Outcome for () {
+    fn interrupted(self) {}
+}
+
+impl<T> Outcome for Result<T, EngineError> {
+    fn interrupted(self) -> Self {
+        Err(EngineError::Interrupted)
+    }
+}
+
+impl<T> Outcome for Result<T, EvalFailure> {
+    fn interrupted(self) -> Self {
+        let phase = self.as_ref().err().map_or(EvalPhase::Runtime, |e| e.phase);
+        Err(eval_failure(EngineError::Interrupted, phase, None, None))
+    }
+}
+
+impl<T> Outcome for Poll<Result<T, EngineError>> {
+    fn interrupted(self) -> Self {
+        Poll::Ready(Err(EngineError::Interrupted))
+    }
+}
+
 /// A JavaScript engine with its heap, realms and callbacks. It can move to
 /// another thread between calls, but two threads can't use it at once.
 pub struct JsEngine {
@@ -382,16 +411,31 @@ impl JsEngine {
         self.runtime.vm.interrupts.clear_requests();
     }
 
-    /// Runs one call from the host. A host panic that stopped the script
-    /// resumes here, after the VM has unwound, so the engine stays usable.
-    fn entry<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+    /// Runs one call from the host, the only place that settles how it
+    /// ends. A stop left from an earlier call is forgotten. A host panic that
+    /// stopped the script resumes here, after the VM has unwound, so the
+    /// engine stays usable. Otherwise a stop raised during the call, at any
+    /// poll, makes the call return [`EngineError::Interrupted`], even if the
+    /// code it ran finished.
+    fn entry<T: Outcome>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.runtime.vm.interrupts.begin();
         let ledger = self.runtime.heap.ledger.clone();
-        let result = ledger.with_local_counts(|| run(self));
-        self.runtime.vm.interrupts.end_run();
-        if let Some(payload) = self.runtime.vm.interrupts.take_panic() {
+        // A host closure can unwind through here, and an embedder that
+        // catches it may call again. The engine leaves its run either way.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ledger.with_local_counts(|| run(self))
+        }));
+        let interrupts = &mut self.runtime.vm.interrupts;
+        interrupts.end_run();
+        if let Some(payload) = interrupts.take_panic() {
             std::panic::resume_unwind(payload);
         }
-        result
+        let result = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        if interrupts.raised() {
+            result.interrupted()
+        } else {
+            result
+        }
     }
 
     pub fn set_host_callback(&mut self, callback: HostCallback) {
@@ -473,7 +517,7 @@ impl JsEngine {
         let mut parse = parse_options(&self.runtime, &options);
         if source.len() > parse.max_bytes {
             // Collect, as an allocation would, before the source fails to fit.
-            self.runtime.collect();
+            self.collect_before_compile()?;
             parse = parse_options(&self.runtime, &options);
         }
         if source.len() > parse.max_bytes {
@@ -487,12 +531,27 @@ impl JsEngine {
         let source = SourceText::from_utf8(options.filename.clone(), source);
         let mut compiled = sandbolt_compiler::compile_source(&source, parse);
         if matches!(compiled, Err(CompileError::OutOfMemory)) {
-            self.runtime.collect();
+            self.collect_before_compile()?;
             parse = parse_options(&self.runtime, &options);
             compiled = sandbolt_compiler::compile_source(&source, parse);
         }
         let image = compiled.map_err(|error| compile_failure(&source, error))?;
         self.run_image(&image, &source, finish)
+    }
+
+    /// Collects to make room for a compile, unless the poll at the
+    /// collection's end says stop.
+    fn collect_before_compile(&mut self) -> Result<(), EvalFailure> {
+        self.runtime.collect();
+        if self.runtime.vm.interrupts.stopping() {
+            return Err(eval_failure(
+                EngineError::Interrupted,
+                EvalPhase::Parse,
+                None,
+                None,
+            ));
+        }
+        Ok(())
     }
 
     /// Runs an image this runtime's compiler made, after `begin_eval`.
@@ -1047,7 +1106,7 @@ pub(crate) fn within_budget<'p, T>(
         return Ok(done);
     }
     let used = ctx.heap().ledger.used_bytes();
-    ctx.collect();
+    ctx.collect_or_stop()?;
     let freed = used.saturating_sub(ctx.heap().ledger.used_bytes());
     if freed > 0 {
         parse.max_bytes = parse.max_bytes.saturating_add(freed);

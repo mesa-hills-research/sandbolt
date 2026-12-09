@@ -968,7 +968,7 @@ fn exec_match<M: Match>(
                     &owned.compiled
                 }
             };
-            ctx.collect();
+            ctx.collect_or_stop()?;
             let copied = units(ctx, Value::string(input))?;
             M::run(
                 compiled,

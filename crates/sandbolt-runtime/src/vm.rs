@@ -623,8 +623,9 @@ pub(crate) struct Interrupts {
     active: bool,
     /// Ticks left before [`Interrupts::tick`] polls.
     ticks: u32,
-    /// Whether an entry point is running code, which a stop can end. A
-    /// collection polls only then.
+    /// Whether a host call is running code, which a stop can end. A
+    /// collection polls only then. The call's entry point clears it
+    /// however the call ends, unwinding included.
     running: bool,
 }
 
@@ -684,24 +685,28 @@ impl Interrupts {
         }
     }
 
-    /// Marks the start of an entry point that runs code.
+    /// Marks a host call as running code.
     pub(crate) fn start_run(&mut self) {
-        self.begin();
         self.running = true;
     }
 
-    /// Marks the end of an entry point, after which collections, such as
-    /// one the host asks for, poll no more.
+    /// Marks the end of a host call, after which collections, such as one
+    /// the host asks for, poll no more.
     pub(crate) fn end_run(&mut self) {
         self.running = false;
     }
 
-    /// Polls once a full collection has finished, while an entry point runs
+    /// Whether the code a host call runs must stop.
+    #[inline]
+    pub(crate) fn stopping(&self) -> bool {
+        self.running && self.raised
+    }
+
+    /// Polls once a full collection has finished, while a host call runs
     /// code. A collection costs far more than a poll, and a script can run
     /// many of them between two ticks, as when each statement or each round
-    /// of a loop catches the out-of-memory error. A stop raised here makes
-    /// whatever is thrown next uncatchable, and the next tick ends the
-    /// script.
+    /// of a loop catches the out-of-memory error. The operation that
+    /// collected checks [`Self::stopping`] afterwards and ends.
     pub(crate) fn after_collection(&mut self) {
         if self.running {
             self.poll();

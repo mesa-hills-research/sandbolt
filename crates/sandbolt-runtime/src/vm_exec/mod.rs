@@ -3876,6 +3876,9 @@ fn handle_fast_break(
                     &mut vm.interrupts,
                 )
             });
+            if let Err(error @ crate::ledger::AllocError::Interrupted) = built {
+                return Err(ctx.throw_alloc_error(error));
+            }
             if let Ok(Some(id)) = built {
                 #[cfg(test)]
                 fixed_ctor::bump(&fixed_ctor::COLD_HITS);

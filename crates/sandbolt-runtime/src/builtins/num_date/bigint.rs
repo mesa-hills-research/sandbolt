@@ -174,7 +174,7 @@ fn with_host<T>(
     ctx: &mut ExecCtx<'_, '_>,
     f: impl FnOnce(&mut Host<'_, '_, '_>) -> Result<T, HostError>,
 ) -> JsResult<T> {
-    ctx.runtime.allocation_point();
+    ctx.allocation_point()?;
     let result = f(&mut Host { ctx, charged: 0 });
     result.map_err(|err| match err {
         HostError::Js(error) => error,
