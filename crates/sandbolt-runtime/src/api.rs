@@ -14,7 +14,7 @@ use crate::host::HostData;
 #[cfg(feature = "internal")]
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
-use crate::ops::{call, convert, property};
+use crate::ops::{convert, property};
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
@@ -506,14 +506,17 @@ impl JsEngine {
         self.runtime.vm.oom_count
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn eval(&mut self, source: &str, options: EvalOptions) -> Result<(), EngineError> {
         self.eval_detailed(source, options).map_err(|e| e.error)
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn eval_detailed(&mut self, source: &str, options: EvalOptions) -> Result<(), EvalFailure> {
         self.entry(|engine| engine.eval_source(source, options, |_, _| Ok(())))
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub fn eval_to_string(
         &mut self,
         source: &str,
@@ -1044,7 +1047,7 @@ impl<'s> ExecCtx<'_, 's> {
     #[cfg(feature = "internal")]
     pub fn host_function_realm(&self, value: Handle<'s>) -> Option<RealmId> {
         let id = self.get(value).as_object()?;
-        call::function_realm(self.heap(), id)
+        crate::ops::call::function_realm(self.heap(), id)
     }
 
     /// Stops rooting a realm that the host created. Live values still keep it alive.

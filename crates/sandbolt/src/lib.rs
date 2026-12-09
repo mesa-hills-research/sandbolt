@@ -18,16 +18,10 @@
 //!         .stack_limit(256 * 1024)
 //!         .build()?;
 //!
+//!     engine.define_function("twice", |n: f64| 2.0 * n)?;
 //!     engine.scope(|scope| {
-//!         let twice = scope.new_function("twice", 1, |scope, call| {
-//!             let value = call.args.get(0).and_then(|v| scope.as_f64(v));
-//!             let value = value.ok_or_else(|| scope.throw_type_error("expected a number"))?;
-//!             scope.number(2.0 * value)
-//!         })?;
-//!         scope.define_global("twice", twice)?;
-//!
 //!         let counter = scope.new_host_object(None, Counter(0))?;
-//!         let increment = scope.new_function("increment", 0, |scope, call| {
+//!         let increment = scope.new_raw_function("increment", 0, |scope, call| {
 //!             let counter = scope.host_data_mut::<Counter>(call.this)?;
 //!             counter.0 += 1;
 //!             let count = counter.0;
@@ -129,7 +123,7 @@
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
 //!     let object = scope.new_host_object(None, Counter(0))?;
-//!     let function = scope.new_function("f", 0, |scope, _| scope.undefined())?;
+//!     let function = scope.new_raw_function("f", 0, |scope, _| scope.undefined())?;
 //!     let counter = scope.host_data_mut::<Counter>(object)?;
 //!     scope.call(function, object, &[])?;
 //!     counter.0 += 1;
@@ -154,6 +148,7 @@
 //! | To | Use |
 //! |---|---|
 //! | Convert between Rust and JavaScript values | [`Scope::to_js`], [`Scope::from_js`], [`Scope::arg`], and [`IntoJs`] and [`FromJs`] for your own types |
+//! | Expose a Rust function to scripts | [`Engine::define_function`], [`Scope::new_function`], or [`Scope::new_raw_function`] for handles and `this` |
 //! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`] and [`IntoArgs`] |
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
@@ -175,7 +170,7 @@
 //!
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
-//!     let lookup = scope.new_function("lookup", 1, |scope, call| {
+//!     let lookup = scope.new_raw_function("lookup", 1, |scope, call| {
 //!         let key: String = scope.arg(call.args, 0)?;
 //!         let (promise, resolver) = scope.new_promise()?;
 //!         std::thread::spawn(move || resolver.resolve(vec![key.len() as u32, 7]));
@@ -252,9 +247,9 @@ pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
     Args, Clock, Code, Engine, EngineBuilder, EngineError, Exception, FixedClock, Frame, FromJs,
-    Handle, HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, InterruptHandle,
-    InterruptHandler, IntoArgs, IntoJs, IntoKey, JsError, JsResult, ModuleExports, ModuleLoader,
-    ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver, PromiseState,
-    PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
-    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    Handle, HeapCharge, HeapChargeError, HostCall, HostCallback, HostData, HostFunction,
+    HostReturn, InterruptHandle, InterruptHandler, IntoArgs, IntoJs, IntoKey, JsError, JsResult,
+    ModuleExports, ModuleLoader, ModuleRequest, Persistent, PrintCallback, PromiseFuture,
+    PromiseResolver, PromiseState, PropertyDescriptor, ResolvedModule, Scope, Script, Source,
+    Stored, SyntheticModule, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

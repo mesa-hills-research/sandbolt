@@ -39,7 +39,7 @@ type Build = dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<
 ///             return Err(format!("no module {}", request.specifier()));
 ///         }
 ///         let module = SyntheticModule::new(|scope, exports| {
-///             let add = scope.new_function("add", 2, |scope, call| {
+///             let add = scope.new_raw_function("add", 2, |scope, call| {
 ///                 let a: f64 = scope.arg(call.args, 0)?;
 ///                 let b: f64 = scope.arg(call.args, 1)?;
 ///                 scope.to_js(a + b)

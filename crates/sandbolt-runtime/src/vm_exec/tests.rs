@@ -3488,7 +3488,7 @@ fn collections_after_arming(
         .scope_public(|scope| {
             let trigger = scope.new_host_object(None, trigger)?;
             scope.define_global("trigger", trigger)?;
-            let arm = scope.new_function("arm", 0, {
+            let arm = scope.new_raw_function("arm", 0, {
                 let (traced, at, armed) = (traced.clone(), at.clone(), armed.clone());
                 move |scope, _| {
                     let now = traced.load(Relaxed);
@@ -3607,7 +3607,7 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
             let trigger = scope.new_host_object(None, trigger)?;
             scope.define_global("trigger", trigger)?;
             // Asks for a stop during the collection at the next allocation.
-            let arm = scope.new_function("arm", 0, move |scope, _| {
+            let arm = scope.new_raw_function("arm", 0, move |scope, _| {
                 at.store(traced.load(Relaxed) + 1, Relaxed);
                 scope.0.heap().ledger.set_gc_threshold(0);
                 scope.undefined()

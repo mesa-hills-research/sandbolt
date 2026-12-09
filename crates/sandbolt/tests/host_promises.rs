@@ -34,7 +34,7 @@ fn engine_with_fetch() -> Engine {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let fetch = scope.new_function("fetchText", 1, |scope, call| {
+            let fetch = scope.new_raw_function("fetchText", 1, |scope, call| {
                 let url: String = scope.arg(call.args, 0)?;
                 let (promise, resolver) = scope.new_promise()?;
                 thread::spawn(move || {

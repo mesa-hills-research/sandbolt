@@ -66,7 +66,7 @@ fn a_rust_struct_round_trips_through_javascript() {
         .scope(|scope| {
             let settings = scope.to_js(&initial)?;
             scope.define_global("settings", settings)?;
-            let save = scope.new_function("save", 1, |scope, call| {
+            let save = scope.new_raw_function("save", 1, |scope, call| {
                 let settings: Settings = scope.arg(call.args, 0)?;
                 let saved = scope.state::<Saved>().expect("state").0.clone();
                 saved.lock().unwrap().push(settings);
@@ -114,7 +114,7 @@ fn host_functions_work_on_buffers_in_place_and_return_vecs() {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let invert = scope.new_function("invert", 1, |scope, call| {
+            let invert = scope.new_raw_function("invert", 1, |scope, call| {
                 let pixels = call
                     .args
                     .get(0)
@@ -125,7 +125,7 @@ fn host_functions_work_on_buffers_in_place_and_return_vecs() {
                 scope.undefined()
             })?;
             scope.define_global("invert", invert)?;
-            let histogram = scope.new_function("histogram", 1, |scope, call| {
+            let histogram = scope.new_raw_function("histogram", 1, |scope, call| {
                 let samples: Vec<f64> = scope.arg(call.args, 0)?;
                 let mut buckets = vec![0_u32; 4];
                 for sample in samples {

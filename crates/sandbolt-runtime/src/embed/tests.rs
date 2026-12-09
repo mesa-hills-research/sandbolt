@@ -149,7 +149,7 @@ fn arguments_read_as_undefined_when_missing() {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let add = scope.new_function("add", 2, |scope, call| {
+            let add = scope.new_raw_function("add", 2, |scope, call| {
                 let a: f64 = scope.arg(call.args, 0)?;
                 let b: Option<f64> = scope.arg(call.args, 1)?;
                 scope.to_js(a + b.unwrap_or(10.0))
@@ -297,7 +297,7 @@ fn define_property_checks_descriptors() {
         );
         assert_eq!(message, "TypeError: cannot define property 'data'");
 
-        let getter = scope.new_function("get", 0, |scope, _| scope.to_js(5))?;
+        let getter = scope.new_raw_function("get", 0, |scope, _| scope.to_js(5))?;
         let undefined = scope.undefined()?;
         let accessor = PropertyDescriptor::new()
             .with_get(getter)
@@ -648,7 +648,7 @@ fn a_stop_ends_a_long_conversion() {
     let stop = engine.interrupt_handle();
     engine
         .scope(|scope| {
-            let read = scope.new_function("read", 1, move |scope, call| {
+            let read = scope.new_raw_function("read", 1, move |scope, call| {
                 stop.interrupt();
                 let values: Vec<f64> = scope.arg(call.args, 0)?;
                 scope.to_js(values.len())
@@ -1217,7 +1217,7 @@ fn run_jobs_applies_settlements_queued_by_its_jobs() {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let later = scope.new_function("later", 0, |scope, _| {
+            let later = scope.new_raw_function("later", 0, |scope, _| {
                 let (promise, resolver) = scope.new_promise()?;
                 resolver.resolve(42);
                 Ok(promise)
@@ -1321,7 +1321,8 @@ fn a_host_error_has_the_stack_of_new_error() {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let make = scope.new_function("make", 0, |scope, _| scope.new_error("from Rust"))?;
+            let make =
+                scope.new_raw_function("make", 0, |scope, _| scope.new_error("from Rust"))?;
             scope.define_global("make", make)
         })
         .unwrap();
@@ -1546,6 +1547,103 @@ fn eval_reads_a_rust_type_or_keeps_the_value() {
     assert_eq!(
         exception.to_string(),
         "TypeError: expected a number, got string"
+    );
+}
+
+#[test]
+fn a_closure_of_rust_values_is_a_host_function() {
+    let mut engine = Engine::new().unwrap();
+    engine.define_function("none", || 7).unwrap();
+    engine
+        .define_function(
+            "eight",
+            |a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8| {
+                [a, b, c, d, e, f, g, h]
+                    .iter()
+                    .map(|&n| u32::from(n))
+                    .sum::<u32>()
+            },
+        )
+        .unwrap();
+    engine
+        .define_function("label", |name: String, n: Option<i32>| match n {
+            Some(n) => format!("{name} #{n}"),
+            None => name,
+        })
+        .unwrap();
+    engine
+        .define_function("check", |n: f64| {
+            if n >= 0.0 {
+                Ok(n.sqrt())
+            } else {
+                Err(format!("{n} is negative"))
+            }
+        })
+        .unwrap();
+    engine.define_function("nothing", |_: bool| {}).unwrap();
+    engine
+        .define_function("list", |n: usize| vec![n; n])
+        .unwrap();
+    engine.define_function("keep", |p: Persistent| p).unwrap();
+    engine
+        .define_function("fail", |_: ()| -> Result<(), std::io::Error> {
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap();
+
+    let read = |engine: &mut Engine, source: &str| engine.eval_to_string(source).unwrap();
+    assert_eq!(read(&mut engine, "none(1, 2) + none.length"), "7");
+    assert_eq!(read(&mut engine, "eight(1, 2, 3, 4, 5, 6, 7, 8, 9)"), "36");
+    assert_eq!(
+        read(&mut engine, "eight.length + ' ' + eight.name"),
+        "8 eight"
+    );
+    assert_eq!(read(&mut engine, "label('a') + label('b', 2)"), "ab #2");
+    assert_eq!(read(&mut engine, "check(9)"), "3");
+    let caught = "try { check(-1) } catch (e) { `${e.constructor === Error} ${e.message}` }";
+    assert_eq!(read(&mut engine, caught), "true -1 is negative");
+    assert_eq!(read(&mut engine, "nothing(true)"), "undefined");
+    assert_eq!(read(&mut engine, "list(3).join()"), "3,3,3");
+    assert_eq!(read(&mut engine, "const o = {}; keep(o) === o"), "true");
+    assert_eq!(
+        read(&mut engine, "try { fail() } catch (e) { e.message }"),
+        "disk full"
+    );
+    let wrong = "try { label(1) } catch (e) { `${e.name}: ${e.message}` }";
+    assert_eq!(
+        read(&mut engine, wrong),
+        "TypeError: expected a string, got number"
+    );
+    let missing = "try { check() } catch (e) { e.message }";
+    assert_eq!(
+        read(&mut engine, missing),
+        "expected a number, got undefined"
+    );
+    let constructed = "try { new none() } catch (e) { e.name }";
+    assert_eq!(read(&mut engine, constructed), "TypeError");
+
+    let error = engine.run("check(-4)").unwrap_err();
+    assert_eq!(error.to_string(), "Error: -4 is negative");
+    let made = engine.scope(|scope| {
+        let function = scope.new_function("square", |n: f64| n * n)?;
+        scope.call::<f64>(function, (), (1.5,))
+    });
+    assert_eq!(made, Ok(2.25));
+}
+
+#[test]
+fn a_panic_in_a_typed_function_resumes_in_the_host() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .define_function("boom", |_: f64| -> f64 { panic!("typed panic") })
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.run("try { boom(1) } finally { globalThis.ran = true }")
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        engine.eval::<bool>("globalThis.ran === undefined"),
+        Ok(true)
     );
 }
 

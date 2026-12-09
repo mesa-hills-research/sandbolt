@@ -1,5 +1,6 @@
 use crate::host::{HostCall, HostData, Stored};
 use crate::ledger::HeapCharge as Charge;
+use crate::object::ErrorKind;
 use crate::ops::convert;
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::{Abrupt, Value, ValueKind};
@@ -205,6 +206,19 @@ impl<'s> Scope<'s> {
         JsError(self.0.throw(value))
     }
 
+    /// Throws a JavaScript `Error` with `message`.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let error = engine.scope(|scope| -> Result<(), _> { Err(scope.throw_error("quota exceeded")) });
+    /// assert_eq!(error.unwrap_err().to_string(), "Error: quota exceeded");
+    /// ```
+    pub fn throw_error(&mut self, message: &str) -> JsError {
+        JsError(self.0.throw_error(ErrorKind::Error, message))
+    }
+
     /// Throws a JavaScript TypeError with `message`.
     pub fn throw_type_error(&mut self, message: &str) -> JsError {
         JsError(self.0.throw_type_error(message))
@@ -217,7 +231,7 @@ impl<'s> Scope<'s> {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
-    ///     let percent = scope.new_function("percent", 1, |scope, call| {
+    ///     let percent = scope.new_raw_function("percent", 1, |scope, call| {
     ///         let n: f64 = scope.arg(call.args, 0)?;
     ///         if !(0.0..=100.0).contains(&n) {
     ///             return Err(scope.throw_range_error("expected 0 to 100"));
@@ -395,7 +409,7 @@ mod tests {
     #[test]
     fn a_host_function_gets_a_branded_scope_and_returns_a_handle() {
         scoped(|outer| {
-            let callee = outer.new_function("twice", 1, |scope, call| {
+            let callee = outer.new_raw_function("twice", 1, |scope, call| {
                 let number = call.args.get(0).and_then(|arg| scope.as_f64(arg));
                 scope.number(number.unwrap() * 2.0)
             })?;

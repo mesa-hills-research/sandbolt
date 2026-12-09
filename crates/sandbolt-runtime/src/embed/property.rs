@@ -359,7 +359,7 @@ impl<'s> Scope<'s> {
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let object = scope.new_object()?;
-    ///     let getter = scope.new_function("get area", 0, |scope, _| scope.to_js(12))?;
+    ///     let getter = scope.new_raw_function("get area", 0, |scope, _| scope.to_js(12))?;
     ///     let area = PropertyDescriptor::new().with_get(getter).with_enumerable(true);
     ///     scope.define_property(object, "area", area)?;
     ///     scope.define_global("rect", object)

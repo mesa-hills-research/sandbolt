@@ -117,24 +117,38 @@ fn main() -> Result<(), EngineError> {
 
 ## Calling Rust from JavaScript
 
-This script calls the Rust function `add` twice, and the host reads the result as a `Vec<f64>`.
+A Rust closure of plain Rust values becomes a JavaScript function. Each argument converts with `FromJs`, so a missing or mistyped one throws a TypeError, and an `Option` makes it optional. The result converts with `IntoJs`, and an `Err` throws an `Error` with the error's text.
 
 ```rust
 use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
-    engine.scope(|scope| {
-        let add = scope.new_function("add", 2, |scope, call| {
-            let a: f64 = scope.arg(call.args, 0)?;
-            let b: f64 = scope.arg(call.args, 1)?;
-            scope.to_js(a + b)
-        })?;
-        scope.define_global("add", add)
-    })?;
+    engine.define_function("add", |a: f64, b: f64| a + b)?;
+    engine.define_function("half", |n: i32| if n % 2 == 0 { Ok(n / 2) } else { Err("odd") })?;
 
     let sums: Vec<f64> = engine.eval("[add(1, 2), add(3, 4)]")?;
     assert_eq!(sums, [3.0, 7.0]);
+    let caught: String = engine.eval("try { half(7) } catch (e) { e.message }")?;
+    assert_eq!(caught, "odd");
+    Ok(())
+}
+```
+
+A function that needs handles, `this` or any number of arguments takes a scope, through `Scope::new_raw_function`.
+
+## Calling JavaScript from Rust
+
+`Engine::call` calls a global function with a tuple of Rust arguments and reads the result as a Rust type.
+
+```rust
+use sandbolt::{Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.run("function area(w, h) { return w * h }")?;
+    let area: f64 = engine.call("area", (3, 4.5))?;
+    assert_eq!(area, 13.5);
     Ok(())
 }
 ```

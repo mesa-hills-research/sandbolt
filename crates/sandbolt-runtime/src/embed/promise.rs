@@ -265,7 +265,7 @@ impl<'s> Scope<'s> {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
-    ///     let delay = scope.new_function("ready", 0, |scope, _| {
+    ///     let delay = scope.new_raw_function("ready", 0, |scope, _| {
     ///         let (promise, resolver) = scope.new_promise()?;
     ///         scope.resolve(resolver, "done")?;
     ///         Ok(promise)
@@ -360,7 +360,7 @@ impl<'s> Scope<'s> {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
-    ///     let fail = scope.new_function("fail", 0, |scope, _| {
+    ///     let fail = scope.new_raw_function("fail", 0, |scope, _| {
     ///         let error = scope.new_error("quota exceeded")?;
     ///         Err(scope.throw(error))
     ///     })?;

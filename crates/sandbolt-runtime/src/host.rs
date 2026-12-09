@@ -33,7 +33,7 @@
 //! engine
 //!     .scope(|ctx| {
 //!         let proto = ctx.new_object()?;
-//!         let tick = ctx.new_function("tick", 0, |ctx, call| {
+//!         let tick = ctx.new_raw_function("tick", 0, |ctx, call| {
 //!             let counter = ctx.host_data_mut::<Counter>(call.this)?;
 //!             counter.ticks += 1;
 //!             let (on_tick, ticks) = (counter.on_tick, counter.ticks);
@@ -179,7 +179,7 @@ pub trait HostData: Send + 'static {
 /// engine.scope(|ctx| {
 ///     let object = ctx.new_object()?;
 ///     let stored = ctx.store(object);
-///     ctx.new_function("f", 0, move |ctx, _| {
+///     ctx.new_raw_function("f", 0, move |ctx, _| {
 ///         let _copy = stored;
 ///         ctx.undefined()
 ///     })?;
@@ -524,11 +524,25 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
 }
 
 impl<'s> Scope<'s> {
-    /// Makes a function that runs the Rust closure when called.
+    /// Makes a function that runs a Rust closure with the scope and the
+    /// call's receiver, arguments and `new.target`. `length` is the
+    /// function's `length`. [`Scope::new_function`] makes one from a closure
+    /// of plain Rust values.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.scope(|scope| {
+    ///     let count = scope.new_raw_function("count", 0, |scope, call| scope.to_js(call.args.len()))?;
+    ///     scope.define_global("count", count)
+    /// }).unwrap();
+    /// assert_eq!(engine.eval::<u32>("count(1, 2, 3)"), Ok(3));
+    /// ```
     ///
     /// The collector cannot see into the closure. Keep the JavaScript values
     /// it needs in traced host data on the function, receiver, or engine.
-    pub fn new_function(
+    pub fn new_raw_function(
         &mut self,
         name: &str,
         length: u32,
@@ -542,8 +556,9 @@ impl<'s> Scope<'s> {
             .map_err(ScopedError)
     }
 
-    /// Makes a function with Rust data on its callee object.
-    pub fn new_function_with_data<T: HostData>(
+    /// Makes a function as [`Scope::new_raw_function`] does, with Rust data
+    /// on its callee object.
+    pub fn new_raw_function_with_data<T: HostData>(
         &mut self,
         name: &str,
         length: u32,

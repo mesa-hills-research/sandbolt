@@ -179,7 +179,7 @@ impl<'s> Scope<'s> {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
-    ///     let greet = scope.new_function("greet", 1, |scope, call| {
+    ///     let greet = scope.new_raw_function("greet", 1, |scope, call| {
     ///         let name: Option<String> = scope.arg(call.args, 0)?;
     ///         let name = name.unwrap_or_else(|| "world".into());
     ///         scope.to_js(format!("hello, {name}"))

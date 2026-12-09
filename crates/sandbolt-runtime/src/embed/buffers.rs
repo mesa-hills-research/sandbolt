@@ -333,7 +333,7 @@ impl<'s> Scope<'s> {
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(&[0; 4])?;
-    ///     let callback = scope.new_function("f", 0, |scope, _| scope.undefined())?;
+    ///     let callback = scope.new_raw_function("f", 0, |scope, _| scope.undefined())?;
     ///     let bytes = scope.array_buffer_bytes_mut(buffer)?;
     ///     scope.call(callback, buffer, &[])?;
     ///     bytes[0] = 1;
