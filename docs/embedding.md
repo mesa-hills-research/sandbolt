@@ -41,6 +41,15 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## WebAssembly
+
+On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:
+
+- `Atomics.wait` throws a TypeError, since no other thread could wake it.
+- `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
+- Date uses UTC unless the builder sets `time_zone`.
+- A panic aborts, so a panic in a host callback traps the instance instead of stopping the script.
+
 ## Exceptions
 
 An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.

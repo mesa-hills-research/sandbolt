@@ -1,0 +1,25 @@
+[package]
+name = "sandbolt-wasm-check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Runs Sandbolt on wasm32-unknown-unknown under node, with the host's clock"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+bench = false
+
+[features]
+default = ["intl"]
+intl = ["sandbolt/intl"]
+
+[dependencies]
+sandbolt = { path = "../sandbolt", default-features = false }
+
+[lints]
+workspace = true

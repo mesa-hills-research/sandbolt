@@ -81,3 +81,10 @@ dependencies = [
 [[package]]
 name = "sandbolt-unicode"
 version = "0.2.0"
+
+[[package]]
+name = "sandbolt-wasm-check"
+version = "0.2.0"
+dependencies = [
+ "sandbolt",
+]

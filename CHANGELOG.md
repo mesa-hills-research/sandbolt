@@ -12,6 +12,10 @@
 - An uncaught stack overflow returns `EngineError::StackOverflow` with the frames where the stack ran out, rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
 
+### WebAssembly
+
+- Sandbolt runs on wasm32-unknown-unknown, where `JsEngine::new` used to trap. Give the engine the host's clock with `EngineBuilder::clock`. See [WebAssembly](docs/embedding.md#webassembly) for what else differs there.
+
 ### Behaviour changes
 
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.

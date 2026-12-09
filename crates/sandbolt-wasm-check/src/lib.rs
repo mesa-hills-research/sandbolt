@@ -1,0 +1,151 @@
+//! Sandbolt on wasm32-unknown-unknown, embedded as a page or a node script
+//! would embed it without wasm-bindgen. The host supplies the time through
+//! two imports, and `check.mjs` runs scripts through the exports. On other
+//! targets the crate is empty.
+
+#![cfg(all(target_family = "wasm", target_os = "unknown"))]
+// Crossing the wasm boundary takes `no_mangle` exports and an import block.
+// The engine itself has no unsafe code.
+#![allow(unsafe_code)]
+
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sandbolt::{Clock, Engine, EngineError, EvalOptions};
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    /// The host's wall time in milliseconds since the epoch, as `Date.now()`.
+    safe fn wall_ms() -> f64;
+    /// The host's monotonic time in milliseconds, as `performance.now()`.
+    safe fn monotonic_ms() -> f64;
+}
+
+/// The host's clock, read through the imports.
+struct HostClock;
+
+impl Clock for HostClock {
+    fn system_time(&mut self) -> SystemTime {
+        let ms = wall_ms();
+        let since = Duration::try_from_secs_f64(ms.abs() / 1000.0).unwrap_or_default();
+        if ms < 0.0 {
+            UNIX_EPOCH - since
+        } else {
+            UNIX_EPOCH + since
+        }
+    }
+
+    fn monotonic(&mut self) -> Duration {
+        Duration::try_from_secs_f64(monotonic_ms() / 1000.0).unwrap_or_default()
+    }
+}
+
+struct State {
+    engine: Option<Engine>,
+    input: Vec<u8>,
+    output: String,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    engine: None,
+    input: Vec::new(),
+    output: String::new(),
+});
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps `result` as the output and gives 0 for success, 1 for an error.
+fn finish(state: &mut State, result: Result<String, EngineError>) -> u32 {
+    let (text, status) = match result {
+        Ok(text) => (text, 0),
+        Err(EngineError::Thrown(exception)) => (exception.to_string(), 1),
+        Err(error) => (format!("{error:?}"), 1),
+    };
+    state.output = text;
+    status
+}
+
+/// Makes room for `len` bytes of input and gives their address, where the
+/// host writes UTF-8 source before calling [`eval`].
+#[unsafe(no_mangle)]
+pub extern "C" fn input(len: u32) -> u32 {
+    let mut state = state();
+    state.input.clear();
+    state.input.resize(len as usize, 0);
+    state.input.as_mut_ptr() as u32
+}
+
+/// The address of the last output, UTF-8.
+#[unsafe(no_mangle)]
+pub extern "C" fn output_ptr() -> u32 {
+    state().output.as_ptr() as u32
+}
+
+/// The length in bytes of the last output.
+#[unsafe(no_mangle)]
+pub extern "C" fn output_len() -> u32 {
+    state().output.len() as u32
+}
+
+/// Whether this build has Intl.
+#[unsafe(no_mangle)]
+pub extern "C" fn has_intl() -> u32 {
+    u32::from(cfg!(feature = "intl"))
+}
+
+/// Starts a new engine whose `Math.random` draws from `seed`, with the
+/// host's clock unless `with_clock` is 0. The output is the error, if any.
+#[unsafe(no_mangle)]
+pub extern "C" fn start(seed: u64, with_clock: u32) -> u32 {
+    let mut builder = Engine::builder().random_seed(seed);
+    if with_clock != 0 {
+        builder = builder.clock(HostClock);
+    }
+    let mut state = state();
+    state.engine = None;
+    let built = builder.build().map(|engine| {
+        state.engine = Some(engine);
+        String::new()
+    });
+    finish(&mut state, built)
+}
+
+/// Lets `Atomics.wait` block, which this target never allows.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_can_block(on: u32) -> u32 {
+    let mut state = state();
+    let Some(engine) = state.engine.as_mut() else {
+        return 0;
+    };
+    engine.set_can_block(on != 0);
+    u32::from(engine.can_block())
+}
+
+/// Evaluates the input as a script and keeps its result as text.
+#[unsafe(no_mangle)]
+pub extern "C" fn eval() -> u32 {
+    let mut state = state();
+    let state = &mut *state;
+    let result = match (state.engine.as_mut(), std::str::from_utf8(&state.input)) {
+        (None, _) => Err(EngineError::Failed("no engine".into())),
+        (_, Err(_)) => Err(EngineError::Failed("the input isn't UTF-8".into())),
+        (Some(engine), Ok(source)) => engine.eval_to_string(source, EvalOptions::default()),
+    };
+    finish(state, result)
+}
+
+/// Runs pending jobs, delivering `Atomics.waitAsync` results whose time
+/// has come.
+#[unsafe(no_mangle)]
+pub extern "C" fn run_jobs() -> u32 {
+    let mut state = state();
+    let result = match state.engine.as_mut() {
+        None => Err(EngineError::Failed("no engine".into())),
+        Some(engine) => engine.run_jobs().map(|()| String::new()),
+    };
+    finish(&mut state, result)
+}
