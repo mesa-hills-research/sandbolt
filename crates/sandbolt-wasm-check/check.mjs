@@ -12,9 +12,9 @@ const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A fresh instance whose clock starts at `START` and moves only with `advance`. */
-function instance() {
-  const clock = { wall: START, monotonic: 0 };
+/** A fresh instance whose clock starts at `start` and moves only with `advance`. */
+function instance(start = START) {
+  const clock = { wall: start, monotonic: 0 };
   const { exports: wasm } = new WebAssembly.Instance(module, {
     host: { wall_ms: () => clock.wall, monotonic_ms: () => clock.monotonic },
   });
@@ -59,6 +59,14 @@ check("dates read the host's wall time", () => {
   advance(1500);
   assert.equal(run("Date.now()"), String(START + 1500));
   assert.equal(run("Temporal.Now.instant().epochMilliseconds"), String(START + 1500));
+});
+
+check("a wall time before the epoch reads as the epoch", () => {
+  for (const wall of [-1, -1e15, NaN]) {
+    const { start, run } = instance(wall);
+    start();
+    assert.equal(run("Date.now()"), "0", String(wall));
+  }
 });
 
 check("the time zone is UTC unless the host sets one", () => {

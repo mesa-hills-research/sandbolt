@@ -21,18 +21,16 @@ unsafe extern "C" {
     safe fn monotonic_ms() -> f64;
 }
 
-/// The host's clock, read through the imports.
+/// The host's clock, read through the imports. `SystemTime` can't hold a
+/// time before the epoch on this target, so an earlier wall time, or one
+/// that isn't a number, reads as the epoch. A monotonic reading that isn't
+/// a positive number reads as zero.
 struct HostClock;
 
 impl Clock for HostClock {
     fn system_time(&mut self) -> SystemTime {
-        let ms = wall_ms();
-        let since = Duration::try_from_secs_f64(ms.abs() / 1000.0).unwrap_or_default();
-        if ms < 0.0 {
-            UNIX_EPOCH - since
-        } else {
-            UNIX_EPOCH + since
-        }
+        let since = Duration::try_from_secs_f64(wall_ms() / 1000.0).unwrap_or_default();
+        UNIX_EPOCH.checked_add(since).unwrap_or(UNIX_EPOCH)
     }
 
     fn monotonic(&mut self) -> Duration {
