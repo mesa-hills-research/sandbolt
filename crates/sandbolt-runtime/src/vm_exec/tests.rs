@@ -2752,13 +2752,13 @@ fn trampoline_calls_do_not_consume_native_reentry_budget() {
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(
-        engine.eval(
-            "function f() { return f.call(null); } f()",
-            EvalOptions::default(),
-        ),
-        Err(EngineError::StackOverflow)
-    );
+    let Err(EngineError::StackOverflow { frames }) = engine.eval(
+        "function f() { return f.call(null); } f()",
+        EvalOptions::default(),
+    ) else {
+        panic!("expected stack overflow");
+    };
+    assert_eq!(frames[0].function, "f");
 }
 
 #[test]
@@ -3233,7 +3233,7 @@ fn global_updates_keep_reference_semantics() {
         let got = match engine.eval_to_string(script, EvalOptions::default()) {
             Ok(value) => value,
             Err(EngineError::Thrown(exception)) => exception.name,
-            Err(EngineError::StackOverflow) => "RangeError".into(),
+            Err(EngineError::StackOverflow { .. }) => "RangeError".into(),
             Err(other) => panic!("{other:?}"),
         };
         assert_eq!(got, expected.split(':').next().unwrap(), "{script}");
@@ -3652,4 +3652,36 @@ fn a_collection_after_an_unwound_call_doesnt_poll() {
         engine.eval_to_string("1 + 1", EvalOptions::default()),
         Ok("2".into())
     );
+}
+
+/// A realm's own stack-overflow and out-of-memory errors reach the host as
+/// those limits, even from a realm the host no longer roots and after a
+/// collection.
+#[test]
+fn a_realm_s_limit_errors_keep_their_meaning_once_it_is_unrooted() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    for overflow in [true, false] {
+        let result = engine.scope_public(|scope| -> crate::embed::JsResult<()> {
+            let ctx = &mut scope.0;
+            let realm = ctx.create_realm_with_builtins().unwrap();
+            let error = ctx.with_realm(realm, |ctx| {
+                if overflow {
+                    ctx.stack_overflow()
+                } else {
+                    ctx.throw_oom()
+                }
+            });
+            ctx.runtime.unroot_realm(realm);
+            ctx.collect();
+            Err(crate::embed::JsError(error))
+        });
+        if overflow {
+            assert!(
+                matches!(result, Err(EngineError::StackOverflow { .. })),
+                "{result:?}"
+            );
+        } else {
+            assert_eq!(result, Err(EngineError::OutOfMemory));
+        }
+    }
 }

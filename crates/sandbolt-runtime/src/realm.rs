@@ -74,7 +74,7 @@ impl EmergencyError {
             crate::object::JsObject::new(
                 shape,
                 props,
-                ObjectFlags::EXTENSIBLE,
+                ObjectFlags::EXTENSIBLE | ObjectFlags::EMERGENCY,
                 ObjectKind::Error(data),
             ),
         )?;
@@ -93,7 +93,7 @@ impl EmergencyError {
         object.props_mut().clear();
         object.props_mut().push_reserved(message);
         object.shape = self.shape;
-        object.flags = ObjectFlags::EXTENSIBLE;
+        object.flags = ObjectFlags::EXTENSIBLE | ObjectFlags::EMERGENCY;
         Value::object(self.object)
     }
 }

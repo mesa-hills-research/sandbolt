@@ -1209,7 +1209,7 @@ fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
         ),
         CompileError::OutOfMemory => (EngineError::OutOfMemory, None, None),
         CompileError::StackOverflow => (
-            EngineError::StackOverflow,
+            EngineError::StackOverflow { frames: Vec::new() },
             Some(ErrorKind::Range),
             Some("RangeError".into()),
         ),
@@ -1249,16 +1249,9 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
         );
     }
     let value = runtime.pending_exception().unwrap_or(Value::UNDEFINED);
-    if is_stack_error(runtime, value) {
-        runtime.vm.exception = None;
-        runtime.vm.thrown_frames.clear();
-        return eval_failure(
-            EngineError::StackOverflow,
-            phase,
-            Some(ErrorKind::Range),
-            Some("RangeError".into()),
-        );
-    }
+    // A realm's own stack error reaches the host as the limit, rather than
+    // as a RangeError a script could have thrown itself.
+    let overflow = runtime.heap.emergency_kind(value) == Some(ErrorKind::Range);
     let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
     let result = runtime.with_scope(runtime.default_realm(), |ctx| {
         let handle = ctx.root(value)?;
@@ -1266,6 +1259,9 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
             && !origin.is_empty()
         {
             frames = origin;
+        }
+        if overflow {
+            return Ok(None);
         }
         let kind = value
             .as_object()
@@ -1329,12 +1325,18 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
         } else {
             None
         };
-        Ok((exception, kind, class))
+        Ok(Some((exception, kind, class)))
     });
     runtime.vm.exception = None;
     runtime.vm.oom_thrown = false;
     match result {
-        Ok((exception, kind, name)) => eval_failure(
+        Ok(None) => eval_failure(
+            EngineError::StackOverflow { frames },
+            phase,
+            Some(ErrorKind::Range),
+            Some("RangeError".into()),
+        ),
+        Ok(Some((exception, kind, name))) => eval_failure(
             EngineError::Thrown(Exception {
                 frames,
                 ..exception
@@ -1355,18 +1357,6 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
             None,
         ),
     }
-}
-
-/// Whether `value` is a realm's own error for a stack that ran out, which
-/// reaches the host as [`EngineError::StackOverflow`] rather than as the
-/// RangeError a script could throw itself.
-fn is_stack_error(runtime: &Runtime, value: Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        runtime
-            .realms
-            .iter()
-            .any(|realm| runtime.heap.realm(*realm).stack_error.object == object)
-    })
 }
 
 fn display_exception<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<String> {

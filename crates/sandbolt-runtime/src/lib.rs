@@ -119,7 +119,11 @@ pub enum EngineError {
     OutOfMemory,
     /// The stack budget ran out, and the script didn't catch the RangeError
     /// that reports it.
-    StackOverflow,
+    StackOverflow {
+        /// The JavaScript frames where the stack ran out, innermost first,
+        /// as many as `Error.stackTraceLimit` keeps.
+        frames: Vec<Frame>,
+    },
     /// The deadline passed before the call finished.
     DeadlineExceeded,
     /// A stop reached the engine before execution finished.
@@ -134,7 +138,7 @@ impl std::fmt::Display for EngineError {
             Self::Thrown(exception) => exception.fmt(f),
             Self::Failed(message) => f.write_str(message),
             Self::OutOfMemory => f.write_str("JavaScript ran out of memory"),
-            Self::StackOverflow => f.write_str("JavaScript ran out of stack"),
+            Self::StackOverflow { .. } => f.write_str("JavaScript ran out of stack"),
             Self::DeadlineExceeded => f.write_str("JavaScript ran past its deadline"),
             Self::Interrupted => f.write_str("JavaScript execution was interrupted"),
         }

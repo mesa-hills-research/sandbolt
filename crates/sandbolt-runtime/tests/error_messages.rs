@@ -340,10 +340,13 @@ fn syntax_and_validation_errors_name_the_offending_token_or_binding() {
 fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
     let mut engine = Engine::new().expect("engine");
     let options = EvalOptions::default;
-    assert_eq!(
-        engine.eval("function f() { f(); } f();", options()),
-        Err(EngineError::StackOverflow)
-    );
+    let error = engine.eval("function f() {\n  f();\n}\nf();", options());
+    let Err(EngineError::StackOverflow { frames }) = error else {
+        panic!("{error:?}");
+    };
+    // Error.stackTraceLimit keeps ten frames, innermost first.
+    assert_eq!(frames.len(), 10);
+    assert_eq!((frames[0].function.as_str(), frames[0].line), ("f", 2));
     assert_eq!(
         engine.eval_to_string(
             "function g() { g(); } try { g(); } catch (e) { String(e) }",

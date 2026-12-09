@@ -38,6 +38,9 @@ impl ObjectFlags {
     pub const IS_HTML_DDA: Self = Self(32);
     pub const IMMUTABLE_PROTO: Self = Self(64);
     pub(crate) const REGEXP_LEGACY: Self = Self(128);
+    /// A realm's own error for running out of memory or stack, which the
+    /// host reports as that limit wherever it was thrown.
+    pub(crate) const EMERGENCY: Self = Self(256);
 
     /// Whether every flag in `flag` is set.
     pub const fn contains(self, flag: Self) -> bool {

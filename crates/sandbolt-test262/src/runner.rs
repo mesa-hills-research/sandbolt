@@ -540,11 +540,14 @@ fn observation(
                 .map_or(line, |frame| frame.line),
         }),
         // Tests see the RangeError a script would catch.
-        EngineError::StackOverflow => Outcome::Exception(Exception {
+        EngineError::StackOverflow { frames } => Outcome::Exception(Exception {
             phase,
             name: error_name,
             message: "RangeError: Maximum call stack size exceeded".into(),
-            line,
+            line: frames
+                .iter()
+                .find(|frame| frame.file == name)
+                .map_or(line, |frame| frame.line),
         }),
         error => stopped(&error),
     }

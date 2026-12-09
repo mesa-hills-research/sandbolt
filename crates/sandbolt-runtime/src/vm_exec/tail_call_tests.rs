@@ -24,7 +24,7 @@ fn run(script: &str) -> Result<String, EngineError> {
 
 fn overflows(script: &str) {
     match run(script) {
-        Err(EngineError::StackOverflow) => {}
+        Err(EngineError::StackOverflow { .. }) => {}
         other => panic!("{script}\nexpected a stack overflow, got {other:?}"),
     }
 }

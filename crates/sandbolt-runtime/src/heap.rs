@@ -378,6 +378,19 @@ impl Heap {
         }
     }
 
+    /// The kind of a realm's own out-of-memory or stack-overflow error, if
+    /// `value` is one: [`ErrorKind::Internal`] or [`ErrorKind::Range`].
+    pub(crate) fn emergency_kind(&self, value: Value) -> Option<crate::object::ErrorKind> {
+        let object = self.objects.get_weak(value.as_object()?)?;
+        if !object.flags.contains(ObjectFlags::EMERGENCY) {
+            return None;
+        }
+        match &object.data {
+            crate::object::ObjectData::Error(error) => Some(error.kind),
+            _ => None,
+        }
+    }
+
     pub fn collection_count(&self) -> usize {
         self.collections
     }

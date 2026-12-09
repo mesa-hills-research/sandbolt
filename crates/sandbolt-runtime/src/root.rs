@@ -549,13 +549,8 @@ impl<'s> ExecCtx<'_, 's> {
 
     pub(crate) fn throw_value(&mut self, value: Value, oom: bool) -> Abrupt {
         self.runtime.vm.exception = Some(value);
-        self.runtime.vm.oom_thrown = oom
-            || value.as_object().is_some_and(|object| {
-                self.runtime
-                    .realms
-                    .iter()
-                    .any(|realm| self.runtime.heap.realm(*realm).oom_error.object == object)
-            });
+        self.runtime.vm.oom_thrown =
+            oom || self.runtime.heap.emergency_kind(value) == Some(ErrorKind::Internal);
         // Once the script is stopping, as after a host panic in a collection,
         // nothing it throws can be caught.
         if self.runtime.vm.interrupts.raised() {

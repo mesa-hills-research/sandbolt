@@ -385,7 +385,9 @@ enum Ended {
     OutOfMemory {
         line: Option<u32>,
     },
-    StackLimit,
+    StackLimit {
+        line: Option<u32>,
+    },
     ComputeLimit,
     CallLimit,
     Unsettled,
@@ -737,7 +739,9 @@ fn ended_by(error: EngineError, compiling: bool, clock: &Clock) -> Ended {
             tool: None,
         },
         EngineError::OutOfMemory => Ended::OutOfMemory { line: None },
-        EngineError::StackOverflow => Ended::StackLimit,
+        EngineError::StackOverflow { frames } => Ended::StackLimit {
+            line: line_in(&frames, CODE_FILE),
+        },
         EngineError::Interrupted => Ended::Failed {
             message: "The engine stopped the code without a reason.".into(),
         },
@@ -1054,7 +1058,7 @@ fn the_heap_cap_ends_a_run_and_code_may_catch_it() {
 #[test]
 fn the_stack_cap_ends_endless_recursion() {
     let ran = run("function f(n) { return f(n + 1) + 1; }\nreturn f(0);");
-    assert_eq!(ran.done.ended, Ended::StackLimit);
+    assert_eq!(ran.done.ended, Ended::StackLimit { line: Some(1) });
 }
 
 #[test]

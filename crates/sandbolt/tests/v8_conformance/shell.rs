@@ -503,7 +503,7 @@ impl Shell {
             self.engine.run_jobs()?;
             let ran_task = match self.scheduler_call("nextTask") {
                 Ok(ran) => ran,
-                Err(error @ (EngineError::Thrown(_) | EngineError::StackOverflow)) => {
+                Err(error @ (EngineError::Thrown(_) | EngineError::StackOverflow { .. })) => {
                     self.task_error.get_or_insert(error);
                     true
                 }
@@ -728,7 +728,10 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
     let expect_throw = directives.throws || negative_mozilla;
     if let Err(error) = result {
         // An uncaught overflow is the RangeError a d8 test expects.
-        let thrown = matches!(error, EngineError::Thrown(_) | EngineError::StackOverflow);
+        let thrown = matches!(
+            error,
+            EngineError::Thrown(_) | EngineError::StackOverflow { .. }
+        );
         return if expect_throw && thrown {
             Outcome::Pass
         } else {

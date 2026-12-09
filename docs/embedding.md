@@ -48,7 +48,7 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself.
+Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow` with the frames where the stack ran out, so a host can tell the limit from a RangeError the script threw itself.
 
 ## Running out of memory
 
