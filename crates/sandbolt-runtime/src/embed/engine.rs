@@ -343,9 +343,9 @@ impl EngineBuilder {
         self
     }
 
-    /// Starts the engine. A heap limit too small for the built-ins gives
-    /// [`EngineError::OutOfMemory`], and an unknown time zone or locale
-    /// gives [`EngineError::Failed`].
+    /// Starts the engine. A heap limit too small for the built-ins, or for
+    /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
+    /// and an unknown time zone or locale gives [`EngineError::Failed`].
     pub fn build(self) -> Result<Engine, EngineError> {
         let mut engine = api::JsEngine::new(self.limits)?;
         if let Some(clock) = self.clock {
@@ -357,15 +357,17 @@ impl EngineBuilder {
             None => {}
         }
         if let Some(zone) = self.time_zone {
-            engine
-                .set_time_zone(&zone)
-                .map_err(|error| EngineError::Failed(format!("time zone {zone:?}: {error}")))?;
+            engine.set_time_zone(&zone).map_err(|error| match error {
+                TimeZoneError::HeapLimit => EngineError::OutOfMemory,
+                error => EngineError::Failed(format!("time zone {zone:?}: {error}")),
+            })?;
         }
         #[cfg(feature = "_intl")]
         if let Some(locale) = self.locale {
-            engine
-                .set_locale(&locale)
-                .map_err(|error| EngineError::Failed(format!("locale {locale:?}: {error}")))?;
+            engine.set_locale(&locale).map_err(|error| match error {
+                LocaleError::OutOfMemory => EngineError::OutOfMemory,
+                error => EngineError::Failed(format!("locale {locale:?}: {error}")),
+            })?;
         }
         Ok(Engine(engine))
     }
