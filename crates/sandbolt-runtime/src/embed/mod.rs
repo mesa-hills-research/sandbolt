@@ -3,6 +3,7 @@
 mod buffers;
 mod call;
 mod clock;
+mod console;
 mod engine;
 mod function;
 mod module;
@@ -21,6 +22,8 @@ pub(crate) use clock::StdClock;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use clock::SystemClock;
 pub use clock::{Clock, FixedClock};
+pub use console::ConsoleLevel;
+pub(crate) use console::ConsoleSink;
 pub use engine::{Engine, EngineBuilder};
 pub use function::{HostFunction, HostReturn};
 pub use module::{ModuleExports, SyntheticModule};

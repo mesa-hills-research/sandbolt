@@ -86,6 +86,8 @@ use crate::vm::CallFrame;
 
 #[derive(Default)]
 pub(crate) struct Adapters {
+    /// Where `console` sends its lines, when the host gave a sink.
+    pub(crate) console: Option<crate::embed::ConsoleSink>,
     /// Promise settlements made away from the engine, made on first use.
     pub(crate) settlements: Option<crate::embed::SharedSettlements>,
 }

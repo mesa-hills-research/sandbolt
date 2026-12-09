@@ -2,7 +2,7 @@
 
 ## Starting an engine
 
-`Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget and the system's clock. `Engine::builder()` sets the limits and what the engine takes from its host: a clock, a seed or a generator for `Math.random`, a time zone and a locale.
+`Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget and the system's clock. `Engine::builder()` sets the limits and what the engine takes from its host: a clock, a seed or a generator for `Math.random`, a time zone, a locale and a console.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -136,6 +136,22 @@ fn main() -> Result<(), EngineError> {
 ```
 
 A function that needs handles, `this` or any number of arguments takes a scope, through `Scope::new_raw_function`.
+
+## Console output
+
+Scripts get a `console` when the builder has a sink for it. Each `console.log`, `info`, `warn`, `error` or `debug` call sends one line, its arguments joined by spaces.
+
+```rust
+use sandbolt::{ConsoleLevel, Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::builder()
+        .console(|level: ConsoleLevel, line: &str| eprintln!("[{}] {line}", level.name()))
+        .build()?;
+    engine.run("console.log('ready in', 3, 'ms')")?;
+    Ok(())
+}
+```
 
 ## Calling JavaScript from Rust
 

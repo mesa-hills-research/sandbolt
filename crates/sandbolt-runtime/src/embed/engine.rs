@@ -4,7 +4,7 @@ use crate::api;
 use crate::host::HostData;
 use crate::{EngineError, EngineLimits};
 
-use super::{Clock, JsResult, Scope};
+use super::{Clock, ConsoleLevel, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
 use crate::api::{InterruptHandle, ModuleLoader, TimeZoneError};
@@ -286,6 +286,7 @@ pub struct EngineBuilder {
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
     locale: Option<String>,
+    console: Option<super::console::ConsoleSink>,
 }
 
 /// Where `Math.random` draws from.
@@ -370,6 +371,34 @@ impl EngineBuilder {
         self
     }
 
+    /// Gives scripts a `console` whose `log`, `info`, `warn`, `error` and
+    /// `debug` send each line to `sink`. A line is the call's arguments
+    /// converted as `String(value)` converts them, joined by spaces. Without
+    /// a sink, scripts have no `console`. The sink is called on the thread
+    /// running JavaScript, and a panic in it stops the script and resumes in
+    /// the host.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use sandbolt_runtime::embed::{ConsoleLevel, Engine};
+    ///
+    /// let lines = Arc::new(Mutex::new(Vec::new()));
+    /// let mut engine = Engine::builder()
+    ///     .console({
+    ///         let lines = lines.clone();
+    ///         move |level: ConsoleLevel, line: &str| lines.lock().unwrap().push(format!("{} {line}", level.name()))
+    ///     })
+    ///     .build()
+    ///     .unwrap();
+    /// engine.run("console.log('total', 6 * 7); console.warn({ toString: () => 'low' })").unwrap();
+    /// assert_eq!(*lines.lock().unwrap(), ["log total 42", "warn low"]);
+    /// ```
+    pub fn console(mut self, sink: impl FnMut(ConsoleLevel, &str) + Send + 'static) -> Self {
+        self.console = Some(Box::new(sink));
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -401,6 +430,9 @@ impl EngineBuilder {
                 LocaleError::OutOfMemory => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
+        }
+        if let Some(sink) = self.console {
+            super::console::install(&mut engine, sink)?;
         }
         Ok(Engine(engine))
     }

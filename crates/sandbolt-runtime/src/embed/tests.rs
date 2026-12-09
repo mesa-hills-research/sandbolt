@@ -1647,6 +1647,79 @@ fn a_panic_in_a_typed_function_resumes_in_the_host() {
     );
 }
 
+/// An engine whose console lines collect in the returned list.
+fn console_engine() -> (Engine, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let engine = Engine::builder()
+        .console({
+            let lines = lines.clone();
+            move |level: ConsoleLevel, line: &str| {
+                lines
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}: {line}", level.name()));
+            }
+        })
+        .build()
+        .unwrap();
+    (engine, lines)
+}
+
+#[test]
+fn the_console_sends_each_level_to_the_sink() {
+    assert_eq!(
+        Engine::new().unwrap().eval::<String>("typeof console"),
+        Ok("undefined".into())
+    );
+    let (mut engine, lines) = console_engine();
+    let source = "console.log('a', 1, true, null, undefined, [2, 3], 4n); \
+                  console.info(Symbol('tag'), Symbol(), Symbol.iterator); \
+                  console.warn(); console.error({}); \
+                  const debug = console.debug; debug('saved');";
+    engine.run(source).unwrap();
+    let expected = [
+        "log: a 1 true null undefined 2,3 4",
+        "info: Symbol(tag) Symbol() Symbol(Symbol.iterator)",
+        "warn: ",
+        "error: [object Object]",
+        "debug: saved",
+    ];
+    assert_eq!(*lines.lock().unwrap(), expected);
+    assert_eq!(engine.eval::<u32>("console.log.length"), Ok(0));
+}
+
+#[test]
+fn the_console_converts_its_arguments_before_calling_the_sink() {
+    let (mut engine, lines) = console_engine();
+    let source = "console.log({ toString() { console.log('inner'); return 'outer'; } }, 42)";
+    engine.run(source).unwrap();
+    assert_eq!(*lines.lock().unwrap(), ["log: inner", "log: outer 42"]);
+    let thrown = "try { console.log({ toString() { throw new Error('no text') } }) } \
+                  catch (e) { e.message }";
+    assert_eq!(engine.eval::<String>(thrown), Ok("no text".into()));
+    assert_eq!(lines.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_panic_in_the_console_sink_resumes_in_the_host() {
+    let mut engine = Engine::builder()
+        .console(|_, line: &str| panic!("sink got {line}"))
+        .build()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.run("try { console.log('x') } finally { globalThis.after = 1 }")
+    }));
+    let payload = result.unwrap_err();
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("sink got x")
+    );
+    assert_eq!(
+        engine.eval::<bool>("globalThis.after === undefined"),
+        Ok(true)
+    );
+}
+
 #[test]
 fn call_passes_rust_arguments_and_reads_the_result() {
     let mut engine = Engine::new().unwrap();

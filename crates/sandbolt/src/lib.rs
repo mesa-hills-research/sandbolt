@@ -157,6 +157,7 @@
 //! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
 //! | Compile once and run in many engines | [`Script::compile`], then [`Engine::run`] or [`Engine::eval`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
+//! | Show what scripts log | [`EngineBuilder::console`] and [`ConsoleLevel`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
 //! host awaits the script's result:
@@ -246,10 +247,10 @@ pub use sandbolt_runtime::embed::LocaleError;
 pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, Code, Engine, EngineBuilder, EngineError, Exception, FixedClock, Frame, FromJs,
-    Handle, HeapCharge, HeapChargeError, HostCall, HostData, HostFunction, HostReturn,
-    InterruptHandle, IntoArgs, IntoJs, IntoKey, JsError, JsResult, ModuleExports, ModuleLoader,
-    ModuleRequest, Persistent, PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor,
-    ResolvedModule, Scope, Script, Source, Stored, SyntheticModule, TimeZoneError, Tracer,
-    TypedArrayElement, TypedArrayKind, ValueType,
+    Args, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception, FixedClock,
+    Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostData, HostFunction,
+    HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
+    ModuleLoader, ModuleRequest, Persistent, PromiseFuture, PromiseResolver, PromiseState,
+    PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
+    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };
