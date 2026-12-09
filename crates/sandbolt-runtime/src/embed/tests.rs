@@ -949,8 +949,7 @@ fn a_scope_settles_promises_as_resolving_functions_do() {
         .unwrap();
     engine.run_jobs().unwrap();
     let [adopting, _] = promises;
-    let adopted =
-        block_on(engine.await_promise(adopting, |scope, value| scope.from_js::<String>(value)));
+    let adopted = engine.await_promise::<String>(adopting).wait();
     assert_eq!(adopted.as_deref(), Ok("adopted"));
 }
 
@@ -1088,14 +1087,14 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
         options(),
         persist,
     );
-    let sum = block_on(engine.await_promise(sum.unwrap(), read_number));
+    let sum = engine.await_promise::<f64>(sum.unwrap()).wait();
     assert_eq!(sum, Ok(3.0));
     let plain = engine.eval_with("4", options(), persist).unwrap();
-    assert_eq!(block_on(engine.await_promise(plain, read_number)), Ok(4.0));
+    assert_eq!(engine.await_promise::<f64>(plain).wait(), Ok(4.0));
 
     let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
     let failing = engine.eval_with(source, options(), persist).unwrap();
-    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(failing).wait().unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -1110,7 +1109,7 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
     let thrown = engine
         .eval_with("Promise.resolve('x')", options(), persist)
         .unwrap();
-    let error = block_on(engine.await_promise(thrown, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(thrown).wait().unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string() == "TypeError: expected a number, got string"),
@@ -1127,7 +1126,7 @@ fn awaiting_ends_when_nothing_can_settle_the_promise() {
             scope.persist(p)
         })
         .unwrap();
-    let error = block_on(engine.await_promise(never, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(never).wait().unwrap_err();
     assert!(matches!(error, EngineError::Failed(ref message) if message.contains("can't settle")));
 
     // A resolver dropped while the future waits wakes it to see that.
@@ -1141,7 +1140,7 @@ fn awaiting_ends_when_nothing_can_settle_the_promise() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         drop(resolver);
     });
-    let error = block_on(engine.await_promise(promise, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(promise).wait().unwrap_err();
     dropper.join().unwrap();
     assert!(matches!(error, EngineError::Failed(_)), "{error:?}");
 }
@@ -1160,7 +1159,7 @@ fn a_stop_ends_a_wait_on_a_resolver() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         stop.interrupt();
     });
-    let result = block_on(engine.await_promise(promise, read_number));
+    let result = engine.await_promise::<f64>(promise).wait();
     watchdog.join().unwrap();
     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     drop(resolver);
@@ -1174,8 +1173,7 @@ fn awaiting_polls_pending_async_waits() {
     let wait = engine
         .eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p))
         .unwrap();
-    let result =
-        block_on(engine.await_promise(wait, |scope, value| scope.from_js::<String>(value)));
+    let result = block_on(engine.await_promise::<String>(wait));
     assert_eq!(result.as_deref(), Ok("timed-out"));
 }
 
@@ -1207,7 +1205,7 @@ fn many_threads_settle_while_a_future_waits() {
         }));
     }
     let values =
-        block_on(engine.await_promise(all, |scope, values| scope.from_js::<Vec<u32>>(values)));
+        block_on(engine.await_promise_with(all, |scope, values| scope.from_js::<Vec<u32>>(values)));
     for worker in workers {
         worker.join().unwrap();
     }
@@ -1314,7 +1312,7 @@ fn dropping_a_waiting_future_releases_its_waker() {
     let wake = Arc::new(Count(AtomicU32::new(0)));
     let watch = Arc::downgrade(&wake);
     let waker = Waker::from(wake);
-    let mut future = engine.await_promise(promise, read_number);
+    let mut future = engine.await_promise_with(promise, read_number);
     let polled = std::pin::Pin::new(&mut future).poll(&mut Context::from_waker(&waker));
     assert!(polled.is_pending());
     drop(future);
@@ -1333,10 +1331,7 @@ fn awaiting_a_thenable_adopts_it_as_await_does() {
             persist,
         )
         .unwrap();
-    assert_eq!(
-        block_on(engine.await_promise(thenable, read_number)),
-        Ok(77.0)
-    );
+    assert_eq!(engine.await_promise::<f64>(thenable).wait(), Ok(77.0));
     let failing = engine
         .eval_with(
             "({ get then() { throw new Error('no then'); } })",
@@ -1344,7 +1339,7 @@ fn awaiting_a_thenable_adopts_it_as_await_does() {
             persist,
         )
         .unwrap();
-    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(failing).wait().unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string() == "Error: no then"),

@@ -370,7 +370,7 @@ impl Engine {
     ) -> Result<R, EngineError> {
         let (pending, exports) = self.0.start_module(name, source)?;
         if let Some(pending) = pending {
-            self.await_promise(pending, |_, _| Ok(())).block()?;
+            self.await_promise::<()>(pending).block()?;
         }
         self.0.scope_public(|scope| {
             let exports = scope.load_persistent(&exports)?;

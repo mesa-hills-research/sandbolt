@@ -157,20 +157,16 @@
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
-//! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
+//! | Await a script's promise in Rust | [`Engine::await_promise`] and [`PromiseFuture::wait`], or `.await` on any executor |
 //! | Run a module and read its exports | [`Engine::eval_module`], [`Engine::eval_module_with`] |
 //! | Supply imported modules, from source or from Rust values | [`EngineBuilder::module_loader`] with a [`ModuleLoader`] returning a [`ModuleSource`] |
 //! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
-//! host awaits the script's result:
+//! host waits for the script's result:
 //!
 //! ```
-//! use std::future::Future;
-//! use std::sync::Arc;
-//! use std::task::{Context, Poll, Wake, Waker};
-//!
 //! use sandbolt::{Engine, EvalOptions};
 //!
 //! let mut engine = Engine::new().unwrap();
@@ -186,24 +182,8 @@
 //!
 //! let source = "(async () => (await lookup('abc')).reduce((a, b) => a + b))()";
 //! let result = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
-//! let future = engine.await_promise(result, |scope, sum| scope.from_js::<u32>(sum));
-//!
-//! // Any executor drives the future. This one parks the thread between polls.
-//! struct Unpark(std::thread::Thread);
-//! impl Wake for Unpark {
-//!     fn wake(self: Arc<Self>) {
-//!         self.0.unpark();
-//!     }
-//! }
-//! let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-//! let mut future = std::pin::pin!(future);
-//! let sum = loop {
-//!     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-//!         Poll::Ready(sum) => break sum,
-//!         Poll::Pending => std::thread::park(),
-//!     }
-//! };
-//! assert_eq!(sum, Ok(10));
+//! let sum: u32 = engine.await_promise(result).wait().unwrap();
+//! assert_eq!(sum, 10);
 //! ```
 //!
 //! # Intl features

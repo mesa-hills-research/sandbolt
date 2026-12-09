@@ -13,7 +13,7 @@ use crate::object::ObjectData;
 use crate::root::{Handle, Persistent};
 use crate::value::{Abrupt, Value};
 
-use super::value::IntoJs;
+use super::value::{FromJs, IntoJs};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 /// The state of a promise.
@@ -31,6 +31,7 @@ use super::{Engine, EngineError, JsError, JsResult, Scope};
 /// assert_eq!(state, Ok(7));
 /// ```
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum PromiseState<'s> {
     /// Not settled yet.
     Pending,
@@ -456,8 +457,13 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     scope.call(function, this, &[value]).map(drop)
 }
 
+/// Reads a fulfilled promise's value in a scope.
+type Read<'e, T> = Box<dyn for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T> + Send + 'e>;
+
 /// Waits for a promise to settle, driving its engine, and reads its value.
-/// [`Engine::await_promise`] makes one.
+/// [`Engine::await_promise`] and [`Engine::await_promise_with`] make one.
+/// Call [`wait`](Self::wait) to block the thread until the promise settles,
+/// or `.await` it in async Rust on any executor.
 ///
 /// Each poll applies queued settlements and runs pending jobs, as
 /// [`Engine::run_jobs`] does, until the promise settles or nothing is
@@ -466,19 +472,27 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
 /// waits are pending it asks to be polled again at once, since those settle
 /// only by polling. A promise that nothing can settle any more, with no job,
 /// live resolver or wait left, ends the future with
-/// [`EngineError::Failed`]. It needs no particular executor, and dropping it
-/// leaves the engine usable.
-#[must_use = "a future does nothing unless polled"]
-pub struct PromiseFuture<'e, F> {
+/// [`EngineError::Failed`]. Dropping the future leaves the engine usable.
+///
+/// The future holds the engine until it's dropped:
+///
+/// ```compile_fail
+/// use sandbolt_runtime::embed::{Engine, EvalOptions};
+///
+/// let mut engine = Engine::new().unwrap();
+/// let promise = engine.eval_with("Promise.resolve(1)", EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+/// let future = engine.await_promise::<u32>(promise);
+/// engine.run_jobs().unwrap();
+/// drop(future);
+/// ```
+#[must_use = "a future does nothing unless polled or waited on"]
+pub struct PromiseFuture<'e, T> {
     engine: &'e mut Engine,
     promise: Persistent,
-    read: Option<F>,
+    read: Option<Read<'e, T>>,
 }
 
-// The future never pins the reader in place, so it can move between polls.
-impl<F> Unpin for PromiseFuture<'_, F> {}
-
-impl<F> Drop for PromiseFuture<'_, F> {
+impl<T> Drop for PromiseFuture<'_, T> {
     /// Gives up the stored waker, since nothing waits on it any more.
     fn drop(&mut self) {
         let settlements = self.engine.0.runtime().adapters.settlements.clone();
@@ -489,17 +503,14 @@ impl<F> Drop for PromiseFuture<'_, F> {
     }
 }
 
-impl<F> std::fmt::Debug for PromiseFuture<'_, F> {
+impl<T> std::fmt::Debug for PromiseFuture<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PromiseFuture").finish_non_exhaustive()
     }
 }
 
-impl<R, F> Future for PromiseFuture<'_, F>
-where
-    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
-{
-    type Output = Result<R, EngineError>;
+impl<T> Future for PromiseFuture<'_, T> {
+    type Output = Result<T, EngineError>;
 
     /// # Panics
     ///
@@ -516,14 +527,43 @@ where
     }
 }
 
-impl<R, F> PromiseFuture<'_, F>
-where
-    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
-{
+impl<T> PromiseFuture<'_, T> {
+    /// Blocks the thread until the promise settles, and returns its value
+    /// or its rejection. While nothing is left to run it parks the thread
+    /// until a [`PromiseResolver`] on another thread settles something or
+    /// a stop is requested. It isn't there on WebAssembly without threads,
+    /// where no other thread could settle the promise.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let resolver = engine.scope(|scope| {
+    ///     let (input, resolver) = scope.new_promise()?;
+    ///     scope.define_global("input", input)?;
+    ///     Ok(resolver)
+    /// }).unwrap();
+    /// let source = "(async () => (await input) * 2)()";
+    /// let doubled = engine.eval_with(source, EvalOptions::default(), |scope, promise| scope.persist(promise)).unwrap();
+    ///
+    /// let worker = std::thread::spawn(move || resolver.resolve(21));
+    /// let result = engine.await_promise::<f64>(doubled).wait();
+    /// worker.join().unwrap();
+    /// assert_eq!(result, Ok(42.0));
+    /// ```
+    #[cfg(not(all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(target_feature = "atomics")
+    )))]
+    pub fn wait(self) -> Result<T, EngineError> {
+        self.block()
+    }
+
     /// Polls until the promise settles, parking the thread while it waits.
     /// On WebAssembly without threads, where nothing could settle the
     /// promise while this thread waits, a wait gives [`EngineError::Failed`].
-    pub(crate) fn block(mut self) -> Result<R, EngineError> {
+    pub(crate) fn block(mut self) -> Result<T, EngineError> {
         let signal = Arc::new(Signal {
             woken: AtomicBool::new(false),
             #[cfg(not(all(
@@ -539,22 +579,25 @@ where
             if let Poll::Ready(result) = Pin::new(&mut self).poll(&mut context) {
                 return result;
             }
+            if signal.woken.swap(false, Ordering::Acquire) {
+                continue;
+            }
+            #[cfg(all(
+                target_family = "wasm",
+                target_os = "unknown",
+                not(target_feature = "atomics")
+            ))]
+            return Err(EngineError::Failed(
+                "the promise waits for a resolver, and this target has no thread to settle it"
+                    .into(),
+            ));
+            #[cfg(not(all(
+                target_family = "wasm",
+                target_os = "unknown",
+                not(target_feature = "atomics")
+            )))]
             while !signal.woken.swap(false, Ordering::Acquire) {
-                #[cfg(not(all(
-                    target_family = "wasm",
-                    target_os = "unknown",
-                    not(target_feature = "atomics")
-                )))]
                 std::thread::park();
-                #[cfg(all(
-                    target_family = "wasm",
-                    target_os = "unknown",
-                    not(target_feature = "atomics")
-                ))]
-                return Err(EngineError::Failed(
-                    "the promise waits for a resolver, and this target has no thread to settle it"
-                        .into(),
-                ));
             }
         }
     }
@@ -588,72 +631,53 @@ impl Wake for Signal {
 }
 
 impl Engine {
-    /// Returns a future that drives the engine until `promise` settles, then
-    /// reads its value in a scope. A rejection becomes
+    /// Returns a future that drives the engine until `promise` settles and
+    /// reads its value as `T`. [`PromiseFuture::wait`] blocks for it, and
+    /// `.await` waits in async Rust. A rejection becomes
     /// [`EngineError::Thrown`] with the reason's message and frames. A value
     /// that isn't a promise is resolved into one first, as `await` does, so
-    /// a thenable is adopted and any other value is the result. See
-    /// [`PromiseFuture`].
+    /// a thenable is adopted and any other value is the result.
     ///
     /// ```
-    /// use std::future::Future;
-    /// use std::sync::Arc;
-    /// use std::task::{Context, Poll, Wake, Waker};
-    ///
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
-    ///
-    /// // A host's own executor, or any async runtime's.
-    /// struct Thread(std::thread::Thread);
-    /// impl Wake for Thread {
-    ///     fn wake(self: Arc<Self>) {
-    ///         self.0.unpark();
-    ///     }
-    /// }
-    /// fn block_on<T>(future: impl Future<Output = T>) -> T {
-    ///     let waker = Waker::from(Arc::new(Thread(std::thread::current())));
-    ///     let mut future = std::pin::pin!(future);
-    ///     loop {
-    ///         match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-    ///             Poll::Ready(value) => return value,
-    ///             Poll::Pending => std::thread::park(),
-    ///         }
-    ///     }
-    /// }
-    ///
-    /// let mut engine = Engine::new().unwrap();
-    /// let resolver = engine.scope(|scope| {
-    ///     let (input, resolver) = scope.new_promise()?;
-    ///     scope.define_global("input", input)?;
-    ///     Ok(resolver)
-    /// }).unwrap();
-    /// let source = "(async () => (await input) * 2)()";
-    /// let doubled = engine.eval_with(source, EvalOptions::default(), |scope, promise| scope.persist(promise)).unwrap();
-    ///
-    /// let worker = std::thread::spawn(move || resolver.resolve(21));
-    /// let result = block_on(engine.await_promise(doubled, |scope, value| scope.from_js::<f64>(value)));
-    /// worker.join().unwrap();
-    /// assert_eq!(result, Ok(42.0));
-    /// ```
-    ///
-    /// The future holds the engine until it's dropped:
-    ///
-    /// ```compile_fail
     /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let promise = engine.eval_with("Promise.resolve(1)", EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
-    /// let future = engine.await_promise(promise, |_, _| Ok(()));
-    /// engine.run_jobs().unwrap();
-    /// drop(future);
+    /// let source = "(async () => (await Promise.resolve(21)) * 2)()";
+    /// let promise = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+    /// let n: u32 = engine.await_promise(promise).wait().unwrap();
+    /// assert_eq!(n, 42);
     /// ```
-    pub fn await_promise<R, F>(&mut self, promise: Persistent, read: F) -> PromiseFuture<'_, F>
-    where
-        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
-    {
+    pub fn await_promise<T: for<'s> FromJs<'s>>(
+        &mut self,
+        promise: Persistent,
+    ) -> PromiseFuture<'_, T> {
+        self.await_promise_with(promise, |scope, value| scope.from_js(value))
+    }
+
+    /// Returns a future that drives the engine until `promise` settles and
+    /// passes its value to `read` in a scope, as [`Self::await_promise`]
+    /// reads it as a Rust type.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let source = "Promise.resolve({ items: [3, 4] })";
+    /// let promise = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
+    /// let items = engine
+    ///     .await_promise_with(promise, |scope, order| scope.get::<Vec<u32>>(order, "items"))
+    ///     .wait();
+    /// assert_eq!(items, Ok(vec![3, 4]));
+    /// ```
+    pub fn await_promise_with<'e, T>(
+        &'e mut self,
+        promise: Persistent,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T> + Send + 'e,
+    ) -> PromiseFuture<'e, T> {
         PromiseFuture {
             engine: self,
             promise,
-            read: Some(read),
+            read: Some(Box::new(read)),
         }
     }
 }
