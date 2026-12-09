@@ -2026,3 +2026,33 @@ fn a_blocking_wait_times_out_on_the_engine_clock() {
     watchdog.join().unwrap();
     assert_eq!(waited, Err(EngineError::Interrupted));
 }
+
+/// A clock that panics as the engine takes it leaves the old one in place,
+/// and a working clock can still replace it.
+#[test]
+fn a_clock_that_panics_as_it_is_set_leaves_the_old_one() {
+    struct Broken;
+    impl Clock for Broken {
+        fn system_time(&mut self) -> std::time::SystemTime {
+            panic!("broken clock")
+        }
+        fn monotonic(&mut self) -> std::time::Duration {
+            panic!("broken clock")
+        }
+    }
+    let clock = Manual::default();
+    let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
+    let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.set_clock(Broken)));
+    assert!(set.is_err());
+    clock.advance(30);
+    let options = EvalOptions::default;
+    assert_eq!(
+        engine.eval_to_string("performance.now()", options()),
+        Ok("30".into())
+    );
+    engine.set_clock(FixedClock::new(std::time::UNIX_EPOCH));
+    assert_eq!(
+        engine.eval_to_string("[Date.now(), performance.now()].join()", options()),
+        Ok("0,30".into())
+    );
+}

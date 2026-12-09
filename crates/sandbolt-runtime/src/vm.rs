@@ -963,25 +963,21 @@ impl VmState {
 
     /// Takes the clock the engine starts with, whose time starts at zero.
     pub(crate) fn start_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        self.clock = clock;
-        let base = self
-            .read_clock(|clock| clock.monotonic())
-            .unwrap_or_default();
-        self.timeline = Timeline {
-            base,
-            ..Timeline::default()
-        };
+        self.timeline = Timeline::default();
+        self.set_clock(clock);
     }
 
     /// Replaces the clock, or returns to the standard library's with `None`.
-    /// The engine's time goes on from where the old clock left it.
-    pub(crate) fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        let now = self.engine_time().unwrap_or(self.timeline.last);
+    /// The engine's time goes on from the last time it read, without asking
+    /// the old clock, which may be why the host replaces it. The new clock is
+    /// read before it's in place, so a panic in it leaves the old one.
+    pub(crate) fn set_clock(&mut self, mut clock: Option<Box<dyn crate::embed::Clock>>) {
+        let base = match clock.as_mut() {
+            Some(clock) => clock.monotonic(),
+            None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
+        };
         self.clock = clock;
-        // A panic in the new clock reaches the host before it's in place.
-        let base = self
-            .read_clock(|clock| clock.monotonic())
-            .unwrap_or_default();
+        let now = self.timeline.last;
         self.timeline = Timeline {
             base,
             offset: now,
