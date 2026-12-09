@@ -1,6 +1,6 @@
 use crate::host::{HostCall, HostData, Stored};
 use crate::ledger::HeapCharge as Charge;
-use crate::ops::{call, convert};
+use crate::ops::convert;
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::{Abrupt, Value, ValueKind};
 
@@ -198,18 +198,6 @@ impl<'s> Scope<'s> {
     /// Defines a writable, configurable, non-enumerable global property.
     pub fn define_global(&mut self, name: &str, value: Handle<'s>) -> JsResult<()> {
         self.0.define_global(name, value).map_err(JsError)
-    }
-
-    /// Calls a function with the given receiver and arguments.
-    pub fn call(
-        &mut self,
-        function: Handle<'s>,
-        this: Handle<'s>,
-        args: &[Handle<'s>],
-    ) -> JsResult<Handle<'s>> {
-        let args = self.0.args(args).map_err(JsError)?;
-        let value = call::call(&mut self.0, function, this, args).map_err(JsError)?;
-        self.0.root(value).map_err(JsError)
     }
 
     /// Sets the exception to `value` and returns the error to propagate.

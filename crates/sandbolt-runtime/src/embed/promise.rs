@@ -333,7 +333,7 @@ impl<'s> Scope<'s> {
         let function = self.load_persistent(function)?;
         let value = value.into_js(self)?;
         let this = self.undefined()?;
-        self.call(function, this, &[value]).map(drop)
+        self.call::<()>(function, this, &[value])
     }
 
     /// The state of a promise, and its value or reason once it has settled.
@@ -452,7 +452,7 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     };
     let function = scope.load_persistent(function)?;
     let this = scope.undefined()?;
-    scope.call(function, this, &[value]).map(drop)
+    scope.call::<()>(function, this, &[value])
 }
 
 /// Waits for a promise to settle, driving its engine, and reads its value.

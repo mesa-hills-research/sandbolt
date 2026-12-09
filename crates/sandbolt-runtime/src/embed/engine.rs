@@ -61,11 +61,6 @@ impl Engine {
         self.0.scope_public(run)
     }
 
-    /// Calls a named global function with one string argument, discarding its result.
-    pub fn call_global(&mut self, name: &str, argument: &str) -> Result<(), EngineError> {
-        self.0.call_global(name, argument)
-    }
-
     /// Makes a handle any thread can use to stop this engine.
     pub fn interrupt_handle(&mut self) -> InterruptHandle {
         self.0.interrupt_handle()
@@ -423,7 +418,7 @@ mod tests {
                 Source::new("(function firstThrow() { throw 1; })").name("caught.js"),
                 |scope, function| -> JsResult<()> {
                     let this = scope.undefined()?;
-                    let error = scope.call(function, this, &[]).unwrap_err();
+                    let error = scope.call::<()>(function, this, ()).unwrap_err();
                     assert!(error.is_thrown());
                     let first = scope.take_exception()?.unwrap();
                     assert_eq!(scope.as_f64(first), Some(1.0));

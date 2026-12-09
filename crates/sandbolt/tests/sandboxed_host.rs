@@ -564,7 +564,7 @@ fn drive(
 ) -> Ended {
     let names = Json::Array(start.tools.iter().cloned().map(Json::Str).collect()).encode();
     let setup = eval_strict(engine, PRELUDE_FILE, SANDBOX_PRELUDE)
-        .and_then(|()| engine.call_global("__setup", &names));
+        .and_then(|()| engine.call::<()>("__setup", (&names,)));
     if let Err(error) = setup {
         return Ended::Failed {
             message: format!("The prelude failed: {error:?}"),
@@ -590,7 +590,7 @@ fn drive(
         }
         if let Some((refused, tool)) = current.failed.take() {
             drop(current);
-            return match clock.computing(|| engine.call_global("__rethrow", "")) {
+            return match clock.computing(|| engine.call::<()>("__rethrow", ())) {
                 Err(EngineError::Thrown(exception)) => Ended::Threw {
                     line: line_in(&exception.frames, CODE_FILE),
                     message: message(exception.to_string()),
@@ -620,7 +620,7 @@ fn drive(
         map.insert("text".into(), Json::Str(answer.text));
         map.insert("refused".into(), Json::Bool(answer.refused));
         let text = Json::Object(map).encode();
-        if let Err(error) = clock.computing(|| engine.call_global("__settle", &text)) {
+        if let Err(error) = clock.computing(|| engine.call::<()>("__settle", (&text,))) {
             return ended_by(error, false, clock);
         }
     }
@@ -891,7 +891,7 @@ fn pending_calls_survive_collection_across_host_turns() {
             }))
             .unwrap();
         eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
-        engine.call_global("__setup", r#"["timer"]"#).unwrap();
+        engine.call::<()>("__setup", (r#"["timer"]"#,)).unwrap();
         engine.collect_garbage();
         eval_strict(
             &mut engine,
@@ -921,7 +921,7 @@ fn pending_calls_survive_collection_across_host_turns() {
         } else {
             r#"{"id":1,"ok":true,"text":"tick","refused":false}"#
         };
-        engine.call_global("__settle", answer).unwrap();
+        engine.call::<()>("__settle", (answer,)).unwrap();
         engine.collect_garbage();
         engine.run_jobs().unwrap();
         engine.collect_garbage();
@@ -932,7 +932,7 @@ fn pending_calls_survive_collection_across_host_turns() {
                 [r#"{"t":"failed","refused":true,"tool":"timer"}"#]
             );
             assert!(matches!(
-                engine.call_global("__rethrow", ""),
+                engine.call::<()>("__rethrow", ()),
                 Err(EngineError::Thrown(exception)) if exception.to_string() == "Error: timer failed"
             ));
         } else {

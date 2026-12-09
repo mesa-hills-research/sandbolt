@@ -2573,7 +2573,8 @@ fn rethrow_keeps_error_creation_frames() {
             },
         )
         .unwrap();
-    let Err(EngineError::Thrown(exception)) = engine.call_global("rethrow", "") else {
+    let Err(EngineError::Thrown(exception)) = engine.eval("rethrow()", EvalOptions::default())
+    else {
         panic!("expected a throw");
     };
     assert_eq!(exception.to_string(), "Error: origin");

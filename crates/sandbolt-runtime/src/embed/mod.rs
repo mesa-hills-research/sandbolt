@@ -1,6 +1,7 @@
 //! Types for embedding Sandbolt without using the runtime directly.
 
 mod buffers;
+mod call;
 mod clock;
 mod engine;
 mod module;
@@ -14,6 +15,7 @@ mod tests;
 mod value;
 
 pub use buffers::{TypedArrayElement, TypedArrayKind};
+pub use call::IntoArgs;
 pub(crate) use clock::StdClock;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use clock::SystemClock;

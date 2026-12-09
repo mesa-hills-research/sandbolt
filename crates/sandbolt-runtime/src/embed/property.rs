@@ -6,6 +6,7 @@ use crate::ops::{call, convert};
 use crate::root::{ExecCtx, Handle};
 use crate::value::{JsResult as RawResult, Value};
 
+use super::call::IntoArgs;
 use super::value::{FromJs, IntoJs, ValueType};
 use super::{JsError, JsResult, Scope};
 
@@ -518,16 +519,15 @@ impl<'s> Scope<'s> {
     /// Calls `constructor` with `new` and the given arguments.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine};
+    /// use sandbolt_runtime::embed::Engine;
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let size = engine.scope(|scope| {
     ///     let global = scope.global()?;
     ///     let map_class = scope.get(global, "Map")?;
-    ///     let map = scope.construct(map_class, &[])?;
+    ///     let map = scope.construct(map_class, ())?;
     ///     let set = scope.get(map, "set")?;
-    ///     let (key, value) = (scope.to_js("k")?, scope.to_js(1)?);
-    ///     scope.call(set, map, &[key, value])?;
+    ///     scope.call::<()>(set, map, ("k", 1))?;
     ///     scope.get::<u32>(map, "size")
     /// });
     /// assert_eq!(size, Ok(1));
@@ -535,9 +535,10 @@ impl<'s> Scope<'s> {
     pub fn construct(
         &mut self,
         constructor: Handle<'s>,
-        args: &[Handle<'s>],
+        args: impl IntoArgs<'s>,
     ) -> JsResult<Handle<'s>> {
-        let args = self.0.args(args).map_err(JsError)?;
+        let args = self.args(args)?;
+        let args = self.0.args(&args).map_err(JsError)?;
         let value = call::construct(&mut self.0, constructor, args, constructor);
         let value = value.map_err(JsError)?;
         self.0.root(value).map_err(JsError)

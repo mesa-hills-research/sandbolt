@@ -425,7 +425,7 @@ fn construct_calls_with_new() {
             let x = scope.to_js(3)?;
             let point = scope.construct(class, &[x])?;
             assert_eq!(scope.get::<u8>(point, "x")?, 3);
-            assert!(scope.call(class, point, &[]).is_err());
+            assert!(scope.call::<()>(class, point, ()).is_err());
             scope.take_exception()?;
             let message = thrown!(scope, scope.construct(arrow, &[]));
             assert!(message.starts_with("TypeError"), "{message}");
@@ -770,7 +770,7 @@ fn typed_array_reads_check_the_kind_and_the_view() {
 
         let resize = scope.get(buffer, "resize")?;
         let five = scope.to_js(5)?;
-        scope.call(resize, buffer, &[five])?;
+        scope.call::<()>(resize, buffer, &[five])?;
         assert_eq!(scope.view_bytes(tracking)?, [3, 4]);
         assert_eq!(scope.view_bytes(fixed)?, []);
         assert_eq!(scope.typed_array_to_vec::<u8>(fixed)?, []);
@@ -1412,7 +1412,7 @@ impl ModuleLoader for HostModules {
         if module == "reenter.js" {
             let global = scope.global()?;
             let read: Handle<'_> = scope.get(global, "readMeta")?;
-            let inner = scope.call(read, global, &[])?;
+            let inner: Handle<'_> = scope.call(read, global, ())?;
             scope.set(meta, "inner", inner)?;
         }
         scope.set(meta, "seen", format!("{module} #{call}"))
@@ -1547,6 +1547,41 @@ fn eval_reads_a_rust_type_or_keeps_the_value() {
         exception.to_string(),
         "TypeError: expected a number, got string"
     );
+}
+
+#[test]
+fn call_passes_rust_arguments_and_reads_the_result() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run("function join(...parts) { return [this === globalThis, ...parts].join(' ') }")
+        .unwrap();
+    assert_eq!(engine.call::<String>("join", ()), Ok("true".into()));
+    let text: String = engine.call("join", ("a", 2, true, None::<f64>)).unwrap();
+    assert_eq!(text, "true a 2 true ");
+    let error = engine.call::<()>("missing", (1,)).unwrap_err();
+    assert_eq!(error.to_string(), "TypeError: missing is not a function");
+    let error = engine.call::<u8>("join", ()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "TypeError: expected a number, got string"
+    );
+
+    let read = engine.scope(|scope| {
+        let global = scope.global()?;
+        let join = scope.get(global, "join")?;
+        let one = scope.to_js(1)?;
+        let listed: String = scope.call(join, global, &[one, one])?;
+        let built: String = scope.call(join, (), vec![one])?;
+        let object = scope.new_object()?;
+        let bound: String = scope.call(join, object, (one,))?;
+        let date = scope.get(global, "Date")?;
+        let made = scope.construct(date, (0,))?;
+        let get_time = scope.get(made, "getTime")?;
+        let time: f64 = scope.call(get_time, made, ())?;
+        Ok((listed, built, bound, time))
+    });
+    let expected = ("true 1 1".into(), "true 1".into(), "false 1".into(), 0.0);
+    assert_eq!(read, Ok(expected));
 }
 
 #[test]

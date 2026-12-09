@@ -676,26 +676,6 @@ impl JsEngine {
             .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
     }
 
-    pub fn call_global(&mut self, function: &str, arg: &str) -> Result<(), EngineError> {
-        self.entry(|engine| {
-            engine.begin_eval().map_err(|e| e.error)?;
-            let realm = engine.default_realm();
-            let result = engine.runtime.with_scope(realm, |ctx| {
-                let global = ctx.root(Value::object(ctx.realm().global_object))?;
-                let name = ctx.intern_str(function)?;
-                let callee = property::get_property(ctx, global, name)?;
-                let callee = ctx.root(callee)?;
-                let this = ctx.root(Value::UNDEFINED)?;
-                let arg = ctx.new_string(arg)?;
-                let args = ctx.args(&[arg])?;
-                call::call(ctx, callee, this, args)?;
-                Ok(())
-            });
-            engine.runtime.clear_kept_objects();
-            result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
-        })
-    }
-
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.run_jobs_detailed().map_err(|e| e.error)
     }
