@@ -11,9 +11,13 @@ use crate::string::JsString;
 use crate::value::*;
 use crate::vm::CallFrame;
 
-use super::utf16_lossy;
-
 const MAX_FRAMES: usize = 64;
+
+// A limit's error reports frames from the record a throw keeps.
+const _: () = assert!(crate::LIMIT_FRAMES <= MAX_FRAMES);
+
+/// The most UTF-16 units of a file or function name in a host's frame.
+const HOST_NAME_UNITS: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct ParseSite<'a> {
@@ -138,7 +142,7 @@ fn build_stack(
     // The callback may throw or collect while the original exception is suspended.
     let pending = ctx.take_exception();
     ctx.runtime.vm.stack_capture = Some((target, pending.map(|(value, _)| value)));
-    let thrown_frames = std::mem::take(&mut ctx.runtime.vm.thrown_frames);
+    let thrown = ctx.runtime.vm.thrown_frames.set_aside();
     let result = build_stack_inner(ctx, target, skip, parse, save_frames);
     let oom = result == Err(Abrupt::Thrown) && ctx.is_oom();
     ctx.take_exception();
@@ -149,7 +153,7 @@ fn build_stack(
         ctx.throw_value(value, pending_oom);
     }
     ctx.runtime.vm.stack_capture = None;
-    ctx.runtime.vm.thrown_frames = thrown_frames;
+    ctx.runtime.vm.thrown_frames.restore(thrown);
     match result {
         Ok(stack) => Ok(Some(stack)),
         Err(Abrupt::Thrown) if oom => Err(ctx.rethrow_oom()),
@@ -467,18 +471,34 @@ pub(crate) fn callsite_file(ctx: &mut ExecCtx<'_, '_>, source: FrameSource) -> J
 fn host_frame(heap: &Heap, frame: &ErrorFrame) -> Option<crate::Frame> {
     let (file, line, column) = frame_location(heap, frame.source)?;
     let file = match file {
-        FrameFile::Utf8(file) => file.to_owned(),
-        FrameFile::Js(file) => utf16_lossy(heap, file),
+        FrameFile::Utf8(file) => host_text(file.encode_utf16()),
+        FrameFile::Js(file) => host_text(heap.string_units(file)),
     };
-    let function = frame.name.map_or_else(String::new, |id| {
-        String::from_utf16_lossy(&name_units(heap, id).collect::<Vec<_>>())
-    });
+    let function = frame
+        .name
+        .map_or_else(String::new, |id| host_text(name_units(heap, id)));
     Some(crate::Frame {
         file,
         function,
         line,
         column,
     })
+}
+
+/// Text for a host's frame, cut to [`HOST_NAME_UNITS`] without splitting a
+/// surrogate pair. A lone surrogate becomes U+FFFD.
+fn host_text(units: impl Iterator<Item = u16>) -> String {
+    let mut text = String::new();
+    let mut room = HOST_NAME_UNITS;
+    for c in char::decode_utf16(units) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        let Some(left) = room.checked_sub(c.len_utf16()) else {
+            break;
+        };
+        room = left;
+        text.push(c);
+    }
+    text
 }
 
 /// The frames an error saved when its stack was captured, as many as
@@ -520,10 +540,33 @@ fn save_dom_stack<'s>(ctx: &mut ExecCtx<'_, 's>, error: Handle<'s>, skip: usize)
     Ok(())
 }
 
-pub(crate) fn capture_frames(ctx: &ExecCtx<'_, '_>) -> Vec<crate::Frame> {
-    active_frames(ctx, 0)
-        .filter_map(|frame| host_frame(ctx.heap(), &frame))
-        .collect()
+/// Records where the pending exception was thrown, the innermost frames as
+/// many as an error's stack keeps, without the functions themselves.
+pub(crate) fn capture_frames(ctx: &mut ExecCtx<'_, '_>) {
+    let mut frames = std::mem::take(&mut ctx.runtime.vm.thrown_frames);
+    frames.record(
+        active_frames(ctx, 0)
+            .take(MAX_FRAMES)
+            .map(|frame| ErrorFrame {
+                function: None,
+                ..frame
+            }),
+    );
+    ctx.runtime.vm.thrown_frames = frames;
+}
+
+/// The host's frames for where the pending exception was thrown, leaving
+/// none recorded.
+pub(crate) fn take_thrown_frames(runtime: &mut crate::realm::Runtime) -> Vec<crate::Frame> {
+    let frames = runtime
+        .vm
+        .thrown_frames
+        .current()
+        .iter()
+        .filter_map(|frame| host_frame(&runtime.heap, frame))
+        .collect();
+    runtime.vm.thrown_frames.clear();
+    frames
 }
 
 /// Keeps where the script was when a stop first reached the frames that
@@ -544,7 +587,7 @@ pub(crate) fn capture_throw(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         return Ok(());
     }
     if ctx.runtime.vm.thrown_frames.is_empty() {
-        ctx.runtime.vm.thrown_frames = capture_frames(ctx);
+        capture_frames(ctx);
     }
     let Some(value) = ctx.pending_exception().filter(|_| !ctx.is_oom()) else {
         return Ok(());

@@ -173,6 +173,7 @@ impl Runtime {
             }
             self.vm.exception.trace(&tracer);
             self.vm.stack_capture.trace(&tracer);
+            self.vm.thrown_frames.trace(&tracer);
             self.realms.trace(&tracer);
             self.active_coroutines.trace(&tracer);
             self.job_queue.trace(&tracer);

@@ -1022,6 +1022,53 @@ impl Timeline {
     }
 }
 
+/// Where pending exceptions were thrown, each record innermost frame first.
+/// Code that runs script while an exception waits, such as closing an
+/// iterator, sets the waiting record aside and keeps its own above it, so
+/// the collector sees both.
+#[derive(Debug, Default)]
+pub(crate) struct ThrownFrames {
+    frames: Vec<crate::object::ErrorFrame>,
+    /// Where the current record starts.
+    base: usize,
+}
+
+impl ThrownFrames {
+    pub(crate) fn current(&self) -> &[crate::object::ErrorFrame] {
+        &self.frames[self.base..]
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.len() == self.base
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.frames.truncate(self.base);
+    }
+
+    pub(crate) fn record(&mut self, frames: impl Iterator<Item = crate::object::ErrorFrame>) {
+        self.clear();
+        self.frames.extend(frames);
+    }
+
+    /// Sets the current record aside and starts an empty one, until
+    /// [`Self::restore`] with the mark this returns.
+    pub(crate) fn set_aside(&mut self) -> usize {
+        std::mem::replace(&mut self.base, self.frames.len())
+    }
+
+    pub(crate) fn restore(&mut self, mark: usize) {
+        self.frames.truncate(self.base);
+        self.base = mark;
+    }
+}
+
+impl Trace for ThrownFrames {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.frames.as_slice().trace(tracer);
+    }
+}
+
 pub struct VmState {
     pub(crate) stack: TrackedVec<Value>,
     pub(crate) frames: TrackedVec<CallFrame>,
@@ -1050,7 +1097,10 @@ pub struct VmState {
     pub(crate) interrupts: Interrupts,
     pub can_block: bool,
     pub limits: EngineLimits,
-    pub(crate) thrown_frames: Vec<crate::Frame>,
+    /// Where the pending exception was thrown, innermost first and at most
+    /// as many frames as an error's stack keeps. Each holds a code position
+    /// and a name, and the host's error turns them into text.
+    pub(crate) thrown_frames: ThrownFrames,
     /// Where the script was when a stop reached it, for the host's error.
     pub(crate) stop_frames: Vec<crate::Frame>,
     pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
@@ -1078,7 +1128,7 @@ impl VmState {
             interrupts: Interrupts::new(),
             can_block: false,
             limits,
-            thrown_frames: Vec::new(),
+            thrown_frames: ThrownFrames::default(),
             stop_frames: Vec::new(),
             module_loader: None,
             resolution_failed: false,

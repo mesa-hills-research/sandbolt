@@ -356,7 +356,7 @@ fn resume(ctx: &mut ExecCtx<'_, '_>, id: CoroId, mode: u16, input: Value) -> JsR
     let result = (|| {
         if throw {
             ctx.throw_value(input, false);
-            ctx.runtime.vm.thrown_frames = super::capture_frames(ctx);
+            super::capture_frames(ctx);
             if !call::unwind(ctx, depth)? {
                 return Err(Abrupt::Thrown);
             }

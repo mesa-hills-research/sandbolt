@@ -2595,6 +2595,90 @@ fn rethrow_keeps_error_creation_frames() {
 }
 
 #[test]
+fn a_throw_keeps_the_innermost_frames_with_names_cut_short() {
+    let limits = EngineLimits {
+        heap_bytes: 32 << 20,
+        stack_bytes: 8 << 20,
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let options = EvalOptions {
+        filename: "a".repeat(3000),
+        ..Default::default()
+    };
+    let Err(EngineError::Thrown(exception)) = engine.eval(
+        "function f(n) { if (n == 0) throw 1; f(n - 1) }\n\
+         Object.defineProperty(f, 'name', { value: '\\u{1F600}'.repeat(100000) });\n\
+         f(100)",
+        options,
+    ) else {
+        panic!("expected a throw");
+    };
+    let frames = exception.frames;
+    assert_eq!(frames.len(), 64);
+    for frame in &frames {
+        assert_eq!(frame.line, 1);
+        assert_eq!(frame.file, "a".repeat(1024));
+        assert_eq!(frame.function, "\u{1F600}".repeat(512));
+    }
+}
+
+#[test]
+fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
+    use std::time::{Duration, Instant};
+
+    let limits = EngineLimits {
+        heap_bytes: 64 << 20,
+        stack_bytes: 16 << 20,
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let started = Instant::now();
+    let caught = engine.eval_to_string(
+        "function f(n) {\n\
+             if (n > 0) return f(n - 1);\n\
+             let caught = 0;\n\
+             for (let i = 0; i < 2000; i++) { try { throw i } catch { caught++ } }\n\
+             return caught;\n\
+         }\n\
+         Object.defineProperty(f, 'name', { value: 'f'.repeat(100) });\n\
+         f(5000)",
+        EvalOptions::default(),
+    );
+    assert_eq!(caught, Ok("2000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
+    let limits = EngineLimits {
+        heap_bytes: 8 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let collections = engine.runtime().heap().collection_count();
+    let Err(EngineError::Thrown(exception)) = engine.eval(
+        "var holder = { f() { throw 1 } };\n\
+         Object.defineProperty(holder.f, 'name', { value: ['made', 'late'].join(' ') });\n\
+         var iterator = {\n\
+             [Symbol.iterator]() { return this },\n\
+             next() { return { done: false, value: 0 } },\n\
+             return() { holder = null; for (let i = 0; i < 200000; i++) [i]; return {} },\n\
+         };\n\
+         for (var x of iterator) holder.f();",
+        EvalOptions::default(),
+    ) else {
+        panic!("expected a throw");
+    };
+    assert!(engine.runtime().heap().collection_count() > collections);
+    let names: Vec<_> = exception
+        .frames
+        .iter()
+        .map(|f| f.function.as_str())
+        .collect();
+    assert_eq!(names, ["made late", ""]);
+}
+
+#[test]
 fn direct_calls_restore_the_receiver_and_close_captured_slots() {
     assert_eq!(
         run(r#"

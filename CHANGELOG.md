@@ -21,9 +21,12 @@
 
 - Running out of memory ends the call with `EngineError::OutOfMemory`, as an interrupt ends it, so a script can no longer catch the error and carry on. `EngineBuilder::catchable_out_of_memory(true)` keeps the catchable `InternalError: out of memory`.
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
+- A thrown value that isn't an `Error` carries the innermost 64 frames in `Exception::frames`, where it carried every frame. An `Error` still carries as many as `Error.stackTraceLimit` keeps.
+- File and function names in a `Frame` are cut to 1024 UTF-16 units.
 
 ### Fixes
 
+- A throw records at most 64 frames, each a code position and a name, and makes text of them only for an error that reaches the host. Every throw used to copy all active frames with their function names into memory the heap cap didn't count, so a deep throw from a function with a long name could take gigabytes, and a throw caught deep in the stack took time in proportion to the depth.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 
 ## 0.2.0 (2026-12-02)

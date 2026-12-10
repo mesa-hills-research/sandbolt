@@ -54,7 +54,9 @@ pub(crate) use load::Origin;
 pub(crate) use coroutines::resume_generator;
 pub(crate) use objects::brand_key;
 
-pub(crate) use stack::{capture_frames, capture_stop, capture_throw, native_stack, saved_frames};
+pub(crate) use stack::{
+    capture_frames, capture_stop, capture_throw, native_stack, saved_frames, take_thrown_frames,
+};
 
 impl<'s> ExecCtx<'_, 's> {
     pub fn function_source(&mut self, function: Handle<'s>) -> JsResult<Option<Handle<'s>>> {
