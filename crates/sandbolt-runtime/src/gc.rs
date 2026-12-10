@@ -508,7 +508,8 @@ mod tests {
 
     use super::*;
     use crate::EngineLimits;
-    use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::embed::{ModuleLoader, ModuleSource};
     use crate::ledger::AllocError;
     use crate::ops::weak::{new_weak_map, weak_map_set};
 
@@ -558,11 +559,8 @@ mod tests {
     struct AnyModule;
 
     impl ModuleLoader for AnyModule {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            Ok(ResolvedModule::Source {
-                name: request.specifier().to_owned(),
-                source: "export default 1;".to_owned(),
-            })
+        fn load(&self, _: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            Ok(ModuleSource::js("export default 1;"))
         }
     }
 
