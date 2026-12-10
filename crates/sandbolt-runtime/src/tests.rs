@@ -1374,3 +1374,23 @@ fn eval_inside_callbacks_parses_within_the_stack_they_leave() {
         .join()
         .unwrap();
 }
+
+fn panics<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    panic!("example host panic");
+}
+static PANICS_NATIVE: [NativeFn; 1] = [panics];
+
+#[test]
+fn a_panic_in_host_code_leaves_no_native_stack_base() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&PANICS_NATIVE);
+    let realm = runtime.default_realm();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.with_scope(realm, |ctx| {
+            let native = ctx.new_native(NativeFnId(0), false).unwrap();
+            let _ = call::call(ctx, native, native, Args::empty());
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(runtime.vm.native_base, None);
+}
