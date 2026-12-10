@@ -3408,6 +3408,36 @@ fn the_lexical_binding_analysis_polls_for_a_stop() {
     assert_eq!(ledger.used_bytes(), base);
 }
 
+/// Making a long function's fast program polls for a stop on each pass over
+/// its code, and a short function's doesn't tick at all.
+#[test]
+fn making_a_fast_program_polls_in_proportion_to_the_code() {
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let compile = |body: &str, stop: bool| {
+        let polls = crate::tests::Shared::new(0usize);
+        let counted = polls.clone();
+        let mut interrupts = crate::vm::Interrupts::new();
+        interrupts.set_handler(Some(Box::new(move || {
+            counted.set(counted.get() + 1);
+            stop
+        })));
+        let script = format!("function f(x) {{ {body} return x; }}");
+        let (program, instructions, _) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+        (program.map(drop), instructions, polls.get())
+    };
+    let long = "x += 1;".repeat(512);
+    let (stopped, instructions, polls) = compile(&long, true);
+    assert!(instructions > 3000, "{instructions}");
+    assert_eq!(stopped, Err(crate::ledger::AllocError::Interrupted));
+    assert_eq!(polls, 1);
+    let (made, _, polls) = compile(&long, false);
+    assert_eq!(made, Ok(()));
+    assert!(polls >= 1, "{polls}");
+    let (made, instructions, polls) = compile("x += 1;", false);
+    assert!(instructions < 256, "{instructions}");
+    assert_eq!((made, polls), (Ok(()), 0));
+}
+
 /// Where a binding may be uninitialized, reading or writing it still throws.
 #[test]
 fn bindings_that_may_be_uninitialized_keep_their_checks() {

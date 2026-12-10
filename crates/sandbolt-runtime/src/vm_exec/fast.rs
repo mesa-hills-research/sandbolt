@@ -804,6 +804,18 @@ impl FastProgram {
             pc += size(pc).1;
             count += 1;
         }
+        // Each pass over the code counts a tick for every 256 instructions
+        // toward the next poll, so a short function's passes don't tick.
+        let weight = u32::try_from(count / 256)
+            .unwrap_or(u32::MAX)
+            .min(crate::vm::INTERRUPT_TICKS);
+        let pass = |interrupts: &mut Interrupts| {
+            if weight != 0 && interrupts.tick(weight) {
+                return Err(AllocError::Interrupted);
+            }
+            Ok(())
+        };
+        pass(interrupts)?;
         let mut charge =
             HeapCharge::new(ledger, work_bytes(count, usize::from(function.var_count))?)?;
         let mut raw: Vec<(u32, Instruction)> = Vec::new();
@@ -815,6 +827,7 @@ impl FastProgram {
             raw.push((pc as u32, inst));
             pc += len;
         }
+        pass(interrupts)?;
         // (`get_loc` and `put_loc` are the size of their checked forms, so
         // the program counters stay as they are.)
         let unchecked = initialized_checks(function, &raw, &mut charge, interrupts)?;
@@ -854,6 +867,8 @@ impl FastProgram {
             mark_pc(handler.end_pc, &mut is_target);
             mark_pc(handler.handler_pc, &mut is_target);
         }
+
+        pass(interrupts)?;
 
         // Count local references to prove temporary slots from `x++`/`x--` are dead.
         let mut local_refs = filled(usize::from(function.var_count), 0u32)?;
@@ -897,6 +912,8 @@ impl FastProgram {
                 .get(var_idx)
                 .is_some_and(|v| v.name == UnitAtom::NONE && !v.captured)
         };
+
+        pass(interrupts)?;
 
         // Pass 2: normalize Set*+Drop -> Put* and dead-temp PostInc/PostDec -> Inc*/Dec*.
         let mut mid: Vec<MidInsn> = Vec::new();
@@ -1125,6 +1142,8 @@ impl FastProgram {
             });
             i += 1;
         }
+
+        pass(interrupts)?;
 
         // Pass 3: superinstruction fusion + direct IC slot assignment.
         let mut ops: Vec<FastOp> = Vec::new();
@@ -1861,6 +1880,7 @@ impl FastProgram {
             m += 1;
         }
         orig_pcs.push(bytes.len() as u32);
+        pass(interrupts)?;
 
         // Pass 4: patch all branch targets from byte PC -> FastOp instruction index.
         for (ip, target_pc) in jump_fixups {
@@ -1898,6 +1918,8 @@ impl FastProgram {
                 _ => unreachable!(),
             }
         }
+
+        pass(interrupts)?;
 
         // Charge and move into TrackedVecs.
         let tracked_ops = TrackedVec::from_slice(ledger, &ops)?;
