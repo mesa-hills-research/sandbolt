@@ -1,18 +1,30 @@
 //! Modules the host evaluates by name, from source or compiled.
 
 use super::*;
+use crate::embed::Module;
 
 /// A module the host started: the promise its top-level await settles,
 /// while it runs, and its namespace.
 type Started = (Option<Persistent>, Persistent);
 
-/// A module compiled for the host. Compiling runs no JavaScript, so the
-/// call ends at no checkpoint, and the jobs wait for the module's body.
-struct Compiled(Result<(ProgramImage, SourceText), EvalFailure>);
+/// A module the host evaluates.
+pub(crate) enum ModuleCode<'a> {
+    /// Source to compile within the heap cap as the module `name`.
+    Source { name: &'a str, source: &'a str },
+    /// A module compiled beforehand, under the name it compiled with.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the code input of Engine::eval takes a Module")
+    )]
+    Compiled(&'a Module),
+}
 
-impl Outcome for Compiled {
-    fn stopped(self, error: EngineError) -> Self {
-        Self(self.0.stopped(error))
+impl ModuleCode<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Source { name, .. } => name,
+            Self::Compiled(module) => module.name(),
+        }
     }
 }
 
@@ -36,41 +48,28 @@ impl JsEngine {
         }
     }
 
-    /// Compiles `source` as the module `name` within the room the heap cap
-    /// leaves. A held name fails first, so it fails the same way whatever
-    /// the source holds.
-    pub(crate) fn compile_module(
-        &mut self,
-        name: &str,
-        source: &str,
-    ) -> Result<(ProgramImage, SourceText), EngineError> {
-        let options = EvalOptions {
-            filename: name.to_owned(),
-            module: true,
-            ..EvalOptions::default()
-        };
-        let compiled = self.entry(|engine| {
-            Compiled((|| {
-                engine.begin_eval()?;
-                engine.refuse_held_module(name)?;
-                engine.compile_within_cap(source, &options)
-            })())
-        });
-        compiled.0.map_err(|failure| failure.error)
-    }
-
-    /// Runs a compiled module under the name it compiled with, unless the
-    /// engine holds that name, and keeps what the host reads once it
-    /// finishes.
-    pub(crate) fn start_module(
-        &mut self,
-        image: &ProgramImage,
-        source: &SourceText,
-    ) -> Result<Started, EngineError> {
-        let name = &source.filename;
+    /// Runs a module in one host call. A held name fails first, so it fails
+    /// the same way whatever the source holds. Source compiles next, and
+    /// then the module runs, and the call ends at one checkpoint however
+    /// far it got.
+    pub(crate) fn start_module(&mut self, code: ModuleCode<'_>) -> Result<Started, EngineError> {
         self.entry(|engine| {
             engine.begin_eval()?;
-            engine.refuse_held_module(name)?;
+            engine.refuse_held_module(code.name())?;
+            let compiled;
+            let (image, source) = match code {
+                ModuleCode::Source { name, source } => {
+                    let options = EvalOptions {
+                        filename: name.to_owned(),
+                        module: true,
+                        ..EvalOptions::default()
+                    };
+                    compiled = engine.compile_within_cap(source, &options)?;
+                    (&compiled.0, &compiled.1)
+                }
+                ModuleCode::Compiled(module) => module.compiled(),
+            };
+            let name = &source.filename;
             engine.run_image(image, source, |ctx, evaluation| {
                 started(ctx, name, evaluation)
             })

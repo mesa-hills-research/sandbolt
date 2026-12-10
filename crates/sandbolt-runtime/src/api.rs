@@ -26,6 +26,8 @@ use crate::embed::ModuleLoader;
 mod jobs;
 mod modules;
 
+pub(crate) use modules::ModuleCode;
+
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
     pub filename: String,

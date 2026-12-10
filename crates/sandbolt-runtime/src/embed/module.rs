@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sandbolt_bytecode::ProgramImage;
 use sandbolt_syntax::SourceText;
 
-use crate::api;
+use crate::api::{self, ModuleCode};
 use crate::atom::PropKey;
 use crate::ledger::TrackedVec;
 use crate::root::Handle;
@@ -367,6 +367,10 @@ impl Module {
     pub fn name(&self) -> &str {
         &self.0.source.filename
     }
+
+    pub(crate) fn compiled(&self) -> (&ProgramImage, &SourceText) {
+        (&self.0.image, &self.0.source)
+    }
 }
 
 impl std::fmt::Debug for Module {
@@ -432,20 +436,31 @@ impl Engine {
         source: &str,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let (image, source) = self.0.compile_module(name, source)?;
-        let module = Module(Arc::new(Compiled { image, source }));
-        self.eval_compiled_module_with(&module, read)
+        self.run_module(ModuleCode::Source { name, source }, read)
     }
 
     /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates
-    /// source: it waits for the module's top-level await and passes its
-    /// namespace to `read`.
+    /// source.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the code input of Engine::eval takes a Module")
+    )]
     pub(crate) fn eval_compiled_module_with<R>(
         &mut self,
         module: &Module,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let (pending, exports) = self.0.start_module(&module.0.image, &module.0.source)?;
+        self.run_module(ModuleCode::Compiled(module), read)
+    }
+
+    /// Runs a module, waits for its top-level await, and passes its
+    /// namespace to `read`.
+    fn run_module<R>(
+        &mut self,
+        code: ModuleCode<'_>,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
+        let (pending, exports) = self.0.start_module(code)?;
         if let Some(pending) = pending {
             self.await_promise::<()>(pending).block()?;
         }

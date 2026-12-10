@@ -213,4 +213,21 @@ fn a_module_body_runs_before_the_jobs_left_from_earlier() {
         });
     assert_eq!(initial, Ok(0));
     assert_eq!(read(&mut engine, "n"), "1");
+
+    // A module that fails to compile ends its call at the same checkpoint.
+    let resolver = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            scope.define_global("next", promise)?;
+            Ok(resolver)
+        })
+        .unwrap();
+    run(&mut engine, "next.then(() => n++);").unwrap();
+    resolver.resolve(2);
+    let broken = engine.eval_module("broken.js", "export const = ;");
+    assert!(
+        matches!(broken, Err(EngineError::Thrown(ref exception)) if exception.name == "SyntaxError"),
+        "{broken:?}"
+    );
+    assert_eq!(read(&mut engine, "n"), "2");
 }
