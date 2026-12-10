@@ -24,8 +24,14 @@ fn shim() -> PathBuf {
         .join("sandbolt-reprl")
 }
 
-/// Gives the shim short limits, so the late and hung runs end quickly.
+/// Gives the shim short limits, so the late and hung runs end quickly, and
+/// none of the caller's shim settings or coverage region.
 fn with_limits(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if name == "SHM_ID" || name.to_string_lossy().starts_with("SANDBOLT_REPRL_") {
+            command.env_remove(name);
+        }
+    }
     command
         .env("SANDBOLT_REPRL_DEADLINE_MS", "100")
         .env("SANDBOLT_REPRL_GRACE_MS", "300")
@@ -169,10 +175,11 @@ impl Fuzzilli {
         File::create(path("fuzzout")).unwrap();
         // dash reads `100<` as an argument, so this takes bash.
         let mut command = Command::new("bash");
+        with_limits(&mut command);
         if let Some(id) = shm {
             command.env("SHM_ID", id);
         }
-        let child = with_limits(&mut command)
+        let child = command
             .arg("-c")
             .arg(r#"exec "$0" --reprl 100<"$1" 101>"$2" 102<"$3" 103>>"$4""#)
             .arg(shim())
