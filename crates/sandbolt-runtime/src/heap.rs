@@ -290,9 +290,7 @@ impl Heap {
         &mut self,
         first: &mut Option<Box<dyn std::any::Any + Send>>,
     ) {
-        if let Some(payload) = self.state.clear() {
-            crate::panics::keep_first(first, payload);
-        }
+        self.state.clear(first);
         self.objects.remove_where(
             |object| object.data.runs_host_code(),
             |object| crate::host::release_host_object(object, first),

@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -662,7 +663,10 @@ pub(crate) struct Interrupts {
     /// The handles' generation shifted left by one, with the low bit set
     /// while a request stands.
     requests: Option<Arc<AtomicU64>>,
-    panic: Option<Box<dyn Any + Send>>,
+    /// The first host panic of the call, kept for the gate to resume. It's
+    /// a cell, so code that holds only a shared borrow, such as a tracer,
+    /// stores a panic here the moment it catches it.
+    panic: Cell<Option<Box<dyn Any + Send>>>,
     /// The message of a panic in the engine's own code during this call,
     /// which poisons the engine as the call ends.
     fault: Option<String>,
@@ -688,7 +692,7 @@ impl Interrupts {
         Self {
             handler: None,
             requests: None,
-            panic: None,
+            panic: Cell::new(None),
             fault: None,
             raised: None,
             deadline: None,
@@ -823,7 +827,7 @@ impl Interrupts {
     /// script. The first panic is the one that resumes. A later one is
     /// forgotten, since dropping it would run the host's code.
     pub(crate) fn keep_panic(&mut self, payload: Box<dyn Any + Send>) {
-        crate::panics::keep_first(&mut self.panic, payload);
+        crate::panics::keep_first(self.panic.get_mut(), payload);
         self.raise();
     }
 
@@ -838,6 +842,17 @@ impl Interrupts {
 
     pub(crate) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
         self.panic.take()
+    }
+
+    /// Where a host panic is kept, for code that holds only a shared
+    /// borrow of the engine.
+    pub(crate) fn kept(&self) -> &Cell<Option<Box<dyn Any + Send>>> {
+        &self.panic
+    }
+
+    /// Where a host panic is kept.
+    pub(crate) fn kept_mut(&mut self) -> &mut Option<Box<dyn Any + Send>> {
+        self.panic.get_mut()
     }
 
     /// Records a panic in the engine's own code, which the gate turns into

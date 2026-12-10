@@ -33,8 +33,11 @@ pub(crate) struct Collecting(());
 /// Marks the JavaScript values kept in host data during collection.
 pub struct Tracer<'h> {
     heap: &'h Heap,
-    /// The first panic of host data's `trace`, which abandons the marking.
-    panic: Cell<Option<Box<dyn Any + Send>>>,
+    /// Where the engine keeps a host panic, which a panic of host data's
+    /// `trace` goes to at once.
+    kept: &'h Cell<Option<Box<dyn Any + Send>>>,
+    /// Whether host data's `trace` panicked, which abandons the marking.
+    panicked: Cell<bool>,
     /// The last of the weak map rows whose keys were marked after the rows waited for them.
     /// The rows form a ring through their links.
     released: Cell<Option<Row>>,
@@ -161,9 +164,10 @@ impl Tracer<'_> {
     }
 
     pub(crate) fn keep_panic(&self, payload: Box<dyn Any + Send>) {
-        let mut first = self.panic.take();
+        let mut first = self.kept.take();
         crate::panics::keep_first(&mut first, payload);
-        self.panic.set(first);
+        self.kept.set(first);
+        self.panicked.set(true);
     }
 
     pub(crate) fn key(&self, key: PropKey) {
@@ -306,7 +310,8 @@ impl Runtime {
         let trace_panic = {
             let tracer = Tracer {
                 heap,
-                panic: Cell::new(None),
+                kept: self.vm.interrupts.kept(),
+                panicked: Cell::new(false),
                 released: Cell::new(None),
             };
             self.vm.stack.trace(&tracer);
@@ -390,9 +395,9 @@ impl Runtime {
                     break;
                 }
             }
-            tracer.panic.into_inner()
+            tracer.panicked.get()
         };
-        if let Some(payload) = trace_panic {
+        if trace_panic {
             // Host data that panicked while tracing may have left values
             // unmarked, so this collection frees nothing.
             macro_rules! unmark_all {
@@ -400,7 +405,7 @@ impl Runtime {
             }
             heap_arenas!(unmark_all);
             heap.ledger.after_collection(0);
-            self.vm.interrupts.keep_panic(payload);
+            self.vm.interrupts.raise();
             return;
         }
         #[cfg(any(test, feature = "internal"))]
@@ -426,19 +431,22 @@ impl Runtime {
                 }
             }
         }
-        // Host finalizers run here, each under its own catch.
-        let mut finalizer_panic = None;
+        // Host finalizers run here, each under its own catch, and a panic
+        // goes where the engine keeps one at once.
+        let kept = self.vm.interrupts.kept_mut();
+        let earlier = kept.is_some();
         heap.objects.sweep_with(|object| {
             if object.data.runs_host_code() {
-                crate::host::release_host_object(object, &mut finalizer_panic);
+                crate::host::release_host_object(object, kept);
             }
         });
+        let finalizer_panicked = !earlier && kept.is_some();
         macro_rules! sweep_rest {
             (objects, $($arena:ident),+ $(,)?) => { $( heap.$arena.sweep(); )+ };
         }
         heap_arenas!(sweep_rest);
-        if let Some(payload) = finalizer_panic {
-            self.vm.interrupts.keep_panic(payload);
+        if finalizer_panicked {
+            self.vm.interrupts.raise();
         }
 
         let mut registrations = 0;

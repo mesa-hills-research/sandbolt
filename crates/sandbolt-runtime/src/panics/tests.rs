@@ -1216,3 +1216,26 @@ fn giving_back_host_datas_charge_is_engine_code() {
     assert_eq!(collected, Err(internal(PanicPoint::CellCharge)));
     assert_eq!(drops.load(Relaxed), 1);
 }
+
+#[test]
+fn a_host_drop_panic_resumes_first_when_the_engine_faults_right_after() {
+    let thrown = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut engine = Engine::new().unwrap();
+    let data = Finalized {
+        drops: drops.clone(),
+        panics_with: Some(Token(thrown.clone())),
+    };
+    engine
+        .scope(|scope| {
+            scope.new_host_object(data)?;
+            Ok(())
+        })
+        .unwrap();
+    // The cell's charge faults as soon as the host's data has dropped.
+    panic_at(Some(PanicPoint::CellCharge));
+    let collected = catch_unwind(AssertUnwindSafe(|| engine.collect_garbage()));
+    assert!(Arc::ptr_eq(&token(collected.unwrap_err()), &thrown));
+    assert_eq!(drops.load(Relaxed), 1);
+    assert_eq!(engine.run("1"), Err(internal(PanicPoint::CellCharge)));
+}

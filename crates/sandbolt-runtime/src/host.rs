@@ -279,9 +279,10 @@ pub(crate) trait HostCell: Send {
     fn data(&self) -> &dyn Any;
     fn data_mut(&mut self) -> &mut dyn Any;
     fn trace(&self, tracer: &Tracer<'_>);
-    /// Drops the host's value under a catch of its own, handing back its
-    /// panic, and then the cell's charge, which is the engine's.
-    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>>;
+    /// Drops the host's value under a catch of its own, keeping its panic
+    /// in `first` at once, and then the cell's charge, which is the
+    /// engine's.
+    fn release(self: Box<Self>, first: &mut Option<Box<dyn Any + Send>>);
 }
 
 struct HostCellInner<T> {
@@ -315,11 +316,12 @@ impl<T: HostData> HostCell for [HostCellInner<T>; 1] {
         }
     }
 
-    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>> {
+    fn release(self: Box<Self>, first: &mut Option<Box<dyn Any + Send>>) {
         let [HostCellInner { value, _charge }] = *self;
-        let dropped = crate::panics::host(move || drop(value));
+        if let Err(payload) = crate::panics::host(move || drop(value)) {
+            crate::panics::keep_first(first, payload);
+        }
         drop(_charge);
-        dropped.err()
     }
 }
 
@@ -342,9 +344,11 @@ impl<T: HostData> HostCell for StateCell<T> {
         }
     }
 
-    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>> {
+    fn release(self: Box<Self>, first: &mut Option<Box<dyn Any + Send>>) {
         let StateCell(value) = *self;
-        crate::panics::host(move || drop(value)).err()
+        if let Err(payload) = crate::panics::host(move || drop(value)) {
+            crate::panics::keep_first(first, payload);
+        }
     }
 }
 
@@ -376,16 +380,12 @@ impl EngineState {
             .find_map(|cell| cell.data_mut().downcast_mut())
     }
 
-    /// Drops every state, each under its own catch, and returns the first
-    /// panic.
-    pub(crate) fn clear(&mut self) -> Option<Box<dyn Any + Send>> {
-        let mut first = None;
+    /// Drops every state, each under its own catch, keeping the first
+    /// panic in `first`.
+    pub(crate) fn clear(&mut self, first: &mut Option<Box<dyn Any + Send>>) {
         for cell in self.0.drain(..) {
-            if let Some(payload) = cell.release() {
-                crate::panics::keep_first(&mut first, payload);
-            }
+            cell.release(first);
         }
-        first
     }
 }
 
@@ -401,10 +401,11 @@ impl Trace for EngineState {
 pub struct HostBox(Box<dyn HostCell>);
 
 impl HostBox {
-    /// Drops the host's value under a catch of its own, handing back its
-    /// panic, and then the cell's charge, which is the engine's.
-    pub(crate) fn release(self) -> Option<Box<dyn Any + Send>> {
-        self.0.release()
+    /// Drops the host's value under a catch of its own, keeping its panic
+    /// in `first` at once, and then the cell's charge, which is the
+    /// engine's.
+    pub(crate) fn release(self, first: &mut Option<Box<dyn Any + Send>>) {
+        self.0.release(first);
     }
 
     /// Charges and allocates a cell for `value`. On failure the value comes
@@ -526,8 +527,8 @@ pub(crate) fn release_host_object(mut object: JsObject, first: &mut Option<Box<d
     {
         crate::panics::keep_first(first, payload);
     }
-    if let Some(payload) = data.and_then(HostBox::release) {
-        crate::panics::keep_first(first, payload);
+    if let Some(data) = data {
+        data.release(first);
     }
 }
 
