@@ -6,7 +6,7 @@ use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::{Abrupt, Value, ValueKind};
 
 /// An error while working with values in a [`Scope`]. A throw leaves a
-/// JavaScript value that the host can take with [`Scope::take_exception`].
+/// JavaScript value that the host can take with [`Scope::catch`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct JsError(pub(crate) Abrupt);
 
