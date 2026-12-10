@@ -2151,6 +2151,30 @@ fn a_compiled_script_reports_errors_as_eval_does() {
 }
 
 #[test]
+fn a_compiled_module_imports_through_the_loader() {
+    let source = "import { build } from 'host:values'; export const built = build;";
+    let module = Module::compile("main.js", source).unwrap();
+    let loader = std::sync::Arc::new(HostModules::new());
+    let mut builds = Vec::new();
+    for _ in 0..2 {
+        let mut engine = module_engine(loader.clone());
+        let exports: Persistent = engine.eval(&module).unwrap();
+        let built = engine.scope(|scope| {
+            let exports = scope.load(&exports)?;
+            scope.get::<u32>(exports, "built")
+        });
+        builds.push(built.unwrap());
+        let again = engine.run(module.clone());
+        assert!(matches!(again, Err(EngineError::Failed(_))), "{again:?}");
+        let text =
+            engine.eval_to_string("import('main.js').then(ns => globalThis.seen = ns.built); 1");
+        assert_eq!(text, Ok("1".into()));
+        assert_eq!(engine.eval::<u32>("seen"), Ok(builds[builds.len() - 1]));
+    }
+    assert_eq!(builds, [1, 2]);
+}
+
+#[test]
 fn a_compiled_module_runs_in_many_engines_once_each() {
     let source = "import { build } from 'host:values'; export const built = build;";
     let module = Module::compile("main.js", source).unwrap();

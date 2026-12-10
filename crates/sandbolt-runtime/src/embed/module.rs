@@ -319,14 +319,24 @@ impl<'s> ModuleExports<'s> {
 /// Its name is fixed as it compiles, since the name is the module's
 /// identity in an engine and the referrer of its imports. Compiling needs
 /// no engine, and each engine that evaluates the module loads it into its
-/// own heap, which counts toward that engine's cap. An engine that already
-/// holds the name refuses it, as [`Engine::eval_module`] refuses source.
+/// own heap, which counts toward that engine's cap. An engine evaluates it
+/// with [`Engine::run`], [`Engine::eval`] or [`Engine::eval_with`], which
+/// read its namespace object, and refuses it when it already holds the
+/// name, as [`Engine::eval_module`] refuses source.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{EngineError, Module};
+/// use sandbolt_runtime::embed::{Engine, EngineError, Module};
 ///
 /// let rules = Module::compile("rules.js", "export const fee = (n) => n * 0.02;").unwrap();
 /// assert_eq!(rules.name(), "rules.js");
+/// for _ in 0..2 {
+///     let mut engine = Engine::new().unwrap();
+///     let fee = engine.eval_with(&rules, |scope, exports| {
+///         let fee = scope.get(exports, "fee")?;
+///         scope.call::<f64>(fee, (), (500,))
+///     });
+///     assert_eq!(fee, Ok(10.0));
+/// }
 ///
 /// let error = Module::compile("broken.js", "export const = 1;").unwrap_err();
 /// let EngineError::Thrown(exception) = error else { unreachable!() };
@@ -437,10 +447,6 @@ impl Engine {
 
     /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates
     /// source.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the code input of Engine::eval takes a Module")
-    )]
     pub(crate) fn eval_compiled_module_with<R>(
         &mut self,
         module: &Module,

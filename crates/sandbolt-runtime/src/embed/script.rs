@@ -58,13 +58,6 @@ impl Source {
         self.options.annex_b = annex_b;
         self
     }
-
-    /// Evaluates the text as a module, until `Engine::eval_module` replaces it.
-    #[doc(hidden)]
-    pub fn module(mut self, module: bool) -> Self {
-        self.options.module = module;
-        self
-    }
 }
 
 impl From<&str> for Source {
@@ -164,6 +157,7 @@ mod sealed {
     pub enum Code<'a> {
         Text(&'a str, Option<&'a crate::api::EvalOptions>),
         Compiled(&'a Script),
+        Module(&'a crate::embed::Module),
     }
 
     pub trait Sealed {
@@ -211,11 +205,25 @@ mod sealed {
             Code::Compiled(self)
         }
     }
+
+    impl Sealed for &crate::embed::Module {
+        fn code(&self) -> Code<'_> {
+            Code::Module(self)
+        }
+    }
+
+    impl Sealed for crate::embed::Module {
+        fn code(&self) -> Code<'_> {
+            Code::Module(self)
+        }
+    }
 }
 
 /// What [`Engine::run`], [`Engine::eval`] and [`Engine::eval_with`] take:
-/// source text as a `&str` or a `String`, a [`Source`], or a compiled
-/// [`Script`]. The trait is sealed.
+/// source text as a `&str` or a `String`, a [`Source`], a compiled
+/// [`Script`], or a compiled [`Module`](crate::embed::Module). A module runs
+/// as [`Engine::eval_module_with`] runs one, and its result is the namespace
+/// object that holds its exports. The trait is sealed.
 pub trait Code: sealed::Sealed {}
 
 impl<T: sealed::Sealed> Code for T {}
@@ -282,6 +290,7 @@ impl Engine {
                 self.0
                     .execute_compiled(&compiled.image, &compiled.source, read)
             }
+            sealed::Code::Module(module) => self.eval_compiled_module_with(module, read),
         }
     }
 

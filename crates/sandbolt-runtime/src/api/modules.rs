@@ -12,10 +12,6 @@ pub(crate) enum ModuleCode<'a> {
     /// Source to compile within the heap cap as the module `name`.
     Source { name: &'a str, source: &'a str },
     /// A module compiled beforehand, under the name it compiled with.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the code input of Engine::eval takes a Module")
-    )]
     Compiled(&'a Module),
 }
 
