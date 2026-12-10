@@ -608,18 +608,48 @@ pub(crate) const INTERRUPT_TICKS: u32 = 1000;
 /// toward [`INTERRUPT_TICKS`], since each costs many backward jumps.
 pub(crate) const HEAVY_TICKS: u32 = 50;
 
+/// Why a running script stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// The interrupt handler, an interrupt handle or a host panic.
+    Interrupt,
+    /// The engine's deadline passed.
+    Deadline,
+    /// The heap cap or the system allocator refused memory, and the engine
+    /// ends the call rather than throw an error a script could catch.
+    OutOfMemory,
+}
+
+impl Stop {
+    /// What the host call that stopped returns, with where the script was.
+    pub(crate) fn error(self, frames: Vec<crate::Frame>) -> crate::EngineError {
+        match self {
+            Self::Interrupt => crate::EngineError::Interrupted { frames },
+            Self::Deadline => crate::EngineError::DeadlineExceeded { frames },
+            Self::OutOfMemory => crate::EngineError::OutOfMemory { frames },
+        }
+    }
+}
+
 /// What stops a running script: the host's interrupt handler, a request
-/// through an [`crate::api::InterruptHandle`], and a host panic waiting to
-/// be resumed. Once one of them stops the script, every poll reports it
-/// until the next entry point, so the stop passes through host code that
-/// would swallow it.
+/// through an [`crate::api::InterruptHandle`], the engine's deadline, and a
+/// host panic waiting to be resumed. Once one of them stops the script,
+/// every poll reports it until the next entry point, so the stop passes
+/// through host code that would swallow it. The engine's clock lives here
+/// too, since the deadline is judged on it at each poll.
 pub(crate) struct Interrupts {
     handler: Option<crate::api::InterruptHandler>,
     /// The handles' generation shifted left by one, with the low bit set
     /// while a request stands.
     requests: Option<Arc<AtomicU64>>,
     panic: Option<Box<dyn Any + Send>>,
-    raised: bool,
+    raised: Option<Stop>,
+    /// When calls stop, in the engine's time, until the host clears it.
+    deadline: Option<Duration>,
+    /// The host's clock, when it gave one, else the standard library's.
+    clock: Option<Box<dyn crate::embed::Clock>>,
+    /// The engine's own monotonic time, measured from the clock's.
+    timeline: Timeline,
     /// Whether polls can report a stop, so ticks are counted at all.
     active: bool,
     /// Ticks left before [`Interrupts::tick`] polls.
@@ -636,7 +666,10 @@ impl Interrupts {
             handler: None,
             requests: None,
             panic: None,
-            raised: false,
+            raised: None,
+            deadline: None,
+            clock: None,
+            timeline: Timeline::default(),
             active: false,
             ticks: INTERRUPT_TICKS,
             running: false,
@@ -644,14 +677,17 @@ impl Interrupts {
     }
 
     fn refresh(&mut self) {
-        self.active = self.handler.is_some() || self.requests.is_some() || self.raised;
+        self.active = self.handler.is_some()
+            || self.requests.is_some()
+            || self.raised.is_some()
+            || self.deadline.is_some();
         // A new source of stops is polled at the next tick.
         self.ticks = 1;
     }
 
     pub(crate) fn set_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
         self.handler = handler;
-        self.raised = false;
+        self.raised = None;
         self.refresh();
     }
 
@@ -680,8 +716,8 @@ impl Interrupts {
     /// Forgets that the last run was stopped, as an entry point starts. A
     /// standing request still stops the new run.
     pub(crate) fn begin(&mut self) {
-        if self.raised {
-            self.raised = false;
+        if self.raised.is_some() {
+            self.raised = None;
             self.refresh();
         }
     }
@@ -706,7 +742,7 @@ impl Interrupts {
     /// Whether the code a host call runs must stop.
     #[inline]
     pub(crate) fn stopping(&self) -> bool {
-        self.running && self.raised
+        self.running && self.raised.is_some()
     }
 
     /// Polls once a full collection has finished, while a host call runs
@@ -730,13 +766,23 @@ impl Interrupts {
     /// Whether a stop was reported since the last entry point.
     #[inline]
     pub(crate) fn raised(&self) -> bool {
+        self.raised.is_some()
+    }
+
+    /// Why the running script stopped, if it did since the last entry point.
+    pub(crate) fn stop(&self) -> Option<Stop> {
         self.raised
     }
 
     /// Records a stop that came from elsewhere.
     pub(crate) fn raise(&mut self) {
-        if !self.raised {
-            self.raised = true;
+        self.raise_for(Stop::Interrupt);
+    }
+
+    /// Records a stop and why, unless one was already recorded.
+    pub(crate) fn raise_for(&mut self, stop: Stop) {
+        if self.raised.is_none() {
+            self.raised = Some(stop);
             self.refresh();
         }
     }
@@ -772,7 +818,7 @@ impl Interrupts {
     /// earlier stop counts at once, and the handler is ticked as for a call,
     /// so a costly handler isn't asked after every short host call.
     pub(crate) fn after_host(&mut self) -> bool {
-        if self.raised || self.requested() {
+        if self.raised.is_some() || self.requested() {
             self.raise();
             return true;
         }
@@ -823,11 +869,117 @@ impl Interrupts {
         if !self.active {
             return false;
         }
-        let stop = self.raised || self.requested() || self.ask_handler();
-        if stop {
-            self.raise();
+        if self.raised.is_some() {
+            return true;
         }
-        stop
+        let stop = if self.requested() {
+            Some(Stop::Interrupt)
+        } else if self.past_deadline() {
+            Some(Stop::Deadline)
+        } else if self.ask_handler() {
+            Some(Stop::Interrupt)
+        } else {
+            None
+        };
+        // A panic in the clock or the handler has raised its own stop.
+        if let Some(stop) = stop {
+            self.raise_for(stop);
+        }
+        stop.is_some()
+    }
+
+    /// Whether the deadline has passed on the engine's clock.
+    fn past_deadline(&mut self) -> bool {
+        let Some(deadline) = self.deadline else {
+            return false;
+        };
+        let clock: &mut dyn crate::embed::Clock = match self.clock.as_mut() {
+            Some(clock) => clock.as_mut(),
+            None => &mut crate::embed::StdClock,
+        };
+        match catch_unwind(AssertUnwindSafe(|| clock.monotonic())) {
+            Ok(reading) => self.timeline.at(reading) >= deadline,
+            Err(payload) => {
+                self.keep_panic(payload);
+                true
+            }
+        }
+    }
+
+    /// Stops calls once `after` has passed on the engine's clock, from now
+    /// until the host clears or moves it. A deadline too far off to count
+    /// is none.
+    pub(crate) fn set_deadline(&mut self, after: Duration) {
+        let now = self.engine_time().unwrap_or(self.timeline.last);
+        self.deadline = now.checked_add(after);
+        self.refresh();
+    }
+
+    pub(crate) fn clear_deadline(&mut self) {
+        self.deadline = None;
+        self.refresh();
+    }
+
+    /// Reads the clock, or the standard library's without one. While code
+    /// runs, the clock is host code, so a panic in it stops the script and
+    /// resumes in the host. Otherwise a panic unwinds to the host's call.
+    pub(crate) fn read_clock<R>(
+        &mut self,
+        read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
+    ) -> JsResult<R> {
+        let clock: &mut dyn crate::embed::Clock = match self.clock.as_mut() {
+            Some(clock) => clock.as_mut(),
+            None => &mut crate::embed::StdClock,
+        };
+        if !self.running {
+            return Ok(read(clock));
+        }
+        match catch_unwind(AssertUnwindSafe(|| read(clock))) {
+            Ok(value) if !self.after_host() => Ok(value),
+            Ok(_) => Err(Abrupt::Interrupted),
+            Err(payload) => {
+                self.keep_panic(payload);
+                Err(Abrupt::Interrupted)
+            }
+        }
+    }
+
+    /// Whether the engine reads the standard library's clock.
+    #[inline]
+    pub(crate) fn std_clock(&self) -> bool {
+        self.clock.is_none()
+    }
+
+    /// The engine's monotonic time: the clock's, counted from where it
+    /// stood when the engine started or took the clock, and never going
+    /// back, even if the clock does.
+    pub(crate) fn engine_time(&mut self) -> JsResult<Duration> {
+        let reading = self.read_clock(|clock| clock.monotonic())?;
+        Ok(self.timeline.at(reading))
+    }
+
+    /// Takes the clock the engine starts with, whose time starts at zero.
+    pub(crate) fn start_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
+        self.timeline = Timeline::default();
+        self.set_clock(clock);
+    }
+
+    /// Replaces the clock, or returns to the standard library's with `None`.
+    /// The engine's time goes on from the last time it read, without asking
+    /// the old clock, which may be why the host replaces it. The new clock is
+    /// read before it's in place, so a panic in it leaves the old one.
+    pub(crate) fn set_clock(&mut self, mut clock: Option<Box<dyn crate::embed::Clock>>) {
+        let base = match clock.as_mut() {
+            Some(clock) => clock.monotonic(),
+            None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
+        };
+        self.clock = clock;
+        let now = self.timeline.last;
+        self.timeline = Timeline {
+            base,
+            offset: now,
+            last: now,
+        };
     }
 
     pub(crate) fn requested(&self) -> bool {
@@ -891,19 +1043,20 @@ pub struct VmState {
     /// How many refused allocations or compiles have ended in the
     /// out-of-memory error since the engine started.
     pub(crate) oom_count: u64,
+    /// Whether running out of memory ends the call, as an interrupt does,
+    /// rather than throwing the out-of-memory error.
+    pub(crate) oom_stops: bool,
     pub(crate) stack_capture: Option<(Value, Option<Value>)>,
     pub(crate) interrupts: Interrupts,
     pub can_block: bool,
     pub limits: EngineLimits,
     pub(crate) thrown_frames: Vec<crate::Frame>,
-    pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
+    /// Where the script was when a stop reached it, for the host's error.
+    pub(crate) stop_frames: Vec<crate::Frame>,
+    pub(crate) module_loader: Option<Arc<dyn crate::embed::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,
-    /// The host's clock, when it gave one, else the standard library's.
-    pub(crate) clock: Option<Box<dyn crate::embed::Clock>>,
-    /// The engine's own monotonic time, measured from the clock's.
-    timeline: Timeline,
     /// The host's random source, when it set one, for `Math.random`.
     pub(crate) random_source: Option<crate::api::RandomSource>,
 }
@@ -920,69 +1073,32 @@ impl VmState {
             exception: None,
             oom_thrown: false,
             oom_count: 0,
+            oom_stops: false,
             stack_capture: None,
             interrupts: Interrupts::new(),
             can_block: false,
             limits,
             thrown_frames: Vec::new(),
+            stop_frames: Vec::new(),
             module_loader: None,
             resolution_failed: false,
             global_lexical_epoch: 0,
             random: crate::builtins::num_date::math::RandomStream::new(),
-            clock: None,
-            timeline: Timeline::default(),
             random_source: None,
         }
     }
 
-    /// Reads the clock, or the standard library's without one. While code
-    /// runs, the clock is host code, so a panic in it stops the script and
-    /// resumes in the host. Otherwise a panic unwinds to the host's call.
+    /// Reads the engine's clock, see [`Interrupts::read_clock`].
     pub(crate) fn read_clock<R>(
         &mut self,
         read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
     ) -> JsResult<R> {
-        let clock: &mut dyn crate::embed::Clock = match self.clock.as_mut() {
-            Some(clock) => clock.as_mut(),
-            None => &mut crate::embed::StdClock,
-        };
-        if self.interrupts.running() {
-            self.interrupts.run_host(|| read(clock))
-        } else {
-            Ok(read(clock))
-        }
+        self.interrupts.read_clock(read)
     }
 
-    /// The engine's monotonic time: the clock's, counted from where it
-    /// stood when the engine started or took the clock, and never going
-    /// back, even if the clock does.
+    /// The engine's monotonic time, see [`Interrupts::engine_time`].
     pub(crate) fn engine_time(&mut self) -> JsResult<Duration> {
-        let reading = self.read_clock(|clock| clock.monotonic())?;
-        Ok(self.timeline.at(reading))
-    }
-
-    /// Takes the clock the engine starts with, whose time starts at zero.
-    pub(crate) fn start_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        self.timeline = Timeline::default();
-        self.set_clock(clock);
-    }
-
-    /// Replaces the clock, or returns to the standard library's with `None`.
-    /// The engine's time goes on from the last time it read, without asking
-    /// the old clock, which may be why the host replaces it. The new clock is
-    /// read before it's in place, so a panic in it leaves the old one.
-    pub(crate) fn set_clock(&mut self, mut clock: Option<Box<dyn crate::embed::Clock>>) {
-        let base = match clock.as_mut() {
-            Some(clock) => clock.monotonic(),
-            None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
-        };
-        self.clock = clock;
-        let now = self.timeline.last;
-        self.timeline = Timeline {
-            base,
-            offset: now,
-            last: now,
-        };
+        self.interrupts.engine_time()
     }
 
     /// Counts a refused allocation or compile that ends in the out-of-memory

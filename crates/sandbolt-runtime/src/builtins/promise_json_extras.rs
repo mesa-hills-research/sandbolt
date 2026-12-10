@@ -20,7 +20,7 @@ mod tests;
 
 #[allow(unused_imports)]
 pub(crate) use promise::{
-    PromiseCapability, fulfill_promise, new_promise_capability, perform_promise_then,
+    PromiseCapability, fulfill_promise, mark_handled, new_promise_capability, perform_promise_then,
     promise_resolve, reject_promise,
 };
 

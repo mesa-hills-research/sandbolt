@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 /// let clock = Steps::default();
 /// let mut engine = Engine::builder().clock(clock.clone()).build().unwrap();
 /// clock.0.fetch_add(1500, Relaxed);
-/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()", Default::default());
+/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()");
 /// assert_eq!(read.unwrap(), "1700000001500,1500");
 /// ```
 pub trait Clock: Send + 'static {
@@ -60,8 +60,8 @@ impl Clock for SystemClock {
 }
 
 /// A clock that stands still at one instant, for a host that wants scripts
-/// to see no time pass. `performance.now` stays at 0, and a timeout or a
-/// deadline never comes.
+/// to see no time pass. `performance.now` stays at 0, and a positive
+/// timeout or deadline never comes, while a zero one comes at once.
 ///
 /// ```
 /// use std::time::{Duration, UNIX_EPOCH};
@@ -70,7 +70,7 @@ impl Clock for SystemClock {
 ///
 /// let noon = UNIX_EPOCH + Duration::from_secs(1_767_268_800);
 /// let mut engine = Engine::builder().clock(FixedClock::new(noon)).build().unwrap();
-/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()", Default::default());
+/// let read = engine.eval_to_string("[Date.now(), performance.now()].join()");
 /// assert_eq!(read.unwrap(), "1767268800000,0");
 /// ```
 #[derive(Clone, Copy, Debug)]

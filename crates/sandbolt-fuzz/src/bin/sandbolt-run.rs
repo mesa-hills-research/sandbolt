@@ -2,12 +2,16 @@
 //!
 //! ```sh
 //! sandbolt-run [--heap BYTES] [--stack BYTES] [--deadline-ms N] [--grace-ms N]
-//!              [--thread-stack BYTES] [--module] [--quiet] [-e SOURCE] [FILE]...
+//!              [--thread-stack BYTES] [--module] [--catchable-oom] [--quiet]
+//!              [-e SOURCE] [FILE]...
 //! ```
 //!
 //! `--thread-stack` runs the engine on a thread with that much native stack,
 //! as a host does that keeps scripts off its main thread (2 MiB is Rust's
 //! default for a spawned thread, and 1 MiB the default on wasm32).
+//!
+//! `--catchable-oom` lets the script catch the out-of-memory error, as
+//! `EngineBuilder::catchable_out_of_memory` does.
 //!
 //! The exit code is 0 when every run ended cleanly, 2 for a missed deadline
 //! and 101 for a panic. A native stack overflow kills the process with
@@ -41,6 +45,7 @@ fn main() -> ExitCode {
             "--grace-ms" => limits.grace = Duration::from_millis(number("--grace-ms") as u64),
             "--thread-stack" => thread_stack = Some(number("--thread-stack")),
             "--module" => limits.module = true,
+            "--catchable-oom" => limits.catchable_out_of_memory = true,
             "--quiet" => quiet = true,
             "-e" => {
                 let source = args.next().unwrap_or_else(|| usage("-e takes a script"));
@@ -95,7 +100,7 @@ fn run_all(sources: Vec<(String, String)>, limits: Limits, quiet: bool) -> ExitC
 fn usage(problem: &str) -> ! {
     eprintln!("sandbolt-run: {problem}");
     eprintln!(
-        "usage: sandbolt-run [--heap BYTES] [--stack BYTES] [--deadline-ms N] [--grace-ms N] [--thread-stack BYTES] [--module] [--quiet] [-e SOURCE] [FILE]..."
+        "usage: sandbolt-run [--heap BYTES] [--stack BYTES] [--deadline-ms N] [--grace-ms N] [--thread-stack BYTES] [--module] [--catchable-oom] [--quiet] [-e SOURCE] [FILE]..."
     );
     std::process::exit(64);
 }

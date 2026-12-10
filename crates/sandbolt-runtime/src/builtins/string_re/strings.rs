@@ -1654,10 +1654,10 @@ mod tests {
             }
             false
         })));
-        assert_eq!(
+        assert!(matches!(
             engine.eval("loopSlice(1000000);", EvalOptions::default()),
-            Err(EngineError::Interrupted)
-        );
+            Err(EngineError::Interrupted { .. })
+        ));
         engine.clear_interrupt();
         engine.set_interrupt_handler(None);
         assert_eq!(

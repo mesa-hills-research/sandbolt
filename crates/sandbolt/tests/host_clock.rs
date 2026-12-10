@@ -5,7 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sandbolt::{Clock, Engine, EvalOptions};
+use sandbolt::{Clock, Engine};
 
 /// Noon on 1 January 2026, standing still.
 struct Noon;
@@ -32,8 +32,8 @@ fn fixed_engine() -> Engine {
 fn runs_repeat_with_a_fixed_clock_and_random_source() {
     let source = "[new Date().toISOString(), Temporal.Now.plainDateISO().toString(), \
                   Math.floor(Math.random() * 1e6), Math.floor(Math.random() * 1e6)].join(' ')";
-    let first = fixed_engine().eval_to_string(source, EvalOptions::default());
-    let second = fixed_engine().eval_to_string(source, EvalOptions::default());
+    let first = fixed_engine().eval_to_string(source);
+    let second = fixed_engine().eval_to_string(source);
     let first = first.unwrap();
     assert!(
         first.starts_with("2026-01-01T12:00:00.000Z 2026-01-01 "),
@@ -49,6 +49,6 @@ fn date_time_format_defaults_to_the_host_clock() {
     engine.set_locale("en-US").unwrap();
     let source =
         "new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format()";
-    let text = engine.eval_to_string(source, EvalOptions::default());
+    let text = engine.eval_to_string(source);
     assert_eq!(text.unwrap(), "Jan 1, 2026");
 }
