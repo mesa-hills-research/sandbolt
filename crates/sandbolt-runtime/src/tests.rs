@@ -551,6 +551,63 @@ fn finalization_queues_cleanup_without_allocating_or_calling_javascript() {
 }
 
 #[test]
+fn registrations_follow_register_unregister_and_collection() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var registry = new FinalizationRegistry(() => {});\n\
+             var dropped = new FinalizationRegistry(() => {});\n\
+             var token = {}, kept = {};\n\
+             registry.register(kept, 1, token);\n\
+             registry.register({}, 2);\n\
+             registry.register(kept, 3);\n\
+             dropped.register(kept, 4);\n\
+             dropped.register(kept, 5);\n\
+             dropped = null;\n\
+             registry.unregister(token);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(engine.runtime().heap().registrations, 4);
+    engine.collect_garbage();
+    // The dropped registry took its entries along, and the lost target's
+    // entry became a job.
+    assert_eq!(engine.runtime().heap().registrations, 1);
+    assert_eq!(engine.runtime().queued_jobs(), 1);
+}
+
+#[test]
+fn queueing_a_job_takes_no_longer_with_many_live_objects() {
+    use std::time::{Duration, Instant};
+
+    let limits = EngineLimits {
+        heap_bytes: 256 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = crate::api::JsEngine::new(limits).unwrap();
+    let started = Instant::now();
+    let result = engine.eval_to_string(
+        "var live = [];\n\
+         for (let i = 0; i < 200000; i++) live.push({});\n\
+         var ran = 0;\n\
+         for (let i = 0; i < 5000; i++) {\n\
+             queueMicrotask(() => ran++);\n\
+             Promise.resolve(i).then(() => ran++);\n\
+         }\n\
+         live.length",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("200000".into()));
+    engine.run_jobs().unwrap();
+    let ran = engine.eval_to_string("ran", crate::api::EvalOptions::default());
+    assert_eq!(ran, Ok("10000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
 fn ropes_flatten_in_place_without_losing_surrogates() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {

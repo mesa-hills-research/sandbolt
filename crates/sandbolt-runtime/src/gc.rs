@@ -305,6 +305,7 @@ impl Runtime {
             self.vm.interrupts.keep_panic(payload);
         }
 
+        let mut registrations = 0;
         for list in [weak_maps, finalizers, other_weak] {
             heap.objects
                 .sweep_linked_mut(&collecting, list, |object, objects| {
@@ -327,11 +328,14 @@ impl Runtime {
                                     entry.token = None;
                                 }
                             }
+                            registrations += registry.entries.len();
                         }
                         _ => {}
                     }
                 });
         }
+        // The registries that died took their entries with them.
+        heap.registrations = registrations;
         heap.shapes.sweep_live_mut(&collecting, |shape, shapes| {
             shape.retain_transitions(shapes)
         });

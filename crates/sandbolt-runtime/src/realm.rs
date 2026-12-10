@@ -1036,15 +1036,13 @@ impl Runtime {
             .map(|entry| entry.0)
     }
 
+    /// Makes room in the job queue for `extra` jobs beside a cleanup job for
+    /// every registration, so a collection can queue those without
+    /// allocating.
     pub(crate) fn reserve_jobs(&mut self, extra: usize) -> AllocResult<()> {
-        let mut pending = extra;
-        for (_, object) in self.heap.objects.iter() {
-            if let ObjectData::FinalizationRegistry(registry) = &object.data {
-                pending = pending
-                    .checked_add(registry.entries.len())
-                    .ok_or(AllocError::Limit)?;
-            }
-        }
+        let pending = extra
+            .checked_add(self.heap.registrations)
+            .ok_or(AllocError::Limit)?;
         self.job_queue.try_reserve(&self.heap.ledger, pending)
     }
 

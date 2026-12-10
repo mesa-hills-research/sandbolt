@@ -241,6 +241,9 @@ pub struct Heap {
     pub(crate) persistent_roots: Arena<PersistentRoot>,
     persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
     pub(crate) kept_objects: TrackedVec<WeakKey>,
+    /// The entries of every FinalizationRegistry not yet swept, each of
+    /// which a collection may turn into a cleanup job.
+    pub(crate) registrations: usize,
     pub(crate) collections: usize,
     pub(crate) trace_epoch: u64,
     empty_shapes: EmptyShapeCache,
@@ -302,6 +305,7 @@ impl Heap {
             persistent_roots: Arena::new(),
             persistent_releases: None,
             kept_objects: TrackedVec::new(),
+            registrations: 0,
             collections: 0,
             trace_epoch: 0,
             empty_shapes: EmptyShapeCache::default(),
