@@ -3049,7 +3049,10 @@ fn print_text_grows_as_heap_buffers_do_near_the_cap() {
     engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.len())));
     let opts = EvalOptions::default();
     engine
-        .eval("var pieces = new Array(1000).fill('a'.repeat(299));", opts.clone())
+        .eval(
+            "var pieces = new Array(1000).fill('a'.repeat(299));",
+            opts.clone(),
+        )
         .unwrap();
     // The line takes 299,999 bytes, and a buffer grown past 262,144 bytes
     // needs room for both buffers while it copies.

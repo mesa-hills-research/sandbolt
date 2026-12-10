@@ -335,7 +335,7 @@ fn function_constructor<'s>(
         ctx.copy_string_units(body, &mut text)?;
     }
     text.extend(frame[2].encode_utf16());
-    let source = SourceText::from_utf16("<Function>", text);
+    let source = SourceText::from_utf16("<Function>", text).map_err(|_| ctx.throw_oom())?;
     ctx.check_interrupt()?;
     let image = crate::api::within_budget(ctx, &mut parse, |ctx, parse| {
         let parsed =

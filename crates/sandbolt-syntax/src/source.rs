@@ -1,3 +1,8 @@
+use std::collections::TryReserveError;
+use std::convert::Infallible;
+
+use crate::{ParseError, ParseErrorKind};
+
 /// A half-open range in the source's byte encoding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -22,40 +27,64 @@ pub struct SourceText {
 
 impl SourceText {
     pub fn from_utf8(filename: impl Into<String>, src: &str) -> Self {
-        Self::new(
-            filename.into(),
-            src.encode_utf16().collect(),
-            src.as_bytes().to_vec(),
-        )
+        let bytes = src.as_bytes().to_vec();
+        let mut line_starts = Vec::new();
+        let scanned: Result<(), Infallible> = scan_lines(&bytes, |start| {
+            line_starts.push(start);
+            Ok(())
+        });
+        let Ok(()) = scanned;
+        Self {
+            filename: filename.into(),
+            units: src.encode_utf16().collect(),
+            line_starts,
+            bytes,
+        }
     }
 
-    pub fn from_utf16(filename: impl Into<String>, units: Vec<u16>) -> Self {
-        let mut bytes = Vec::with_capacity(units.len());
+    /// The source of `units`, which it takes. Memory for its encoding and
+    /// line table is reserved fallibly, and a refusal is the parser's
+    /// out-of-memory error.
+    pub fn from_utf16(filename: impl Into<String>, units: Vec<u16>) -> Result<Self, ParseError> {
+        let filename = filename.into();
+        let out_of_memory = |filename: &str| {
+            ParseError::new(
+                &Self::from_utf8(filename, ""),
+                ParseErrorKind::OutOfMemory,
+                Span::default(),
+                "Not enough memory for the source text",
+            )
+        };
+        let len = units
+            .iter()
+            .map(|unit| match unit {
+                0..=0x7f => 1,
+                0x80..=0x7ff => 2,
+                _ => 3,
+            })
+            .sum();
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(len).is_err() {
+            return Err(out_of_memory(&filename));
+        }
         for &unit in &units {
             push_encoded(&mut bytes, u32::from(unit));
         }
-        Self::new(filename.into(), units, bytes)
-    }
-
-    fn new(filename: String, units: Vec<u16>, bytes: Vec<u8>) -> Self {
-        let mut line_starts = vec![0];
-        let mut i = 0;
-        while i < bytes.len() {
-            let (c, n) = decode(&bytes, i);
-            i += n;
-            if c == 13 && bytes.get(i) == Some(&b'\n') {
-                i += 1;
-            }
-            if is_line(c) {
-                line_starts.push(i as u32);
-            }
+        let mut line_starts = Vec::new();
+        let scanned: Result<(), TryReserveError> = scan_lines(&bytes, |start| {
+            line_starts.try_reserve(1)?;
+            line_starts.push(start);
+            Ok(())
+        });
+        if scanned.is_err() {
+            return Err(out_of_memory(&filename));
         }
-        Self {
+        Ok(Self {
             filename,
             units,
             line_starts,
             bytes,
-        }
+        })
     }
 
     pub const fn as_bytes(&self) -> &[u8] {
@@ -91,6 +120,23 @@ impl SourceText {
             byte_offset.saturating_sub(self.line_starts[idx]) + 1,
         )
     }
+}
+
+/// Passes `push` the byte offset of each line's start, the first included.
+fn scan_lines<E>(bytes: &[u8], mut push: impl FnMut(u32) -> Result<(), E>) -> Result<(), E> {
+    push(0)?;
+    let mut i = 0;
+    while i < bytes.len() {
+        let (c, n) = decode(bytes, i);
+        i += n;
+        if c == 13 && bytes.get(i) == Some(&b'\n') {
+            i += 1;
+        }
+        if is_line(c) {
+            push(i as u32)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn is_line(c: u32) -> bool {

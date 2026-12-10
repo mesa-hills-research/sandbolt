@@ -64,7 +64,8 @@ pub(crate) fn compile_indirect(
 fn source_text(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<(SourceText, HeapCharge)> {
     let (mut units, charge) = ctx.charged_units(ctx.heap().string(string).len() as usize)?;
     ctx.copy_string_units(string, &mut units)?;
-    Ok((SourceText::from_utf16("<input>", units), charge))
+    let source = SourceText::from_utf16("<input>", units).map_err(|_| ctx.throw_oom())?;
+    Ok((source, charge))
 }
 
 pub(crate) fn execute_indirect_image(
