@@ -72,7 +72,7 @@ use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::api::{HostCallback, PrintCallback, display_value};
+use crate::api::{HostCallback, PrintCallback};
 use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
@@ -82,7 +82,7 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox}
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
-use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value, ValueKind};
+use crate::value::{Abrupt, JsResult, ObjId, RealmId, StrId, Value, ValueKind};
 use crate::vm::CallFrame;
 
 #[derive(Default)]
@@ -102,11 +102,13 @@ pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         let ValueKind::String(id) = ctx.get(arg).decode() else {
             return Err(ctx.throw_type_error("__host expects a string"));
         };
-        let text = crate::vm::exec::utf16_lossy(ctx.heap(), id);
+        let mut text = ChargedText::default();
+        text.push(ctx, id)?;
         let Some(callback) = ctx.runtime.adapters.bridge.as_mut() else {
             return Err(ctx.throw_type_error("host callback is not installed"));
         };
-        let answer = callback(&text);
+        let answer = callback(&text.text);
+        drop(text);
         // Poll before using the answer rather than waiting for a VM tick.
         ctx.check_interrupt()?;
         ctx.new_string(&answer)
@@ -116,20 +118,79 @@ pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 
 pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let print = ctx.new_function("print", 0, |ctx, call| {
-        let mut line = String::new();
+        let mut line = ChargedText::default();
         for i in 0..call.args.len() {
+            let text = crate::ops::convert::to_string(ctx, call.args.get(i).unwrap())?;
+            let ValueKind::String(id) = ctx.get(text).decode() else {
+                unreachable!()
+            };
             if i != 0 {
-                line.push(' ');
+                line.push_space(ctx)?;
             }
-            line.push_str(&display_value(ctx, call.args.get(i).unwrap())?);
+            line.push(ctx, id)?;
         }
         let result = ctx.root(Value::UNDEFINED)?;
         if let Some(callback) = ctx.runtime.adapters.print.as_mut() {
-            callback(&line);
+            callback(&line.text);
         }
         Ok(result)
     })?;
     ctx.define_global("print", print)
+}
+
+/// Text for a host callback, charged to the heap while it lives. It grows
+/// by half its size again at least, so many short pieces copy it a few
+/// times only.
+#[derive(Default)]
+struct ChargedText {
+    text: String,
+    charge: Option<HeapCharge>,
+}
+
+impl ChargedText {
+    /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate.
+    fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
+        let bytes = ctx.utf8_len_bound(id)?;
+        self.reserve(ctx, bytes)?;
+        ctx.push_utf8_lossy(id, &mut self.text)
+    }
+
+    fn push_space(&mut self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+        self.reserve(ctx, 1)?;
+        self.text.push(' ');
+        Ok(())
+    }
+
+    fn reserve(&mut self, ctx: &mut ExecCtx<'_, '_>, additional: usize) -> JsResult<()> {
+        let capacity = self.text.capacity();
+        if capacity - self.text.len() >= additional {
+            return Ok(());
+        }
+        let Some(required) = self.text.len().checked_add(additional) else {
+            return Err(ctx.throw_oom());
+        };
+        let grown = required.max(capacity.saturating_add(capacity / 2));
+        let charge = match ctx
+            .runtime
+            .allocate(|runtime| HeapCharge::new(&runtime.heap.ledger, grown - capacity))
+        {
+            Err(AllocError::Limit) if grown > required => ctx.charge_bytes(required - capacity)?,
+            result => result.map_err(|error| ctx.throw_alloc_error(error))?,
+        };
+        let target = capacity + charge.bytes();
+        if self
+            .text
+            .try_reserve_exact(target - self.text.len())
+            .is_err()
+        {
+            return Err(ctx.throw_oom());
+        }
+        match &mut self.charge {
+            Some(held) => held.merge(charge),
+            None => self.charge = Some(charge),
+        }
+        Ok(())
+    }
 }
 
 /// The current time in nanoseconds since the Unix epoch, from the host's

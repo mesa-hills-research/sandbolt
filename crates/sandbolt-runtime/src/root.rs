@@ -874,6 +874,90 @@ impl<'s> ExecCtx<'_, 's> {
         .map_err(|error| self.throw_alloc_error(error))
     }
 
+    /// The most bytes [`Self::push_utf8_lossy`] adds for string `id`, which
+    /// it reaches unless the string holds surrogate pairs. Counting polls for
+    /// a stop.
+    pub(crate) fn utf8_len_bound(&mut self, id: StrId) -> JsResult<usize> {
+        let runtime = &mut *self.runtime;
+        let mut bytes = 0usize;
+        for_each_run(
+            &runtime.heap.strings,
+            &mut runtime.vm.interrupts,
+            id,
+            |run| {
+                bytes += match run {
+                    Chunk::Latin1(latin1) => {
+                        latin1.len() + latin1.iter().filter(|byte| !byte.is_ascii()).count()
+                    }
+                    Chunk::Utf16(units) => units
+                        .iter()
+                        .map(|&unit| match unit {
+                            0..=0x7f => 1,
+                            0x80..=0x7ff => 2,
+                            _ => 3,
+                        })
+                        .sum(),
+                };
+            },
+        )
+        .map_err(|error| self.throw_alloc_error(error))?;
+        Ok(bytes)
+    }
+
+    /// Appends string `id` to `out` as UTF-8, with U+FFFD for each lone
+    /// surrogate, and polls for a stop as it copies. `out` has room for
+    /// [`Self::utf8_len_bound`] more bytes, so it doesn't grow.
+    pub(crate) fn push_utf8_lossy(&mut self, id: StrId, out: &mut String) -> JsResult<()> {
+        fn push(out: &mut String, high: &mut Option<u16>, unit: u16) {
+            match unit {
+                0xd800..=0xdbff => {
+                    if high.replace(unit).is_some() {
+                        out.push(char::REPLACEMENT_CHARACTER);
+                    }
+                }
+                0xdc00..=0xdfff => {
+                    let pair = high.take().and_then(|high| {
+                        char::decode_utf16([high, unit]).next().and_then(Result::ok)
+                    });
+                    out.push(pair.unwrap_or(char::REPLACEMENT_CHARACTER));
+                }
+                _ => {
+                    if high.take().is_some() {
+                        out.push(char::REPLACEMENT_CHARACTER);
+                    }
+                    out.push(char::from_u32(u32::from(unit)).unwrap());
+                }
+            }
+        }
+        let runtime = &mut *self.runtime;
+        let mut high = None;
+        for_each_run(
+            &runtime.heap.strings,
+            &mut runtime.vm.interrupts,
+            id,
+            |run| match run {
+                Chunk::Latin1(bytes) if high.is_none() && bytes.is_ascii() => {
+                    out.push_str(std::str::from_utf8(bytes).unwrap());
+                }
+                Chunk::Latin1(bytes) => {
+                    for &byte in bytes {
+                        push(out, &mut high, u16::from(byte));
+                    }
+                }
+                Chunk::Utf16(units) => {
+                    for &unit in units {
+                        push(out, &mut high, unit);
+                    }
+                }
+            },
+        )
+        .map_err(|error| self.throw_alloc_error(error))?;
+        if high.is_some() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+        Ok(())
+    }
+
     pub fn intern(&mut self, value: Handle<'s>) -> JsResult<PropKey> {
         let ValueKind::String(id) = self.get(value).decode() else {
             return Err(self.throw_type_error("expected a string"));

@@ -2962,6 +2962,94 @@ fn host_bridge_and_print_are_opt_in() {
     assert_eq!(&*lines.lock().unwrap(), &["echo text 42"]);
 }
 
+/// The text print and the host bridge pass to the host counts toward the
+/// heap cap until the callback returns, so one string printed many times
+/// runs out of memory instead of growing the process past the cap. Copying
+/// it polls for a stop.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn print_and_the_host_bridge_charge_their_text() {
+    use crate::ledger::HeapLedger;
+    use crate::tests::Shared;
+
+    let limits = EngineLimits {
+        heap_bytes: 32 << 20,
+        ..EngineLimits::default()
+    };
+    let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    let opts = EvalOptions::default();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let copy = lines.clone();
+    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.len())));
+    engine
+        .install_host_bridge(Box::new(|text| text.len().to_string()))
+        .unwrap();
+    // One 100,000-unit string printed 1,000 times would be 100 MB of text.
+    let result = engine.eval(
+        "var s = 'a'.repeat(1e5); print.apply(null, new Array(1000).fill(s))",
+        opts.clone(),
+    );
+    assert!(
+        matches!(result, Err(EngineError::OutOfMemory)),
+        "{result:?}"
+    );
+    assert_eq!(engine.out_of_memory_count(), 1);
+    assert!(lines.lock().unwrap().is_empty());
+
+    let units = 4_000_000;
+    engine
+        .eval(
+            &format!("var s = 'é' + 'x'.repeat({units}); s.length"),
+            opts.clone(),
+        )
+        .unwrap();
+    engine.collect_garbage();
+    let used = ledger.used_bytes();
+    let polls = Shared::new(0usize);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    assert_eq!(
+        engine
+            .eval_to_string("print(s, s); __host(s)", opts)
+            .unwrap(),
+        (units + 2).to_string()
+    );
+    assert_eq!(&*lines.lock().unwrap(), &[2 * (units + 2) + 1]);
+    assert!(ledger.peak_bytes() >= used + 2 * units);
+    assert!(
+        polls.get() >= 5 * units / crate::string::POLL_UNITS,
+        "{} polls",
+        polls.get()
+    );
+}
+
+/// print turns lone surrogates into U+FFFD and joins pairs, also where a
+/// pair spans two pieces of a rope.
+#[test]
+fn print_writes_lone_surrogates_as_replacement_characters() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let copy = lines.clone();
+    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
+    engine
+        .eval(
+            r"var high = '\uD83D', low = '\uDE00';
+              print('a\uD800b', high + low, 'é\uDC00', 'x' + high, high + 'y', 1)",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        &*lines.lock().unwrap(),
+        &["a\u{FFFD}b \u{1F600} \u{e9}\u{FFFD} x\u{FFFD} \u{FFFD}y 1"]
+    );
+}
+
 #[test]
 fn transition_ic_invalidates_on_proto_setter_and_survives_gc() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
