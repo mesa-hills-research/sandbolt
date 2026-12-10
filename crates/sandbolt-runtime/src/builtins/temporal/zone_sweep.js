@@ -6,12 +6,13 @@
 //
 // To sweep part of the range, put a line that defines the three names before this file and run
 // it with sandbolt-run and a long --deadline-ms, for example with
-// `const zones = ['Asia/Gaza'], endYear = 2087, dayJumpsOnly = false;`.
+// `const zones = ['Asia/Gaza'], endYear = 2087, dayJumpsOnly = false;`. An `endYear` of
+// Infinity sweeps to the end of Temporal's range in +275760.
 const offsets = [-86400, -43200, -1, 0, 1, 43200, 86400];
 const units = ['days', 'weeks', 'months', 'years'];
 const modes = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc',
   'halfEven'];
-const limit = BigInt(Date.UTC(endYear, 0, 1)) * 1000000n;
+const limit = endYear === Infinity ? null : BigInt(Date.UTC(endYear, 0, 1)) * 1000000n;
 let calls = 0;
 let thrown = 0;
 let swept = 0;
@@ -63,7 +64,7 @@ for (const zone of zones) {
     missing++;
     continue;
   }
-  while (at !== null && at.epochNanoseconds < limit) {
+  while (at !== null && (limit === null || at.epochNanoseconds < limit)) {
     const days = at.subtract({ nanoseconds: 1 }).toPlainDate().until(at.toPlainDate()).days;
     if (!dayJumpsOnly || days < 0 || days > 1) {
       swept++;
