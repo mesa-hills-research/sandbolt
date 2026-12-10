@@ -115,6 +115,11 @@ pub(crate) struct Emitter<'a> {
     pub(crate) may_eval: bool,
     /// Where each direct call of `eval` starts, in source order.
     pub(crate) eval_calls: Vec<u32>,
+    /// The index of each module request made so far.
+    pub(crate) requests: HashMap<RequestedModule, u32>,
+    /// The request and name each named import binding reads, by its
+    /// closure variable.
+    pub(crate) named_imports: HashMap<u16, (u32, UnitAtom)>,
 }
 
 pub(crate) fn compile(
@@ -138,6 +143,8 @@ pub(crate) fn compile(
             text.windows(4).any(|w| w == b"eval") || text.windows(2).any(|w| w == b"\\u")
         },
         eval_calls: Vec::new(),
+        requests: HashMap::new(),
+        named_imports: HashMap::new(),
     };
     emitter.charge(source.as_bytes().len())?;
     if emitter.may_eval {

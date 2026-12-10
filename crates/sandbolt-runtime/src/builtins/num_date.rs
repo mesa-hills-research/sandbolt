@@ -1,4 +1,5 @@
 mod bigint;
+pub(crate) use bigint::to_bigint;
 pub(super) mod date;
 pub(crate) mod math;
 #[cfg(test)]

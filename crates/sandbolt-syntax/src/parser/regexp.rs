@@ -74,8 +74,10 @@ impl Parser<'_> {
                 push_encoded(&mut pattern, u32::from(u));
             }
         }
-        match sandbolt_regexp::compile(&pattern, flags, &mut budget) {
-            Ok(_) => Ok(()),
+        // The engine compiles the literal when it loads the code, where it
+        // can be stopped. A check builds none of its sets.
+        match sandbolt_regexp::check(&pattern, flags, &mut budget) {
+            Ok(()) => Ok(()),
             Err(RegExpError::Syntax(message)) => Err(self.error_at(span, &message)),
             Err(RegExpError::OutOfMemory) => Err(self.oom()),
             Err(RegExpError::StackOverflow) => Err(ParseError::new(

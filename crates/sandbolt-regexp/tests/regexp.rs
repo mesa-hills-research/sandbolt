@@ -1,7 +1,7 @@
 use sandbolt_regexp::{
     CompiledRegExp, EscapeError, RegExpError, RegExpFlags as F, RegExpHost, RegExpInput,
-    UnlimitedRegExpHost, check_bytecode, compile, exec, exec_single_within, exec_spans_within,
-    parse_escape, visit_spans_within,
+    UnlimitedRegExpHost, check, check_bytecode, compile, exec, exec_single_within,
+    exec_spans_within, parse_escape, visit_spans_within,
 };
 
 type Span = Option<(usize, usize)>;
@@ -551,12 +551,19 @@ fn diagnostics() {
         (r"\p", F::UNICODE, "expecting '{' after \\p"),
         (r"[\q]", F::UNICODE_SETS, "expecting '{' after \\q"),
     ] {
+        let error = Err(RegExpError::Syntax(error.into()));
         assert_eq!(
-            compile(pattern.as_bytes(), F(flags), &mut UnlimitedRegExpHost),
-            Err(RegExpError::Syntax(error.into())),
+            compile(pattern.as_bytes(), F(flags), &mut UnlimitedRegExpHost).map(|_| ()),
+            error,
+            "{pattern}"
+        );
+        assert_eq!(
+            check(pattern.as_bytes(), F(flags), &mut UnlimitedRegExpHost),
+            error,
             "{pattern}"
         );
     }
+    // A check passes what only this engine's limits refuse.
     let repeats = format!("{}a{}", "(?:".repeat(256), "){2}".repeat(256));
     assert_eq!(
         compile(repeats.as_bytes(), F(0), &mut UnlimitedRegExpHost),
@@ -564,11 +571,17 @@ fn diagnostics() {
             "too many imbricated quantifiers".into()
         ))
     );
-    let captures = "()".repeat(32_768);
     assert_eq!(
-        compile(captures.as_bytes(), F(0), &mut UnlimitedRegExpHost),
-        Err(RegExpError::Syntax("too many captures".into()))
+        check(repeats.as_bytes(), F(0), &mut UnlimitedRegExpHost),
+        Ok(())
     );
+    let captures = "()".repeat(32_768);
+    for result in [
+        compile(captures.as_bytes(), F(0), &mut UnlimitedRegExpHost).map(|_| ()),
+        check(captures.as_bytes(), F(0), &mut UnlimitedRegExpHost),
+    ] {
+        assert_eq!(result, Err(RegExpError::Syntax("too many captures".into())));
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1376,4 +1389,226 @@ fn unicode_set_operations_and_strings() {
         ),
         Some(vec![Some((1, input.len() - 1))])
     );
+}
+
+#[test]
+fn set_operations_and_moved_code_poll_the_host_by_their_work() {
+    // Each of these is short for the work it asks for. An operand of
+    // RGI_Emoji holds about 3,700 strings, a class of distinct characters
+    // copies its ranges for each one, and each alternative or term of a
+    // lookbehind moves the code built before it.
+    let distinct: String = (0..4000u32)
+        .map(|i| char::from_u32(0x4e00 + 2 * i).unwrap())
+        .collect();
+    let cases = [
+        (
+            r"[\p{RGI_Emoji}--\p{RGI_Emoji}]".repeat(10),
+            F::UNICODE_SETS,
+            1000,
+        ),
+        (r"[\p{L}]".repeat(50), F::UNICODE | F::IGNORECASE, 100),
+        (format!("[{distinct}]"), 0, 1000),
+        ("a|".repeat(4000), 0, 500),
+        (format!("(?<={})", "a".repeat(4000)), 0, 300),
+    ];
+    for (pattern, flags, expected) in cases {
+        let mut host = Host::default();
+        compile(pattern.as_bytes(), F(flags), &mut host).unwrap();
+        let start: String = pattern.chars().take(12).collect();
+        assert!(host.polls >= expected, "{start}: {} polls", host.polls);
+    }
+}
+
+#[test]
+fn negated_classes_refuse_what_may_contain_strings() {
+    // Whether a class may contain strings follows from its syntax, as the
+    // specification's MayContainStrings says, even where the set it builds
+    // holds none.
+    for (pattern, valid) in [
+        (r"[^\p{RGI_Emoji}]", false),
+        (r"[^\q{ab}]", false),
+        (r"[^\q{}]", false),
+        (r"[^\q{a|}]", false),
+        (r"[^\q{a|b}]", true),
+        (r"[^[\p{RGI_Emoji}--\p{RGI_Emoji}]]", false),
+        (r"[^\q{ab}--\q{ab}]", false),
+        (r"[^\p{RGI_Emoji}--a]", false),
+        (r"[^a--\p{RGI_Emoji}]", true),
+        (r"[^\p{RGI_Emoji}&&a]", true),
+        (r"[^a&&\q{ab}]", true),
+        (r"[^[\p{RGI_Emoji}&&\q{ab}]]", false),
+        (r"[^[a\q{ab}]--[a]]", false),
+        (r"[^[^a]]", true),
+        (r"[^\p{L}\q{a|b}]", true),
+        (r"[^\P{RGI_Emoji}]", false),
+        (r"[[^\q{ab}]]", false),
+        (r"[[\p{RGI_Emoji}]&&[a]]", true),
+        (r"[^[[\p{RGI_Emoji}]&&[a]]]", true),
+    ] {
+        let flags = F(F::UNICODE_SETS);
+        let compiled = compile(pattern.as_bytes(), flags, &mut UnlimitedRegExpHost);
+        assert_eq!(compiled.is_ok(), valid, "{pattern}");
+        let checked = check(pattern.as_bytes(), flags, &mut UnlimitedRegExpHost);
+        assert_eq!(checked, compiled.map(|_| ()), "{pattern}");
+    }
+}
+
+#[test]
+fn a_check_refuses_what_compiling_refuses_on_random_patterns() {
+    const TOKENS: &[&str] = &[
+        "a",
+        "b",
+        "-",
+        "^",
+        "$",
+        ".",
+        "|",
+        "(",
+        ")",
+        "(?:",
+        "(?<x>",
+        "(?<y>",
+        "(?=",
+        "(?!",
+        "(?<=",
+        "(?<!",
+        "(?i:",
+        "(?-i:",
+        "(?im-s:",
+        "[",
+        "]",
+        "[^",
+        "--",
+        "&&",
+        "*",
+        "+",
+        "?",
+        "*?",
+        "{2}",
+        "{2,}",
+        "{1,3}",
+        "{3,1}",
+        "{",
+        "}",
+        r"\",
+        r"\1",
+        r"\2",
+        r"\k<x>",
+        r"\k<z>",
+        r"\k",
+        r"\d",
+        r"\D",
+        r"\s",
+        r"\w",
+        r"\b",
+        r"\B",
+        r"\u{1F600}",
+        r"A",
+        r"\ud83d",
+        r"\x41",
+        r"\cA",
+        r"\c",
+        r"\0",
+        r"\00",
+        r"\-",
+        r"\q{ab|c|}",
+        r"\q{a}",
+        r"\q{",
+        r"\p{L}",
+        r"\p{Lu}",
+        r"\P{Ll}",
+        r"\p{Script=Greek}",
+        r"\p{sc=Nope}",
+        r"\p{gc=Lu}",
+        r"\p{ASCII}",
+        r"\p{Nope}",
+        r"\p{Basic_Emoji}",
+        r"\P{Basic_Emoji}",
+        r"\p{Emoji_Keycap_Sequence}",
+        r"\p",
+        "\u{e9}",
+        "\u{1F600}",
+        "/",
+        "=",
+        "!",
+        "&",
+        "#",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let all_flags = [
+        0,
+        F::UNICODE,
+        F::UNICODE_SETS,
+        F::IGNORECASE,
+        F::UNICODE | F::IGNORECASE,
+        F::UNICODE_SETS | F::IGNORECASE,
+        F::MULTILINE | F::DOTALL,
+    ];
+    let (mut valid, mut invalid) = (0, 0);
+    for _ in 0..60_000 {
+        let len = 1 + rng.below(10) as usize;
+        let pattern: String = (0..len)
+            .map(|_| TOKENS[rng.below(TOKENS.len() as u64) as usize])
+            .collect();
+        let flags = F(all_flags[rng.below(all_flags.len() as u64) as usize]);
+        let compiled = compile(pattern.as_bytes(), flags, &mut UnlimitedRegExpHost);
+        let checked = check(pattern.as_bytes(), flags, &mut UnlimitedRegExpHost);
+        assert_eq!(
+            checked,
+            compiled.map(|_| ()),
+            "{pattern} with flags {}",
+            flags.0
+        );
+        if checked.is_ok() {
+            valid += 1;
+        } else {
+            invalid += 1;
+        }
+    }
+    assert!(
+        valid > 5_000 && invalid > 5_000,
+        "{valid} valid, {invalid} invalid"
+    );
+}
+
+#[test]
+fn a_check_works_in_proportion_to_the_pattern() {
+    // These compile in time far past their length, and a check reads each
+    // token once, so it polls once per 1024 tokens at most.
+    let distinct: String = (0..4000u32)
+        .map(|i| char::from_u32(0x4e00 + 2 * i).unwrap())
+        .collect();
+    for (pattern, flags) in [
+        (
+            r"[\p{RGI_Emoji}--\p{RGI_Emoji}]".repeat(100),
+            F::UNICODE_SETS,
+        ),
+        (r"[\p{L}]".repeat(500), F::UNICODE | F::IGNORECASE),
+        (format!("[{distinct}]"), 0),
+        ("a|".repeat(4000), 0),
+        (format!("(?<={})", "a".repeat(4000)), 0),
+        (
+            format!(
+                r"(?:{}(?<x>b)){}",
+                "(?<x>a)|".repeat(4000),
+                r"\k<x>".repeat(4000)
+            ),
+            0,
+        ),
+    ] {
+        let mut host = Host::default();
+        check(pattern.as_bytes(), F(flags), &mut host).unwrap();
+        let start: String = pattern.chars().take(12).collect();
+        assert!(
+            host.polls <= pattern.len() / 1024 + 1,
+            "{start}: {} polls",
+            host.polls
+        );
+        assert!(
+            host.peak <= 4 * pattern.len() + 4096,
+            "{start}: {} bytes",
+            host.peak
+        );
+        assert_eq!(host.bytes, 0);
+    }
 }

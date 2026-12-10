@@ -23,7 +23,8 @@ pub enum ConstEntry {
     Int(i32),
     Float(f64),
     String(ConstString),
-    /// Decimal digits with an optional leading minus sign.
+    /// Decimal digits with an optional leading minus sign, or hexadecimal,
+    /// octal or binary digits after a `0x`, `0o` or `0b` prefix.
     BigInt(String),
     RegExp {
         pattern: ConstString,
@@ -203,13 +204,13 @@ pub struct FunctionBytecode {
     pub debug: DebugInfo,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImportAttribute {
     pub key: UnitAtom,
     pub value: UnitAtom,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ImportPhase {
     #[default]
     Evaluation,
@@ -217,7 +218,7 @@ pub enum ImportPhase {
     Defer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedModule {
     pub phase: ImportPhase,
     pub name: UnitAtom,

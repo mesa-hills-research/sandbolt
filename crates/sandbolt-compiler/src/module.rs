@@ -7,6 +7,17 @@ use sandbolt_bytecode::{
     VarKind,
 };
 use sandbolt_syntax::{ExportDeclaration, ImportBinding, ModuleName, ModuleRequest, Stmt, StmtId};
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// Makes room for one more entry in `map`, and gives the bytes its table grew
+/// by. A table has up to 8/7 as many buckets as it holds entries, and a
+/// control byte for each, so twice the entries' size covers it.
+fn grow<K: Eq + Hash, V>(map: &mut HashMap<K, V>) -> Result<usize> {
+    let before = map.capacity();
+    map.try_reserve(1).map_err(|_| CompileError::OutOfMemory)?;
+    Ok((map.capacity() - before) * 2 * (size_of::<(K, V)>() + 1))
+}
 
 impl Emitter<'_> {
     fn module_name(&mut self, name: &ModuleName) -> Result<UnitAtom> {
@@ -25,7 +36,6 @@ impl Emitter<'_> {
             attributes.push(ImportAttribute { key, value });
         }
         attributes.sort_unstable_by_key(|a| a.key.raw());
-        let module = self.fm().module.as_mut().expect("module entry function");
         let phase = match request.phase {
             sandbolt_syntax::ImportPhase::Evaluation => sandbolt_bytecode::ImportPhase::Evaluation,
             sandbolt_syntax::ImportPhase::Source => sandbolt_bytecode::ImportPhase::Source,
@@ -36,12 +46,27 @@ impl Emitter<'_> {
             attributes,
             phase,
         };
-        if let Some(i) = module.requested_modules.iter().position(|m| *m == request) {
-            return Ok(i as u32);
+        if let Some(&i) = self.requests.get(&request) {
+            return Ok(i);
         }
+        // The map keeps a copy of each request beside the module's list.
+        let growth = grow(&mut self.requests)?;
+        self.charge(growth + size_of_val(request.attributes.as_slice()))?;
+        let oom = |_| CompileError::OutOfMemory;
+        let mut attributes = Vec::new();
+        attributes
+            .try_reserve_exact(request.attributes.len())
+            .map_err(oom)?;
+        attributes.extend_from_slice(&request.attributes);
+        let module = self.fm().module.as_mut().expect("module entry function");
         let i =
             u32::try_from(module.requested_modules.len()).map_err(|_| CompileError::OutOfMemory)?;
-        module.requested_modules.push(request);
+        module.requested_modules.try_reserve(1).map_err(oom)?;
+        module.requested_modules.push(RequestedModule {
+            attributes,
+            ..request
+        });
+        self.requests.insert(request, i);
         Ok(i)
     }
 
@@ -69,6 +94,13 @@ impl Emitter<'_> {
                         };
                         self.fm().bytecode.closure_vars[usize::from(closure_var)].kind =
                             ClosureKind::ModuleImport;
+                        if let Some(import_name) = import_name {
+                            let growth = grow(&mut self.named_imports)?;
+                            self.charge(growth)?;
+                            self.named_imports
+                                .entry(closure_var)
+                                .or_insert((requested_module, import_name));
+                        }
                         self.fm()
                             .module
                             .as_mut()
@@ -180,20 +212,11 @@ impl Emitter<'_> {
         let Some(Slot::Capture(closure_var)) = self.declaration_slot(0, name) else {
             return Err(self.error(self.ast().stmt(at).span, "Export has no local binding"));
         };
-        let imports = &self
-            .f()
-            .module
-            .as_ref()
-            .expect("module entry function")
-            .imports;
-        if let Some(entry) = imports
-            .iter()
-            .find(|entry| entry.closure_var == closure_var && entry.import_name.is_some())
-        {
+        if let Some(&(requested_module, import_name)) = self.named_imports.get(&closure_var) {
             self.add_export(ExportEntry::Indirect {
                 export_name,
-                requested_module: entry.requested_module,
-                import_name: entry.import_name,
+                requested_module,
+                import_name: Some(import_name),
             });
         } else {
             self.add_export(ExportEntry::Local {

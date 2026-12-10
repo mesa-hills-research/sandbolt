@@ -513,3 +513,30 @@ fn quickjs_stack_sizes_match_representative_compiled_functions() {
             .contains("stack underflow: eval")
     );
 }
+
+#[test]
+fn bigint_constants_are_decimal_or_carry_a_radix_prefix() {
+    let check = |text: &str| {
+        let func = FunctionBytecode {
+            constants: vec![ConstEntry::BigInt(text.into())],
+            ..function(&[ReturnUndef as u8], 0)
+        };
+        verify(&func).map_err(|error| error.message)
+    };
+    for valid in [
+        "0",
+        "-12",
+        "123456789012345678901234567890",
+        "0xff",
+        "0xAbC",
+        "0o17",
+        "0b101",
+    ] {
+        assert_eq!(check(valid), Ok(()), "{valid}");
+    }
+    for invalid in [
+        "", "-", "1n", " 1", "0x", "0xg", "-0x1", "0o8", "0b2", "0X1", "+1",
+    ] {
+        assert!(check(invalid).is_err(), "{invalid}");
+    }
+}

@@ -14,17 +14,28 @@ pub(crate) enum Atom {
 pub(crate) struct Set {
     pub(crate) chars: CharRange,
     pub(crate) strings: Strings,
+    /// Whether the syntax allows the set strings longer or shorter than one
+    /// character, the specification's MayContainStrings. A negated class
+    /// that may contain strings is an error even if none are left in it.
+    pub(crate) may_contain_strings: bool,
 }
 
+/// Steps that canonicalizing a set's characters costs besides its own
+/// ranges, since it maps each code point that case folding changes.
+const CANONICALIZE_STEPS: usize = 8192;
+
 impl Set {
-    fn range(&mut self, budget: &mut Budget<'_>, f: impl FnOnce(&mut CharRange)) -> Result<()> {
+    fn canonicalize_chars(&mut self, budget: &mut Budget<'_>, unicode: bool) -> Result<()> {
         let old = self.chars.points.capacity();
-        f(&mut self.chars);
-        range_charge(budget, old, self.chars.points.capacity())
+        let len = self.chars.points.len();
+        self.chars.regexp_canonicalize(unicode);
+        range_charge(budget, old, self.chars.points.capacity())?;
+        budget.steps(len + self.chars.points.len() + CANONICALIZE_STEPS)
     }
 
     fn invert(&mut self, budget: &mut Budget<'_>) -> Result<()> {
         budget.reserve(&mut self.chars.points, 2)?;
+        budget.steps(self.chars.points.len())?;
         self.chars.invert();
         Ok(())
     }
@@ -44,7 +55,7 @@ impl Set {
     }
 
     fn canonicalize(&mut self, budget: &mut Budget<'_>, unicode: bool) -> Result<()> {
-        self.range(budget, |chars| chars.regexp_canonicalize(unicode))?;
+        self.canonicalize_chars(budget, unicode)?;
         let mut old = std::mem::take(&mut self.strings);
         for &head in &old.heads {
             let mut i = head;
@@ -82,7 +93,7 @@ impl Set {
             CharRangeOp::Inter | CharRangeOp::Sub => {
                 self.strings.retain(budget, |seq| {
                     other.strings.contains(seq) == matches!(op, CharRangeOp::Inter)
-                });
+                })?;
             }
             CharRangeOp::Xor => unreachable!(),
         }
@@ -121,6 +132,7 @@ fn range_op(
         .checked_add(b.len())
         .ok_or(RegExpError::OutOfMemory)?;
     budget.reserve(&mut out.points, endpoints)?;
+    budget.steps(endpoints)?;
     cr_op(out, a, b, op);
     Ok(())
 }
@@ -170,6 +182,7 @@ impl Strings {
     }
 
     fn add(&mut self, budget: &mut Budget<'_>, points: &[u32]) -> Result<()> {
+        budget.steps(points.len() + 1)?;
         let hash = Self::hash(points);
         if self.find(points, hash) {
             return Ok(());
@@ -180,6 +193,7 @@ impl Strings {
             budget.reserve(&mut heads, count)?;
             heads.resize(count, None);
             let old = std::mem::replace(&mut self.heads, heads);
+            budget.steps(old.len() + self.entries.len())?;
             for &head in &old {
                 let mut i = head;
                 while let Some(index) = i {
@@ -207,11 +221,12 @@ impl Strings {
         Ok(())
     }
 
-    fn retain(&mut self, budget: &mut Budget<'_>, f: impl Fn(&[u32]) -> bool) {
+    fn retain(&mut self, budget: &mut Budget<'_>, f: impl Fn(&[u32]) -> bool) -> Result<()> {
         for head in &mut self.heads {
             let mut previous: Option<usize> = None;
             let mut i = *head;
             while let Some(index) = i {
+                budget.steps(self.entries[index].points.len() + 1)?;
                 i = self.entries[index].next;
                 if f(&self.entries[index].points) {
                     previous = Some(index);
@@ -226,6 +241,7 @@ impl Strings {
                 }
             }
         }
+        Ok(())
     }
 
     fn free(self, budget: &mut Budget<'_>) {
@@ -281,12 +297,14 @@ impl<'p> Compiler<'p, '_> {
                 self.pos += 1;
                 let mut frame = stack.pop().expect("class frame");
                 if frame.invert {
-                    if !frame.set.strings.is_empty() {
+                    if frame.set.may_contain_strings {
                         return Err(syntax(
                             "negated character class with strings in regular expression debugger eval code",
                         ));
                     }
-                    frame.set.invert(&mut self.budget)?;
+                    if !self.check {
+                        frame.set.invert(&mut self.budget)?;
+                    }
                 }
                 if let Some(parent) = stack.last_mut() {
                     self.apply_operand(parent, frame.set)?;
@@ -316,8 +334,7 @@ impl<'p> Compiler<'p, '_> {
                 let atom = match atom {
                     Atom::Char(c) => {
                         let mut set = Set::default();
-                        let c = self.fold(c);
-                        set.interval(&mut self.budget, c, c)?;
+                        self.add_char(&mut set, c)?;
                         set
                     }
                     Atom::Set(set, _) => set,
@@ -337,17 +354,7 @@ impl<'p> Compiler<'p, '_> {
                             if low > high {
                                 return Err(syntax("invalid class range"));
                             }
-                            if self.ignore_case() {
-                                let unicode = self.unicode();
-                                let mut range = Set::default();
-                                self.budget
-                                    .extend(&mut range.chars.points, &[low, high + 1])?;
-                                range
-                                    .range(&mut self.budget, |r| r.regexp_canonicalize(unicode))?;
-                                frame.set.op(&mut self.budget, range, CharRangeOp::Union)?;
-                            } else {
-                                frame.set.interval(&mut self.budget, low, high)?;
-                            }
+                            self.add_range(&mut frame.set, low, high)?;
                             frame.mode = Mode::Union;
                             continue;
                         }
@@ -365,12 +372,34 @@ impl<'p> Compiler<'p, '_> {
             }
             match atom {
                 Atom::Char(c) => {
-                    let c = self.fold(c);
-                    frame.set.interval(&mut self.budget, c, c)?;
+                    self.add_char(&mut frame.set, c)?;
                     self.after_operand(frame);
                 }
                 Atom::Set(set, _) => self.apply_operand(frame, set)?,
             }
+        }
+    }
+
+    fn add_char(&mut self, set: &mut Set, c: u32) -> Result<()> {
+        if self.check {
+            return Ok(());
+        }
+        let c = self.fold(c);
+        set.interval(&mut self.budget, c, c)
+    }
+
+    fn add_range(&mut self, set: &mut Set, low: u32, high: u32) -> Result<()> {
+        if self.check {
+            Ok(())
+        } else if self.ignore_case() {
+            let unicode = self.unicode();
+            let mut range = Set::default();
+            self.budget
+                .extend(&mut range.chars.points, &[low, high + 1])?;
+            range.canonicalize_chars(&mut self.budget, unicode)?;
+            set.op(&mut self.budget, range, CharRangeOp::Union)
+        } else {
+            set.interval(&mut self.budget, low, high)
         }
     }
 
@@ -405,12 +434,18 @@ impl<'p> Compiler<'p, '_> {
     }
 
     fn apply_operand(&mut self, frame: &mut Class, set: Set) -> Result<()> {
-        let op = match frame.mode {
-            Mode::First | Mode::Union => CharRangeOp::Union,
-            Mode::Inter => CharRangeOp::Inter,
-            Mode::Sub => CharRangeOp::Sub,
+        let may = frame.set.may_contain_strings;
+        let (op, strings) = match frame.mode {
+            Mode::First | Mode::Union => (CharRangeOp::Union, may || set.may_contain_strings),
+            Mode::Inter => (CharRangeOp::Inter, may && set.may_contain_strings),
+            Mode::Sub => (CharRangeOp::Sub, may),
         };
-        frame.set.op(&mut self.budget, set, op)?;
+        if self.check {
+            set.free(&mut self.budget);
+        } else {
+            frame.set.op(&mut self.budget, set, op)?;
+        }
+        frame.set.may_contain_strings = strings;
         self.after_operand(frame);
         Ok(())
     }
@@ -439,9 +474,11 @@ impl<'p> Compiler<'p, '_> {
                     if !in_class && escaped.eq_ignore_ascii_case(&b's') {
                         return Ok(Atom::Set(set, Some(escaped)));
                     }
-                    self.budget.extend(&mut set.chars.points, range)?;
-                    if escaped.is_ascii_uppercase() {
-                        set.invert(&mut self.budget)?;
+                    if !self.check {
+                        self.budget.extend(&mut set.chars.points, range)?;
+                        if escaped.is_ascii_uppercase() {
+                            set.invert(&mut self.budget)?;
+                        }
                     }
                     return Ok(Atom::Set(set, None));
                 }
@@ -530,6 +567,9 @@ impl<'p> Compiler<'p, '_> {
             ""
         };
         self.expect(b'}')?;
+        if self.check {
+            return self.check_property(name, value, invert);
+        }
         let mut set = Set::default();
         let mut error = "unknown unicode property name";
         let result = match name {
@@ -571,6 +611,7 @@ impl<'p> Compiler<'p, '_> {
                     if let Some(err) = failure {
                         return Err(err);
                     }
+                    set.may_contain_strings = result.is_ok();
                     return self.finish_property(set, result, error, invert);
                 }
                 result
@@ -579,7 +620,38 @@ impl<'p> Compiler<'p, '_> {
         };
         self.budget
             .charge(set.chars.points.capacity() * size_of::<u32>())?;
+        self.budget.steps(set.chars.points.len())?;
         self.finish_property(set, result, error, invert)
+    }
+
+    /// Finds the property `name`, with `value`, as [`Self::property`] does,
+    /// without building its set.
+    fn check_property(&mut self, name: &str, value: &str, invert: bool) -> Result<Set> {
+        use sandbolt_unicode::{
+            is_unicode_general_category, is_unicode_prop, is_unicode_script,
+            is_unicode_sequence_prop,
+        };
+        let mut set = Set::default();
+        let (known, error) = match name {
+            "Script" | "sc" | "Script_Extensions" | "scx" => {
+                (is_unicode_script(value), "unknown unicode script")
+            }
+            "General_Category" | "gc" => (
+                is_unicode_general_category(value),
+                "unknown unicode general category",
+            ),
+            _ if value.is_empty() => {
+                let chars = is_unicode_general_category(name) || is_unicode_prop(name);
+                set.may_contain_strings =
+                    !chars && !invert && self.sets() && is_unicode_sequence_prop(name);
+                (
+                    chars || set.may_contain_strings,
+                    "unknown unicode property name",
+                )
+            }
+            _ => (false, "unknown unicode property name"),
+        };
+        if known { Ok(set) } else { Err(syntax(error)) }
     }
 
     fn finish_property(
@@ -625,20 +697,27 @@ impl<'p> Compiler<'p, '_> {
         let mut seq = Vec::new();
         loop {
             seq.clear();
+            let mut len = 0;
             while !matches!(self.at(0), b'}' | b'|') {
                 let Atom::Char(c) = self.atom(true, false)? else {
                     unreachable!()
                 };
-                self.budget.push(&mut seq, c)?;
+                len += 1;
+                if !self.check {
+                    self.budget.push(&mut seq, c)?;
+                }
             }
-            set.add(&mut self.budget, &seq)?;
+            set.may_contain_strings |= len != 1;
+            if !self.check {
+                set.add(&mut self.budget, &seq)?;
+            }
             if self.eat(b'}') {
                 break;
             }
             self.pos += 1;
         }
         self.budget.free(seq);
-        if self.ignore_case() {
+        if self.ignore_case() && !self.check {
             set.canonicalize(&mut self.budget, true)?;
         }
         Ok(set)

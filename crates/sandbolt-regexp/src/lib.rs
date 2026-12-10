@@ -194,6 +194,23 @@ pub fn compile(
     compiler::compile(pattern, flags, host)
 }
 
+/// Check a pattern for the errors ECMAScript reports early, as a parser does
+/// for a RegExp literal.
+///
+/// It parses the pattern as [`compile`] does but builds no code and no
+/// character sets, so a property escape or a class set operation costs it
+/// no more than its text. [`compile`] can still refuse a pattern that
+/// passes, for a limit of this engine's: counted repeats nested past 255,
+/// a class of 65,535 ranges or more, or code too large. Its encoding and
+/// flags are those [`compile`] takes.
+pub fn check(
+    pattern: &[u8],
+    flags: RegExpFlags,
+    host: &mut dyn RegExpHost,
+) -> Result<(), RegExpError> {
+    compiler::check(pattern, flags, host)
+}
+
 /// Execute a compiled RegExp starting at a code-unit index.
 ///
 /// The caller manages `lastIndex`, including advancing after an empty match
