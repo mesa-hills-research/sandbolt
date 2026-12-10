@@ -56,7 +56,9 @@ enum Member {
 ///
 /// A method or accessor borrows the object's data for the call, after its
 /// arguments convert, so it can't reach JavaScript while it holds it. Called
-/// on an object without data of the type, it throws a TypeError.
+/// on an object without data of the type, it throws a TypeError. The name
+/// `constructor` is the class's own, so a member by that name makes the
+/// class fail to build with a TypeError.
 pub struct ClassBuilder<T> {
     name: String,
     constructor: Option<(u32, Raw)>,
@@ -74,8 +76,9 @@ impl<T: HostData> ClassBuilder<T> {
         }
     }
 
-    /// Names the class, which is its constructor's name. Without one, the
-    /// name is the type's own, such as `Counter`.
+    /// Names the class, which is its constructor's name and the name its
+    /// errors give. Without one, the name is the type's own, such as
+    /// `Counter`.
     pub fn name(&mut self, name: &str) -> &mut Self {
         self.name = name.to_owned();
         self
@@ -87,12 +90,7 @@ impl<T: HostData> ClassBuilder<T> {
     /// constructor, `new` throws a TypeError.
     pub fn constructor<Args>(&mut self, constructor: impl HostConstructor<T, Args>) -> &mut Self {
         let length = constructor_length(&constructor);
-        let name = self.name.clone();
         let run: Raw = Box::new(move |scope, call| {
-            if call.new_target.is_none() {
-                let message = format!("class constructor {name} can't be called without 'new'");
-                return Err(scope.throw_type_error(&message));
-            }
             let data = constructor.construct(scope, call, Token(()))?;
             scope.new_instance(&call, data)
         });
@@ -105,11 +103,7 @@ impl<T: HostData> ClassBuilder<T> {
     /// returns as a host function does.
     pub fn method<Args>(&mut self, name: &str, method: impl HostMethod<T, Args>) -> &mut Self {
         let length = method_length(&method);
-        let check = self.receiver_check(name);
-        let run: Raw = Box::new(move |scope, call| {
-            check(scope, call)?;
-            method.call(scope, call, Token(()))
-        });
+        let run: Raw = Box::new(move |scope, call| method.call(scope, call, Token(())));
         self.put(name, Member::Method { length, run });
         self
     }
@@ -121,9 +115,7 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         getter: impl Fn(&T) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let check = self.receiver_check(name);
         let get: Raw = Box::new(move |scope, call| {
-            check(scope, call)?;
             let this = scope.host_data::<T>(call.this)?;
             getter(this).into_handle(scope, Token(()))
         });
@@ -138,9 +130,7 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         setter: impl Fn(&mut T, A) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let check = self.receiver_check(name);
         let set: Raw = Box::new(move |scope, call| {
-            check(scope, call)?;
             let value: A = scope.arg(call.args, 0)?;
             let this = scope.host_data_mut::<T>(call.this)?;
             let result = setter(this, value);
@@ -178,22 +168,28 @@ impl<T: HostData> ClassBuilder<T> {
             None => self.members.push((name.to_owned(), member)),
         }
     }
+}
 
-    /// The check that a member's receiver holds a `T`, which throws a
-    /// TypeError naming the member otherwise.
-    fn receiver_check(
-        &self,
-        member: &str,
-    ) -> impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> JsResult<()> + Send + Sync + 'static {
-        let message = format!(
-            "{}.prototype.{member} called on an object that isn't a {}",
-            self.name, self.name
-        );
+/// `run`, after a check that its receiver holds a `T`, which throws a
+/// TypeError naming the class and the member otherwise.
+fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
+    let message = format!("{class}.prototype.{member} called on an object that isn't a {class}");
+    Box::new(
         move |scope, call| match scope.try_host_data::<T>(call.this) {
-            Some(_) => Ok(()),
+            Some(_) => run(scope, call),
             None => Err(scope.throw_type_error(&message)),
-        }
-    }
+        },
+    )
+}
+
+/// `run` for calls with `new`. A call without it throws a TypeError naming
+/// the class.
+fn with_new(class: &str, run: Raw) -> Raw {
+    let message = format!("class constructor {class} can't be called without 'new'");
+    Box::new(move |scope, call| match call.new_target {
+        Some(_) => run(scope, call),
+        None => Err(scope.throw_type_error(&message)),
+    })
 }
 
 impl<T> std::fmt::Debug for ClassBuilder<T> {
@@ -292,10 +288,15 @@ impl<'s> Scope<'s> {
             members,
             ..
         } = builder;
+        if members.iter().any(|(key, _)| key == "constructor") {
+            let message = format!("{name} can't have a member named constructor, the class's own");
+            return Err(self.throw_type_error(&message));
+        }
         let prototype = self.new_object()?;
         for (key, member) in members {
             match member {
                 Member::Method { length, run } => {
+                    let run = on_receiver::<T>(&name, &key, run);
                     let method = self.new_raw_function(&key, length, run)?;
                     self.define_method(prototype, &key, method)?;
                 }
@@ -304,10 +305,12 @@ impl<'s> Scope<'s> {
                         .with_enumerable(false)
                         .with_configurable(true);
                     if let Some(get) = get {
+                        let get = on_receiver::<T>(&name, &key, get);
                         let get = self.new_raw_function(&format!("get {key}"), 0, get)?;
                         descriptor = descriptor.with_get(get);
                     }
                     if let Some(set) = set {
+                        let set = on_receiver::<T>(&name, &key, set);
                         let set = self.new_raw_function(&format!("set {key}"), 1, set)?;
                         descriptor = descriptor.with_set(set);
                     }
@@ -320,6 +323,7 @@ impl<'s> Scope<'s> {
             let refuse: Raw = Box::new(move |scope, _| Err(scope.throw_type_error(&message)));
             (0, refuse)
         });
+        let run = with_new(&name, run);
         let constructor = self.new_constructor(&name, length, prototype, run)?;
         let class = HostClass {
             type_id,

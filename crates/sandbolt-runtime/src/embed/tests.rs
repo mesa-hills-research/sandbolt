@@ -1655,7 +1655,6 @@ struct Account {
 impl HostData for Account {
     fn class(class: &mut ClassBuilder<Self>) {
         ACCOUNT_CLASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        class.name("Ledger");
         class.constructor(|owner: String, opening: Option<i64>| {
             if owner.is_empty() {
                 return Err("an account needs an owner");
@@ -1681,6 +1680,8 @@ impl HostData for Account {
             this.owner = owner;
             Ok(())
         });
+        // Named last, the class's errors still use the name.
+        class.name("Ledger");
     }
 }
 
@@ -1792,6 +1793,22 @@ fn a_type_without_a_class_gets_a_bare_prototype() {
     );
     assert_eq!(read(&mut engine, "Object.getPrototypeOf(bare)"), "null");
     assert_eq!(read(&mut engine, "custom.tag"), "custom");
+}
+
+#[test]
+fn a_member_named_constructor_fails_the_class() {
+    struct Clash;
+    impl HostData for Clash {
+        fn class(class: &mut ClassBuilder<Self>) {
+            class.getter("constructor", |_: &Clash| 1);
+        }
+    }
+    let mut engine = Engine::new().unwrap();
+    let error = engine.scope(|scope| scope.new_host_object(Clash).map(drop));
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "TypeError: Clash can't have a member named constructor, the class's own"
+    );
 }
 
 #[test]
