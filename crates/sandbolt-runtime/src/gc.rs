@@ -458,7 +458,7 @@ impl Runtime {
         heap.shapes.sweep_live_mut(&collecting, |shape, shapes| {
             shape.retain_transitions(shapes)
         });
-        heap.recycle_retired_slots();
+        heap.recycle_retired_ids();
 
         let mut slack = 0;
         macro_rules! shrink_all {
@@ -482,14 +482,16 @@ impl Runtime {
 }
 
 impl Heap {
-    /// Gives retired slots back to their arenas. A slot freed at its last generation retires,
-    /// since an id that outlived its cell would match the slot's next cell once the generation
-    /// wrapped. The collection has just dropped every dead id from the holders it prunes, and the
-    /// caches that keep ids without tracing them forget theirs here. `Stored` also keeps the
-    /// slot's recycle count, and an id of a persistent root lives only in the token that
-    /// releasing it consumes.
-    fn recycle_retired_slots(&mut self) {
-        let mut recyclable = false;
+    /// Gives retired slots back to their arenas, and the numbers of dead atoms and symbols back
+    /// to their tables. A slot freed at its last generation retires, since an id that outlived
+    /// its cell would match the slot's next cell once the generation wrapped, and a dead atom's
+    /// or symbol's key would name the next one to take its number. The collection has just
+    /// dropped every dead id and key from the holders it prunes, and the caches that keep them
+    /// without tracing them forget theirs here. `Stored` also keeps the slot's recycle count, and
+    /// an id of a persistent root lives only in the token that releasing it consumes.
+    fn recycle_retired_ids(&mut self) {
+        let mut recyclable =
+            self.atoms.has_dead_to_release() || self.symbol_registry.has_dead_to_release();
         macro_rules! any_recyclable {
             ($($arena:ident),+ $(,)?) => { $( recyclable |= self.$arena.has_recyclable(); )+ };
         }
@@ -504,6 +506,8 @@ impl Heap {
                 ($($arena:ident),+ $(,)?) => { $( self.$arena.recycle(); )+ };
             }
             heap_arenas!(recycle_all);
+            self.atoms.release_dead();
+            self.symbol_registry.release_dead();
         }
         self.persistent_roots.recycle();
     }
@@ -640,6 +644,29 @@ mod tests {
         assert!(engine.runtime().heap.collections - before > 20);
         let check = "var kept = []; for (var i = 0; i < 1000; i++) kept.push({i: i}); kept.length";
         assert_eq!(run(&mut engine, check), "1000");
+    }
+
+    #[test]
+    fn churning_names_and_symbols_past_the_number_limits_leaves_new_ones_working() {
+        use crate::atom::{FIRST_DYNAMIC_ATOM, test_limits::NumberLimits};
+
+        let _limits = NumberLimits::set(FIRST_DYNAMIC_ATOM + 20_000, 20_000, 256);
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(1000);
+        run(
+            &mut engine,
+            "function get(o, k) { return o[k]; }
+            for (var i = 0; i < 100000; i++) {
+                var o = {}; o['name' + i] = i;
+                if (get(o, 'name' + i) !== i) throw new Error('lost ' + i);
+                Symbol('s' + i);
+            }
+            0;",
+        );
+        let check = "var o = {}, s = Symbol('fresh'); o.freshName = 1; o[s] = 2;
+            [o.freshName, o[s], Object.keys(o).join(), String(s)].join()";
+        assert_eq!(run(&mut engine, check), "1,2,freshName,Symbol(fresh)");
     }
 
     /// The caches of every compiled function that still name a cell, and the template sites

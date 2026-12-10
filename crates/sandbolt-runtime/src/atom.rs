@@ -129,16 +129,79 @@ fn lookup_builtin(hash: u32, mut matches: impl FnMut(&str) -> bool) -> Option<Pr
 
 #[derive(Clone, Copy)]
 struct DynamicAtom {
-    atom: Atom,
     id: StrId,
     hash: u64,
+    /// `LIVE` while the string lives. A dead or free number links to the next one in its list.
+    next: u32,
+}
+
+/// The `next` of a number in use, in the atom and symbol tables.
+pub(crate) const LIVE: u32 = u32::MAX;
+/// The `next` of the last number in a list, and an empty list's head.
+pub(crate) const END: u32 = u32::MAX - 1;
+
+/// The first number past the dynamic atoms, which tests lower.
+fn atom_limit() -> u32 {
+    #[cfg(test)]
+    return test_limits::ATOMS.get();
+    #[cfg(not(test))]
+    INLINE_INDEX_LIMIT
+}
+
+/// How many dead numbers wait before the collector empties the caches that may name them and
+/// they come back. At least as many as live ones, so their entries at most double the table.
+pub(crate) fn dead_numbers_to_release(live: usize) -> usize {
+    #[cfg(test)]
+    let floor = test_limits::DEAD_FLOOR.get();
+    #[cfg(not(test))]
+    let floor = 4096;
+    live.max(floor)
+}
+
+/// Tests lower the number limits on their own thread to reach them quickly.
+#[cfg(test)]
+pub(crate) mod test_limits {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static ATOMS: Cell<u32> = const { Cell::new(super::INLINE_INDEX_LIMIT) };
+        pub(crate) static SYMBOLS: Cell<u32> = const { Cell::new(super::INLINE_INDEX_LIMIT) };
+        pub(crate) static DEAD_FLOOR: Cell<usize> = const { Cell::new(4096) };
+    }
+
+    /// Sets the limits on this thread until dropped.
+    pub(crate) struct NumberLimits([u32; 2], usize);
+
+    impl NumberLimits {
+        pub(crate) fn set(atoms: u32, symbols: u32, dead_floor: usize) -> Self {
+            Self(
+                [ATOMS.replace(atoms), SYMBOLS.replace(symbols)],
+                DEAD_FLOOR.replace(dead_floor),
+            )
+        }
+    }
+
+    impl Drop for NumberLimits {
+        fn drop(&mut self) {
+            ATOMS.set(self.0[0]);
+            SYMBOLS.set(self.0[1]);
+            DEAD_FLOOR.set(self.1);
+        }
+    }
 }
 
 pub struct AtomTable {
+    /// Each dynamic atom's entry, at its number less `FIRST_DYNAMIC_ATOM`.
     dynamic: TrackedVec<DynamicAtom>,
     by_content: HashIndex,
     seed: RandomState,
-    issued: u32,
+    live: usize,
+    /// Numbers a new atom may take.
+    free: u32,
+    /// Numbers whose strings died. A cache that doesn't trace its keys may still name them, so
+    /// they wait until the collector empties those caches.
+    dead: u32,
+    dead_count: usize,
     ascii_strings: [Option<StrId>; 129],
 }
 
@@ -148,7 +211,10 @@ impl Default for AtomTable {
             dynamic: TrackedVec::new(),
             by_content: HashIndex::default(),
             seed: RandomState::new(),
-            issued: 0,
+            live: 0,
+            free: END,
+            dead: END,
+            dead_count: 0,
             ascii_strings: [None; 129],
         }
     }
@@ -194,19 +260,14 @@ impl AtomTable {
     }
 
     pub fn dynamic_string(&self, atom: Atom) -> Option<StrId> {
-        // Atoms are issued in order and pruning only closes gaps, so an
-        // atom sits at its issue number or before it.
-        let issued = atom.0.checked_sub(FIRST_DYNAMIC_ATOM)? as usize;
-        if let Some(entry) = self.dynamic.get(issued)
-            && entry.atom == atom
-        {
-            return Some(entry.id);
-        }
-        let before = &self.dynamic[..issued.min(self.dynamic.len())];
-        let index = before
-            .binary_search_by_key(&atom.0, |entry| entry.atom.0)
-            .ok()?;
-        Some(before[index].id)
+        let entry = self
+            .dynamic
+            .get(atom.0.checked_sub(FIRST_DYNAMIC_ATOM)? as usize)?;
+        (entry.next == LIVE).then_some(entry.id)
+    }
+
+    fn atom_at(row: usize) -> PropKey {
+        PropKey::atom(Atom(FIRST_DYNAMIC_ATOM + row as u32))
     }
 
     fn content_hash(&self, units: impl Iterator<Item = u16>) -> u64 {
@@ -234,7 +295,7 @@ impl AtomTable {
             }
             units().eq(StringUnits::new(strings, id))
         })?;
-        Some(PropKey::atom(self.dynamic[row].atom))
+        Some(Self::atom_at(row))
     }
 
     pub(crate) fn find(&self, strings: &Arena<JsString>, id: StrId) -> Option<PropKey> {
@@ -270,7 +331,7 @@ impl AtomTable {
                     )
                 }
             })?;
-            return Some(PropKey::atom(self.dynamic[row].atom));
+            return Some(Self::atom_at(row));
         }
         let units = || StringUnits::new(strings, id);
         if let Some(index) = parse_index(units()).and_then(PropKey::index) {
@@ -290,7 +351,7 @@ impl AtomTable {
                 || (strings.get(other).unwrap().len() == len
                     && units().eq(StringUnits::new(strings, other)))
         })?;
-        Some(PropKey::atom(self.dynamic[row].atom))
+        Some(Self::atom_at(row))
     }
 
     pub(crate) fn insert(
@@ -299,18 +360,49 @@ impl AtomTable {
         strings: &Arena<JsString>,
         id: StrId,
     ) -> AllocResult<PropKey> {
-        let atom = FIRST_DYNAMIC_ATOM + self.issued;
-        if atom >= INLINE_INDEX_LIMIT {
-            return Err(AllocError::Limit);
-        }
-        let atom = Atom(atom);
         let hash = self.content_hash(StringUnits::new(strings, id));
-        self.dynamic.try_reserve(ledger, 1)?;
+        let row = if self.free == END {
+            if FIRST_DYNAMIC_ATOM as usize + self.dynamic.len() >= atom_limit() as usize {
+                return Err(AllocError::Limit);
+            }
+            self.dynamic.try_reserve(ledger, 1)?;
+            self.dynamic.len()
+        } else {
+            self.free as usize
+        };
         self.by_content.reserve(ledger)?;
-        self.by_content.insert(hash, self.dynamic.len());
-        self.dynamic.push_reserved(DynamicAtom { atom, id, hash });
-        self.issued += 1;
-        Ok(PropKey::atom(atom))
+        self.by_content.insert(hash, row);
+        let entry = DynamicAtom {
+            id,
+            hash,
+            next: LIVE,
+        };
+        if row == self.dynamic.len() {
+            self.dynamic.push_reserved(entry);
+        } else {
+            self.free = self.dynamic[row].next;
+            self.dynamic[row] = entry;
+        }
+        self.live += 1;
+        Ok(Self::atom_at(row))
+    }
+
+    /// Whether enough numbers died that the collector should empty the caches that may name them
+    /// and call [`AtomTable::release_dead`].
+    pub(crate) fn has_dead_to_release(&self) -> bool {
+        self.dead_count > dead_numbers_to_release(self.live)
+    }
+
+    /// Lets new atoms take the numbers whose strings died, once no cache names them.
+    pub(crate) fn release_dead(&mut self) {
+        while self.dead != END {
+            let row = self.dead;
+            let entry = &mut self.dynamic[row as usize];
+            self.dead = entry.next;
+            entry.next = self.free;
+            self.free = row;
+        }
+        self.dead_count = 0;
     }
 
     pub(crate) fn prune(&mut self, strings: &Arena<JsString>) {
@@ -319,20 +411,16 @@ impl AtomTable {
                 *entry = None;
             }
         }
-        let mut to = 0;
-        for from in 0..self.dynamic.len() {
-            let entry = self.dynamic[from];
-            if strings.is_marked(entry.id) {
-                if from != to {
-                    self.by_content.relocate(entry.hash, from, to);
-                    self.dynamic[to] = entry;
-                }
-                to += 1;
-            } else {
-                self.by_content.remove(entry.hash, |row| row == from);
+        for row in 0..self.dynamic.len() {
+            let entry = &mut self.dynamic[row];
+            if entry.next == LIVE && !strings.is_marked(entry.id) {
+                self.by_content.remove(entry.hash, |other| other == row);
+                entry.next = self.dead;
+                self.dead = row as u32;
+                self.dead_count += 1;
+                self.live -= 1;
             }
         }
-        self.dynamic.truncate(to);
     }
 
     pub fn array_index(&self, strings: &Arena<JsString>, key: PropKey) -> Option<u32> {
@@ -788,5 +876,38 @@ mod tests {
         assert_eq!(atoms.dynamic_string(old_atom), None);
         assert_eq!(atoms.dynamic_string(kept_atom), Some(live));
         assert_ne!(atoms.insert(&ledger, &strings, dead).unwrap(), old);
+    }
+
+    #[test]
+    fn a_dead_atom_number_waits_for_release_before_a_new_atom_takes_it() {
+        let _limits = test_limits::NumberLimits::set(INLINE_INDEX_LIMIT, INLINE_INDEX_LIMIT, 1);
+        let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
+        let mut atoms = AtomTable::default();
+        let mut strings = Arena::new();
+        let mut flat = |text| {
+            strings
+                .insert(&ledger, JsString::from_str(&ledger, text).unwrap())
+                .unwrap()
+        };
+        let names = ["first", "second", "third"].map(&mut flat);
+        let later = flat("later");
+        let reused = flat("reused");
+        let keys = names.map(|id| atoms.insert(&ledger, &strings, id).unwrap());
+        strings.mark(later);
+        strings.mark(reused);
+        atoms.prune(&strings);
+        assert!(atoms.has_dead_to_release());
+        // A number whose string died stays out of use until released.
+        let fresh = atoms.insert(&ledger, &strings, later).unwrap();
+        assert!(!keys.contains(&fresh));
+        atoms.release_dead();
+        assert!(!atoms.has_dead_to_release());
+        let again = atoms.insert(&ledger, &strings, reused).unwrap();
+        assert!(keys.contains(&again));
+        let KeyKind::String(atom) = again.decode() else {
+            unreachable!()
+        };
+        assert_eq!(atoms.dynamic_string(atom), Some(reused));
+        assert_eq!(atoms.find(&strings, reused), Some(again));
     }
 }
