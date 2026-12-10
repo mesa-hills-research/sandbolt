@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
@@ -664,6 +663,9 @@ pub(crate) struct Interrupts {
     /// while a request stands.
     requests: Option<Arc<AtomicU64>>,
     panic: Option<Box<dyn Any + Send>>,
+    /// The message of a panic in the engine's own code during this call,
+    /// which poisons the engine as the call ends.
+    fault: Option<String>,
     raised: Option<Stop>,
     /// When calls stop, in the engine's time, until the host clears it.
     deadline: Option<Duration>,
@@ -687,6 +689,7 @@ impl Interrupts {
             handler: None,
             requests: None,
             panic: None,
+            fault: None,
             raised: None,
             deadline: None,
             clock: None,
@@ -817,27 +820,51 @@ impl Interrupts {
     }
 
     /// Keeps a host panic to resume at the entry point and stops the script.
+    /// Keeps a host panic, untouched, for the gate to resume, and stops the
+    /// script. The first panic is the one that resumes. A later one is
+    /// forgotten, since dropping it would run the host's code.
     pub(crate) fn keep_panic(&mut self, payload: Box<dyn Any + Send>) {
-        if self.panic.is_none() {
-            self.panic = Some(payload);
-        }
+        crate::panics::keep_first(&mut self.panic, payload);
         self.raise();
+    }
+
+    /// What host code that ran under [`crate::panics::host`] returned: its
+    /// value, or the interrupted error with its panic kept.
+    pub(crate) fn keep<R>(&mut self, result: std::thread::Result<R>) -> JsResult<R> {
+        result.map_err(|payload| {
+            self.keep_panic(payload);
+            Abrupt::Interrupted
+        })
     }
 
     pub(crate) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
         self.panic.take()
     }
 
+    /// Records a panic in the engine's own code, which the gate turns into
+    /// the call's error, and stops the script. The first one's message is
+    /// the error's.
+    pub(crate) fn fault(&mut self, payload: Box<dyn Any + Send>) {
+        let message = crate::panics::message(payload);
+        self.fault.get_or_insert(message);
+        self.raise();
+    }
+
+    pub(crate) fn take_fault(&mut self) -> Option<String> {
+        self.fault.take()
+    }
+
     /// Runs host code. A panic in it stops the script uncatchably, so the
     /// VM unwinds its own frames, and the panic resumes when the engine
     /// returns to the host. A stop requested while the host code ran stops
-    /// the script as it returns.
+    /// the script as it returns, and the value the host code returned drops
+    /// as host code too.
     pub(crate) fn run_host<R>(&mut self, host: impl FnOnce() -> R) -> JsResult<R> {
-        let result = catch_unwind(AssertUnwindSafe(host)).map_err(|payload| {
-            self.keep_panic(payload);
-            Abrupt::Interrupted
-        })?;
+        let result = crate::panics::host(host);
+        let result = self.keep(result)?;
         if self.after_host() {
+            let dropped = crate::panics::host(move || drop(result));
+            self.keep(dropped)?;
             return Err(Abrupt::Interrupted);
         }
         Ok(result)
@@ -926,7 +953,7 @@ impl Interrupts {
             Some(clock) => clock.as_mut(),
             None => &mut crate::embed::StdClock,
         };
-        match catch_unwind(AssertUnwindSafe(|| clock.monotonic())) {
+        match crate::panics::host(|| clock.monotonic()) {
             Ok(reading) => self.timeline.at(reading) >= deadline,
             Err(payload) => {
                 self.keep_panic(payload);
@@ -939,7 +966,11 @@ impl Interrupts {
     /// until the host clears or moves it. A deadline too far off to count
     /// is none.
     pub(crate) fn set_deadline(&mut self, after: Duration) {
-        let now = self.engine_time().unwrap_or(self.timeline.last);
+        // A clock that panics leaves the deadline as it was, and the gate
+        // resumes the panic.
+        let Ok(now) = self.engine_time() else {
+            return;
+        };
         self.deadline = now.checked_add(after);
         self.refresh();
     }
@@ -950,9 +981,9 @@ impl Interrupts {
     }
 
     /// Reads the clock, or the standard library's without one. The clock is
-    /// host code, so while code runs a panic in it stops the script and
-    /// resumes in the host. Otherwise the panic unwinds as the host's to the
-    /// host's call.
+    /// host code, so a panic in it is kept for the gate to resume and stops
+    /// the script, and while code runs a stop requested meanwhile stops it
+    /// as the clock returns.
     pub(crate) fn read_clock<R>(
         &mut self,
         read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
@@ -961,17 +992,12 @@ impl Interrupts {
             Some(clock) => clock.as_mut(),
             None => &mut crate::embed::StdClock,
         };
-        if !self.running {
-            return Ok(crate::panics::host(|| read(clock)));
+        let read = crate::panics::host(|| read(clock));
+        let value = self.keep(read)?;
+        if self.running && self.after_host() {
+            return Err(Abrupt::Interrupted);
         }
-        match catch_unwind(AssertUnwindSafe(|| read(clock))) {
-            Ok(value) if !self.after_host() => Ok(value),
-            Ok(_) => Err(Abrupt::Interrupted),
-            Err(payload) => {
-                self.keep_panic(payload);
-                Err(Abrupt::Interrupted)
-            }
-        }
+        Ok(value)
     }
 
     /// Whether the engine reads the standard library's clock.
@@ -1021,6 +1047,9 @@ impl Interrupts {
             Some(clock) => clock.monotonic(),
             None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
         });
+        let Ok(base) = self.keep(base) else {
+            return;
+        };
         std::mem::swap(&mut self.clock, clock);
         let now = self.timeline.last;
         self.timeline = Timeline {
@@ -1040,7 +1069,7 @@ impl Interrupts {
         let Some(handler) = self.handler.as_mut() else {
             return false;
         };
-        match catch_unwind(AssertUnwindSafe(handler)) {
+        match crate::panics::host(handler) {
             Ok(stop) => stop,
             Err(payload) => {
                 self.keep_panic(payload);

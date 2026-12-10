@@ -1,5 +1,3 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use sandbolt_bytecode::{
     ClosureKind, ExportEntry, FunctionKind, ImportPhase, Instruction, Opcode, Operands,
     ProgramImage, VarKind,
@@ -15,14 +13,13 @@ use crate::builtins::vm_internal::{
     DYNAMIC_IMPORT_JOB, MODULE_DONE, MODULE_FAILED, MODULE_IMPORT_DONE, MODULE_IMPORT_FAILED,
     MODULE_IMPORT_READY, MODULE_IMPORT_REJECT, MODULE_READY,
 };
-use crate::embed::{Build, Content, ModuleExports};
+use crate::embed::{Build, Content, ModuleExports, ModuleSource};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
     ObjectKind, TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
-use crate::panics::HostOwned;
 use crate::payloads::{KeyIndex, KeySet};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
@@ -436,8 +433,23 @@ fn resolve_request(
         .interrupts
         .run_host(|| loader.load(&name, kind))?;
     let loaded = loaded.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
-    // The source is the host's, and so is its drop, such as a host build's.
-    let loaded = HostOwned::new(loaded);
+    let made = from_source(ctx, &name, key, request, kind, &loaded);
+    // The source is the host's, so a host build in it drops as a host call.
+    let dropped = crate::panics::host(move || drop(loaded));
+    ctx.runtime.vm.interrupts.keep(dropped)?;
+    made
+}
+
+/// The module `loaded` makes for `request` under the name `name`, interned
+/// as `key`, when the request has the type `kind`.
+fn from_source(
+    ctx: &mut ExecCtx<'_, '_>,
+    name: &str,
+    key: PropKey,
+    request: ModuleRequest,
+    kind: Option<&str>,
+    loaded: &ModuleSource,
+) -> JsResult<ModId> {
     // A typed import never runs code, whatever the loader supplied.
     if kind.is_some() && loaded.module_type() != kind {
         let message = format!(
@@ -462,7 +474,7 @@ fn resolve_request(
         Content::Host(build) => return host_module(ctx, key, request.attributes, &**build),
         Content::Js(source) => {
             let opts = EvalOptions {
-                filename: name.clone(),
+                filename: name.to_owned(),
                 module: true,
                 ..Default::default()
             };
@@ -534,7 +546,7 @@ fn host_module(
     let realm = ctx.realm_id();
     let result = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
         let mut exports = ModuleExports::new();
-        let built = catch_unwind(AssertUnwindSafe(|| build(scope, &mut exports)));
+        let built = crate::panics::host(|| build(scope, &mut exports));
         let ctx = &mut scope.0;
         crate::host::host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
         let entries = exports.entries();
@@ -1069,7 +1081,7 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
         let realm = ctx.realm_id();
         let ran = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
             let meta = scope.0.root(meta)?;
-            let ran = catch_unwind(AssertUnwindSafe(|| loader.import_meta(scope, &name, meta)));
+            let ran = crate::panics::host(|| loader.import_meta(scope, &name, meta));
             Ok(ran.map(|ran| ran.map_err(|error| error.0)))
         })?;
         if let Err(error) = crate::host::host_returned(ctx, ran) {

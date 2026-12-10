@@ -468,9 +468,7 @@ impl Engine {
         source: &str,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.run_module(ModuleCode::Source { name, source }, |scope, exports| {
-            crate::panics::host(|| read(scope, exports))
-        })
+        self.run_module(ModuleCode::Source { name, source }, read)
     }
 
     /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates

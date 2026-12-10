@@ -442,6 +442,14 @@ impl<'s> Scope<'s> {
         self.0.store(value)
     }
 
+    /// Runs host code that engine code calls with this scope, such as a
+    /// conversion of the host's arguments. A panic in it is kept for the
+    /// gate to resume, and the call stops.
+    pub(crate) fn host_call<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> JsResult<R> {
+        let ran = crate::panics::host(|| run(self));
+        self.0.runtime.vm.interrupts.keep(ran).map_err(JsError)
+    }
+
     /// Counts bytes that the host owns toward the engine's heap cap.
     pub fn charge_bytes(&mut self, bytes: usize) -> JsResult<HeapCharge> {
         self.0.charge_bytes(bytes).map(HeapCharge).map_err(JsError)

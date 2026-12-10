@@ -153,10 +153,10 @@ impl Engine {
                 }
                 // A host type's conversions are host code.
                 let args = args.take().expect("arguments convert once");
-                let args = crate::panics::host(|| scope.args(args))?;
+                let args = scope.host_call(|scope| scope.args(args))??;
                 scope.call(function, (), args)
             },
-            |scope, value| crate::panics::host(|| scope.from_js(value)),
+            |scope, value| scope.from_js(value),
         )
     }
 }

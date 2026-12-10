@@ -5,7 +5,6 @@ use crate::atom::{AtomTable, KeyKind};
 use std::any::Any;
 use std::cell::Cell;
 use std::num::NonZeroU32;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::heap::{Heap, HeapId};
 use crate::ledger::{TrackedDeque, TrackedVec};
@@ -162,8 +161,9 @@ impl Tracer<'_> {
     }
 
     pub(crate) fn keep_panic(&self, payload: Box<dyn Any + Send>) {
-        let first = self.panic.take().unwrap_or(payload);
-        self.panic.set(Some(first));
+        let mut first = self.panic.take();
+        crate::panics::keep_first(&mut first, payload);
+        self.panic.set(first);
     }
 
     pub(crate) fn key(&self, key: PropKey) {
@@ -429,11 +429,10 @@ impl Runtime {
         // Host finalizers run here, each under its own catch.
         let mut finalizer_panic = None;
         heap.objects.sweep_with(|object| {
-            if object.data.runs_host_code() {
-                let finalize = AssertUnwindSafe(move || drop(object));
-                if let Err(payload) = catch_unwind(finalize) {
-                    finalizer_panic.get_or_insert(payload);
-                }
+            if object.data.runs_host_code()
+                && let Err(payload) = crate::panics::host(move || drop(object))
+            {
+                crate::panics::keep_first(&mut finalizer_panic, payload);
             }
         });
         macro_rules! sweep_rest {

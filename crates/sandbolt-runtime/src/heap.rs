@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::ops::Deref;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, Weak};
@@ -281,9 +280,8 @@ impl Drop for Heap {
         self.objects.remove_where(
             |object| object.data.runs_host_code(),
             |object| {
-                let finalize = AssertUnwindSafe(move || drop(object));
-                if let Err(payload) = catch_unwind(finalize) {
-                    first.get_or_insert(payload);
+                if let Err(payload) = crate::panics::host(move || drop(object)) {
+                    crate::panics::keep_first(&mut first, payload);
                 }
             },
         );

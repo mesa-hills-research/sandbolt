@@ -161,7 +161,9 @@ where
             drain(&mut scope.0)?;
         }
         let read = read.take().expect("a reader reads once");
-        let read = read(scope, result).map(|value| *out = Some(value));
+        // The reader is the host's, so it runs as a host call.
+        let read = crate::panics::host(|| read(scope, result).map(|value| *out = Some(value)));
+        let read = scope.0.runtime.vm.interrupts.keep(read)?;
         scope.end(read).map_err(|error| error.0)
     })
 }

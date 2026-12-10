@@ -331,9 +331,7 @@ impl Engine {
         code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.read_result(code, |scope, value| {
-            crate::panics::host(|| read(scope, value))
-        })
+        self.read_result(code, read)
     }
 
     /// Runs a script or a compiled module and passes its result to `read`,

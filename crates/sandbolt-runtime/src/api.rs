@@ -15,7 +15,7 @@ use crate::host::HostData;
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{convert, property};
-use crate::panics::{self, Caught};
+use crate::panics;
 use crate::realm::StartReadings;
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
@@ -751,7 +751,8 @@ impl JsEngine {
         self.scope_entry(|runtime, realm| {
             runtime.with_scope(realm, |ctx| {
                 let run = run.take().expect("a scope runs once");
-                panics::host(|| run(ctx)).map(|value| out = Some(value))
+                let ran = panics::host(|| run(ctx).map(|value| out = Some(value)));
+                ctx.runtime.vm.interrupts.keep(ran)?
             })
         })?;
         Ok(out.expect("the scope's result"))
@@ -768,8 +769,15 @@ impl JsEngine {
             RootScope::new(runtime, realm)
                 .run_scope(|scope| {
                     let run = run.take().expect("a scope runs once");
-                    let result = run(scope).map(|value| out = Some(value));
-                    scope.end(result)
+                    let ran = panics::host(|| run(scope).map(|value| out = Some(value)));
+                    let ran = scope
+                        .0
+                        .runtime
+                        .vm
+                        .interrupts
+                        .keep(ran)
+                        .map_err(ScopedError)?;
+                    scope.end(ran)
                 })
                 .map_err(|error| error.0)
         })?;
@@ -946,7 +954,11 @@ impl Runtime {
             let waits = self.has_pending_async_waits();
             let settlements = self.adapters.settlements();
             // The waker is the host's, and so is its code.
-            let mut stored = Some(panics::host(|| waker.clone()));
+            let cloned = panics::host(|| waker.clone());
+            let Ok(cloned) = self.vm.interrupts.keep(cloned) else {
+                return Poll::Ready(Err(EngineError::interrupted()));
+            };
+            let mut stored = Some(cloned);
             // The resolvers' lock, held only to look and to swap wakers.
             let next = {
                 let mut shared = settlements.lock().unwrap();
@@ -962,8 +974,11 @@ impl Runtime {
                 }
             };
             // An old waker drops here, outside the lock.
-            panics::host(|| drop(stored));
-            match next {
+            let dropped = panics::host(|| drop(stored));
+            if self.vm.interrupts.keep(dropped).is_err() {
+                return Poll::Ready(Err(EngineError::interrupted()));
+            }
+            let woken = match next {
                 Next::Again => continue,
                 // `Atomics.waitAsync` waits settle only when polled.
                 Next::Yield => panics::host(|| waker.wake_by_ref()),
@@ -975,9 +990,12 @@ impl Runtime {
                 // A stop requested before the waker was stored found
                 // nothing to wake, so this looks for one after.
                 Next::Wait if self.vm.interrupts.requested() => {
-                    panics::host(|| waker.wake_by_ref());
+                    panics::host(|| waker.wake_by_ref())
                 }
-                Next::Wait => {}
+                Next::Wait => Ok(()),
+            };
+            if self.vm.interrupts.keep(woken).is_err() {
+                return Poll::Ready(Err(EngineError::interrupted()));
             }
             return Poll::Pending;
         }
@@ -1051,7 +1069,14 @@ impl Runtime {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    let read = panics::host(|| read(scope, result)).map(|value| *out = Some(value));
+                    let read = panics::host(|| read(scope, result).map(|value| *out = Some(value)));
+                    let read = scope
+                        .0
+                        .runtime
+                        .vm
+                        .interrupts
+                        .keep(read)
+                        .map_err(ScopedError)?;
                     scope.end(read).map(|()| Found::Fulfilled)
                 }
             }

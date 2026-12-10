@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -444,9 +443,7 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     } = settlement;
     // `make` runs in a scope of its own, so one that fills the root stack
     // leaves room to reject with what it threw.
-    let made = catch_unwind(AssertUnwindSafe(|| {
-        scope.with_scope_escape([], |scope, []| make(scope))
-    }));
+    let made = crate::panics::host(|| scope.with_scope_escape([], |scope, []| make(scope)));
     // It returns as any host code does, so a stop it requested, or one that
     // stands, ends the run before anything else is applied.
     let made = crate::host::host_returned(&mut scope.0, made.map(|made| made.map_err(|e| e.0)));

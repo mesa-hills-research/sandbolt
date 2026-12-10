@@ -61,52 +61,45 @@ impl Gated {
     }
 
     /// Runs one call from the host, the only place that settles how it
-    /// ends. A stop left from an earlier call is forgotten. A host panic
-    /// resumes here with its own payload, after the VM has unwound, so the
-    /// engine stays usable. A panic in the engine's own code poisons the
-    /// engine, and this call and every later one return
-    /// [`EngineError::Internal`] (see [`crate::panics`]). Otherwise a stop
-    /// raised during the call, at any poll, makes the call return its
-    /// error, [`EngineError::Interrupted`] or
+    /// ends. A poisoned engine runs nothing and returns its error. A stop
+    /// left from an earlier call is forgotten. Where a panic is caught says
+    /// whose it is (see [`crate::panics`]). A host panic, which the host
+    /// call that caught it kept, resumes here with its own payload once the
+    /// engine has unwound, so the engine stays usable. A panic that reaches
+    /// this catch, or that an inner catch recorded as a fault, came from the
+    /// engine's own code, so the engine is poisoned and this call and every
+    /// later one return [`EngineError::Internal`]. A kept host panic still
+    /// resumes first. Otherwise a stop raised during the call, at any poll,
+    /// makes the call return its error, [`EngineError::Interrupted`] or
     /// [`EngineError::DeadlineExceeded`], even if the code it ran finished.
     pub(super) fn enter<T: Outcome>(&mut self, run: impl FnOnce(&mut Runtime) -> T) -> T {
         if let Some(error) = &self.poisoned {
-            let error = error.clone();
-            // The call's closure may own host values, whose drop is host code.
-            panics::drop_host(run);
-            return T::failed(error);
+            return T::failed(error.clone());
         }
-        let runtime = self.live();
+        let runtime = self.runtime.as_mut().expect("a live engine");
         runtime.vm.interrupts.begin();
         let ledger = runtime.heap.ledger.clone();
-        // A host closure can unwind through here, and an embedder that
-        // catches it may call again. The engine leaves its run either way.
-        let result = panics::catch(|| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ledger.with_local_counts(|| {
                 #[cfg(any(test, feature = "internal"))]
                 panics::reach(panics::PanicPoint::Call);
                 run(runtime).end_call(runtime)
             })
-        });
+        }));
         let interrupts = &mut runtime.vm.interrupts;
         interrupts.end_run();
-        // A panic that host code raised first resumes, whatever followed.
-        let kept = interrupts.take_panic().map(panics::untagged);
-        let result = match result.map_err(Caught::new) {
-            Ok(result) => result,
-            Err(Caught::Host(payload)) => std::panic::resume_unwind(kept.unwrap_or(payload)),
-            Err(Caught::Engine(error)) => {
-                self.poisoned = Some(error.clone());
-                match kept {
-                    Some(payload) => std::panic::resume_unwind(payload),
-                    None => return T::failed(error),
-                }
-            }
-        };
-        if let Some(payload) = kept {
+        let result = caught.map_err(|payload| interrupts.fault(payload)).ok();
+        if let Some(message) = interrupts.take_fault() {
+            self.poisoned = Some(EngineError::Internal { message });
+        }
+        if let Some(payload) = interrupts.take_panic() {
             std::panic::resume_unwind(payload);
         }
-        let stop = runtime.vm.interrupts.stop();
+        if let Some(error) = &self.poisoned {
+            return T::failed(error.clone());
+        }
+        let result = result.expect("a panic the gate caught poisons the engine");
+        let stop = interrupts.stop();
         let frames = std::mem::take(&mut runtime.vm.stop_frames);
         match stop {
             Some(stop) => result.stopped(stop.error(frames)),

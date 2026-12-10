@@ -804,3 +804,80 @@ fn a_build_that_fails_after_the_clock_is_in_drops_the_engine_whole() {
     assert!(matches!(built, Err(EngineError::Failed(_))));
     assert_eq!((reads.load(Relaxed), drops.load(Relaxed)), (3, 1));
 }
+
+/// A payload whose identity a test checks, and which counts its drops.
+#[derive(Clone)]
+struct Token(Arc<AtomicUsize>);
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+/// The token a panic carried, by identity.
+fn token(payload: Box<dyn Any + Send>) -> Arc<AtomicUsize> {
+    let token = payload.downcast::<Token>().expect("a token");
+    let inner = token.0.clone();
+    std::mem::forget(token);
+    inner
+}
+
+#[test]
+fn a_second_host_panic_in_a_call_is_forgotten_and_the_first_resumes() {
+    let (first, second) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut engine = Engine::new().unwrap();
+    let thrown = Token(first.clone());
+    engine
+        .define_function("bug", move || -> f64 {
+            std::panic::panic_any(thrown.clone())
+        })
+        .unwrap();
+    let late = Token(second.clone());
+    let run = catch_unwind(AssertUnwindSafe(|| {
+        engine.scope(|scope| -> JsResult<()> {
+            let global = scope.global()?;
+            let bug = scope.get(global, "bug")?;
+            let _ = scope.call::<()>(bug, (), ());
+            std::panic::panic_any(late)
+        })
+    }));
+    assert!(Arc::ptr_eq(&token(run.unwrap_err()), &first));
+    // The second payload was forgotten, never dropped.
+    assert_eq!(second.load(Relaxed), 0);
+    assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
+}
+
+/// A clock whose drop panics with a token.
+struct TokenClock(Arc<AtomicUsize>);
+
+impl Clock for TokenClock {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+    }
+
+    fn monotonic(&mut self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+impl Drop for TokenClock {
+    fn drop(&mut self) {
+        std::panic::panic_any(Token(self.0.clone()))
+    }
+}
+
+#[test]
+fn a_host_catch_around_an_inner_engine_sees_its_own_payload() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let inner = Engine::builder()
+        .clock(TokenClock(count.clone()))
+        .build()
+        .unwrap();
+    let mut outer = Engine::new().unwrap();
+    let caught = outer
+        .scope(|_| Ok(catch_unwind(AssertUnwindSafe(move || drop(inner))).map_err(token)))
+        .unwrap();
+    assert!(Arc::ptr_eq(&caught.unwrap_err(), &count));
+    assert_eq!(outer.eval::<f64>("2").unwrap(), 2.0);
+}

@@ -69,7 +69,6 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::atom::{Atom, PropKey};
@@ -306,8 +305,7 @@ impl<T: HostData> HostCell for [HostCellInner<T>; 1] {
     }
 
     fn trace(&self, tracer: &Tracer<'_>) {
-        let trace = AssertUnwindSafe(|| self[0].value.trace(tracer));
-        if let Err(payload) = catch_unwind(trace) {
+        if let Err(payload) = crate::panics::host(|| self[0].value.trace(tracer)) {
             tracer.keep_panic(payload);
         }
     }
@@ -327,8 +325,7 @@ impl<T: HostData> HostCell for StateCell<T> {
     }
 
     fn trace(&self, tracer: &Tracer<'_>) {
-        let trace = AssertUnwindSafe(|| self.0.trace(tracer));
-        if let Err(payload) = catch_unwind(trace) {
+        if let Err(payload) = crate::panics::host(|| self.0.trace(tracer)) {
             tracer.keep_panic(payload);
         }
     }
@@ -367,8 +364,8 @@ impl EngineState {
     pub(crate) fn clear(&mut self) -> Option<Box<dyn Any + Send>> {
         let mut first = None;
         for cell in self.0.drain(..) {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(cell))) {
-                first.get_or_insert(payload);
+            if let Err(payload) = crate::panics::host(move || drop(cell)) {
+                crate::panics::keep_first(&mut first, payload);
             }
         }
         first
@@ -647,7 +644,7 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
             args: Args::new(base + 2, frame.arg_count as usize),
             new_target,
         };
-        let returned = catch_unwind(AssertUnwindSafe(|| callback.run(scope, call)));
+        let returned = crate::panics::host(|| callback.run(scope, call));
         let ctx = &mut scope.0;
         match returned {
             Ok(Ok(value)) => {

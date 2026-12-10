@@ -4542,11 +4542,8 @@ fn a_collection_after_an_unwound_call_doesnt_poll() {
             false
         }
     })));
-    // As `Engine::scope` runs the host's closure.
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.scope_public(|_| {
-            crate::panics::host(|| -> crate::embed::JsResult<()> { panic!("host") })
-        })
+        engine.scope_public(|_| -> crate::embed::JsResult<()> { panic!("host") })
     }));
     assert!(unwound.is_err());
     let polls_before = polls.get();
