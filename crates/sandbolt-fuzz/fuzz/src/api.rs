@@ -14,22 +14,77 @@
 //! the API by editing one match each. `SANDBOLT_FUZZ_VERBOSE` prints the
 //! number of each call as it starts. Two calls the API documents as panics
 //! are never made: merging heap charges of different engines, and polling
-//! a promise future after it returned `Ready`.
+//! a promise future after it returned `Ready`. Every call's result goes
+//! through [`checked`], so an engine that reports a panic of its own as
+//! `EngineError::Internal` fails the input as a panic does.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
-use std::task::{Context, Waker};
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arbitrary::{Arbitrary, Unstructured};
 use sandbolt::{
     ClassBuilder, Clock, ConsoleLevel, Engine, EngineError, FixedClock, Handle, HeapCharge,
-    HostData, InterruptHandle, JsResult, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
-    PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script, Source, Stored, Tracer,
-    TypedArrayKind,
+    HostData, InterruptHandle, JsResult, LocaleError, Module, ModuleExports, ModuleLoader,
+    ModuleSource, Persistent, PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script,
+    Source, Stored, TimeZoneError, Tracer, TypedArrayKind,
 };
+
+/// An error a call returns that says Sandbolt has a bug, as a panic in the
+/// engine does.
+trait Bug {
+    /// What the bug's error says, when the error is one.
+    fn bug(&self) -> Option<&str>;
+}
+
+impl Bug for EngineError {
+    fn bug(&self) -> Option<&str> {
+        match self {
+            EngineError::Internal { message } => Some(message),
+            _ => None,
+        }
+    }
+}
+
+impl Bug for TimeZoneError {
+    fn bug(&self) -> Option<&str> {
+        matches!(self, TimeZoneError::Internal).then_some("a time zone the engine refused")
+    }
+}
+
+impl Bug for LocaleError {
+    fn bug(&self) -> Option<&str> {
+        matches!(self, LocaleError::Internal).then_some("a locale the engine refused")
+    }
+}
+
+/// `result`, after failing the input when it's the error of a bug in
+/// Sandbolt, as a panic that reaches the host fails it.
+fn checked<T, E: Bug>(result: Result<T, E>) -> Result<T, E> {
+    if let Err(error) = &result
+        && let Some(message) = error.bug()
+    {
+        panic!("internal error in Sandbolt: {message}");
+    }
+    result
+}
+
+/// Polls `future` up to `polls` times, failing the input as [`checked`]
+/// does when it's ready with the error of a bug.
+fn poll_checked<T>(future: std::pin::Pin<&mut impl Future<Output = Result<T, EngineError>>>, polls: usize) {
+    let mut future = future;
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..polls {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
+            let _ = checked(result);
+            break;
+        }
+    }
+}
 
 /// The byte that separates calls in the input.
 pub const SEPARATOR: u8 = 0xFF;
@@ -350,8 +405,8 @@ impl World {
             let _ = u.bytes(1);
             let name = pick(u, &crate::planted::GLOBALS);
             return self.with_engine(u, |engine, _| {
-                let _ = crate::planted::install(engine);
-                let _ = engine.run(format!("{name}()"));
+                let _ = checked(crate::planted::install(engine));
+                let _ = checked(engine.run(format!("{name}()")));
             });
         }
         let call = below(u, 33);
@@ -363,8 +418,8 @@ impl World {
             1 => self.drop_engine(u),
             2..=4 => self.eval(u),
             5 => self.eval_module(u),
-            6 => self.with_engine(u, |engine, _| drop(engine.run_jobs())),
-            7 => self.with_engine(u, |engine, _| drop(engine.collect_garbage())),
+            6 => self.with_engine(u, |engine, _| drop(checked(engine.run_jobs()))),
+            7 => self.with_engine(u, |engine, _| drop(checked(engine.collect_garbage()))),
             8 => self.interrupt_before(u),
             9 => self.interrupt_during(u),
             10 => self.with_engine(u, |engine, _| engine.clear_interrupt()),
@@ -374,7 +429,7 @@ impl World {
             14 => self.locale(u),
             15 => self.with_engine(u, |engine, u| engine.set_can_block(chance(u, 50))),
             16 => self.with_engine(u, |engine, _| engine.set_module_loader(Loader)),
-            17 => self.with_engine(u, |engine, _| drop(install_host(engine))),
+            17 => self.with_engine(u, |engine, _| drop(checked(install_host(engine)))),
             18 => self.compile(u),
             19 => self.run_compiled(u),
             20..=23 => self.scope(u),
@@ -394,7 +449,7 @@ impl World {
                         next
                     });
                 }
-                let _ = engine.eval::<f64>("Math.random()");
+                let _ = checked(engine.eval::<f64>("Math.random()"));
             }),
             31 => self.define_functions(u),
             _ => self.with_engine(u, |engine, u| {
@@ -402,7 +457,7 @@ impl World {
                 let _ = (engine.heap_used(), engine.heap_limit(), engine.out_of_memory_count());
                 let _ = (engine.has_pending_async_waits(), engine.can_block());
                 if chance(u, 30) {
-                    let _ = engine.eval_to_string("host_state(), typeof console");
+                    let _ = checked(engine.eval_to_string("host_state(), typeof console"));
                 }
             }),
         }
@@ -440,7 +495,7 @@ impl World {
         if chance(u, 40) {
             builder = builder.module_loader(Loader);
         }
-        let Ok(engine) = builder.build() else {
+        let Ok(engine) = checked(builder.build()) else {
             return;
         };
         let slot = if self.engines.len() < MAX_ENGINES {
@@ -493,7 +548,8 @@ impl World {
         let live: Vec<usize> =
             (0..self.engines.len()).filter(|&slot| self.engines[slot].is_some()).collect();
         let slot = if live.is_empty() {
-            let Ok(engine) = Engine::builder().heap_limit(16 << 20).random_seed(1).build() else {
+            let built = Engine::builder().heap_limit(16 << 20).random_seed(1).build();
+            let Ok(engine) = checked(built) else {
                 return;
             };
             let slot = if self.engines.len() < MAX_ENGINES {
@@ -530,18 +586,18 @@ impl World {
                 source = source.max_bytes(pick(u, &[0, 1, 16, 4096, usize::MAX]));
             }
             match below(u, 8) {
-                0 => drop(engine.run(source)),
-                1 => drop(engine.eval_to_string(&source)),
-                2 => drop(engine.eval::<f64>(source)),
-                3 => drop(engine.eval::<String>(source)),
-                4 => drop(engine.eval::<Vec<f64>>(source)),
-                5 => drop(engine.eval::<Option<u32>>(source)),
-                6 => drop(engine.eval::<()>(source)),
+                0 => drop(checked(engine.run(source))),
+                1 => drop(checked(engine.eval_to_string(&source))),
+                2 => drop(checked(engine.eval::<f64>(source))),
+                3 => drop(checked(engine.eval::<String>(source))),
+                4 => drop(checked(engine.eval::<Vec<f64>>(source))),
+                5 => drop(checked(engine.eval::<Option<u32>>(source))),
+                6 => drop(checked(engine.eval::<()>(source))),
                 _ => {
-                    let result = engine.eval_with(source, |scope, value| {
+                    let result = checked(engine.eval_with(source, |scope, value| {
                         let _ = scope.to_string(value);
                         scope.persist(value)
-                    });
+                    }));
                     if let Ok(persistent) = result {
                         keep(&mut kept.persistents, (slot, persistent), u);
                     }
@@ -555,12 +611,12 @@ impl World {
             let name = pick(u, MODULE_NAMES);
             let source = pick(u, MODULES);
             if chance(u, 50) {
-                let _ = engine.eval_module(name, source);
+                let _ = checked(engine.eval_module(name, source));
             } else {
-                let result = engine.eval_module_with(name, source, |scope, exports| {
+                let result = checked(engine.eval_module_with(name, source, |scope, exports| {
                     let _ = scope.own_keys(exports)?;
                     scope.persist(exports)
-                });
+                }));
                 if let Ok(persistent) = result {
                     keep(&mut kept.persistents, (slot, persistent), u);
                 }
@@ -572,10 +628,10 @@ impl World {
         self.with_engine(u, |engine, u| {
             engine.interrupt_handle().interrupt();
             if chance(u, 70) {
-                let _ = engine.run(pick(u, SCRIPTS));
+                let _ = checked(engine.run(pick(u, SCRIPTS)));
             }
             if chance(u, 50) {
-                let _ = engine.scope(|scope| scope.check_interrupt());
+                let _ = checked(engine.scope(|scope| scope.check_interrupt()));
             }
         });
     }
@@ -605,7 +661,7 @@ impl World {
                 }))
             };
             let source = pick(u, ENDLESS);
-            let _ = engine.run(source);
+            let _ = checked(engine.run(source));
             if let Some(stopper) = stopper {
                 let _ = stopper.join();
             }
@@ -632,7 +688,7 @@ impl World {
                 }
             }
             if chance(u, 60) {
-                let _ = engine.run(pick(u, SCRIPTS));
+                let _ = checked(engine.run(pick(u, SCRIPTS)));
             }
         });
     }
@@ -648,7 +704,7 @@ impl World {
             }
             if chance(u, 60) {
                 let stopper = Stopper::start(engine, kept.bounded(slot));
-                let _ = engine.run(pick(u, SCRIPTS));
+                let _ = checked(engine.run(pick(u, SCRIPTS)));
                 stopper.finish(engine);
             }
         });
@@ -659,7 +715,8 @@ impl World {
             engine.set_clock(clock(u));
             kept.still_clocks[slot] = true;
             let stopper = Stopper::start(engine, kept.bounded(slot));
-            let _ = engine.run("[Date.now(), performance.now(), Temporal.Now.instant().epochNanoseconds]");
+            let read = "[Date.now(), performance.now(), Temporal.Now.instant().epochNanoseconds]";
+            let _ = checked(engine.run(read));
             stopper.finish(engine);
         });
     }
@@ -669,9 +726,10 @@ impl World {
             if chance(u, 20) {
                 engine.clear_time_zone();
             } else {
-                let _ = engine.set_time_zone(pick(u, ZONES));
+                let _ = checked(engine.set_time_zone(pick(u, ZONES)));
             }
-            let _ = engine.run("new Date(2020, 2, 8, 2, 30).toString() + Temporal.Now.zonedDateTimeISO()");
+            let read = "new Date(2020, 2, 8, 2, 30).toString() + Temporal.Now.zonedDateTimeISO()";
+            let _ = checked(engine.run(read));
         });
     }
 
@@ -680,17 +738,17 @@ impl World {
             if chance(u, 20) {
                 engine.clear_locale();
             } else {
-                let _ = engine.set_locale(pick(u, LOCALES));
+                let _ = checked(engine.set_locale(pick(u, LOCALES)));
             }
-            let _ = engine.run(
+            let _ = checked(engine.run(
                 "new Intl.Collator().compare('a', 'b') + (1e6).toLocaleString() + new Date(0).toLocaleString()",
-            );
+            ));
         });
     }
 
     fn compile(&mut self, u: &mut Unstructured) {
         if chance(u, 30) {
-            if let Ok(module) = Module::compile(pick(u, MODULE_NAMES), pick(u, MODULES)) {
+            if let Ok(module) = checked(Module::compile(pick(u, MODULE_NAMES), pick(u, MODULES))) {
                 keep(&mut self.kept.modules, module, u);
             }
         } else {
@@ -698,7 +756,7 @@ impl World {
             if chance(u, 20) {
                 source = source.max_bytes(pick(u, &[0, 1, 16, 4096]));
             }
-            if let Ok(script) = Script::compile(source) {
+            if let Ok(script) = checked(Script::compile(source)) {
                 keep(&mut self.kept.scripts, script, u);
             }
         }
@@ -718,11 +776,13 @@ impl World {
             } else {
                 let script = kept.scripts[below(u, kept.scripts.len())].clone();
                 if chance(u, 50) {
-                    engine.run(&script).and_then(|()| engine.eval_with("0", |scope, value| scope.persist(value)))
+                    checked(engine.run(&script))
+                        .and_then(|()| engine.eval_with("0", |scope, value| scope.persist(value)))
                 } else {
                     engine.eval_with(&script, |scope, value| scope.persist(value))
                 }
             };
+            let result = checked(result);
             if let Ok(persistent) = result {
                 keep(&mut kept.persistents, (slot, persistent), u);
             }
@@ -731,7 +791,7 @@ impl World {
 
     fn scope(&mut self, u: &mut Unstructured) {
         self.with_engine_kept(u, |engine, slot, kept, u| {
-            let _ = engine.scope(|scope| ScopeCalls::new(scope, slot, kept)?.run(u, 0));
+            let _ = checked(engine.scope(|scope| ScopeCalls::new(scope, slot, kept)?.run(u, 0)));
         });
     }
 
@@ -746,23 +806,14 @@ impl World {
             let index = below(u, kept.persistents.len());
             let (_, persistent) = kept.persistents.swap_remove(index);
             let polls = 1 + below(u, 4);
-            let mut context = Context::from_waker(Waker::noop());
             if chance(u, 50) {
-                let mut future = std::pin::pin!(engine.await_promise::<String>(persistent));
-                for _ in 0..polls {
-                    if future.as_mut().poll(&mut context).is_ready() {
-                        break;
-                    }
-                }
+                let future = std::pin::pin!(engine.await_promise::<String>(persistent));
+                poll_checked(future, polls);
             } else {
-                let mut future = std::pin::pin!(
+                let future = std::pin::pin!(
                     engine.await_promise_with(persistent, |scope, value| scope.from_js::<Vec<f64>>(value))
                 );
-                for _ in 0..polls {
-                    if future.as_mut().poll(&mut context).is_ready() {
-                        break;
-                    }
-                }
+                poll_checked(future, polls);
             }
         });
     }
@@ -773,11 +824,11 @@ impl World {
         self.with_engine(u, |engine, u| {
             let name = pick(u, &["area", "add", "half", "host_call", "missing", "Counter", "eval"]);
             match below(u, 5) {
-                0 => drop(engine.call::<f64>(name, (3, 4.5))),
-                1 => drop(engine.call::<String>(name, ("1+1",))),
-                2 => drop(engine.call::<Vec<f64>>(name, ())),
-                3 => drop(engine.call::<Option<i32>>(name, (f64::NAN, -0.0, u64::MAX))),
-                _ => drop(engine.call::<()>(name, (vec![1.0, 2.0], "x", true))),
+                0 => drop(checked(engine.call::<f64>(name, (3, 4.5)))),
+                1 => drop(checked(engine.call::<String>(name, ("1+1",)))),
+                2 => drop(checked(engine.call::<Vec<f64>>(name, ()))),
+                3 => drop(checked(engine.call::<Option<i32>>(name, (f64::NAN, -0.0, u64::MAX)))),
+                _ => drop(checked(engine.call::<()>(name, (vec![1.0, 2.0], "x", true)))),
             }
         });
     }
@@ -849,12 +900,14 @@ impl World {
     /// results, and fail with an error for a value of the wrong type.
     fn define_functions(&mut self, u: &mut Unstructured) {
         self.with_engine(u, |engine, u| {
-            let _ = engine.define_function("add", |a: f64, b: f64| a + b);
-            let _ = engine.define_function("half", |n: i32| if n % 2 == 0 { Ok(n / 2) } else { Err("odd") });
-            let _ = engine.define_function("join", |parts: Vec<String>, sep: Option<String>| {
+            let _ = checked(engine.define_function("add", |a: f64, b: f64| a + b));
+            let _ = checked(
+                engine.define_function("half", |n: i32| if n % 2 == 0 { Ok(n / 2) } else { Err("odd") }),
+            );
+            let _ = checked(engine.define_function("join", |parts: Vec<String>, sep: Option<String>| {
                 parts.join(sep.as_deref().unwrap_or(","))
-            });
-            let _ = engine.define_function("bytes", |n: u32| vec![7u8; (n as usize).min(1 << 16)]);
+            }));
+            let _ = checked(engine.define_function("bytes", |n: u32| vec![7u8; (n as usize).min(1 << 16)]));
             if chance(u, 60) {
                 let script = pick(
                     u,
@@ -868,7 +921,7 @@ impl World {
                         "new add(1, 2)",
                     ],
                 );
-                let _ = engine.run(script);
+                let _ = checked(engine.run(script));
             }
         });
     }

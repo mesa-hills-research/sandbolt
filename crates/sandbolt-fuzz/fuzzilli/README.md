@@ -72,7 +72,7 @@ A run that breaks the engine's promise to its host prints one line on stderr, `s
 
 | Class | Meaning |
 |---|---|
-| `PANIC` | A Rust panic, with its location |
+| `PANIC` | A Rust panic, with its location. The hook stops the shim at the panic itself, before the engine's own catch makes it `EngineError::Internal`, which the shim counts the same way |
 | `LATE` | The engine returned later than the grace after its deadline |
 | `HANG` | It hadn't returned by deadline + grace + margin |
 | `MEMORY` | Resident memory went over the limit during a run, at its peak, or stayed over it after the run |

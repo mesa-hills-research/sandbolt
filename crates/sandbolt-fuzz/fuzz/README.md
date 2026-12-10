@@ -16,7 +16,8 @@ default on wasm32, under a 16 MiB heap, a 256 KiB stack budget and a 200 ms
 deadline. An input of odd length runs with catchable out-of-memory errors, so
 scripts go on at the heap's brim. An input fails when
 
-- the engine panics,
+- the engine panics, or a call returns `EngineError::Internal`, the error
+  of a panic in the engine (`api_calls` checks every call's result),
 - it returns more than a second after its deadline (`js_ast`, `js_text`),
 - it overflows the native stack,
 - it never returns (libFuzzer's `-timeout`), or

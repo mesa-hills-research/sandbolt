@@ -19,5 +19,8 @@ gc_stress = ["dep:sandbolt-runtime", "sandbolt-runtime/gc_stress"]
 sandbolt = { path = "../sandbolt", default-features = false }
 sandbolt-runtime = { path = "../sandbolt-runtime", default-features = false, optional = true }
 
+[dev-dependencies]
+sandbolt-runtime = { path = "../sandbolt-runtime", default-features = false, features = ["internal"] }
+
 [lints]
 workspace = true

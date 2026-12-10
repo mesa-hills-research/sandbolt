@@ -51,7 +51,9 @@ pub enum Outcome {
     Completed,
     /// The script threw, or a limit ended it cleanly.
     Stopped(EngineError),
-    /// The engine panicked. A host without `catch_unwind` dies here.
+    /// The engine panicked, which is a bug in Sandbolt. A call returns it
+    /// as [`EngineError::Internal`], and a panic that unwinds into the host
+    /// counts too.
     Panicked(String),
     /// The engine returned, but only this long after its deadline.
     Late(Duration),
@@ -111,14 +113,14 @@ pub fn run_with(
         .build();
     let mut engine = match built {
         Ok(engine) => engine,
-        Err(error) => return Outcome::Stopped(error),
+        Err(error) => return stopped(error),
     };
     // Test suites and fuzzers' seeds call `print`.
     let prepared = engine
         .run("globalThis.print = (...values) => console.log(...values);")
         .and_then(|()| setup(&mut engine));
     if let Err(error) = prepared {
-        return Outcome::Stopped(error);
+        return stopped(error);
     }
     engine.set_deadline(limits.deadline);
     let due = Instant::now() + limits.deadline;
@@ -132,6 +134,7 @@ pub fn run_with(
     let late = Instant::now().saturating_duration_since(due);
     let outcome = match result {
         Err(payload) => Outcome::Panicked(panic_message(&*payload)),
+        Ok(Err(EngineError::Internal { message })) => Outcome::Panicked(message),
         Ok(_) if late > limits.grace => Outcome::Late(late),
         Ok(Ok(())) => Outcome::Completed,
         Ok(Err(error)) => Outcome::Stopped(error),
@@ -146,19 +149,34 @@ pub fn run_with(
     let aftermath = catch_unwind(AssertUnwindSafe(|| {
         engine.clear_interrupt();
         engine.set_deadline(Duration::from_millis(50));
-        let _ = engine.eval_to_string("[typeof Object, 1 + 1].join()");
-        let _ = engine.collect_garbage();
+        let read = engine.eval_to_string("[typeof Object, 1 + 1].join()");
+        let collected = engine.collect_garbage();
         engine.clear_deadline();
-        engine.heap_used()
+        engine.heap_used();
+        [read.err(), collected.err()]
+            .into_iter()
+            .flatten()
+            .find_map(|error| match error {
+                EngineError::Internal { message } => Some(message),
+                _ => None,
+            })
     }));
     // The engine drops outside catch_unwind on purpose, as a host's would.
     drop(engine);
-    match aftermath {
-        Err(payload) => {
-            let message = panic_message(&*payload);
-            Outcome::Panicked(format!("after the run ({outcome}): {message}"))
-        }
-        Ok(_) => outcome,
+    let message = match aftermath {
+        Err(payload) => panic_message(&*payload),
+        Ok(Some(message)) => message,
+        Ok(None) => return outcome,
+    };
+    Outcome::Panicked(format!("after the run ({outcome}): {message}"))
+}
+
+/// How a run that ended with `error` before the script ran went. The error
+/// of a panic in the engine is a failure, as the panic is.
+fn stopped(error: EngineError) -> Outcome {
+    match error {
+        EngineError::Internal { message } => Outcome::Panicked(message),
+        error => Outcome::Stopped(error),
     }
 }
 
@@ -178,4 +196,31 @@ pub fn peak_rss() -> Option<usize> {
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
     let kib: usize = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kib * 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use sandbolt_runtime::internal::panics::{PanicPoint, panic_at};
+
+    use super::*;
+
+    #[test]
+    fn an_engine_panic_that_a_call_returns_is_a_failure() {
+        let outcome = run_with(
+            "1",
+            Limits::default(),
+            |_| {},
+            |_| {
+                panic_at(Some(PanicPoint::Call));
+                Ok(())
+            },
+        );
+        panic_at(None);
+        let planted = "a planted panic at Call";
+        assert!(
+            matches!(&outcome, Outcome::Panicked(message) if message == planted),
+            "{outcome}"
+        );
+        assert!(outcome.is_failure());
+    }
 }

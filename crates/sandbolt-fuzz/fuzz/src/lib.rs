@@ -4,9 +4,11 @@
 //! Each script runs in a new engine on a thread with 1 MiB of native stack,
 //! as on wasm32, under a 16 MiB heap cap, a 256 KiB stack budget and a
 //! 200 ms deadline, unless the environment sets them (see [`script_limits`]).
-//! A run fails when the engine panics, returns more than a
-//! second after its deadline, or holds far more host memory than its heap
-//! cap. A run that never returns is left to libFuzzer's `-timeout`.
+//! A run fails when the engine panics, whether the panic reaches the
+//! harness's hook or a call returns it as `EngineError::Internal`, returns
+//! more than a second after its deadline, or holds far more host memory
+//! than its heap cap. A run that never returns is left to libFuzzer's
+//! `-timeout`.
 
 #![deny(unsafe_code)]
 
