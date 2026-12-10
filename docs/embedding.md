@@ -27,13 +27,13 @@ The engine keeps its own stacks for script calls, capped by `stack_limit`. Some 
 The default leaves room on a 1 MiB stack, so a host on wasm32's default stack or on a 2 MiB thread can keep it. Lower it on a smaller stack. Raise it on a bigger one for more nesting in an unoptimized build, or on wasm32. Elsewhere, source that nests deeper than the cap allows is parsed on a helper thread with its own stack, up to the depth limit.
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     // On a thread with 512 KiB of stack.
     let mut engine = Engine::builder().native_stack_limit(256 << 10).build()?;
     let script = "function f() { return [0].map(f) } try { f() } catch (e) { e.name }";
-    assert_eq!(engine.eval_to_string(script, EvalOptions::default())?, "RangeError");
+    assert_eq!(engine.eval_to_string(script)?, "RangeError");
     Ok(())
 }
 ```
