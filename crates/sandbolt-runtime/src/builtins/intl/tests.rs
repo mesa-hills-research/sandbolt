@@ -112,12 +112,12 @@ fn number_format_checks_interrupts_in_long_inputs() {
         "const format = new Intl.NumberFormat('en').format; const input = '5'.repeat(20_000);",
     );
     engine.set_interrupt_handler(Some(Box::new(|| true)));
-    assert_eq!(
+    assert!(matches!(
         engine
             .eval_to_string("format(input)", EvalOptions::default())
             .unwrap_err(),
-        EngineError::Interrupted
-    );
+        EngineError::Interrupted { .. }
+    ));
     engine.set_interrupt_handler(None);
     assert_eq!(eval(&mut engine, "format('1.25')"), "1.25");
 }
@@ -499,7 +499,7 @@ fn segment_dictionary_work_respects_the_heap_limit() {
     for source in ["iter.next()", "input.containing(0)", "iter.next()"] {
         let result = engine.eval_to_string(source, EvalOptions::default());
         assert!(
-            matches!(result, Err(EngineError::OutOfMemory)),
+            matches!(result, Err(EngineError::OutOfMemory { .. })),
             "{result:?}"
         );
     }
@@ -527,10 +527,10 @@ fn segment_dictionary_runs_can_be_interrupted() {
         polls += 1;
         polls == 30
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval_to_string("iter.next()", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     assert_eq!(eval(&mut engine, "iter.next().value.segment"), "日本語");
 }
@@ -552,10 +552,10 @@ fn segment_scans_and_lookahead_can_be_interrupted() {
             polls += 1;
             polls > 3
         })));
-        assert_eq!(
+        assert!(matches!(
             engine.eval_to_string(source, EvalOptions::default()),
-            Err(EngineError::Interrupted)
-        );
+            Err(EngineError::Interrupted { .. })
+        ));
     }
     engine.set_interrupt_handler(None);
     assert_eq!(
@@ -706,7 +706,7 @@ fn collator_checks_for_stop_inside_a_long_comparison() {
             }
         })));
         let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
-        assert_eq!(result, Err(EngineError::Interrupted));
+        assert!(matches!(result, Err(EngineError::Interrupted { .. })));
         assert_eq!(polls.get(), 4);
         engine.set_interrupt_handler(None);
         engine.clear_interrupt();
@@ -731,10 +731,10 @@ fn number_format_checks_for_a_stop_during_a_long_input_copy() {
         }
         false
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval_to_string("format(input)", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "format(input)"), "12");
@@ -759,7 +759,7 @@ fn collator_scratch_respects_the_heap_limit() {
     );
     let result = engine.eval_to_string("compare(a, b)", EvalOptions::default());
     assert!(
-        matches!(result, Err(EngineError::OutOfMemory)),
+        matches!(result, Err(EngineError::OutOfMemory { .. })),
         "{result:?}"
     );
     assert_eq!(eval(&mut engine, "compare('a', 'b')"), "-1");
@@ -875,7 +875,7 @@ fn date_option_storage_obeys_the_heap_limit() {
         EvalOptions::default(),
     );
     assert!(
-        matches!(result, Err(EngineError::OutOfMemory)),
+        matches!(result, Err(EngineError::OutOfMemory { .. })),
         "{result:?}"
     );
     assert_eq!(
@@ -1016,7 +1016,7 @@ fn long_locale_parsing_obeys_the_heap_limit() {
         EvalOptions::default(),
     );
     assert!(
-        matches!(result, Err(EngineError::OutOfMemory)),
+        matches!(result, Err(EngineError::OutOfMemory { .. })),
         "{result:?}"
     );
     assert_eq!(eval(&mut engine, "new Intl.Locale('de').language"), "de");

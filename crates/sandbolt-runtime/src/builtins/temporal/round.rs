@@ -127,11 +127,15 @@ impl Mode {
         if negate { self.negated() } else { self }
     }
 
-    pub(super) fn round(self, value: i128, increment: i128) -> i128 {
+    // None when the increment isn't positive, such as the length of a window whose ends meet.
+    pub(super) fn round(self, value: i128, increment: i128) -> Option<i128> {
+        if increment <= 0 {
+            return None;
+        }
         let low = value.div_euclid(increment);
         let remainder = value.rem_euclid(increment);
         if remainder == 0 {
-            return value;
+            return Some(value);
         }
         let up = match self {
             Self::Ceil => true,
@@ -151,7 +155,7 @@ impl Mode {
                 },
             },
         };
-        (low + i128::from(up)) * increment
+        (low + i128::from(up)).checked_mul(increment)
     }
 }
 
@@ -172,15 +176,25 @@ mod tests {
             (-10, 10),
             (-20, 20),
         ]) {
-            assert_eq!(mode.round(-15, 10), neg);
-            assert_eq!(mode.round(15, 10), pos);
-            assert_eq!(mode.round(-10, 10), -10);
+            assert_eq!(mode.round(-15, 10), Some(neg));
+            assert_eq!(mode.round(15, 10), Some(pos));
+            assert_eq!(mode.round(-10, 10), Some(-10));
         }
-        assert_eq!(Mode::HalfEven.round(-25, 10), -20);
-        assert_eq!(Mode::HalfEven.round(25, 10), 20);
+        assert_eq!(Mode::HalfEven.round(-25, 10), Some(-20));
+        assert_eq!(Mode::HalfEven.round(25, 10), Some(20));
         assert!(Unit::Minute.valid_increment(15, false));
         assert!(!Unit::Minute.valid_increment(7, false));
         assert!(!Unit::Minute.valid_increment(60, false));
         assert!(Unit::Minute.valid_increment(60, true));
+    }
+
+    #[test]
+    fn rounding_to_an_empty_or_negative_increment_gives_none() {
+        for (_, mode) in Mode::OPTIONS {
+            assert_eq!(mode.round(15, 0), None);
+            assert_eq!(mode.round(0, 0), None);
+            assert_eq!(mode.round(15, -10), None);
+        }
+        assert_eq!(Mode::Expand.round(i128::MAX - 1, 1 << 126), None);
     }
 }

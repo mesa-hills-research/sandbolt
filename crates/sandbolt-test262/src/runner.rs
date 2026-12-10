@@ -557,7 +557,7 @@ fn observation(
 /// keeping to its configured cap, and anything else leaves the test without an answer.
 fn stopped(error: &EngineError) -> Outcome {
     match error {
-        EngineError::OutOfMemory => Outcome::OutOfMemory,
+        EngineError::OutOfMemory { .. } => Outcome::OutOfMemory,
         error => Outcome::HostFailure(engine_message(error)),
     }
 }
@@ -565,8 +565,8 @@ fn stopped(error: &EngineError) -> Outcome {
 fn engine_message(error: &EngineError) -> String {
     match error {
         EngineError::Failed(message) => message.clone(),
-        EngineError::Interrupted => "execution interrupted".into(),
-        EngineError::OutOfMemory => "engine ran out of memory".into(),
+        EngineError::Interrupted { .. } => "execution interrupted".into(),
+        EngineError::OutOfMemory { .. } => "engine ran out of memory".into(),
         error => error.to_string(),
     }
 }

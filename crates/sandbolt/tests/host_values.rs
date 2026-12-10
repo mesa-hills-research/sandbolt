@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use sandbolt::{
-    Engine, EngineError, EvalOptions, FromJs, Handle, HostData, IntoJs, IntoKey, JsResult,
-    PropertyDescriptor, Scope, ValueType,
+    Engine, EngineError, FromJs, Handle, HostData, IntoJs, IntoKey, JsResult, PropertyDescriptor,
+    Scope, ValueType,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +66,7 @@ fn a_rust_struct_round_trips_through_javascript() {
         .scope(|scope| {
             let settings = scope.to_js(&initial)?;
             scope.define_global("settings", settings)?;
-            let save = scope.new_function("save", 1, |scope, call| {
+            let save = scope.new_raw_function("save", 1, |scope, call| {
                 let settings: Settings = scope.arg(call.args, 0)?;
                 let saved = scope.state::<Saved>().expect("state").0.clone();
                 saved.lock().unwrap().push(settings);
@@ -77,7 +77,7 @@ fn a_rust_struct_round_trips_through_javascript() {
         .unwrap();
 
     let script = "settings.retries += 1; settings.label = 'fast'; save(settings);";
-    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run(script).unwrap();
     let expected = Settings {
         retries: 3,
         label: Some("fast".into()),
@@ -85,9 +85,7 @@ fn a_rust_struct_round_trips_through_javascript() {
     };
     assert_eq!(saved.lock().unwrap().as_slice(), [expected]);
 
-    let error = engine
-        .eval("save({ name: 'x', retries: 300 })", EvalOptions::default())
-        .unwrap_err();
+    let error = engine.run("save({ name: 'x', retries: 300 })").unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -98,20 +96,16 @@ fn a_rust_struct_round_trips_through_javascript() {
 #[test]
 fn properties_can_be_listed_and_redefined() {
     let mut engine = Engine::new().unwrap();
-    let keys = engine.eval_with(
-        "({ visible: 1, also: 2 })",
-        EvalOptions::default(),
-        |scope, object| {
-            let hidden = PropertyDescriptor::new().with_enumerable(false);
-            scope.define_property(object, "also", hidden)?;
-            let mut names = Vec::new();
-            for key in scope.keys(object)? {
-                names.push(scope.from_js::<String>(key)?);
-            }
-            assert_eq!(scope.own_keys(object)?.len(), 2);
-            Ok(names)
-        },
-    );
+    let keys = engine.eval_with("({ visible: 1, also: 2 })", |scope, object| {
+        let hidden = PropertyDescriptor::new().with_enumerable(false);
+        scope.define_property(object, "also", hidden)?;
+        let mut names = Vec::new();
+        for key in scope.keys(object)? {
+            names.push(scope.from_js::<String>(key)?);
+        }
+        assert_eq!(scope.own_keys(object)?.len(), 2);
+        Ok(names)
+    });
     assert_eq!(keys, Ok(vec!["visible".to_string()]));
 }
 
@@ -120,7 +114,7 @@ fn host_functions_work_on_buffers_in_place_and_return_vecs() {
     let mut engine = Engine::new().unwrap();
     engine
         .scope(|scope| {
-            let invert = scope.new_function("invert", 1, |scope, call| {
+            let invert = scope.new_raw_function("invert", 1, |scope, call| {
                 let pixels = call
                     .args
                     .get(0)
@@ -131,7 +125,7 @@ fn host_functions_work_on_buffers_in_place_and_return_vecs() {
                 scope.undefined()
             })?;
             scope.define_global("invert", invert)?;
-            let histogram = scope.new_function("histogram", 1, |scope, call| {
+            let histogram = scope.new_raw_function("histogram", 1, |scope, call| {
                 let samples: Vec<f64> = scope.arg(call.args, 0)?;
                 let mut buckets = vec![0_u32; 4];
                 for sample in samples {
@@ -142,9 +136,8 @@ fn host_functions_work_on_buffers_in_place_and_return_vecs() {
             scope.define_global("histogram", histogram)
         })
         .unwrap();
-    let options = EvalOptions::default;
     let script = "const p = new Uint8Array([0, 15, 255]); invert(p.subarray(1)); p.join()";
-    assert_eq!(engine.eval_to_string(script, options()).unwrap(), "0,240,0");
+    assert_eq!(engine.eval_to_string(script).unwrap(), "0,240,0");
     let script = "histogram([0.1, 0.2, 0.6, 0.9, 1.5]).join()";
-    assert_eq!(engine.eval_to_string(script, options()).unwrap(), "2,0,1,2");
+    assert_eq!(engine.eval_to_string(script).unwrap(), "2,0,1,2");
 }

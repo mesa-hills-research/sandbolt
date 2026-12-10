@@ -874,8 +874,8 @@ fn split_tries_no_match_at_the_end_of_the_subject() {
         EvalOptions::default(),
     );
     assert_eq!(
-        result.map_err(|e| e == EngineError::Interrupted),
-        Ok("a|ab".into())
+        result.map_err(|e| matches!(e, EngineError::Interrupted { .. })),
+        Ok("a|ab".to_owned())
     );
 }
 

@@ -287,7 +287,8 @@ fn reject_import<'s>(ctx: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> J
 
 #[cfg(test)]
 mod tests {
-    use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::embed::{ModuleLoader, ModuleSource};
 
     #[test]
     fn shadow_realm_indexed_stores_resolve_changed_prototypes() {
@@ -372,18 +373,16 @@ mod tests {
     struct Loader;
 
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let referrer = request.referrer();
-            let specifier = request.specifier();
-            let attributes = request.module_type();
-            assert_eq!(
-                (referrer, specifier, attributes),
-                ("<ShadowRealm>", "example", None)
-            );
-            Ok(ResolvedModule::Source {
-                name: "example".into(),
-                source: "export let x = await 42; export function then() { throw 'namespace was assimilated'; }".into(),
-            })
+        fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+            assert_eq!((referrer, specifier), ("<ShadowRealm>", "example"));
+            Ok(specifier.into())
+        }
+
+        fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+            assert_eq!((name, module_type), ("example", None));
+            Ok(ModuleSource::js(
+                "export let x = await 42; export function then() { throw 'namespace was assimilated'; }",
+            ))
         }
     }
 

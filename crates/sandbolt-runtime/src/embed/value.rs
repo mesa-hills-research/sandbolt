@@ -1,7 +1,7 @@
 //! A value's type, and conversions between Rust and JavaScript values.
 
 use crate::ops::call;
-use crate::root::{Args, Handle};
+use crate::root::{Args, Handle, Persistent};
 use crate::value::{Value, ValueKind};
 
 use super::{JsError, JsResult, Scope};
@@ -9,10 +9,10 @@ use super::{JsError, JsResult, Scope};
 /// The type of a JavaScript value, as `typeof` names it, with `null` apart.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EvalOptions, ValueType};
+/// use sandbolt_runtime::embed::{Engine, ValueType};
 ///
 /// let mut engine = Engine::new().unwrap();
-/// let kind = engine.eval_with("[1, 2]", EvalOptions::default(), |scope, value| {
+/// let kind = engine.eval_with("[1, 2]", |scope, value| {
 ///     Ok(scope.type_of(value))
 /// });
 /// assert_eq!(kind, Ok(ValueType::Object));
@@ -59,9 +59,10 @@ impl ValueType {
 
 /// A Rust value that can become a JavaScript value in a [`Scope`].
 ///
-/// `()` becomes `undefined`, `None` becomes `undefined`, and a [`Handle`]
-/// stays itself. Integers become numbers. An integer whose magnitude is over
-/// 2<sup>53</sup> can't be represented exactly, so it throws a RangeError.
+/// `()` becomes `undefined`, `None` becomes `undefined`, a [`Handle`] stays
+/// itself, and a [`Persistent`] or a reference to one becomes its value. Integers become
+/// numbers. An integer whose magnitude is over 2<sup>53</sup> can't be
+/// represented exactly, so it throws a RangeError.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, Handle, IntoJs, JsResult, Scope};
@@ -98,19 +99,19 @@ pub trait IntoJs<'s> {
 /// but not the string `"1"`. Integers accept integral numbers in their range
 /// and throw a RangeError for others. `String` replaces unpaired surrogates
 /// with U+FFFD. `Option` reads `undefined` and `null` as `None`, `()` accepts
-/// any value, and a [`Handle`] reads itself.
+/// any value, a [`Handle`] reads itself, and a [`Persistent`] keeps the value
+/// rooted, so [`Engine::eval`](crate::embed::Engine::eval) can return it.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EvalOptions};
+/// use sandbolt_runtime::embed::{Engine};
 ///
 /// let mut engine = Engine::new().unwrap();
-/// let read = engine.eval_with("({ name: 'ada', age: 36 })", EvalOptions::default(), |scope, person| {
+/// let read = engine.eval_with("({ name: 'ada', age: 36 })", |scope, person| {
 ///     let name: String = scope.get(person, "name")?;
 ///     let age: u8 = scope.get(person, "age")?;
 ///     let email: Option<String> = scope.get(person, "email")?;
-///     let wrong = scope.get::<u8>(person, "name").unwrap_err();
-///     assert!(wrong.is_thrown());
-///     scope.take_exception()?;
+///     let wrong = scope.get::<u8>(person, "name");
+///     assert!(scope.catch(wrong)?.is_err());
 ///     Ok((name, age, email))
 /// });
 /// assert_eq!(read, Ok(("ada".to_string(), 36, None)));
@@ -157,10 +158,10 @@ impl<'s> Scope<'s> {
     /// Reads a Rust value from a JavaScript value, without coercion. See [`FromJs`].
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let n = engine.eval_with("6 * 7", EvalOptions::default(), |scope, value| {
+    /// let n = engine.eval_with("6 * 7", |scope, value| {
     ///     scope.from_js::<i32>(value)
     /// });
     /// assert_eq!(n, Ok(42));
@@ -173,20 +174,19 @@ impl<'s> Scope<'s> {
     /// argument reads as `undefined`, as it does in JavaScript.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
-    ///     let greet = scope.new_function("greet", 1, |scope, call| {
+    ///     let greet = scope.new_raw_function("greet", 1, |scope, call| {
     ///         let name: Option<String> = scope.arg(call.args, 0)?;
     ///         let name = name.unwrap_or_else(|| "world".into());
     ///         scope.to_js(format!("hello, {name}"))
     ///     })?;
     ///     scope.define_global("greet", greet)
     /// }).unwrap();
-    /// let options = EvalOptions::default;
-    /// assert_eq!(engine.eval_to_string("greet()", options()).unwrap(), "hello, world");
-    /// assert_eq!(engine.eval_to_string("greet('ada')", options()).unwrap(), "hello, ada");
+    /// assert_eq!(engine.eval_to_string("greet()").unwrap(), "hello, world");
+    /// assert_eq!(engine.eval_to_string("greet('ada')").unwrap(), "hello, ada");
     /// ```
     pub fn arg<T: FromJs<'s>>(&mut self, args: Args<'s>, index: usize) -> JsResult<T> {
         let value = match args.get(index) {
@@ -216,6 +216,24 @@ impl<'s> IntoJs<'s> for Handle<'s> {
 impl<'s> FromJs<'s> for Handle<'s> {
     fn from_js(_: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
         Ok(value)
+    }
+}
+
+impl<'s> IntoJs<'s> for &Persistent {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.load_persistent(self)
+    }
+}
+
+impl<'s> IntoJs<'s> for Persistent {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.load_persistent(&self)
+    }
+}
+
+impl<'s> FromJs<'s> for Persistent {
+    fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        scope.persist(value)
     }
 }
 

@@ -11,9 +11,13 @@ description = "Fuzzing harnesses for Sandbolt, run under a heap cap, a stack bud
 [features]
 default = ["intl"]
 intl = ["sandbolt/intl"]
+# Collects garbage at every allocation point the runtime has, to find
+# values a collection frees while something still uses them.
+gc_stress = ["dep:sandbolt-runtime", "sandbolt-runtime/gc_stress"]
 
 [dependencies]
 sandbolt = { path = "../sandbolt", default-features = false }
+sandbolt-runtime = { path = "../sandbolt-runtime", default-features = false, optional = true }
 
 [lints]
 workspace = true

@@ -1220,6 +1220,6 @@ fn json_parse_fast_paths_handle_numbers_strings_keys_and_interrupts() {
     let err = interrupted_engine
         .eval_to_string("JSON.parse(big)", crate::api::EvalOptions::default())
         .unwrap_err();
-    assert_eq!(err, crate::EngineError::Interrupted);
+    assert!(matches!(err, crate::EngineError::Interrupted { .. }));
     assert!(polls.get() >= 2);
 }
