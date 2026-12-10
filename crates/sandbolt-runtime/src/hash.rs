@@ -58,6 +58,10 @@ impl UnitHash {
         }
     }
 
+    pub(crate) fn units(&mut self, units: impl Iterator<Item = u16>) {
+        units.for_each(|unit| self.push(u64::from(unit)));
+    }
+
     #[inline]
     fn run<T: Copy>(&mut self, mut units: &[T], word: impl Fn(T) -> u64) {
         while self.shift != 0
@@ -106,6 +110,8 @@ mod tests {
         let mut layouts: Vec<_> = shapes
             .filter_map(|(_, shape)| shape.lookup_buckets())
             .collect();
+        layouts.push(heap.atoms.layout());
+        layouts.push(heap.symbol_registry.layout());
         for (_, object) in heap.objects.iter() {
             match &object.data {
                 ObjectData::Map(data) => layouts.push(data.entries.layout()),
@@ -118,7 +124,8 @@ mod tests {
 
     const SCRIPT: &str = "globalThis.o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; \
                           globalThis.m = new Map(); for (let i = 0; i < 100; i++) m.set('k' + i, i); \
-                          globalThis.s = new Set(); for (let i = 0; i < 100; i++) s.add(i + 0.5);";
+                          globalThis.s = new Set(); for (let i = 0; i < 100; i++) s.add(i + 0.5); \
+                          globalThis.y = []; for (let i = 0; i < 100; i++) y.push(Symbol.for('s' + i));";
 
     fn engine(seed: Option<u64>) -> JsEngine {
         JsEngine::with_clock(EngineLimits::default(), None, seed).unwrap()
@@ -229,10 +236,11 @@ mod tests {
     }
 
     #[test]
-    fn short_strings_hash_apart_under_every_seed() {
+    fn no_two_short_strings_share_their_hashes_under_four_seeds() {
         // Every string of up to three units from eight, with the hashes it
-        // gets under four seeds. Two strings that share all four collide
-        // whatever the seed.
+        // gets under four seeds. A collision that doesn't depend on the
+        // seed, as when a difference in length cancelled one in the first
+        // units, shows as two strings with the same four hashes.
         let mut strings = vec![vec![]];
         for len in 1..=3 {
             for mut i in 0..8usize.pow(len) {

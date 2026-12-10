@@ -424,8 +424,9 @@ impl EngineBuilder {
     }
 
     /// Seeds the hashing of the engine's tables of keys, such as an object's
-    /// properties, Map, Set and WeakMap. A script that can't learn the seed
-    /// can't choose keys that all collide,
+    /// properties, Map, Set and WeakMap, and the strings it keeps as property
+    /// names. A script that can't learn the seed can't choose keys that all
+    /// collide,
     /// which would make each new key search all the others. The same seed
     /// gives the same table layouts, for a host that replays a run. The
     /// order in which properties and entries iterate doesn't depend on it.

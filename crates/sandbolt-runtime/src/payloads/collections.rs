@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn small_bigints_hash_apart_under_every_seed() {
+    fn no_two_small_bigints_share_their_hashes_under_four_seeds() {
         let signature = |n: i32| {
             [0, 1, 0x1234, u64::MAX].map(|seed| hash_bigint(seed, n < 0, &[n.unsigned_abs()]))
         };

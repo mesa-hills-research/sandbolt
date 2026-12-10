@@ -1,11 +1,9 @@
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-
 use crate::arena::Arena;
 use crate::gc::{Trace, Tracer};
+use crate::hash::UnitHash;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::object::HashIndex;
-use crate::string::{Chunk, JsString, StringChunks, StringUnits, strings_equal};
+use crate::string::{JsString, StringChunks, StringUnits, strings_equal};
 use crate::value::StrId;
 
 pub const INLINE_INDEX_LIMIT: u32 = 1 << 30;
@@ -98,37 +96,6 @@ const LONGEST_BUILTIN: usize = {
     }
     longest
 };
-
-/// A string's content hash for the atom table, fed a unit or a piece at a
-/// time. Where the pieces break doesn't change it.
-pub(crate) struct ContentHasher {
-    hasher: std::hash::DefaultHasher,
-    run: [u8; 128],
-    filled: usize,
-}
-
-impl ContentHasher {
-    fn unit(&mut self, unit: u16) {
-        self.run[self.filled..self.filled + 2].copy_from_slice(&unit.to_ne_bytes());
-        self.filled += 2;
-        if self.filled == self.run.len() {
-            self.hasher.write(&self.run);
-            self.filled = 0;
-        }
-    }
-
-    pub(crate) fn chunk(&mut self, chunk: Chunk<'_>) {
-        match chunk {
-            Chunk::Latin1(bytes) => bytes.iter().for_each(|&byte| self.unit(u16::from(byte))),
-            Chunk::Utf16(units) => units.iter().for_each(|&unit| self.unit(unit)),
-        }
-    }
-
-    pub(crate) fn finish(mut self) -> u64 {
-        self.hasher.write(&self.run[..self.filled]);
-        self.hasher.finish()
-    }
-}
 
 const fn hash_unit(hash: u32, unit: u16) -> u32 {
     (hash ^ unit as u32).wrapping_mul(16777619)
@@ -238,7 +205,7 @@ pub struct AtomTable {
     /// Each dynamic atom's entry, at its number less `FIRST_DYNAMIC_ATOM`.
     dynamic: TrackedVec<DynamicAtom>,
     by_content: HashIndex,
-    seed: RandomState,
+    seed: u64,
     live: usize,
     /// Numbers a new atom may take.
     free: u32,
@@ -249,12 +216,12 @@ pub struct AtomTable {
     ascii_strings: [Option<StrId>; 129],
 }
 
-impl Default for AtomTable {
-    fn default() -> Self {
+impl AtomTable {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             dynamic: TrackedVec::new(),
             by_content: HashIndex::default(),
-            seed: RandomState::new(),
+            seed: ledger.table_seed(),
             live: 0,
             free: END,
             dead: END,
@@ -264,22 +231,12 @@ impl Default for AtomTable {
     }
 }
 
-/// The hash of the units' bytes, fed to the hasher in runs. It equals
-/// feeding them one unit at a time.
-pub(crate) fn content_hash(seed: &RandomState, units: impl Iterator<Item = u16>) -> u64 {
-    let mut hasher = seed.build_hasher();
-    let mut run = [0u8; 128];
-    let mut filled = 0;
-    for unit in units {
-        run[filled..filled + 2].copy_from_slice(&unit.to_ne_bytes());
-        filled += 2;
-        if filled == run.len() {
-            hasher.write(&run);
-            filled = 0;
-        }
-    }
-    hasher.write(&run[..filled]);
-    hasher.finish()
+/// The content hash under `seed` of a string of `len` units, as
+/// [`UnitHash`] gives it.
+pub(crate) fn content_hash(seed: u64, len: u32, units: impl Iterator<Item = u16>) -> u64 {
+    let mut hash = UnitHash::new(seed, len);
+    hash.units(units);
+    hash.finish()
 }
 
 impl AtomTable {
@@ -314,23 +271,24 @@ impl AtomTable {
         PropKey::atom(Atom(FIRST_DYNAMIC_ATOM + row as u32))
     }
 
-    fn content_hash(&self, units: impl Iterator<Item = u16>) -> u64 {
-        content_hash(&self.seed, units)
+    fn content_hash(&self, len: u32, units: impl Iterator<Item = u16>) -> u64 {
+        content_hash(self.seed, len, units)
     }
 
-    /// A hasher of a string's content, fed a piece at a time, that gives
-    /// what [`Self::find`] and [`Self::insert`] compute.
-    pub(crate) fn content_hasher(&self) -> ContentHasher {
-        ContentHasher {
-            hasher: self.seed.build_hasher(),
-            run: [0; 128],
-            filled: 0,
-        }
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Vec<u32> {
+        self.by_content.layout()
+    }
+
+    /// A hasher of the content of a string of `len` units, fed a piece at a
+    /// time, that gives what [`Self::find`] and [`Self::insert`] compute.
+    pub(crate) fn content_hasher(&self, len: u32) -> UnitHash {
+        UnitHash::new(self.seed, len)
     }
 
     /// The content hash of string `id`, read a piece at a time.
     pub(crate) fn string_hash(&self, strings: &Arena<JsString>, id: StrId) -> u64 {
-        let mut hasher = self.content_hasher();
+        let mut hasher = self.content_hasher(strings.get(id).unwrap().len());
         StringChunks::new(strings, id).for_each(|chunk| hasher.chunk(chunk));
         hasher.finish()
     }
@@ -344,7 +302,7 @@ impl AtomTable {
         }
         let ascii = text.is_ascii();
         let len = units().count();
-        let hash = self.content_hash(units());
+        let hash = self.content_hash(len as u32, units());
         let row = self.by_content.find(hash, |row| {
             let id = self.dynamic[row].id;
             let s = strings.get(id).unwrap();
@@ -397,7 +355,8 @@ impl AtomTable {
             if let Some(key) = lookup_builtin(hash, |name| name.as_bytes() == bytes) {
                 return Some(key);
             }
-            let hash = self.content_hash(bytes.iter().map(|&b| u16::from(b)));
+            let units = bytes.iter().map(|&b| u16::from(b));
+            let hash = self.content_hash(bytes.len() as u32, units);
             let row = self.by_content.find(hash, |row| {
                 let other = self.dynamic[row].id;
                 other == id || {
@@ -428,7 +387,7 @@ impl AtomTable {
         }) {
             return Some(key);
         }
-        let hash = self.content_hash(units());
+        let hash = self.content_hash(len, units());
         let row = self.by_content.find(hash, |row| {
             let other = self.dynamic[row].id;
             other == id
@@ -864,22 +823,28 @@ pub const BUILTIN_ATOMS: [&str; 243] = [
 mod tests {
     use super::*;
     use crate::heap::HeapBudget;
+    use crate::string::Chunk;
 
     #[test]
-    fn a_content_hash_fed_in_runs_equals_one_fed_unit_by_unit() {
-        let table = AtomTable::default();
-        for len in [0, 1, 2, 63, 64, 65, 128, 200] {
+    fn a_content_hash_is_the_same_however_the_units_come() {
+        let ledger = HeapBudget::new(HeapLedger::new(64 * 1024, 0).unwrap());
+        let table = AtomTable::new(&ledger);
+        let mut strings = Arena::new();
+        for len in [0usize, 1, 2, 63, 64, 65, 128, 200] {
             let units: Vec<u16> = (0..len).map(|i| (i * 7919 % 65_536) as u16).collect();
-            let mut hasher = table.seed.build_hasher();
-            for &unit in &units {
-                hasher.write_u16(unit);
+            let whole = table.content_hash(len as u32, units.iter().copied());
+            let mut hasher = table.content_hasher(len as u32);
+            for run in units.chunks(7) {
+                hasher.chunk(Chunk::Utf16(run));
             }
-            assert_eq!(
-                table.content_hash(units.iter().copied()),
-                hasher.finish(),
-                "{len}"
-            );
+            assert_eq!(hasher.finish(), whole, "{len}");
+            let string = JsString::Utf16(TrackedVec::from_slice(&ledger, &units).unwrap());
+            let id = strings.insert(&ledger, string).unwrap();
+            assert_eq!(table.string_hash(&strings, id), whole, "{len}");
         }
+        let other = AtomTable::new(&ledger);
+        let abc = || "abc".encode_utf16();
+        assert_ne!(other.content_hash(3, abc()), table.content_hash(3, abc()));
     }
 
     #[test]
@@ -913,7 +878,7 @@ mod tests {
     #[test]
     fn finds_builtin_atoms_by_text_and_code_units() {
         let ledger = HeapBudget::new(HeapLedger::new(64 * 1024, 0).unwrap());
-        let atoms = AtomTable::default();
+        let atoms = AtomTable::new(&ledger);
         let mut strings = Arena::new();
         for (i, name) in BUILTIN_ATOMS[..FIRST_SYMBOL_ATOM as usize - 1]
             .iter()
@@ -932,7 +897,7 @@ mod tests {
     #[test]
     fn reuses_dynamic_atoms_by_content_and_prunes_dead_rows() {
         let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
-        let mut atoms = AtomTable::default();
+        let mut atoms = AtomTable::new(&ledger);
         let mut strings = Arena::new();
         let mut flat = |text| {
             strings
@@ -980,7 +945,7 @@ mod tests {
     fn a_dead_atom_number_comes_back_at_the_limit_however_few_died() {
         let _limits = test_limits::NumberLimits::set(FIRST_DYNAMIC_ATOM + 3, INLINE_INDEX_LIMIT, 1);
         let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
-        let mut atoms = AtomTable::default();
+        let mut atoms = AtomTable::new(&ledger);
         let mut strings = Arena::new();
         let [a, b, c, d] = ["a_", "b_", "c_", "d_"].map(|name| {
             strings
@@ -1005,7 +970,7 @@ mod tests {
     fn a_dead_atom_number_waits_for_release_before_a_new_atom_takes_it() {
         let _limits = test_limits::NumberLimits::set(INLINE_INDEX_LIMIT, INLINE_INDEX_LIMIT, 1);
         let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
-        let mut atoms = AtomTable::default();
+        let mut atoms = AtomTable::new(&ledger);
         let mut strings = Arena::new();
         let mut flat = |text| {
             strings

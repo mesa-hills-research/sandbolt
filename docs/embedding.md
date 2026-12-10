@@ -79,7 +79,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Hash seeds
 
-The engine finds keys through hash tables, such as an object's properties, the entries of a Map, Set, WeakMap or WeakSet, and the keys a `for`-`in` loop has seen. They hash under a seed, so a script that doesn't know the seed can't choose keys that all collide and make each new key search all the others. Each engine has its own. On native targets the engine draws it from the operating system, so a host needs to do nothing. `EngineBuilder::hash_seed` sets it, to replay a run with the same table layouts, and `Engine::hash_seed` reads it. Keep it from scripts as you would a `Math.random` seed. The seed doesn't change the order in which properties or entries iterate.
+The engine finds keys through hash tables, such as an object's properties, the entries of a Map, Set, WeakMap or WeakSet, the strings it keeps as property names and the names `Symbol.for` registers. They hash under a seed, so a script that doesn't know the seed can't choose keys that all collide and make each new key search all the others. Each engine has its own. On native targets the engine draws it from the operating system, so a host needs to do nothing. `EngineBuilder::hash_seed` sets it, to replay a run with the same table layouts, and `Engine::hash_seed` reads it. Keep it from scripts as you would a `Math.random` seed. The seed doesn't change the order in which properties or entries iterate.
 
 `random_seed` never seeds hashing, since tests often fix it and `Math.random`'s numbers reveal it.
 

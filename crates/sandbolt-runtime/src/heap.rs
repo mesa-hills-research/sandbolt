@@ -319,6 +319,8 @@ impl Heap {
         let kept_objects = crate::payloads::WeakEntries::new(&ledger);
         let empty_shapes = EmptyShapeCache::new(&ledger);
         let long_hashes = RefCell::new(LongHashes::new(&ledger));
+        let atoms = AtomTable::new(&ledger);
+        let symbol_registry = SymbolRegistry::new(&ledger);
         let mut heap = Self {
             ledger: HeapBudget::new(ledger),
             id: HeapId::next(),
@@ -333,8 +335,8 @@ impl Heap {
             accessors: Arena::new(),
             coroutines: Arena::new(),
             realms: Arena::new(),
-            atoms: AtomTable::default(),
-            symbol_registry: SymbolRegistry::default(),
+            atoms,
+            symbol_registry,
             persistent_roots: Arena::new(),
             persistent_releases: None,
             kept_objects,
@@ -524,7 +526,7 @@ impl Heap {
         }
         #[cfg(test)]
         LONG_HASH_UNITS.with(|units| units.set(units.get() + self.string(id).len() as usize));
-        let mut hasher = self.atoms.content_hasher();
+        let mut hasher = self.atoms.content_hasher(self.string(id).len());
         crate::string::for_each_run(&self.strings, interrupts, id, |run| hasher.chunk(run))?;
         let hash = hasher.finish();
         self.remember_long_hash(id, hash);
