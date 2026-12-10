@@ -10,7 +10,7 @@ use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{
     Chunk, INLINE_LATIN1_CAPACITY, JsString, LONG_ROPE, MAX_ROPE_DEPTH, UnitBuffer, for_each_run,
-    for_each_run_counted, for_each_run_until, max_string_len, try_for_each_chunk,
+    for_each_run_counted, for_each_run_until, max_string_len,
 };
 use crate::symbol::SymbolDescription;
 use crate::value::*;
@@ -21,17 +21,37 @@ use crate::vm::{BytecodeFunc, MiniOp};
 type Brand<'s> = PhantomData<fn(&'s ()) -> &'s ()>;
 
 /// Appends the bytes of Latin-1 string `id` to `out`, which has room for
-/// them, a run at a time.
-pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) {
-    let copied = try_for_each_chunk(&heap.strings, id, &mut |chunk| {
-        match chunk {
-            Chunk::Latin1(&[byte]) => out.push_reserved(byte),
-            Chunk::Latin1(bytes) => out.extend_from_slice_reserved(bytes),
-            Chunk::Utf16(_) => panic!("a wide run in a Latin-1 string"),
+/// them, a run at a time, and says whether they're all ASCII. Flat strings
+/// say so themselves, so only a slice of a string that isn't is read for
+/// it. It recurses into both sides of a rope, so no deeper than the rope.
+pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) -> bool {
+    match heap.string(id) {
+        JsString::Rope { left, right, .. } => {
+            let left = append_latin1_bytes(heap, *left, out);
+            append_latin1_bytes(heap, *right, out) && left
         }
-        Ok::<(), std::convert::Infallible>(())
-    });
-    let Ok(()) = copied;
+        JsString::Slice {
+            base, start, len, ..
+        } => {
+            let base = heap.string(*base);
+            let start = *start as usize;
+            let bytes = &base.as_latin1().expect("a Latin-1 slice")[start..start + *len as usize];
+            out.extend_from_slice_reserved(bytes);
+            base.is_ascii() || bytes.is_ascii()
+        }
+        &JsString::InlineLatin1 {
+            len: 1,
+            data: [byte, ..],
+            is_ascii,
+        } => {
+            out.push_reserved(byte);
+            is_ascii
+        }
+        flat => {
+            out.extend_from_slice_reserved(flat.as_latin1().expect("a Latin-1 string"));
+            flat.is_ascii()
+        }
+    }
 }
 
 /// A flat string of the units of `parts` in order, `len` in all, stored wide
@@ -66,10 +86,10 @@ fn flat_string(
     let mut data = TrackedVec::new();
     data.try_reserve_exact(&heap.ledger, len)?;
     if len < crate::string::POLL_UNITS {
+        let mut is_ascii = true;
         for &id in parts {
-            append_latin1_bytes(heap, id, &mut data);
+            is_ascii &= append_latin1_bytes(heap, id, &mut data);
         }
-        let is_ascii = data.is_ascii();
         return JsString::from_latin1_vec(data, is_ascii);
     }
     let mut is_ascii = true;
@@ -814,39 +834,45 @@ impl<'s> ExecCtx<'_, 's> {
     // Both operands must be rooted. The caller stores the result before it allocates again.
     pub(crate) fn concat_string_ids(&mut self, a: StrId, b: StrId) -> JsResult<StrId> {
         let (left, right) = (self.heap().string(a), self.heap().string(b));
-        if left.is_empty() {
+        let (l_len, l_wide, l_depth) = left.extent();
+        let (r_len, r_wide, r_depth) = right.extent();
+        if l_len == 0 {
             return Ok(b);
         }
-        if right.is_empty() {
+        if r_len == 0 {
             return Ok(a);
         }
         // No string is longer than the heap cap could hold flat, as
         // `max_string_len` says, and this is the only place a rope is made.
         // It's checked before the shorter side is flattened below, so a join
         // past the limit throws the RangeError, not out of memory.
-        let wide = left.is_wide() || right.is_wide();
-        if left.len() as usize + right.len() as usize > max_string_len(&self.heap().ledger, wide) {
+        let is_wide = l_wide || r_wide;
+        let len = l_len + r_len;
+        if len as usize > max_string_len(&self.heap().ledger, is_wide) {
             return Err(self.throw_string_length());
         }
         // Without this, ropes that share sides, as `s + s` does, could hold
         // a piece for every few units, and reading them would cost far more
         // than reading the units. With it, at each level of a rope one side
         // is flat or holds at most LONG_ROPE units, and so pieces.
-        if let (JsString::Rope { .. }, JsString::Rope { .. }) = (left, right)
-            && left.len().min(right.len()) as usize > LONG_ROPE
+        let depth = if let (JsString::Rope { .. }, JsString::Rope { .. }) = (left, right)
+            && l_len.min(r_len) as usize > LONG_ROPE
         {
-            let shorter = if left.len() <= right.len() { a } else { b };
+            let shorter = if l_len <= r_len { a } else { b };
             self.flatten_string_id(shorter)?;
-        }
+            self.heap()
+                .string(a)
+                .depth()
+                .max(self.heap().string(b).depth())
+                + 1
+        } else {
+            l_depth.max(r_depth) + 1
+        };
         self.allocate(|runtime| {
             let heap = &mut runtime.heap;
-            let (left, right) = (heap.string(a), heap.string(b));
-            // Under the limit, as checked above.
-            let len = left.len() + right.len();
-            let is_wide = left.is_wide() || right.is_wide();
-            let depth = left.depth().max(right.depth()) + 1;
             if !is_wide
                 && len as usize <= INLINE_LATIN1_CAPACITY
+                && let (left, right) = (heap.string(a), heap.string(b))
                 && let (Some(head), Some(tail)) = (left.as_latin1(), right.as_latin1())
             {
                 let mut bytes = [0; INLINE_LATIN1_CAPACITY];
@@ -1476,6 +1502,40 @@ mod tests {
                 ctx.heap().string_units(str_id(ctx.get(reverse))).next(),
                 Some(0xd800)
             );
+        });
+    }
+
+    #[test]
+    fn a_flattened_rope_is_ascii_when_each_piece_is() {
+        // Joining past the rope depth limit flattens. The pieces are an
+        // ASCII prefix, a slice of a string that isn't ASCII, and one-letter
+        // strings, ASCII or not.
+        let mut runtime = Runtime::new(crate::EngineLimits::default()).unwrap();
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            let not_ascii = format!("{}é{}", "b".repeat(2000), "c".repeat(2000));
+            let base = ctx.new_string(&not_ascii).unwrap();
+            for (slice, letter, ascii) in [
+                (0..1500, "x", true),
+                (1990..2010, "x", false),
+                (0..1500, "é", false),
+                (2002..4001, "y", true),
+            ] {
+                let mut joined = ctx.new_string(&"a".repeat(40)).unwrap();
+                let slice = ctx.string_slice(base, slice.start, slice.end).unwrap();
+                joined = ctx.concat_strings(joined, slice).unwrap();
+                let piece = ctx.new_string(letter).unwrap();
+                for _ in 0..=MAX_ROPE_DEPTH {
+                    joined = ctx.concat_strings(joined, piece).unwrap();
+                    if ctx.heap().string(str_id(ctx.get(joined))).depth() == 0 {
+                        break;
+                    }
+                }
+                let id = str_id(ctx.get(joined));
+                let string = ctx.heap().string(id);
+                let bytes = string.as_latin1().expect("flat after the depth limit");
+                assert_eq!(string.is_ascii(), ascii);
+                assert_eq!(bytes.is_ascii(), ascii);
+            }
         });
     }
 

@@ -231,6 +231,26 @@ impl JsString {
         Ok(Self::Latin1 { data, is_ascii })
     }
 
+    /// The string's length, whether it's wide and its depth as a rope, as
+    /// [`Self::len`], [`Self::is_wide`] and [`Self::depth`] give them, read
+    /// in one match.
+    #[inline]
+    pub(crate) fn extent(&self) -> (u32, bool, u8) {
+        match self {
+            Self::Latin1 { data, .. } => (data.len() as u32, false, 0),
+            Self::InlineLatin1 { len, .. } => (u32::from(*len), false, 0),
+            Self::Utf16(data) => (data.len() as u32, true, 0),
+            Self::InlineUtf16 { len, .. } => (u32::from(*len), true, 0),
+            Self::Rope {
+                len,
+                is_wide,
+                depth,
+                ..
+            } => (*len, *is_wide, *depth),
+            Self::Slice { len, is_wide, .. } => (*len, *is_wide, 1),
+        }
+    }
+
     pub fn len(&self) -> u32 {
         match self {
             Self::Latin1 { data, .. } => data.len() as u32,
@@ -903,6 +923,35 @@ mod tests {
         assert_eq!(ledger.used_bytes() - baseline, large.len());
         drop(string);
         assert_eq!(ledger.used_bytes(), baseline);
+    }
+
+    #[test]
+    fn a_strings_extent_is_its_length_width_and_depth() {
+        let ledger = HeapLedger::new(4096, 0).unwrap();
+        let id = StrId::from_parts(0, 0);
+        let strings = [
+            JsString::from_latin1(&ledger, b"ab").unwrap(),
+            JsString::from_latin1(&ledger, &[b'x'; INLINE_LATIN1_CAPACITY + 1]).unwrap(),
+            JsString::from_utf16(&ledger, &[0x100]).unwrap(),
+            JsString::from_utf16(&ledger, &[0x100; INLINE_UTF16_CAPACITY + 1]).unwrap(),
+            JsString::Rope {
+                left: id,
+                right: id,
+                len: 70,
+                is_wide: true,
+                depth: 5,
+            },
+            JsString::Slice {
+                base: id,
+                start: 3,
+                len: 2000,
+                is_wide: false,
+            },
+        ];
+        for string in &strings {
+            let extent = (string.len(), string.is_wide(), string.depth());
+            assert_eq!(string.extent(), extent, "{string:?}");
+        }
     }
 
     #[test]

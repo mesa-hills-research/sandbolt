@@ -504,15 +504,15 @@ fn concat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, args: Args<'s>) -> JsRes
             }
             let mut data = TrackedVec::new();
             ctx.allocate(|rt| data.try_reserve_exact(&rt.heap.ledger, total_len))?;
-            {
+            let is_ascii = {
                 let heap = ctx.heap();
-                append_latin1_bytes(heap, s_id, &mut data);
+                let mut is_ascii = append_latin1_bytes(heap, s_id, &mut data);
                 for i in 0..args.len() {
                     let id = string_id(ctx.get(args.get(i).unwrap()));
-                    append_latin1_bytes(heap, id, &mut data);
+                    is_ascii &= append_latin1_bytes(heap, id, &mut data);
                 }
-            }
-            let is_ascii = all_ascii || data.is_ascii();
+                is_ascii
+            };
             let mut data = Some(data);
             let id = ctx.allocate(|rt| {
                 rt.heap.strings.try_reserve_slot(&rt.heap.ledger)?;
