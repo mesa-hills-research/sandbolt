@@ -429,10 +429,8 @@ impl Runtime {
         // Host finalizers run here, each under its own catch.
         let mut finalizer_panic = None;
         heap.objects.sweep_with(|object| {
-            if object.data.runs_host_code()
-                && let Err(payload) = crate::panics::host(move || drop(object))
-            {
-                crate::panics::keep_first(&mut finalizer_panic, payload);
+            if object.data.runs_host_code() {
+                crate::host::release_host_object(object, &mut finalizer_panic);
             }
         });
         macro_rules! sweep_rest {

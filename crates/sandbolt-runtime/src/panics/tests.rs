@@ -1068,3 +1068,82 @@ fn a_raw_function_that_cant_be_rooted_leaves_its_closure_with_the_host() {
     }
     assert_eq!(drops.load(Relaxed), 1);
 }
+
+/// Records whether its drop ran while the thread unwound.
+struct Observer(Arc<AtomicUsize>, Arc<AtomicBool>);
+
+impl crate::embed::HostData for Observer {}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Relaxed);
+        if std::thread::panicking() {
+            self.1.store(true, Relaxed);
+        }
+    }
+}
+
+fn observer() -> (Observer, Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let (drops, unwinding) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    (Observer(drops.clone(), unwinding.clone()), drops, unwinding)
+}
+
+/// A host value whose drop panics with a token.
+struct PanicOnDrop(Arc<AtomicUsize>);
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        std::panic::panic_any(Token(self.0.clone()))
+    }
+}
+
+#[test]
+fn each_host_value_an_engine_drops_has_a_catch_of_its_own() {
+    let (late, late_drops, late_unwinding) = observer();
+    let (data, data_drops, data_unwinding) = observer();
+    let thrown = Arc::new(AtomicUsize::new(0));
+    let mut engine = Engine::new().unwrap();
+    // A function whose closure panics as it drops and whose data watches.
+    let bomb = PanicOnDrop(thrown.clone());
+    let (first, second) = engine
+        .scope(|scope| {
+            let function = scope.new_raw_function_with_data("f", 0, data, move |scope, _| {
+                let _bomb = &bomb;
+                scope.undefined()
+            })?;
+            scope.define_global("f", function)?;
+            let (_, first) = scope.new_promise()?;
+            let (_, second) = scope.new_promise()?;
+            Ok((first, second))
+        })
+        .unwrap();
+    // Two queued settlements, the first panicking as it drops.
+    let bomb = PanicOnDrop(thrown.clone());
+    first.resolve_with(move |scope| {
+        let _bomb = &bomb;
+        scope.undefined()
+    });
+    second.resolve_with(move |scope| {
+        let _late = &late;
+        scope.undefined()
+    });
+    let dropped = catch_unwind(AssertUnwindSafe(move || drop(engine)));
+    assert!(Arc::ptr_eq(&token(dropped.unwrap_err()), &thrown));
+    assert_eq!((late_drops.load(Relaxed), data_drops.load(Relaxed)), (1, 1));
+    assert!(!late_unwinding.load(Relaxed));
+    assert!(!data_unwinding.load(Relaxed));
+}
+
+#[test]
+fn a_fault_as_an_engine_finds_the_host_values_leaves_it_undropped() {
+    let (data, drops, _) = observer();
+    let mut engine = Engine::new().unwrap();
+    engine.set_state(data);
+    panic_at(Some(PanicPoint::Release));
+    drop(engine);
+    // The engine leaked with its state, rather than drop it unguarded.
+    assert_eq!(drops.load(Relaxed), 0);
+}

@@ -110,46 +110,68 @@ impl Gated {
 
 impl Drop for Gated {
     /// Drops an engine, poisoned or not. The host's values go first, each
-    /// under its own catch: the state, the host objects and functions, the
-    /// clock, the interrupt handler, the random source, the module loader,
-    /// the console sink, and the settlements and waker resolvers left. The
-    /// first of their panics resumes once the engine is gone, unless the
-    /// thread is already unwinding. Then the engine's own state drops under
-    /// one catch, and a panic there, which nothing could report, is
-    /// forgotten.
+    /// under a catch of its own: the state, the host objects and functions,
+    /// the clock, the interrupt handler, the random source, the module
+    /// loader, the console sink, and the settlements and waker resolvers
+    /// left. The first of their panics resumes once the engine is gone,
+    /// unless the thread is already unwinding, when it's forgotten. Then the
+    /// engine's own state drops under one catch, and a panic there, which
+    /// nothing could report, is forgotten. A panic while the engine finds
+    /// the host's values may leave some in it, whose drops would then run
+    /// with nothing to catch them, so the engine is left undropped.
     fn drop(&mut self) {
         let Some(mut runtime) = self.runtime.take() else {
             return;
         };
         let mut first = None;
-        let mut release = |value: Box<dyn FnOnce()>| {
-            if let Err(payload) = panics::host(value) {
-                panics::keep_first(&mut first, payload);
-            }
-        };
-        let (clock, handler) = runtime.vm.interrupts.take_host_values();
-        release(Box::new(move || drop(clock)));
-        release(Box::new(move || drop(handler)));
-        let random = runtime.vm.random_source.take();
-        release(Box::new(move || drop(random)));
-        let loader = runtime.vm.module_loader.take();
-        release(Box::new(move || drop(loader)));
-        let sink = runtime.adapters.console.take();
-        release(Box::new(move || drop(sink)));
-        if let Some(settlements) = runtime.adapters.settlements.take() {
-            let (pending, waker) = crate::embed::take_settlements(&settlements);
-            release(Box::new(move || drop(pending)));
-            release(Box::new(move || drop(waker)));
-        }
-        runtime.heap.release_host_values(&mut first);
-        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            #[cfg(any(test, feature = "internal"))]
-            panics::reach(panics::PanicPoint::Teardown);
-            drop(runtime);
+        let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            release_host_values(&mut runtime, &mut first);
         }));
-        if let Err(payload) = own {
-            std::mem::forget(payload);
+        match released {
+            Ok(()) => {
+                let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    #[cfg(any(test, feature = "internal"))]
+                    panics::reach(panics::PanicPoint::Teardown);
+                    drop(runtime);
+                }));
+                if let Err(payload) = own {
+                    std::mem::forget(payload);
+                }
+            }
+            Err(payload) => {
+                std::mem::forget(payload);
+                std::mem::forget(runtime);
+            }
         }
         panics::resume_unless_unwinding(first);
     }
+}
+
+/// Takes the host's values out of `runtime` and drops each under a catch of
+/// its own, keeping the first panic in `first`.
+fn release_host_values(runtime: &mut Runtime, first: &mut Option<Box<dyn std::any::Any + Send>>) {
+    #[cfg(any(test, feature = "internal"))]
+    panics::reach(panics::PanicPoint::Release);
+    let mut release = |value: Box<dyn FnOnce()>| {
+        if let Err(payload) = panics::host(value) {
+            panics::keep_first(first, payload);
+        }
+    };
+    let (clock, handler) = runtime.vm.interrupts.take_host_values();
+    release(Box::new(move || drop(clock)));
+    release(Box::new(move || drop(handler)));
+    let random = runtime.vm.random_source.take();
+    release(Box::new(move || drop(random)));
+    let loader = runtime.vm.module_loader.take();
+    release(Box::new(move || drop(loader)));
+    let sink = runtime.adapters.console.take();
+    release(Box::new(move || drop(sink)));
+    if let Some(settlements) = runtime.adapters.settlements.take() {
+        let (pending, waker) = crate::embed::take_settlements(&settlements);
+        for settlement in pending {
+            release(Box::new(move || drop(settlement)));
+        }
+        release(Box::new(move || drop(waker)));
+    }
+    runtime.heap.release_host_values(first);
 }

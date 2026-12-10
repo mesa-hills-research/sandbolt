@@ -478,6 +478,27 @@ pub(crate) trait HostFn: Send + Sync + 'static {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>>;
 }
 
+/// Drops an object that runs host code. A host function's closure and its
+/// data drop each under a catch of its own, so a panic in one leaves the
+/// other to drop outside any unwinding, and the first panic is kept in
+/// `first`. The rest of the object is the engine's.
+pub(crate) fn release_host_object(mut object: JsObject, first: &mut Option<Box<dyn Any + Send>>) {
+    let mut release = |part: Box<dyn FnOnce()>| {
+        if let Err(payload) = crate::panics::host(part) {
+            crate::panics::keep_first(first, payload);
+        }
+    };
+    if let ObjectData::HostFunction(function) = &mut object.data {
+        let callback = std::mem::replace(&mut function.callback, Arc::new(Unset));
+        let data = function.data.take();
+        drop(object);
+        release(Box::new(move || drop(callback)));
+        release(Box::new(move || drop(data)));
+    } else {
+        release(Box::new(move || drop(object)));
+    }
+}
+
 /// A closure of the scope and the call as a function's callback.
 pub(crate) fn callback(
     run: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>

@@ -295,11 +295,7 @@ impl Heap {
         }
         self.objects.remove_where(
             |object| object.data.runs_host_code(),
-            |object| {
-                if let Err(payload) = crate::panics::host(move || drop(object)) {
-                    crate::panics::keep_first(first, payload);
-                }
-            },
+            |object| crate::host::release_host_object(object, first),
         );
     }
 
