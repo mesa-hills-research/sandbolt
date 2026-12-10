@@ -71,10 +71,11 @@ start)
             ;;
         api_calls) flags+=(-max_len=512) ;;
         esac
-        # A session of its own outlives the shell that started it.
-        (cd "$run" && setsid nohup nice -n 10 ./target "${flags[@]}" "${inputs[@]}" \
-            >>log 2>&1 </dev/null &
-        echo $! >pid)
+        # A session of its own outlives the shell that started it. The
+        # subshell becomes the target, so its pid is the target's.
+        (cd "$run" && exec setsid nohup nice -n 10 ./target "${flags[@]}" "${inputs[@]}" \
+            >>log 2>&1 </dev/null) &
+        echo $! >"$run/pid"
         echo "campaign.sh: $target runs as process $(cat "$run/pid")"
     done
     ;;
