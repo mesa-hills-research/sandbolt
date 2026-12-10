@@ -556,7 +556,7 @@ impl EngineBuilder {
         if let Some(sink) = self.console {
             super::console::install(&mut engine, sink)?;
         }
-        Ok(Engine(engine))
+        engine.built().map(Engine)
     }
 }
 

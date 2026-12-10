@@ -378,6 +378,8 @@ fn a_panic_in_any_mutator_poisons_the_engine() {
         let mut engine = Engine::new().unwrap();
         panic_at(Some(PanicPoint::Call));
         mutate(&mut engine);
+        // A mutator that skipped the gate leaves the point armed.
+        panic_at(None);
         let ran = engine.run("1");
         assert_eq!(ran, Err(internal(PanicPoint::Call)), "{name}");
     }
@@ -392,6 +394,54 @@ fn a_poisoned_engine_refuses_every_mutator() {
         mutate(&mut engine);
         assert_eq!(engine.run("1"), Err(error), "{name}");
     }
+}
+
+/// Counts the drops of the host value it rides in.
+struct Dropped(Arc<AtomicUsize>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn a_poisoned_engine_keeps_none_of_the_host_values_it_is_given() {
+    let mut engine = Engine::new().unwrap();
+    let blocks = engine.can_block();
+    panic_at(Some(PanicPoint::Call));
+    assert!(engine.run("1").is_err());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (clock, reads, clock_drops) = Watched::new();
+    engine.set_clock(clock);
+    let token = Dropped(drops.clone());
+    engine.set_interrupt_handler(move || {
+        let _token = &token;
+        true
+    });
+    let token = Dropped(drops.clone());
+    engine.set_random(move || {
+        let _token = &token;
+        0
+    });
+    let token = Dropped(drops.clone());
+    engine.set_module_loader(move |_: &str| -> Result<ModuleSource, String> {
+        let _token = &token;
+        Err("none".into())
+    });
+    engine.set_state(Kept(drops.clone()));
+    engine.set_can_block(!blocks);
+    // Each value dropped in its setter's frame, and none was read or kept.
+    assert_eq!(drops.load(Relaxed), 4);
+    assert_eq!((reads.load(Relaxed), clock_drops.load(Relaxed)), (0, 1));
+    assert_eq!(engine.can_block(), blocks);
+}
+
+#[test]
+fn a_fault_in_a_build_step_with_no_result_of_its_own_fails_the_build() {
+    panic_at(Some(PanicPoint::Call));
+    let built = Engine::builder().build();
+    assert_eq!(built.err(), Some(internal(PanicPoint::Call)));
 }
 
 #[test]

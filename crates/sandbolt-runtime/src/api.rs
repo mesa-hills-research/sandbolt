@@ -312,11 +312,12 @@ impl JsEngine {
         limits: EngineLimits,
         clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
-        let ledger = crate::ledger::HeapLedger::new_local(
-            limits.heap_bytes,
-            (limits.heap_bytes / 32).min(4096),
-        )
-        .map_err(|_| EngineError::out_of_memory())?;
+        let ledger = || {
+            crate::ledger::HeapLedger::new_local(
+                limits.heap_bytes,
+                (limits.heap_bytes / 32).min(4096),
+            )
+        };
         Self::from_ledger(limits, ledger, clock)
     }
 
@@ -330,19 +331,23 @@ impl JsEngine {
                 "A dedicated ledger belongs to one engine".into(),
             ));
         }
-        Self::from_ledger(limits, ledger, None)
+        Self::from_ledger(limits, || Ok(ledger), None)
     }
 
+    /// An engine on the ledger `ledger` makes. The ledger and the bare heap
+    /// come first, under a catch, and they can fail before the clock is
+    /// read. A fault anywhere in building gives its Internal error.
     fn from_ledger(
         limits: EngineLimits,
-        ledger: crate::ledger::HeapLedger,
+        ledger: impl FnOnce() -> crate::ledger::AllocResult<crate::ledger::HeapLedger>,
         mut clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
-        let owner = ledger.clone();
-        // The bare heap comes first, and it can fail before the clock is read.
-        let runtime =
-            panics::contain(|| owner.with_local_counts(|| Runtime::bare(limits, ledger)))?
-                .map_err(|_| EngineError::out_of_memory())?;
+        let runtime = panics::contain(|| {
+            let ledger = ledger()?;
+            let owner = ledger.clone();
+            owner.with_local_counts(|| Runtime::bare(limits, ledger))
+        })?
+        .map_err(|_| EngineError::out_of_memory())?;
         // The engine is whole from here, so one that fails drops here, with
         // the clock still in this frame.
         let mut engine = Self {
@@ -358,7 +363,16 @@ impl JsEngine {
         engine
             .runtime
             .enter(|runtime| runtime.vm.interrupts.install_clock(&mut clock));
-        Ok(engine)
+        engine.built()
+    }
+
+    /// The engine a build made, or the error of a fault that poisoned it in
+    /// a step whose own result couldn't carry it.
+    pub(crate) fn built(self) -> Result<Self, EngineError> {
+        match self.poisoned() {
+            Some(error) => Err(error.clone()),
+            None => Ok(self),
+        }
     }
 
     /// An engine whose realms also define the families kept for tests.
