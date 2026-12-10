@@ -548,7 +548,8 @@ impl<'s> ExecCtx<'_, 's> {
     /// or the system allocator refused, and counts it toward
     /// [`crate::api::JsEngine::out_of_memory_count`].
     /// Where the engine ends calls on running out of memory, this raises
-    /// that stop instead, which no script can catch.
+    /// that stop instead, which no script can catch, and leaves no exception
+    /// pending.
     pub fn throw_oom(&mut self) -> Abrupt {
         self.runtime.vm.count_oom();
         if self.runtime.vm.oom_stops && self.runtime.vm.interrupts.running() {
@@ -612,6 +613,12 @@ impl<'s> ExecCtx<'_, 's> {
     /// string longer than [`crate::string::max_string_len`] allows, and the
     /// realm's out-of-memory error for the rest. It stays out of line, so every
     /// inlined [`Self::allocate`] keeps a single call on its error path.
+    ///
+    /// A stop that the poll after a collection saw, or running out of memory
+    /// where that ends the call, returns [`Abrupt::Interrupted`] with no
+    /// exception pending. So does every throw that makes its error, such as
+    /// [`Self::throw_type_error`], when that happens while the error is made,
+    /// and only [`Abrupt::Thrown`] promises an exception to take.
     #[cold]
     #[inline(never)]
     pub(crate) fn throw_alloc_error(&mut self, error: AllocError) -> Abrupt {

@@ -49,7 +49,8 @@ pub(crate) fn throw_syntax_error(
     column: u32,
 ) -> Abrupt {
     let thrown = ctx.throw_error(ErrorKind::Syntax, message);
-    if !ctx.is_oom() {
+    // A stop that came while the error was made leaves no error to mark.
+    if thrown == Abrupt::Thrown && !ctx.is_oom() {
         let error = ctx.pending_exception().unwrap();
         if let Err(interrupted) =
             save_error_data(ctx, error, 0, Some(ParseSite { file, line, column }))

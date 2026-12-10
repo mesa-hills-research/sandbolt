@@ -4513,6 +4513,132 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
     ));
 }
 
+/// How [`cut_at_each_allocation_after_arming`] ends a run early.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    /// A stop the interrupt handler asks for during a collection, which the
+    /// poll at its end sees, as it sees a deadline.
+    Stop,
+    /// A refused charge, with running out of memory ending the call.
+    OutOfMemory,
+}
+
+/// Runs `script` in a new engine once for each allocation that follows its
+/// call to `arm()`, cutting the run short there as `cut` says, until the
+/// script ends with nothing cut. Gives each run's result, the last being the
+/// one that ended by itself.
+///
+/// A stop comes from the collection at the first allocation once `offset`
+/// more bytes are charged, and the offset grows a byte at a time, since a
+/// charge may be as small as one. Running out of memory refuses the charge
+/// after `offset` more succeed.
+fn cut_at_each_allocation_after_arming(script: &str, cut: Cut) -> Vec<Result<String, EngineError>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    let mut results = Vec::new();
+    for offset in 0.. {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        engine.set_out_of_memory_stops(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        engine.set_interrupt_handler(Some(Box::new({
+            let stop = stop.clone();
+            move || stop.load(Relaxed)
+        })));
+        let traced = Arc::new(AtomicUsize::new(0));
+        let at = Arc::new(AtomicUsize::new(usize::MAX));
+        let trigger = StopTrigger {
+            traced: traced.clone(),
+            at: at.clone(),
+            request: Box::new({
+                let stop = stop.clone();
+                move || stop.store(true, Relaxed)
+            }),
+        };
+        engine
+            .scope_public(|scope| {
+                let trigger = scope.new_host_object(trigger)?;
+                scope.define_global("trigger", trigger)?;
+                let arm = scope.new_raw_function("arm", 0, move |scope, _| {
+                    let ledger = &scope.engine_frame().heap().ledger;
+                    match cut {
+                        Cut::Stop => {
+                            at.store(traced.load(Relaxed) + 1, Relaxed);
+                            ledger.set_gc_threshold(ledger.used_bytes() + offset);
+                        }
+                        Cut::OutOfMemory => ledger.fail_after(Some(offset)),
+                    }
+                    scope.undefined()
+                })?;
+                scope.define_global("arm", arm)
+            })
+            .unwrap();
+        results.push(engine.eval_to_string(script, EvalOptions::default()));
+        let ledger = &engine.runtime().heap().ledger;
+        let ended_by_itself = match cut {
+            Cut::Stop => !stop.load(Relaxed),
+            Cut::OutOfMemory => ledger.failpoint_armed(),
+        };
+        ledger.fail_after(None);
+        if ended_by_itself {
+            return results;
+        }
+    }
+    unreachable!()
+}
+
+/// A stop or running out of memory while an error is made to be thrown ends
+/// the run, as at any other allocation, though it leaves no exception
+/// pending.
+#[test]
+fn a_stop_while_an_error_is_made_ends_the_run() {
+    let cases = [
+        // A SyntaxError from code compiled at run time.
+        ("arm(); eval('(')", "SyntaxError"),
+        ("arm(); Function('(')", "SyntaxError"),
+        ("arm(); new Function('a', '}')", "SyntaxError"),
+        // A TypeError thrown while the iterator is open, which is then
+        // closed.
+        (
+            "const r = { value: 'x', done: false };
+             const items = { [Symbol.iterator]() { return { next() { arm(); return r; } }; } };
+             Math.sumPrecise(items)",
+            "TypeError",
+        ),
+        // A TypeError that rejects the promise the call returns.
+        (
+            "const next = Object.getPrototypeOf(async function* () {}).prototype.next;
+             const receiver = {};
+             arm(); next.call(receiver)",
+            "[object Promise]",
+        ),
+    ];
+    for (script, ended) in cases {
+        for cut in [Cut::Stop, Cut::OutOfMemory] {
+            let results = cut_at_each_allocation_after_arming(script, cut);
+            let (last, cut_short) = results.split_last().unwrap();
+            assert!(!cut_short.is_empty(), "{script}: no allocation after arm()");
+            for (i, result) in cut_short.iter().enumerate() {
+                assert!(
+                    match cut {
+                        Cut::Stop => matches!(result, Err(EngineError::Interrupted { .. })),
+                        Cut::OutOfMemory => matches!(result, Err(EngineError::OutOfMemory { .. })),
+                    },
+                    "{script}: {cut:?} at allocation {i}: {result:?}"
+                );
+            }
+            let last = match last {
+                Ok(text) => text.clone(),
+                Err(EngineError::Thrown(exception)) => exception.name.clone(),
+                Err(error) => panic!("{script}: {error:?}"),
+            };
+            assert_eq!(last, ended, "{script}");
+        }
+    }
+}
+
 /// The host call is what reports a stop: one raised while it ran ends it as
 /// interrupted, though the code it ran returned normally.
 #[test]

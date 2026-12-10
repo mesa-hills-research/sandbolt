@@ -404,6 +404,10 @@ fn iterator_close_on_throw<'s>(
     iterator: Handle<'s>,
     error: Abrupt,
 ) -> Abrupt {
+    // A stop closes nothing, and may have come before the error was made.
+    if error == Abrupt::Interrupted {
+        return error;
+    }
     let value = ctx.pending_exception().unwrap();
     let Ok(root) = ctx.root(value) else {
         return error;

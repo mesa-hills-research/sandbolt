@@ -443,7 +443,11 @@ fn enqueue<'s>(
 ) -> JsResult<Value> {
     let capability = capability(ctx)?;
     let Some(id) = owner_id(ctx, generator, FunctionKind::AsyncGenerator) else {
-        ctx.throw_type_error("expected an async generator");
+        let thrown = ctx.throw_type_error("expected an async generator");
+        // A stop that came while the error was made leaves none to reject with.
+        if thrown == Abrupt::Interrupted {
+            return Err(thrown);
+        }
         let exception = ctx.take_exception().unwrap().0;
         settle(ctx, capability, exception, true)?;
         return Ok(capability[0]);
