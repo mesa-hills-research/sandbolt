@@ -1,9 +1,10 @@
 use sandbolt_bytecode::FunctionKind;
 use sandbolt_compiler::CompileError;
-use sandbolt_syntax::{ParseErrorKind, parse_dynamic_function};
+use sandbolt_syntax::{ParseErrorKind, SourceText, dynamic_function_frame, parse_dynamic_function};
 
 use crate::api::{EvalOptions, parse_options, throw_compile_error};
 use crate::atom::{Atom, PropKey};
+use crate::ledger::TrackedVec;
 use crate::ops::property;
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
@@ -290,23 +291,57 @@ fn function_constructor<'s>(
         _ => (FunctionKind::Normal, false, false),
     };
     let parameter_count = args.len().saturating_sub(1);
-    let mut parameters = Vec::new();
-    for i in 0..parameter_count {
-        if i != 0 {
-            parameters.push(u16::from(b','));
-        }
-        parameters.extend(string_units(ctx, args.get(i).unwrap())?);
+    // Each argument becomes a string first, and the source is built once
+    // from those strings, so a string given many times is copied only if
+    // the source fits.
+    let mut texts = TrackedVec::new();
+    ctx.allocate(|runtime| texts.try_reserve_exact(&runtime.heap.ledger, args.len()))?;
+    for i in 0..args.len() {
+        let text = crate::ops::convert::to_string(ctx, args.get(i).unwrap())?;
+        let ValueKind::String(id) = ctx.get(text).decode() else {
+            unreachable!()
+        };
+        texts.push_reserved(id);
     }
-    let body = match args.get(parameter_count) {
-        Some(body) => string_units(ctx, body)?,
-        None => Vec::new(),
-    };
-    ctx.check_interrupt()?;
+    let length = |ctx: &ExecCtx<'_, 's>, id: StrId| ctx.heap().string(id).len() as usize;
+    let frame = dynamic_function_frame(is_async, is_generator);
+    let mut parameters_len = parameter_count.saturating_sub(1);
+    for &id in &texts[..parameter_count] {
+        parameters_len = parameters_len.saturating_add(length(ctx, id));
+    }
+    let body_len = texts.get(parameter_count).map_or(0, |&id| length(ctx, id));
+    let units = frame
+        .iter()
+        .fold(parameters_len.saturating_add(body_len), |sum, text| {
+            sum.saturating_add(text.len())
+        });
+    // A unit takes three bytes of source at most, as eval counts it.
+    let bytes = units.saturating_mul(3);
     let mut parse = parse_options(ctx.runtime, &EvalOptions::default());
-    let (source, image) = crate::api::within_budget(ctx, &mut parse, |ctx, parse| {
-        let parsed = parse_dynamic_function(&parameters, &body, is_async, is_generator, *parse);
-        let (source, program) = match parsed {
-            Ok(parsed) => parsed,
+    crate::api::within_budget(ctx, &mut parse, |_, parse| {
+        Ok((bytes <= parse.max_bytes).then_some(()))
+    })?;
+    let (mut text, _charge) = ctx.charged_units(units)?;
+    parse.max_bytes = ctx.heap_room();
+    text.extend(frame[0].encode_utf16());
+    for (i, &id) in texts[..parameter_count].iter().enumerate() {
+        if i != 0 {
+            text.push(u16::from(b','));
+        }
+        ctx.copy_string_units(id, &mut text)?;
+    }
+    text.extend(frame[1].encode_utf16());
+    if let Some(&body) = texts.get(parameter_count) {
+        ctx.copy_string_units(body, &mut text)?;
+    }
+    text.extend(frame[2].encode_utf16());
+    let source = SourceText::from_utf16("<Function>", text);
+    ctx.check_interrupt()?;
+    let image = crate::api::within_budget(ctx, &mut parse, |ctx, parse| {
+        let parsed =
+            parse_dynamic_function(&source, parameters_len, is_async, is_generator, *parse);
+        let program = match parsed {
+            Ok(program) => program,
             Err(error) => {
                 return match error.kind {
                     ParseErrorKind::Syntax => Err(exec::stack::throw_syntax_error(
@@ -322,7 +357,7 @@ fn function_constructor<'s>(
             }
         };
         match sandbolt_compiler::compile_program(&source, &program, *parse) {
-            Ok(image) => Ok(Some((source, image))),
+            Ok(image) => Ok(Some(image)),
             Err(CompileError::OutOfMemory) => Ok(None),
             Err(error) => Err(throw_compile_error(ctx, &source, error)),
         }
@@ -350,12 +385,4 @@ fn function_constructor<'s>(
         property::set_prototype_of(ctx, function, Some(prototype))?;
     }
     Ok(ctx.get(function))
-}
-
-fn string_units<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Vec<u16>> {
-    let text = crate::ops::convert::to_string(ctx, value)?;
-    let ValueKind::String(id) = ctx.get(text).decode() else {
-        unreachable!()
-    };
-    Ok(ctx.heap().string_units(id).collect())
 }

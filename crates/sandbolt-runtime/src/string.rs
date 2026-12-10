@@ -2,6 +2,7 @@ use crate::arena::{Arena, ArenaItem};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::StrId;
+use crate::vm::Interrupts;
 
 pub const MAX_ROPE_DEPTH: u8 = 32;
 pub(crate) const INLINE_LATIN1_CAPACITY: usize = 30;
@@ -470,10 +471,128 @@ fn fit<T>(buffer: &mut TrackedVec<T>, ledger: &HeapLedger) {
     }
 }
 
-pub struct StringUnits<'a> {
+/// The units copied or compared between two polls for a stop by code that
+/// walks a whole string.
+pub(crate) const POLL_UNITS: usize = 1 << 16;
+
+/// A run of a string's units that sit together in memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Chunk<'a> {
+    Latin1(&'a [u8]),
+    Utf16(&'a [u16]),
+}
+
+impl Chunk<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Latin1(bytes) => bytes.len(),
+            Self::Utf16(units) => units.len(),
+        }
+    }
+}
+
+/// A string's units in order, one [`Chunk`] for each flat string or slice
+/// that a rope joins.
+pub(crate) struct StringChunks<'a> {
     arena: &'a Arena<JsString>,
     pending: [Option<StrId>; MAX_ROPE_DEPTH as usize + 1],
     count: usize,
+}
+
+impl<'a> StringChunks<'a> {
+    pub(crate) fn new(arena: &'a Arena<JsString>, id: StrId) -> Self {
+        let mut result = Self {
+            arena,
+            pending: [None; MAX_ROPE_DEPTH as usize + 1],
+            count: 0,
+        };
+        result.push(id);
+        result
+    }
+
+    fn push(&mut self, id: StrId) {
+        self.pending[self.count] = Some(id);
+        self.count += 1;
+    }
+
+    fn flat(s: &'a JsString, start: usize, len: usize) -> Chunk<'a> {
+        let range = start..start + len;
+        if let Some(bytes) = s.as_latin1() {
+            Chunk::Latin1(&bytes[range])
+        } else {
+            Chunk::Utf16(&s.as_utf16().unwrap()[range])
+        }
+    }
+}
+
+impl<'a> Iterator for StringChunks<'a> {
+    type Item = Chunk<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            self.count = self.count.checked_sub(1)?;
+            let id = self.pending[self.count].take().unwrap();
+            match self.arena.get(id).expect("missing string") {
+                JsString::Slice {
+                    base, start, len, ..
+                } => {
+                    let base = self.arena.get(*base).expect("missing string slice base");
+                    return Some(Self::flat(base, *start as usize, *len as usize));
+                }
+                JsString::Rope { left, right, .. } => {
+                    self.push(*right);
+                    self.push(*left);
+                }
+                flat => return Some(Self::flat(flat, 0, flat.len() as usize)),
+            }
+        }
+    }
+}
+
+/// Passes the units of string `id` to `each` in order, in runs of at most
+/// [`POLL_UNITS`], and polls `interrupts` for a stop after every
+/// [`POLL_UNITS`] units. Fails with [`AllocError::Interrupted`] once a poll
+/// says stop.
+pub(crate) fn for_each_run(
+    strings: &Arena<JsString>,
+    interrupts: &mut Interrupts,
+    id: StrId,
+    mut each: impl FnMut(Chunk<'_>),
+) -> AllocResult<()> {
+    let mut since_poll = 0;
+    for chunk in StringChunks::new(strings, id) {
+        let mut rest = chunk;
+        loop {
+            let room = POLL_UNITS - since_poll;
+            let (run, more) = match rest {
+                Chunk::Latin1(bytes) if bytes.len() > room => {
+                    let (run, more) = bytes.split_at(room);
+                    (Chunk::Latin1(run), Some(Chunk::Latin1(more)))
+                }
+                Chunk::Utf16(units) if units.len() > room => {
+                    let (run, more) = units.split_at(room);
+                    (Chunk::Utf16(run), Some(Chunk::Utf16(more)))
+                }
+                whole => (whole, None),
+            };
+            each(run);
+            since_poll += run.len();
+            if since_poll == POLL_UNITS {
+                since_poll = 0;
+                if interrupts.poll() {
+                    return Err(AllocError::Interrupted);
+                }
+            }
+            match more {
+                Some(more) => rest = more,
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct StringUnits<'a> {
+    chunks: StringChunks<'a>,
     leaf: Leaf<'a>,
 }
 
@@ -483,32 +602,12 @@ enum Leaf<'a> {
     Utf16(std::slice::Iter<'a, u16>),
 }
 
-impl<'a> Leaf<'a> {
-    fn flat(s: &'a JsString, start: usize, len: usize) -> Self {
-        let range = start..start + len;
-        if let Some(bytes) = s.as_latin1() {
-            Self::Latin1(bytes[range].iter())
-        } else {
-            Self::Utf16(s.as_utf16().unwrap()[range].iter())
-        }
-    }
-}
-
 impl<'a> StringUnits<'a> {
     pub fn new(arena: &'a Arena<JsString>, id: StrId) -> Self {
-        let mut result = Self {
-            arena,
-            pending: [None; MAX_ROPE_DEPTH as usize + 1],
-            count: 0,
+        Self {
+            chunks: StringChunks::new(arena, id),
             leaf: Leaf::Empty,
-        };
-        result.push(id);
-        result
-    }
-
-    fn push(&mut self, id: StrId) {
-        self.pending[self.count] = Some(id);
-        self.count += 1;
+        }
     }
 }
 
@@ -524,21 +623,10 @@ impl Iterator for StringUnits<'_> {
             if next.is_some() {
                 return next;
             }
-            self.count = self.count.checked_sub(1)?;
-            let id = self.pending[self.count].take().unwrap();
-            match self.arena.get(id).expect("missing string") {
-                JsString::Slice {
-                    base, start, len, ..
-                } => {
-                    let base = self.arena.get(*base).expect("missing string slice base");
-                    self.leaf = Leaf::flat(base, *start as usize, *len as usize);
-                }
-                JsString::Rope { left, right, .. } => {
-                    self.push(*right);
-                    self.push(*left);
-                }
-                flat => self.leaf = Leaf::flat(flat, 0, flat.len() as usize),
-            }
+            self.leaf = match self.chunks.next()? {
+                Chunk::Latin1(bytes) => Leaf::Latin1(bytes.iter()),
+                Chunk::Utf16(units) => Leaf::Utf16(units.iter()),
+            };
         }
     }
 }

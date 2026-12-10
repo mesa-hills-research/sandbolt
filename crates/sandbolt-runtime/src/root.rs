@@ -5,10 +5,13 @@ use std::sync::{Mutex, Weak};
 use crate::atom::PropKey;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::heap::{Heap, HeapId, PersistentReleases};
-use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
-use crate::string::{INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer};
+use crate::string::{
+    Chunk, INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
+    for_each_run,
+};
 use crate::symbol::SymbolDescription;
 use crate::value::*;
 use crate::vm::Job;
@@ -839,6 +842,36 @@ impl<'s> ExecCtx<'_, 's> {
             *heap.strings.write(id).unwrap() = flat;
             Ok(())
         })
+    }
+
+    /// The bytes the heap cap leaves free, the budget a parse starts from.
+    pub(crate) fn heap_room(&self) -> usize {
+        let ledger = &self.heap().ledger;
+        ledger.limit_bytes().saturating_sub(ledger.used_bytes())
+    }
+
+    /// An empty buffer with room for `units` code units, charged to the heap
+    /// until the returned charge drops, for a copy that lives outside it.
+    /// Charging may collect, so a parse budget taken before it is stale.
+    pub(crate) fn charged_units(&mut self, units: usize) -> JsResult<(Vec<u16>, HeapCharge)> {
+        let charge = self.charge_bytes(units.saturating_mul(size_of::<u16>()))?;
+        let mut buffer = Vec::new();
+        if buffer.try_reserve_exact(units).is_err() {
+            return Err(self.throw_oom());
+        }
+        Ok((buffer, charge))
+    }
+
+    /// Appends the units of string `id` to `out`, which has room for them,
+    /// and polls for a stop as it copies.
+    pub(crate) fn copy_string_units(&mut self, id: StrId, out: &mut Vec<u16>) -> JsResult<()> {
+        let runtime = &mut *self.runtime;
+        let strings = &runtime.heap.strings;
+        for_each_run(strings, &mut runtime.vm.interrupts, id, |run| match run {
+            Chunk::Latin1(bytes) => out.extend(bytes.iter().map(|&byte| u16::from(byte))),
+            Chunk::Utf16(units) => out.extend_from_slice(units),
+        })
+        .map_err(|error| self.throw_alloc_error(error))
     }
 
     pub fn intern(&mut self, value: Handle<'s>) -> JsResult<PropKey> {

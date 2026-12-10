@@ -99,7 +99,7 @@ fn evaluate<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> 
     let Some(ValueKind::String(text)) = args.get(0).map(|arg| ctx.get(arg).decode()) else {
         return Err(ctx.throw_type_error("ShadowRealm.evaluate expects a string"));
     };
-    let (source, image) = eval::compile_indirect(ctx, text)?;
+    let (source, image, _charge) = eval::compile_indirect(ctx, text)?;
     let result = ctx.with_realm(realm, |ctx| {
         eval::execute_indirect_image(ctx, &source, &image)
     });
