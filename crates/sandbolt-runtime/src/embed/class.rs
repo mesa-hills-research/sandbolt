@@ -639,6 +639,9 @@ macro_rules! arities {
                 token: Token,
             ) -> JsResult<T> {
                 $(let $arg: $arg = scope.arg(call.args, $index)?;)*
+                // A host's conversion may have swallowed a fault, and the
+                // closure runs only while none stands.
+                scope.preflight()?;
                 self($($arg),*).data(scope, token)
             }
 

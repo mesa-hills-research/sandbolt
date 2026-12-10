@@ -87,7 +87,12 @@ mod sealed {
                 #[allow(non_snake_case)]
                 fn handles(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
                     let ($($arg,)+) = self;
-                    Ok(vec![$($arg.into_js(scope)?),+])
+                    // A host's conversion may have swallowed a fault, so
+                    // each converts only while none stands.
+                    Ok(vec![$({
+                        scope.preflight()?;
+                        $arg.into_js(scope)?
+                    }),+])
                 }
 
                 fn own(token: Token) -> bool {

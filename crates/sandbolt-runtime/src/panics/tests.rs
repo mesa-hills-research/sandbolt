@@ -1903,3 +1903,101 @@ fn only_the_gates_and_host_calls_catch_panics() {
         .collect();
     assert_eq!(found, expected);
 }
+
+/// A host's type whose conversions meet a fault, swallow the error and
+/// return normally.
+struct Swallows;
+
+impl<'s> IntoJs<'s> for Swallows {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        let earlier = scope.undefined()?;
+        arm();
+        assert!(scope.number(1.0).unwrap_err().is_interrupted());
+        Ok(earlier)
+    }
+}
+
+impl<'s> FromJs<'s> for Swallows {
+    fn from_js(scope: &mut Scope<'s>, _: Handle<'s>) -> JsResult<Self> {
+        arm();
+        assert!(scope.number(1.0).unwrap_err().is_interrupted());
+        Ok(Swallows)
+    }
+}
+
+/// A host's type that counts its conversions.
+struct Counts(Arc<AtomicUsize>);
+
+impl<'s> IntoJs<'s> for Counts {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        self.0.fetch_add(1, Relaxed);
+        scope.undefined()
+    }
+}
+
+/// How many times [`Built`]'s constructor ran.
+static BUILT: AtomicUsize = AtomicUsize::new(0);
+
+/// Host data whose constructor takes an argument that swallows a fault.
+struct Built;
+
+impl HostData for Built {
+    fn class(class: &mut ClassBuilder<Self>) {
+        class.constructor(|_: Swallows| {
+            BUILT.fetch_add(1, Relaxed);
+            Built
+        });
+    }
+}
+
+#[test]
+fn host_code_after_a_swallowed_fault_never_runs() {
+    // The next conversion of an argument pack, from Engine::call and from
+    // Scope::call.
+    let mut engine = Engine::new().unwrap();
+    engine.run("function id(x) { return x }").unwrap();
+    let conversions = Arc::new(AtomicUsize::new(0));
+    let pack = (Swallows, Counts(conversions.clone()));
+    assert_eq!(
+        engine.call::<()>("id", pack),
+        Err(internal(PanicPoint::Scope))
+    );
+    let mut engine = Engine::new().unwrap();
+    let ran = engine.scope(|scope| {
+        let global = scope.global()?;
+        let object = scope.get(global, "Object")?;
+        let pack = (Swallows, Counts(conversions.clone()));
+        assert!(
+            scope
+                .call::<()>(object, (), pack)
+                .unwrap_err()
+                .is_interrupted()
+        );
+        Ok(())
+    });
+    assert_eq!(ran, Err(internal(PanicPoint::Scope)));
+    assert_eq!(conversions.load(Relaxed), 0);
+
+    // A typed host function's closure.
+    let mut engine = Engine::new().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    engine
+        .define_function("typed", move |_: Swallows| {
+            counter.fetch_add(1, Relaxed);
+        })
+        .unwrap();
+    assert_eq!(engine.run("typed(0)"), Err(internal(PanicPoint::Scope)));
+    assert_eq!(calls.load(Relaxed), 0);
+
+    // A host constructor's closure.
+    let mut engine = Engine::new().unwrap();
+    engine
+        .scope(|scope| {
+            let class = scope.class::<Built>()?;
+            scope.define_global("Built", class)
+        })
+        .unwrap();
+    assert_eq!(engine.run("new Built(0)"), Err(internal(PanicPoint::Scope)));
+    assert_eq!(BUILT.load(Relaxed), 0);
+}
