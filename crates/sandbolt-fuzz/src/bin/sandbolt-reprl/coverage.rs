@@ -34,6 +34,8 @@ const MAX_EDGES: usize = (SHM_SIZE - 4) * 8;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
+/// x86-64's value. Other architectures differ, and the shim builds for
+/// x86-64 Linux only.
 const O_NOFOLLOW: i32 = 0o400_000;
 
 unsafe extern "C" {

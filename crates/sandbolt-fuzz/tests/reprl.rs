@@ -1,5 +1,5 @@
 //! Runs `sandbolt-reprl` as Fuzzilli would, and shows that each oracle fires.
-#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
