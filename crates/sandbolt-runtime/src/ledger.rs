@@ -177,6 +177,8 @@ impl Dedicated {
 
     fn activate(&self, owner: &HeapLedger) -> CountState {
         let mut idle = self.idle.lock().unwrap();
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::LedgerActivate);
         self.fold(&idle.counts);
         ACTIVE.with(|(id, counts)| {
             id.set(owner.account_id());
@@ -200,22 +202,21 @@ impl Dedicated {
         if owner.while_active(|_| ()).is_some() {
             return run();
         }
-        let previous = ACTIVE_OWNER.with(|slot| slot.replace(Some(owner.clone())));
-        if let Some(previous) = &previous {
-            // A host can still use its outer scope while it runs another engine.
-            previous
-                .dedicated()
-                .checkpoint(CountState::Parked(std::thread::current().id()));
-        }
-        let state = self.activate(owner);
+        /// Puts the thread's account back as it was, however `enter` ends.
+        /// It's in place before anything that can fail, so a panic while the
+        /// account activates leaves no trace for the next engine on the
+        /// thread.
         struct Restore<'a> {
             active: &'a Dedicated,
-            state: CountState,
+            /// What the account held before, once it has activated.
+            state: Option<CountState>,
             previous: Option<HeapLedger>,
         }
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
-                self.active.checkpoint(self.state);
+                if let Some(state) = self.state {
+                    self.active.checkpoint(state);
+                }
                 if let Some(previous) = &self.previous {
                     previous.dedicated().activate(previous);
                 } else {
@@ -224,11 +225,19 @@ impl Dedicated {
                 ACTIVE_OWNER.with(|slot| slot.set(self.previous.take()));
             }
         }
-        let _restore = Restore {
+        let previous = ACTIVE_OWNER.with(|slot| slot.replace(Some(owner.clone())));
+        let mut restore = Restore {
             active: self,
-            state,
+            state: None,
             previous,
         };
+        if let Some(previous) = &restore.previous {
+            // A host can still use its outer scope while it runs another engine.
+            previous
+                .dedicated()
+                .checkpoint(CountState::Parked(std::thread::current().id()));
+        }
+        restore.state = Some(self.activate(owner));
         run()
     }
 

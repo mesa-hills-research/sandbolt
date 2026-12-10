@@ -185,6 +185,8 @@ pub enum PanicPoint {
     /// Inside engine work outside a call, such as building an engine,
     /// compiling without one, or a setter that does engine work.
     Contained,
+    /// As a heap ledger's account activates for a call, holding its lock.
+    LedgerActivate,
 }
 
 #[cfg(any(test, feature = "internal"))]

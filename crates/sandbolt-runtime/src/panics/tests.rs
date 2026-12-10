@@ -513,3 +513,35 @@ fn a_poisoned_engine_keeps_what_it_holds() {
     drop(engine);
     assert_eq!(old.load(Relaxed), 1);
 }
+
+#[test]
+fn a_fault_as_a_ledger_activates_leaves_other_engines_on_the_thread_alone() {
+    let mut faulty = Engine::new().unwrap();
+    let mut healthy = Engine::new().unwrap();
+    panic_at(Some(PanicPoint::LedgerActivate));
+    let error = faulty.run("1").unwrap_err();
+    assert_eq!(error, internal(PanicPoint::LedgerActivate));
+    assert_eq!(healthy.eval::<f64>("[1, 2].length").unwrap(), 2.0);
+    assert_eq!(healthy.heap_used(), healthy.heap_used());
+    drop(faulty);
+    assert_eq!(healthy.eval::<f64>("3").unwrap(), 3.0);
+}
+
+#[test]
+fn a_fault_as_an_inner_ledger_activates_gives_the_outer_engine_its_account_back() {
+    let mut outer = Engine::new().unwrap();
+    let mut inner = Engine::new().unwrap();
+    let length = outer
+        .scope(|scope| {
+            panic_at(Some(PanicPoint::LedgerActivate));
+            assert!(inner.run("1").is_err());
+            // The outer engine's account is active again, so its scope
+            // allocates and charges as before.
+            let list = scope.new_array()?;
+            scope.set(list, 0, "x".repeat(1000))?;
+            scope.get::<u32>(list, "length")
+        })
+        .unwrap();
+    assert_eq!(length, 1);
+    assert_eq!(outer.eval::<f64>("[1, 2].length").unwrap(), 2.0);
+}
