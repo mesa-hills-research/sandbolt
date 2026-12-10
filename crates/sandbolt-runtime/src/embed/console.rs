@@ -50,24 +50,31 @@ const LEVELS: [ConsoleLevel; 5] = [
     ConsoleLevel::Debug,
 ];
 
-/// Gives the engine `sink` and its default realm a global `console`.
+/// Gives the engine `sink` and its default realm a global `console`. The
+/// console is the engine's own, so its methods run as engine code, and only
+/// the sink is a host call. The sink waits in this frame until nothing can
+/// fail, so a console that can't be made leaves it with the host.
 pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(), EngineError> {
-    engine.scope_public(move |scope| {
-        scope.0.runtime.adapters.console = Some(sink);
+    let mut sink = Some(sink);
+    engine.scope_engine(|scope| {
         let console = scope.new_object()?;
         for level in LEVELS {
-            let method = scope.new_raw_function(level.name(), 0, move |scope, call| {
+            let method = scope.new_engine_function(level.name(), 0, move |scope, call| {
                 // The arguments convert first, since converting may run a
                 // script's toString, which may log too.
                 let line = line(scope, call.args)?;
-                if let Some(sink) = scope.0.runtime.adapters.console.as_mut() {
-                    sink(level, line.text());
-                }
+                scope.host_call(|scope| {
+                    if let Some(sink) = scope.0.runtime.adapters.console.as_mut() {
+                        sink(level, line.text());
+                    }
+                })?;
                 scope.undefined()
             })?;
             scope.define_method(console, level.name(), method)?;
         }
-        scope.define_global("console", console)
+        scope.define_global("console", console)?;
+        scope.0.runtime.adapters.console = sink.take();
+        Ok(())
     })
 }
 
@@ -75,6 +82,8 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
 /// for until it drops. Each converts as `String(value)` does, so a symbol
 /// shows its description.
 fn line<'s>(scope: &mut Scope<'s>, args: Args<'s>) -> JsResult<ChargedText> {
+    #[cfg(any(test, feature = "internal"))]
+    crate::panics::reach(crate::panics::PanicPoint::ConsoleLine);
     let mut line = ChargedText::default();
     for (index, arg) in args.iter().enumerate() {
         // Each argument counts toward a poll, also one that adds no text.

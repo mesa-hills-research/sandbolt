@@ -881,3 +881,60 @@ fn a_host_catch_around_an_inner_engine_sees_its_own_payload() {
     assert!(Arc::ptr_eq(&caught.unwrap_err(), &count));
     assert_eq!(outer.eval::<f64>("2").unwrap(), 2.0);
 }
+
+#[test]
+fn console_formatting_is_engine_code_and_its_sink_host_code() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    let count = lines.clone();
+    let mut engine = Engine::builder()
+        .console(move |_, _| {
+            count.fetch_add(1, Relaxed);
+        })
+        .build()
+        .unwrap();
+    panic_at(Some(PanicPoint::ConsoleLine));
+    let error = engine.run("console.log('x')").unwrap_err();
+    assert_eq!(error, internal(PanicPoint::ConsoleLine));
+    assert_eq!(lines.load(Relaxed), 0);
+    assert_eq!(engine.run("1"), Err(error));
+
+    let thrown = Arc::new(AtomicUsize::new(0));
+    let sink_token = thrown.clone();
+    let mut engine = Engine::builder()
+        .console(move |_, _| std::panic::panic_any(Token(sink_token.clone())))
+        .build()
+        .unwrap();
+    let run = catch_unwind(AssertUnwindSafe(|| engine.run("console.log('x')")));
+    assert!(Arc::ptr_eq(&token(run.unwrap_err()), &thrown));
+    assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
+}
+
+#[test]
+fn registering_a_function_is_engine_code() {
+    let mut engine = Engine::new().unwrap();
+    let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (counter, held) = (calls.clone(), Dropped(drops.clone()));
+    panic_at(Some(PanicPoint::Registration));
+    let defined = engine.define_function("f", move || {
+        let _held = &held;
+        counter.fetch_add(1, Relaxed);
+    });
+    assert_eq!(defined, Err(internal(PanicPoint::Registration)));
+    // The closure never ran and dropped once, in the host's frame.
+    assert_eq!((calls.load(Relaxed), drops.load(Relaxed)), (0, 1));
+}
+
+#[test]
+fn a_registration_without_room_leaves_the_closure_with_the_host() {
+    let mut engine = Engine::new().unwrap();
+    // The next charge fails, as one the heap cap refuses does.
+    engine.0.runtime_mut().heap.ledger.fail_after(Some(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let held = Dropped(drops.clone());
+    let defined = engine.define_function("f", move || {
+        let _held = &held;
+    });
+    assert!(matches!(defined, Err(EngineError::OutOfMemory { .. })));
+    assert_eq!(drops.load(Relaxed), 1);
+    assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
+}

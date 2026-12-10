@@ -165,9 +165,9 @@ impl<'s> Scope<'s> {
         function: impl HostFunction<Args>,
     ) -> JsResult<Handle<'s>> {
         let length = length_of(&function);
-        self.new_raw_function(name, length, move |scope, call| {
-            function.call(scope, call, Token(()))
-        })
+        let callback =
+            crate::host::callback(move |scope, call| function.call(scope, call, Token(())));
+        self.new_callback_function(name, length, &mut Some(callback), false)
     }
 }
 
@@ -196,9 +196,14 @@ impl Engine {
         name: &str,
         function: impl HostFunction<Args>,
     ) -> Result<(), EngineError> {
-        // The function is the host's, and so is its drop if this fails.
-        self.scope(|scope| {
-            let function = scope.new_function(name, function)?;
+        // Registering is engine work. The closure stays in this frame until
+        // nothing can fail, so a failed registration leaves it with the host.
+        let length = length_of(&function);
+        let mut callback = Some(crate::host::callback(move |scope, call| {
+            function.call(scope, call, Token(()))
+        }));
+        self.0.scope_engine(|scope| {
+            let function = scope.new_callback_function(name, length, &mut callback, false)?;
             scope.define_global(name, function)
         })
     }

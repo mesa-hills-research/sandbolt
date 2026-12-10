@@ -474,13 +474,28 @@ pub struct HostCall<'s> {
     pub new_target: Option<Handle<'s>>,
 }
 
-trait HostFn: Send + Sync + 'static {
+pub(crate) trait HostFn: Send + Sync + 'static {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>>;
+}
 
-    /// The heap bytes the callback owns apart from its own size, which the
-    /// function's charge covers too.
-    fn owned_bytes(&self) -> usize {
-        0
+/// A closure of the scope and the call as a function's callback.
+pub(crate) fn callback(
+    run: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>
+    + Send
+    + Sync
+    + 'static,
+) -> impl HostFn {
+    ScopedFn(run)
+}
+
+/// The callback of a function that is still being made, which nothing
+/// calls, since the real one moves in before the function is anywhere a
+/// script can reach.
+struct Unset;
+
+impl HostFn for Unset {
+    fn run<'s>(&self, _: &mut Scope<'s>, _: HostCall<'s>) -> JsResult<Handle<'s>> {
+        unreachable!("a function's callback moves in as the function is made")
     }
 }
 
@@ -529,10 +544,6 @@ impl HostFn for BoxedFn {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>> {
         (self.run)(scope, call).map_err(|error| error.0)
     }
-
-    fn owned_bytes(&self) -> usize {
-        self.bytes
-    }
 }
 
 #[cfg(any(test, feature = "internal"))]
@@ -565,6 +576,9 @@ where
 /// What a host function object holds.
 pub struct HostFunctionData {
     callback: Arc<dyn HostFn>,
+    /// Whether the engine made the function, so it runs as engine code
+    /// with only its own calls of host code under a host call.
+    engine: bool,
     pub(crate) realm: RealmId,
     /// The prototype a constructor was made with, which its instances fall
     /// back to when `new.target` has none.
@@ -631,6 +645,7 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
     // The clone lets the closure run while it holds the context, and lets it
     // reach itself again through JS.
     let callback = Arc::clone(&data.callback);
+    let engine = data.engine;
     let base = frame.base as usize;
     let constructing = frame.new_target.is_some();
     let result = RootScope::new(ctx.runtime, frame.realm).run_scope(|scope| {
@@ -644,7 +659,13 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
             args: Args::new(base + 2, frame.arg_count as usize),
             new_target,
         };
-        let returned = crate::panics::host(|| callback.run(scope, call));
+        // A host's function is one host call, and the engine's own makes its
+        // host calls itself.
+        let returned = if engine {
+            Ok(callback.run(scope, call))
+        } else {
+            crate::panics::host(|| callback.run(scope, call))
+        };
         let ctx = &mut scope.0;
         match returned {
             Ok(Ok(value)) => {
@@ -705,8 +726,36 @@ impl<'s> Scope<'s> {
         + Sync
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
+        self.new_callback_function(name, length, &mut Some(ScopedFn(f)), false)
+    }
+
+    /// A function of the engine's own, such as `console.log`, which runs as
+    /// engine code and makes its own host calls.
+    pub(crate) fn new_engine_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> ScopedResult<Handle<'s>> {
+        self.new_callback_function(name, length, &mut Some(ScopedFn(f)), true)
+    }
+
+    /// A function that runs the callback in `callback`, which it takes from
+    /// the slot only once nothing can fail. The engine's own functions,
+    /// `engine`, run as engine code.
+    pub(crate) fn new_callback_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        callback: &mut Option<impl HostFn>,
+        engine: bool,
+    ) -> ScopedResult<Handle<'s>> {
+        let none = &mut None::<NoData>;
         self.0
-            .host_function::<NoData>(name, length, None, None, ScopedFn(f))
+            .host_function(name, length, None, none, callback, 0, engine)
             .map_err(ScopedError)
     }
 
@@ -722,8 +771,9 @@ impl<'s> Scope<'s> {
         + Sync
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
+        let callback = &mut Some(ScopedFn(f));
         self.0
-            .host_function(name, length, None, Some(data), ScopedFn(f))
+            .host_function(name, length, None, &mut Some(data), callback, 0, false)
             .map_err(ScopedError)
     }
 
@@ -737,9 +787,17 @@ impl<'s> Scope<'s> {
         prototype: Option<Handle<'s>>,
         f: BoxedFn,
     ) -> ScopedResult<Handle<'s>> {
+        let owned = f.bytes();
+        let callback = &mut Some(f);
         let made = match prototype {
-            Some(prototype) => self.0.host_constructor(name, length, prototype, f),
-            None => self.0.host_function::<NoData>(name, length, None, None, f),
+            Some(prototype) => self
+                .0
+                .host_constructor(name, length, prototype, callback, owned),
+            None => {
+                let none = &mut None::<NoData>;
+                self.0
+                    .host_function(name, length, None, none, callback, owned, false)
+            }
         };
         made.map_err(ScopedError)
     }
@@ -757,7 +815,7 @@ impl<'s> Scope<'s> {
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
         self.0
-            .host_constructor(name, length, prototype, ScopedFn(f))
+            .host_constructor(name, length, prototype, &mut Some(ScopedFn(f)), 0)
             .map_err(ScopedError)
     }
 }
@@ -778,7 +836,8 @@ impl<'s> ExecCtx<'_, 's> {
         + Sync
         + 'static,
     ) -> JsResult<Handle<'s>> {
-        self.host_function::<NoData>(name, length, None, None, InternalFn(f))
+        let none = &mut None::<NoData>;
+        self.host_function(name, length, None, none, &mut Some(InternalFn(f)), 0, false)
     }
 
     /// A function as [`ExecCtx::new_function`] makes, with `data` on it.
@@ -794,7 +853,8 @@ impl<'s> ExecCtx<'_, 's> {
         + Sync
         + 'static,
     ) -> JsResult<Handle<'s>> {
-        self.host_function(name, length, None, Some(data), InternalFn(f))
+        let callback = &mut Some(InternalFn(f));
+        self.host_function(name, length, None, &mut Some(data), callback, 0, false)
     }
 
     /// A function that runs `f` when called, with or without `new`, and
@@ -814,7 +874,7 @@ impl<'s> ExecCtx<'_, 's> {
         + Sync
         + 'static,
     ) -> JsResult<Handle<'s>> {
-        self.host_constructor(name, length, prototype, InternalFn(f))
+        self.host_constructor(name, length, prototype, &mut Some(InternalFn(f)), 0)
     }
 
     fn host_constructor(
@@ -822,29 +882,39 @@ impl<'s> ExecCtx<'_, 's> {
         name: &str,
         length: u32,
         prototype: Handle<'s>,
-        f: impl HostFn,
+        callback: &mut Option<impl HostFn>,
+        owned: usize,
     ) -> JsResult<Handle<'s>> {
-        let constructor = self.host_function::<NoData>(name, length, Some(prototype), None, f)?;
+        let none = &mut None::<NoData>;
+        let constructor =
+            self.host_function(name, length, Some(prototype), none, callback, owned, false)?;
         let key = Atom::get("constructor");
         self.define_with(prototype, key, constructor)?;
         Ok(constructor)
     }
 
-    fn host_function<T: HostData>(
+    /// A function object that runs the callback in `callback`, with the
+    /// data in `data`. Everything that can fail comes first, and the
+    /// callback and the data move in from their slots last, so a function
+    /// that can't be made leaves both with whoever passed them, which drops
+    /// them as its own. `owned` is the heap the callback owns beyond its own
+    /// size, and `engine` makes the function the engine's own.
+    #[allow(clippy::too_many_arguments)]
+    fn host_function<T: HostData, C: HostFn>(
         &mut self,
         name: &str,
         length: u32,
         prototype: Option<Handle<'s>>,
-        data: Option<T>,
-        callback: impl HostFn,
+        data: &mut Option<T>,
+        callback: &mut Option<C>,
+        owned: usize,
+        engine: bool,
     ) -> JsResult<Handle<'s>> {
-        let mut pending = data;
         let realm = self.realm;
         let prototype = prototype.map(|proto| self.object_id(proto)).transpose()?;
         // The closure sits in an `Arc` with two counts beside it.
-        let closure_bytes = size_of_val(&callback) + 2 * size_of::<usize>();
-        let closure_bytes = closure_bytes.saturating_add(callback.owned_bytes());
-        let callback: Arc<dyn HostFn> = Arc::new(callback);
+        let closure_bytes = size_of::<C>() + 2 * size_of::<usize>();
+        let closure_bytes = closure_bytes.saturating_add(owned);
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let name = Value::string(alloc_fn_name(heap, name, prototype.is_some())?);
@@ -871,7 +941,8 @@ impl<'s> ExecCtx<'_, 's> {
             let mut function = TrackedBox::new(
                 &heap.ledger,
                 HostFunctionData {
-                    callback: Arc::clone(&callback),
+                    callback: Arc::new(Unset),
+                    engine,
                     realm,
                     prototype,
                     data: None,
@@ -879,8 +950,14 @@ impl<'s> ExecCtx<'_, 's> {
                 },
             )?;
             // The data goes in last, so nothing after it can fail and drop it.
-            if pending.is_some() {
-                function.data = Some(HostBox::place(&heap.ledger, &mut pending)?);
+            if data.is_some() {
+                function.data = Some(HostBox::place(&heap.ledger, data)?);
+            }
+            #[cfg(any(test, feature = "internal"))]
+            crate::panics::reach(crate::panics::PanicPoint::Registration);
+            // Nothing below can fail, so the callback moves in.
+            if let Some(callback) = callback.take() {
+                function.callback = Arc::new(callback);
             }
             let data = ObjectKind::HostFunction(function);
             Ok(heap

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sandbolt_bytecode::ProgramImage;
 use sandbolt_syntax::SourceText;
 
-use crate::api::{self, ModuleCode};
+use crate::api::{self, ModuleCode, ReadBy};
 use crate::atom::PropKey;
 use crate::ledger::TrackedVec;
 use crate::root::Handle;
@@ -424,7 +424,11 @@ impl Engine {
     /// engine.eval_module("setup.js", "globalThis.ready = true").unwrap();
     /// ```
     pub fn eval_module(&mut self, name: &str, source: &str) -> Result<(), EngineError> {
-        self.eval_module_with(name, source, |_, _| Ok(()))
+        self.run_module(
+            ModuleCode::Source { name, source },
+            |_, _| Ok(()),
+            ReadBy::Engine,
+        )
     }
 
     /// Runs `source` as the module `name`, waits for its top-level await to
@@ -468,7 +472,7 @@ impl Engine {
         source: &str,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.run_module(ModuleCode::Source { name, source }, read)
+        self.run_module(ModuleCode::Source { name, source }, read, ReadBy::Host)
     }
 
     /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates
@@ -477,8 +481,9 @@ impl Engine {
         &mut self,
         module: &Module,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+        by: ReadBy,
     ) -> Result<R, EngineError> {
-        self.run_module(ModuleCode::Compiled(module), read)
+        self.run_module(ModuleCode::Compiled(module), read, by)
     }
 
     /// Runs a module, waits for its top-level await, and passes its
@@ -487,14 +492,25 @@ impl Engine {
         &mut self,
         code: ModuleCode<'_>,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+        by: ReadBy,
     ) -> Result<R, EngineError> {
+        // The reader and its result stay in this frame, so the engine never
+        // drops a host value.
+        let (mut read, mut out) = (Some(read), None);
         let (pending, exports) = self.0.start_module(code)?;
         if let Some(pending) = pending {
             self.await_promise::<()>(pending).block()?;
         }
-        self.0.scope_public(|scope| {
+        self.0.scope_engine(|scope| {
             let exports = scope.load_persistent(&exports)?;
-            read(scope, exports)
-        })
+            let read = read.take().expect("a reader reads once");
+            match by {
+                ReadBy::Host => {
+                    scope.host_call(|scope| read(scope, exports).map(|value| out = Some(value)))?
+                }
+                ReadBy::Engine => read(scope, exports).map(|value| out = Some(value)),
+            }
+        })?;
+        Ok(out.expect("the reader's result"))
     }
 }

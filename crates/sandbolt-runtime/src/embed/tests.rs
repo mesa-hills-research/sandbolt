@@ -2521,9 +2521,11 @@ fn a_compiled_module_runs_in_many_engines_once_each() {
             let (module, loader) = (module.clone(), loader.clone());
             std::thread::spawn(move || {
                 let mut engine = module_engine(loader);
-                engine.eval_compiled_module_with(&module, |scope, exports| {
-                    scope.get::<u32>(exports, "built")
-                })
+                engine.eval_compiled_module_with(
+                    &module,
+                    |scope, exports| scope.get::<u32>(exports, "built"),
+                    crate::api::ReadBy::Host,
+                )
             })
         })
         .collect();
@@ -2535,10 +2537,11 @@ fn a_compiled_module_runs_in_many_engines_once_each() {
     assert_eq!(builds, [1, 2]);
 
     let mut engine = module_engine(loader);
+    let engine_read = crate::api::ReadBy::Engine;
     engine
-        .eval_compiled_module_with(&module, |_, _| Ok(()))
+        .eval_compiled_module_with(&module, |_, _| Ok(()), engine_read)
         .unwrap();
-    let again = engine.eval_compiled_module_with(&module, |_, _| Ok(()));
+    let again = engine.eval_compiled_module_with(&module, |_, _| Ok(()), engine_read);
     assert!(
         matches!(again, Err(EngineError::Failed(ref why)) if why.ends_with("is already loaded")),
         "{again:?}"

@@ -89,6 +89,14 @@ trait Outcome: Sized {
     }
 }
 
+/// Who wrote a call's reader: the host, whose reader runs as a host call,
+/// or the engine, whose reader is engine code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadBy {
+    Host,
+    Engine,
+}
+
 /// A value a call hands back through the gate. Only the engine's own values
 /// are, so a host's value never crosses the gate's catch. A public method
 /// keeps it in a slot in its own frame instead.
@@ -531,7 +539,7 @@ impl JsEngine {
         self.runtime
             .enter(|runtime| {
                 runtime.eval_source(source, options, |ctx, value| {
-                    jobs::read_settled(ctx, value, &mut read, &mut out)
+                    jobs::read_settled(ctx, value, &mut read, &mut out, ReadBy::Engine)
                 })
             })
             .map_err(|e| e.error)?;
@@ -543,6 +551,7 @@ impl JsEngine {
         source: &str,
         options: EvalOptions,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+        by: ReadBy,
     ) -> Result<R, EngineError> {
         // The reader and its result stay in this frame, so the engine never
         // drops a host value.
@@ -550,7 +559,7 @@ impl JsEngine {
         self.runtime
             .enter(|runtime| {
                 runtime.eval_source(source, options, |ctx, value| {
-                    jobs::read_settled(ctx, value, &mut read, &mut out)
+                    jobs::read_settled(ctx, value, &mut read, &mut out, by)
                 })
             })
             .map_err(|failure| failure.error)?;
@@ -564,13 +573,14 @@ impl JsEngine {
         image: &ProgramImage,
         source: &SourceText,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+        by: ReadBy,
     ) -> Result<R, EngineError> {
         let (mut read, mut out) = (Some(read), None);
         self.runtime
             .enter(|runtime| {
                 runtime.begin_eval()?;
                 runtime.run_image(image, source, |ctx, value| {
-                    jobs::read_settled(ctx, value, &mut read, &mut out)
+                    jobs::read_settled(ctx, value, &mut read, &mut out, by)
                 })
             })
             .map_err(|failure| failure.error)?;
@@ -784,6 +794,24 @@ impl JsEngine {
         Ok(out.expect("the scope's result"))
     }
 
+    /// Runs `run`, engine code, in a scope, such as registering a
+    /// function. It makes no host call of its own, so a panic in it is the
+    /// engine's, and a host value it uses waits in a slot in the caller's
+    /// frame.
+    pub(crate) fn scope_engine(
+        &mut self,
+        run: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<()>,
+    ) -> Result<(), EngineError> {
+        self.scope_entry(|runtime, realm| {
+            RootScope::new(runtime, realm)
+                .run_scope(|scope| {
+                    let result = run(scope);
+                    scope.end(result)
+                })
+                .map_err(|error| error.0)
+        })
+    }
+
     /// Runs `call` in a scope, then hands the value it returns to `read`
     /// once the jobs have run, as a script's result reaches its reader.
     pub(crate) fn call_public<R>(
@@ -800,7 +828,8 @@ impl JsEngine {
                     // The result stays rooted here while the jobs run.
                     let result = scope.end(called)?;
                     let result = scope.0.get(result);
-                    jobs::read_settled(&mut scope.0, result, &mut read, &mut out)
+                    let by = ReadBy::Host;
+                    jobs::read_settled(&mut scope.0, result, &mut read, &mut out, by)
                         .map_err(ScopedError)
                 })
                 .map_err(|error| error.0)

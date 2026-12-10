@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sandbolt_bytecode::ProgramImage;
 use sandbolt_syntax::SourceText;
 
-use crate::api;
+use crate::api::{self, ReadBy};
 use crate::root::Handle;
 
 use super::value::FromJs;
@@ -295,7 +295,7 @@ impl Engine {
     /// a SyntaxError when it runs a second time in the same engine, as
     /// evaluating its source again would.
     pub fn run(&mut self, code: impl Code) -> Result<(), EngineError> {
-        self.read_result(code, |_, _| Ok(()))
+        self.read_result(code, |_, _| Ok(()), ReadBy::Engine)
     }
 
     /// Runs a script or a compiled module and reads its result as a Rust
@@ -331,29 +331,31 @@ impl Engine {
         code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.read_result(code, read)
+        self.read_result(code, read, ReadBy::Host)
     }
 
     /// Runs a script or a compiled module and passes its result to `read`,
-    /// which [`Self::eval_with`] marks as host code.
+    /// the host's or the engine's as `by` says.
     fn read_result<R>(
         &mut self,
         code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+        by: ReadBy,
     ) -> Result<R, EngineError> {
         match code.code() {
             sealed::Code::Text(text, Some(options)) => {
-                self.0.eval_public(text, options.clone(), read)
+                self.0.eval_public(text, options.clone(), read, by)
             }
             sealed::Code::Text(text, None) => {
-                self.0.eval_public(text, api::EvalOptions::default(), read)
+                self.0
+                    .eval_public(text, api::EvalOptions::default(), read, by)
             }
             sealed::Code::Compiled(script) => {
                 let compiled = &script.0;
                 self.0
-                    .execute_compiled(&compiled.image, &compiled.source, read)
+                    .execute_compiled(&compiled.image, &compiled.source, read, by)
             }
-            sealed::Code::Module(module) => self.eval_compiled_module_with(module, read),
+            sealed::Code::Module(module) => self.eval_compiled_module_with(module, read, by),
         }
     }
 
@@ -367,6 +369,6 @@ impl Engine {
     /// assert_eq!(engine.eval_to_string("[1, 2, 3]").unwrap(), "1,2,3");
     /// ```
     pub fn eval_to_string(&mut self, code: impl Code) -> Result<String, EngineError> {
-        self.read_result(code, |scope, value| scope.to_string(value))
+        self.read_result(code, |scope, value| scope.to_string(value), ReadBy::Engine)
     }
 }
