@@ -217,7 +217,7 @@ fn sandbolt(source: &str, zone: &str) -> io::Result<String> {
     drop(done);
     watchdog.join().unwrap();
     result.map_err(|error| match error {
-        EngineError::Interrupted => io::Error::other(format!("Sandbolt {TIMED_OUT}")),
+        EngineError::Interrupted { .. } => io::Error::other(format!("Sandbolt {TIMED_OUT}")),
         error => io::Error::other(format!("Sandbolt: {error:?}")),
     })?;
     drop(engine);

@@ -649,7 +649,7 @@ fn a_vast_sparse_array_runs_out_of_heap_not_host_memory() {
         EvalOptions::default(),
         |scope, sparse| scope.from_js::<Vec<Option<u64>>>(sparse),
     );
-    assert_eq!(read, Err(EngineError::OutOfMemory));
+    assert!(matches!(read, Err(EngineError::OutOfMemory { .. })));
 }
 
 #[test]
@@ -667,7 +667,7 @@ fn a_stop_ends_a_long_conversion() {
         })
         .unwrap();
     let result = engine.eval("read(new Array(100000).fill(1))", EvalOptions::default());
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 }
 
 #[test]
@@ -1070,7 +1070,10 @@ fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
         .unwrap();
     resolver.resolve(3);
     stop.interrupt();
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.clear_interrupt();
     engine.run_jobs().unwrap();
     let seen = engine.eval_to_string("seen", EvalOptions::default());
@@ -1160,7 +1163,7 @@ fn a_stop_ends_a_wait_on_a_resolver() {
     });
     let result = block_on(engine.await_promise(promise, read_number));
     watchdog.join().unwrap();
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     drop(resolver);
 }
 
@@ -1281,7 +1284,10 @@ fn a_stop_requested_while_making_a_settlement_ends_the_run() {
         counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         scope.to_js(2)
     });
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 0);
     engine.clear_interrupt();
     engine.run_jobs().unwrap();
@@ -1576,7 +1582,7 @@ fn export_names_count_toward_the_heap_cap() {
         .unwrap();
     engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
     let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
-    assert_eq!(error, EngineError::OutOfMemory);
+    assert!(matches!(error, EngineError::OutOfMemory { .. }));
 }
 
 #[test]
@@ -1688,7 +1694,10 @@ fn loading_a_compiled_script_counts_toward_the_heap_cap() {
     source.push_str("];");
     let script = CompiledScript::compile(&source, EvalOptions::default()).unwrap();
     let mut engine = Engine::builder().heap_limit(512 * 1024).build().unwrap();
-    assert_eq!(engine.execute(&script), Err(EngineError::OutOfMemory));
+    assert!(matches!(
+        engine.execute(&script),
+        Err(EngineError::OutOfMemory { .. })
+    ));
     let mut roomy = Engine::new().unwrap();
     roomy.execute(&script).unwrap();
 }
@@ -1702,7 +1711,10 @@ fn a_stop_ends_a_compiled_script() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         stop.interrupt();
     });
-    assert_eq!(engine.execute(&script), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.execute(&script),
+        Err(EngineError::Interrupted { .. })
+    ));
     watchdog.join().unwrap();
 }
 
@@ -1859,7 +1871,7 @@ fn a_builder_reports_a_bad_setting() {
         "{error:?}"
     );
     let tiny = Engine::builder().heap_limit(1024).build().err();
-    assert_eq!(tiny, Some(EngineError::OutOfMemory));
+    assert!(matches!(tiny, Some(EngineError::OutOfMemory { .. })));
     let engine = Engine::builder().heap_limit(8 << 20).build().unwrap();
     assert_eq!(engine.heap_limit(), 8 << 20);
     assert!(engine.heap_used() > 0 && engine.heap_used() < 8 << 20);
@@ -1887,16 +1899,19 @@ fn the_out_of_memory_count_counts_each_refusal_once() {
         run(&format!("try {fill} catch {{ 'caught' }}")),
         (Ok("caught".into()), 1)
     );
-    assert_eq!(run(fill), (Err(EngineError::OutOfMemory), 1));
+    assert!(matches!(
+        run(fill),
+        (Err(EngineError::OutOfMemory { .. }), 1)
+    ));
     // A refused request leaves the heap's use, and its peak, as they were.
     assert_eq!(
         run("try { new ArrayBuffer(1e9); } catch { 'caught' }"),
         (Ok("caught".into()), 1)
     );
-    assert_eq!(
+    assert!(matches!(
         run("try { 'x'.repeat(1e9); } catch (e) { throw e; }"),
-        (Err(EngineError::OutOfMemory), 1)
-    );
+        (Err(EngineError::OutOfMemory { .. }), 1)
+    ));
     assert_eq!(
         run("Promise.resolve()
                 .then(() => new ArrayBuffer(1e9))
@@ -1908,7 +1923,10 @@ fn the_out_of_memory_count_counts_each_refusal_once() {
     assert_eq!(run("seen"), (Ok("InternalError: out of memory".into()), 0));
     // A source too large for the heap doesn't compile.
     let big = format!("'{}'", "x".repeat(2 << 20));
-    assert_eq!(run(&big), (Err(EngineError::OutOfMemory), 1));
+    assert!(matches!(
+        run(&big),
+        (Err(EngineError::OutOfMemory { .. }), 1)
+    ));
     assert_eq!(run("'fits'"), (Ok("fits".into()), 0));
 }
 
@@ -2044,7 +2062,7 @@ fn a_blocking_wait_times_out_on_the_engine_clock() {
         options(),
     );
     watchdog.join().unwrap();
-    assert_eq!(waited, Err(EngineError::Interrupted));
+    assert!(matches!(waited, Err(EngineError::Interrupted { .. })));
 }
 
 /// A clock that panics as the engine takes it leaves the old one in place,
@@ -2102,19 +2120,22 @@ fn a_deadline_ends_calls_until_it_is_cleared() {
         .unwrap();
     let options = EvalOptions::default;
     engine.set_deadline(Duration::from_millis(50));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             "try { for (;;) {} } finally { globalThis.ran = true; }",
             options()
         ),
-        Err(EngineError::DeadlineExceeded)
-    );
+        Err(EngineError::DeadlineExceeded { .. })
+    ));
     // The deadline stands, for scripts and for jobs.
-    assert_eq!(
+    assert!(matches!(
         engine.eval("1", options()),
-        Err(EngineError::DeadlineExceeded)
-    );
-    assert_eq!(engine.run_jobs(), Err(EngineError::DeadlineExceeded));
+        Err(EngineError::DeadlineExceeded { .. })
+    ));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::DeadlineExceeded { .. })
+    ));
     engine.clear_deadline();
     assert_eq!(
         engine.eval_to_string("typeof ran", options()),
@@ -2124,10 +2145,10 @@ fn a_deadline_ends_calls_until_it_is_cleared() {
     engine.set_deadline(Duration::from_secs(3600));
     assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
     engine.set_deadline(Duration::ZERO);
-    assert_eq!(
+    assert!(matches!(
         engine.eval("1", options()),
-        Err(EngineError::DeadlineExceeded)
-    );
+        Err(EngineError::DeadlineExceeded { .. })
+    ));
 }
 
 #[test]
@@ -2142,7 +2163,7 @@ fn an_interrupt_before_the_deadline_is_an_interrupt() {
     });
     let looped = engine.eval("for (;;) {}", EvalOptions::default());
     watchdog.join().unwrap();
-    assert_eq!(looped, Err(EngineError::Interrupted));
+    assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 }
 
 #[test]
@@ -2160,7 +2181,7 @@ fn a_deadline_never_comes_on_a_clock_that_stands_still() {
     });
     let looped = engine.eval("for (;;) {}", EvalOptions::default());
     watchdog.join().unwrap();
-    assert_eq!(looped, Err(EngineError::Interrupted));
+    assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 }
 
 /// By default the heap cap ends the call. No `catch` or `finally` runs, the
@@ -2174,10 +2195,10 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         catch { ran.push('catch'); } finally { ran.push('finally'); }";
     for script in [fill, "try { new ArrayBuffer(1e9); } catch { 'caught' }"] {
         let before = engine.out_of_memory_count();
-        assert_eq!(
+        assert!(matches!(
             engine.eval(script, options()),
-            Err(EngineError::OutOfMemory)
-        );
+            Err(EngineError::OutOfMemory { .. })
+        ));
         assert_eq!(engine.out_of_memory_count(), before + 1);
     }
     assert_eq!(
@@ -2191,7 +2212,10 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
             options(),
         )
         .unwrap();
-    assert_eq!(engine.run_jobs(), Err(EngineError::OutOfMemory));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::OutOfMemory { .. })
+    ));
     // A host scope sees the stop as an error it can't catch, and the call
     // reports the cap.
     let scoped = engine.scope(|scope| {
@@ -2199,7 +2223,7 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         assert!(!error.is_thrown());
         Err::<(), _>(error)
     });
-    assert_eq!(scoped, Err(EngineError::OutOfMemory));
+    assert!(matches!(scoped, Err(EngineError::OutOfMemory { .. })));
     assert_eq!(engine.eval_to_string("6 * 7", options()), Ok("42".into()));
 }
 
@@ -2227,4 +2251,70 @@ fn the_random_source_can_change_during_the_engine_s_life() {
     assert!(run.is_err());
     engine.set_random_seed(7);
     assert_eq!(draw(&mut engine), seeded);
+}
+
+/// Each limit's error says where the script was when it stopped, and has no
+/// frames where no script ran.
+#[test]
+fn a_limit_s_error_says_where_the_script_stopped() {
+    use std::time::Duration;
+    let function = |error: &EngineError| match error {
+        EngineError::OutOfMemory { frames }
+        | EngineError::DeadlineExceeded { frames }
+        | EngineError::Interrupted { frames }
+        | EngineError::StackOverflow { frames } => {
+            frames.first().map(|frame| frame.function.clone())
+        }
+        _ => None,
+    };
+    let options = || EvalOptions::default().with_filename("limits.js");
+
+    let mut engine = Engine::builder()
+        .clock(Stepping { now: 0, step: 1 })
+        .build()
+        .unwrap();
+    engine.set_deadline(Duration::from_millis(20));
+    let error = engine
+        .eval("function spin() { for (;;) {} } spin();", options())
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::DeadlineExceeded { .. }),
+        "{error:?}"
+    );
+    assert_eq!(function(&error).as_deref(), Some("spin"));
+
+    let mut engine = Engine::new().unwrap();
+    let stop = engine.interrupt_handle();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        stop.interrupt();
+    });
+    let error = engine
+        .eval("function busy() { for (;;) {} } busy();", options())
+        .unwrap_err();
+    watchdog.join().unwrap();
+    assert!(
+        matches!(error, EngineError::Interrupted { .. }),
+        "{error:?}"
+    );
+    assert_eq!(function(&error).as_deref(), Some("busy"));
+    engine.clear_interrupt();
+
+    let mut engine = Engine::builder().heap_limit(1 << 20).build().unwrap();
+    let error = engine
+        .eval(
+            "function grow() { const a = []; for (;;) a.push({}); } grow();",
+            options(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::OutOfMemory { .. }),
+        "{error:?}"
+    );
+    assert_eq!(function(&error).as_deref(), Some("grow"));
+    let big = format!("'{}'", "x".repeat(2 << 20));
+    assert_eq!(
+        engine.eval(&big, options()),
+        Err(EngineError::OutOfMemory { frames: Vec::new() })
+    );
 }

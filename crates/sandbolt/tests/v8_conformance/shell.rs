@@ -691,7 +691,7 @@ pub(super) fn run(root: &Arc<Checkout>, suite: Suite, file: &str, timeout: Durat
         }
         // A successful exit still has stdout to check in Mozilla and WebKit.
         result = Ok(());
-    } else if result == Err(EngineError::Interrupted) {
+    } else if matches!(result, Err(EngineError::Interrupted { .. })) {
         if timed_out || !matches!(exit, Some(Exit::Termination)) {
             return Outcome::Timeout;
         }

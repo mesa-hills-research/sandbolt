@@ -347,15 +347,23 @@ fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
     // Error.stackTraceLimit keeps ten frames, innermost first.
     assert_eq!(frames.len(), 10);
     assert_eq!((frames[0].function.as_str(), frames[0].line), ("f", 2));
-    // A limit of 0 keeps none, for an overflow and for an error alike.
+    // The engine, not the script, decides how many frames the limit keeps,
+    // while an error keeps what Error.stackTraceLimit says.
     let error = engine.eval(
         "Error.stackTraceLimit = 0; function h() { h(); } h();",
         options(),
     );
-    assert_eq!(
-        error,
-        Err(EngineError::StackOverflow { frames: Vec::new() })
+    assert!(
+        matches!(error, Err(EngineError::StackOverflow { ref frames }) if frames.len() == 10),
+        "{error:?}"
     );
+    // A script that catches the overflow still sees the stack it asked for,
+    // with no frames.
+    let stack = engine.eval_to_string(
+        "function k() { k(); } try { k(); } catch (e) { e.stack.includes(' at ') }",
+        options(),
+    );
+    assert_eq!(stack, Ok("false".into()));
     let error = engine.eval("throw new Error('x')", options());
     assert!(
         matches!(error, Err(EngineError::Thrown(ref exception)) if exception.frames.is_empty()),

@@ -47,7 +47,7 @@
 //!     });
 //!     let result = engine.eval("for (;;) {}", EvalOptions::default());
 //!     watchdog.join().unwrap();
-//!     assert_eq!(result, Err(EngineError::Interrupted));
+//!     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //!     engine.clear_interrupt();
 //!     Ok(())
 //! }

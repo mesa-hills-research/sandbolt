@@ -58,7 +58,7 @@ fn assert_clean_drop(engine: JsEngine, ledger: &HeapLedger, bare: usize, label: 
 
 #[derive(Clone, Copy)]
 enum OomOutcome {
-    /// Uncaught OOM must surface as `Err(EngineError::OutOfMemory)`.
+    /// Uncaught OOM must surface as `Err(EngineError::OutOfMemory { .. })`.
     Strict,
     /// User JS `try/catch` catches OOM during the inner step and returns `catch_value`.
     OrCaught(&'static str),
@@ -200,7 +200,7 @@ fn run_sweep(case: SweepCase) {
             "{} failpoint {k}: one refusal counted {counted} times",
             case.name
         );
-        if res == Err(EngineError::OutOfMemory) {
+        if matches!(res, Err(EngineError::OutOfMemory { .. })) {
             assert_eq!(counted, 1, "{} failpoint {k}: uncounted", case.name);
         }
 
@@ -219,15 +219,14 @@ fn run_sweep(case: SweepCase) {
 
         match case.outcome {
             OomOutcome::Strict => {
-                assert_eq!(
-                    res,
-                    Err(EngineError::OutOfMemory),
+                assert!(
+                    matches!(res, Err(EngineError::OutOfMemory { .. })),
                     "{} failpoint {k}: expected OutOfMemory, got {res:?}",
                     case.name
                 );
             }
             OomOutcome::OrCaught(caught) => match &res {
-                Err(EngineError::OutOfMemory) => {}
+                Err(EngineError::OutOfMemory { .. }) => {}
                 Ok(val) if val == caught => {}
                 other => panic!(
                     "{} failpoint {k}: expected OutOfMemory or caught {caught:?}, got {other:?}",
@@ -235,7 +234,7 @@ fn run_sweep(case: SweepCase) {
                 ),
             },
             OomOutcome::OrAsyncCaught(caught) => match &res {
-                Err(EngineError::OutOfMemory) => {}
+                Err(EngineError::OutOfMemory { .. }) => {}
                 Ok(val) if val == case.expected => {
                     let result = engine.eval_to_string("result", base_opts.clone());
                     assert_eq!(
@@ -251,7 +250,7 @@ fn run_sweep(case: SweepCase) {
                 ),
             },
             OomOutcome::OrThrownFallback => match &res {
-                Err(EngineError::OutOfMemory) | Err(EngineError::Thrown(_)) => {}
+                Err(EngineError::OutOfMemory { .. }) | Err(EngineError::Thrown(_)) => {}
                 other => panic!(
                     "{} failpoint {k}: expected OutOfMemory or Thrown fallback, got {other:?}",
                     case.name
@@ -285,8 +284,8 @@ fn run_sweep(case: SweepCase) {
             let value = engine.eval_to_string("result", base_opts.clone());
             match (&retry, &jobs, &value) {
                 (Ok(()), Ok(()), Ok(v)) if v == "42" => {}
-                (Err(EngineError::OutOfMemory), Ok(()), Ok(v)) if v == "0" => {}
-                (Ok(()), Err(EngineError::OutOfMemory), Ok(v)) if v == "0" => {}
+                (Err(EngineError::OutOfMemory { .. }), Ok(()), Ok(v)) if v == "0" => {}
+                (Ok(()), Err(EngineError::OutOfMemory { .. }), Ok(v)) if v == "0" => {}
                 other => panic!(
                     "{} failpoint {k}: unexpected module retry state {other:?}",
                     case.name
@@ -352,7 +351,7 @@ fn bootstrap_oom_failpoints() {
                     );
                     ledger.fail_after(None);
                     assert!(
-                        matches!(res, Err(EngineError::OutOfMemory)),
+                        matches!(res, Err(EngineError::OutOfMemory { .. })),
                         "bootstrap failpoint {k}/{total}: expected OutOfMemory, got {:?}",
                         res.err()
                     );
@@ -730,13 +729,13 @@ fn parser_and_compiler_memory_budget_oom() {
     let opts = EvalOptions::default();
 
     let big_script = format!("let x = [{}]; x.length", "1,".repeat(40_000));
-    assert_eq!(
+    assert!(matches!(
         engine.eval_to_string(&big_script, opts.clone()),
-        Err(EngineError::OutOfMemory)
-    );
+        Err(EngineError::OutOfMemory { .. })
+    ));
 
     let big_module = format!("export const arr = [{}];", "\"abcdef\",".repeat(15_000));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             &big_module,
             EvalOptions {
@@ -745,8 +744,8 @@ fn parser_and_compiler_memory_budget_oom() {
                 ..opts.clone()
             }
         ),
-        Err(EngineError::OutOfMemory)
-    );
+        Err(EngineError::OutOfMemory { .. })
+    ));
 
     // Engine must still recover cleanly after tight-budget parse/compile OOM.
     engine.collect_garbage();

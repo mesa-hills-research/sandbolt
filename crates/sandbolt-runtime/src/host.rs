@@ -62,7 +62,7 @@
 //! });
 //! let script = "const c = new Counter(n => n); for (;;) c.tick();";
 //! let result = engine.eval(script, EvalOptions::default());
-//! assert_eq!(result, Err(EngineError::Interrupted));
+//! assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //! engine.clear_interrupt();
 //! ```
 

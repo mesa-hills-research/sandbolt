@@ -54,7 +54,7 @@ fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
     engine.set_deadline(Duration::from_millis(50));
     let looped = engine.eval("for (;;) {}", EvalOptions::default());
-    assert_eq!(looped, Err(EngineError::DeadlineExceeded));
+    assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
     Ok(())
 }
 ```
@@ -96,7 +96,7 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow` with the frames where the stack ran out, so a host can tell the limit from a RangeError the script threw itself.
+Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself. Each limit's error, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever the script sets `Error.stackTraceLimit` to, and none where no script ran.
 
 ## Running out of memory
 
@@ -108,7 +108,7 @@ use sandbolt::{Engine, EngineError, EvalOptions};
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
     let refused = engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default());
-    assert_eq!(refused, Err(EngineError::OutOfMemory));
+    assert!(matches!(refused, Err(EngineError::OutOfMemory { .. })));
 
     let mut engine = Engine::builder().catchable_out_of_memory(true).build()?;
     let before = engine.out_of_memory_count();

@@ -150,7 +150,7 @@ impl Engine {
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_deadline(Duration::from_millis(20));
     /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
-    /// assert_eq!(looped, Err(EngineError::DeadlineExceeded));
+    /// assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
     /// engine.clear_deadline();
     /// assert_eq!(engine.eval_to_string("1 + 1", EvalOptions::default()).unwrap(), "2");
     /// ```
@@ -444,14 +444,14 @@ impl EngineBuilder {
         }
         if let Some(zone) = self.time_zone {
             engine.set_time_zone(&zone).map_err(|error| match error {
-                TimeZoneError::HeapLimit => EngineError::OutOfMemory,
+                TimeZoneError::HeapLimit => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("time zone {zone:?}: {error}")),
             })?;
         }
         #[cfg(feature = "_intl")]
         if let Some(locale) = self.locale {
             engine.set_locale(&locale).map_err(|error| match error {
-                LocaleError::OutOfMemory => EngineError::OutOfMemory,
+                LocaleError::OutOfMemory => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
         }

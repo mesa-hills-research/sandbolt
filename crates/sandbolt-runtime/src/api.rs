@@ -225,7 +225,7 @@ pub struct JsEngine {
 ///     stop.interrupt();
 /// });
 /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
-/// assert_eq!(looped, Err(EngineError::Interrupted));
+/// assert!(matches!(looped, Err(EngineError::Interrupted { .. })));
 /// watchdog.join().unwrap();
 /// ```
 #[derive(Clone, Debug)]
@@ -313,7 +313,7 @@ impl JsEngine {
             limits.heap_bytes,
             (limits.heap_bytes / 32).min(4096),
         )
-        .map_err(|_| EngineError::OutOfMemory)?;
+        .map_err(|_| EngineError::out_of_memory())?;
         Self::from_ledger(limits, ledger, clock)
     }
 
@@ -338,7 +338,7 @@ impl JsEngine {
         let owner = ledger.clone();
         owner.with_local_counts(|| {
             let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
-                .map_err(|_| EngineError::OutOfMemory)?;
+                .map_err(|_| EngineError::out_of_memory())?;
             let realm = runtime.default_realm();
             runtime
                 .install_builtins(realm)
@@ -364,9 +364,9 @@ impl JsEngine {
     ) -> Result<Self, EngineError> {
         let ledger =
             crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
-                .map_err(|_| EngineError::OutOfMemory)?;
+                .map_err(|_| EngineError::out_of_memory())?;
         let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, None)
-            .map_err(|_| EngineError::OutOfMemory)?;
+            .map_err(|_| EngineError::out_of_memory())?;
         runtime.test_families = test_families;
         runtime.test_skip_temporal = skip_temporal;
         let realm = runtime.default_realm();
@@ -462,8 +462,10 @@ impl JsEngine {
             std::panic::resume_unwind(payload);
         }
         let result = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-        match interrupts.stop() {
-            Some(stop) => result.stopped(stop.error()),
+        let stop = interrupts.stop();
+        let frames = std::mem::take(&mut self.runtime.vm.stop_frames);
+        match stop {
+            Some(stop) => result.stopped(stop.error(frames)),
             None => result,
         }
     }
@@ -559,7 +561,7 @@ impl JsEngine {
         if source.len() > parse.max_bytes {
             self.runtime.vm.count_oom();
             return Err(eval_failure(
-                EngineError::OutOfMemory,
+                EngineError::out_of_memory(),
                 EvalPhase::Parse,
                 None,
                 None,
@@ -585,7 +587,7 @@ impl JsEngine {
         self.runtime.collect();
         if self.runtime.vm.interrupts.stopping() {
             return Err(eval_failure(
-                EngineError::Interrupted,
+                EngineError::interrupted(),
                 EvalPhase::Parse,
                 None,
                 None,
@@ -656,6 +658,7 @@ impl JsEngine {
 
     fn begin_eval(&mut self) -> Result<(), EvalFailure> {
         self.runtime.vm.interrupts.start_run();
+        self.runtime.vm.stop_frames.clear();
         self.runtime.vm.exception = None;
         self.runtime.vm.oom_thrown = false;
         self.runtime.vm.thrown_frames.clear();
@@ -1234,7 +1237,7 @@ fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
             Some(ErrorKind::Syntax),
             Some("SyntaxError".into()),
         ),
-        CompileError::OutOfMemory => (EngineError::OutOfMemory, None, None),
+        CompileError::OutOfMemory => (EngineError::out_of_memory(), None, None),
         CompileError::StackOverflow => (
             EngineError::StackOverflow { frames: Vec::new() },
             Some(ErrorKind::Range),
@@ -1262,14 +1265,16 @@ fn eval_failure(
 
 fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailure {
     if error == Abrupt::Interrupted {
-        return eval_failure(EngineError::Interrupted, phase, None, None);
+        // The host call's entry point reports the stop with its frames.
+        return eval_failure(EngineError::interrupted(), phase, None, None);
     }
     if runtime.is_oom() {
         runtime.vm.exception = None;
         runtime.vm.oom_thrown = false;
-        runtime.vm.thrown_frames.clear();
+        let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
+        frames.truncate(crate::LIMIT_FRAMES);
         return eval_failure(
-            EngineError::OutOfMemory,
+            EngineError::OutOfMemory { frames },
             phase,
             Some(ErrorKind::Internal),
             Some("InternalError".into()),
@@ -1282,13 +1287,20 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
     let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
     let result = runtime.with_scope(runtime.default_realm(), |ctx| {
         let handle = ctx.root(value)?;
+        // The limit keeps where the stack ran out, which the error saved with
+        // as many frames as the engine reports, whatever
+        // `Error.stackTraceLimit` says.
+        if overflow {
+            if let Some(saved) = exec::saved_frames(ctx, value) {
+                frames = saved;
+            }
+            frames.truncate(crate::LIMIT_FRAMES);
+            return Ok(None);
+        }
         // An error keeps the frames its capture saved, even none, as when
         // `Error.stackTraceLimit` is 0.
         if let Some(saved) = exec::saved_frames(ctx, value) {
             frames = saved;
-        }
-        if overflow {
-            return Ok(None);
         }
         let kind = value
             .as_object()
@@ -1372,7 +1384,7 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
             kind,
             name,
         ),
-        Err(Abrupt::Interrupted) => eval_failure(EngineError::Interrupted, phase, None, None),
+        Err(Abrupt::Interrupted) => eval_failure(EngineError::interrupted(), phase, None, None),
         Err(Abrupt::Thrown) => eval_failure(
             EngineError::Thrown(Exception {
                 name: String::new(),

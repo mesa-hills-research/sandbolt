@@ -332,10 +332,10 @@ fn forwarding_keeps_allocation_failpoints_and_interrupt_checks() {
         polls += 1;
         polls == 3
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval("for (;;) wrapper.call(receiver);", options),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(HITS.get(), warm);
 }
 
@@ -401,7 +401,7 @@ fn interrupt_during_stack_preparation_escapes_javascript_handlers() {
          try { noSuchGlobal; } catch {}",
         EvalOptions::default(),
     );
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     assert!(engine.runtime_mut().pending_exception().is_none());
 }
 
@@ -569,12 +569,14 @@ fn short_bigint_multiply_divide_remainder_and_power_keep_interrupt_checks() {
                 polls.get() == 3
             }
         })));
-        assert_eq!(
-            engine.eval(
-                &format!("try {{ a {op} b }} catch {{}}"),
-                EvalOptions::default()
+        assert!(
+            matches!(
+                engine.eval(
+                    &format!("try {{ a {op} b }} catch {{}}"),
+                    EvalOptions::default()
+                ),
+                Err(EngineError::Interrupted { .. })
             ),
-            Err(EngineError::Interrupted),
             "{op}"
         );
         assert_eq!(polls.get(), 3, "{op}");
@@ -870,10 +872,10 @@ fn a_backward_nullish_branch_keeps_interrupt_ticks() {
         polls += 1;
         polls == 4
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval("wait(null, undefined);", options),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert!((1..=4 * crate::vm::INTERRUPT_TICKS as usize).contains(&FUSED_NULLISH_HITS.get()));
 }
 
@@ -1343,13 +1345,13 @@ fn interrupts_backward_branches_without_running_finally() {
         remaining -= 1;
         remaining <= 0
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             "var ran = false; try { for (;;) {} } finally { ran = true; }",
             EvalOptions::default()
         ),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     assert_eq!(
         engine
@@ -2712,13 +2714,13 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
             polls.get() == 3
         }
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             "try { outer(); } finally { reached = -1; }",
             options.clone()
         ),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(polls.get(), 3);
     engine.set_interrupt_handler(None);
     let reached: u32 = engine
@@ -2770,10 +2772,10 @@ fn bytecode_oom_is_catchable_but_host_classifies_uncaught_oom() {
     .unwrap();
     let options = EvalOptions::default();
     assert_eq!(engine.eval_to_string("var text; try { new Array(1000000000).fill(1); } catch (e) { text = e.message; } text", options.clone()).unwrap(), "out of memory");
-    assert_eq!(
+    assert!(matches!(
         engine.eval("new Array(1000000000).fill(1);", options),
-        Err(EngineError::OutOfMemory)
-    );
+        Err(EngineError::OutOfMemory { .. })
+    ));
 }
 
 #[test]
@@ -2786,7 +2788,10 @@ fn interrupt_during_async_resume_does_not_run_handlers() {
         remaining -= 1;
         remaining <= 0
     })));
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     engine.run_jobs().unwrap();
     assert_eq!(engine.eval_to_string("handled", options).unwrap(), "false");
@@ -3406,7 +3411,10 @@ fn a_stop_ends_a_loop_within_a_bound() {
             .and_then(|()| engine.run_jobs());
         let ended = Instant::now();
         let set = setter.join().unwrap();
-        assert_eq!(result, Err(EngineError::Interrupted), "{code}");
+        assert!(
+            matches!(result, Err(EngineError::Interrupted { .. })),
+            "{code}"
+        );
         let latency = ended.saturating_duration_since(set);
         assert!(
             latency < BOUND,
@@ -3535,7 +3543,7 @@ fn a_stop_requested_during_a_collection_ends_the_script_before_the_next() {
         for through_handle in [false, true] {
             let (result, ran) =
                 collections_after_arming(1 << 20, setup, script, Some(through_handle));
-            assert_eq!(result, Err(EngineError::Interrupted));
+            assert!(matches!(result, Err(EngineError::Interrupted { .. })));
             assert_eq!(
                 ran,
                 3,
@@ -3606,10 +3614,10 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
             scope.define_global("arm", arm)
         })
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         engine.eval_to_string("arm(); [{}, {}, {}].length", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
 }
 
 /// The host call is what reports a stop: one raised while it ran ends it as
@@ -3621,7 +3629,7 @@ fn a_host_call_that_raised_a_stop_returns_interrupted() {
         scope.0.runtime.vm.interrupts.raise();
         Ok(())
     });
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     assert_eq!(
         engine.eval_to_string("1 + 1", EvalOptions::default()),
         Ok("2".into())
@@ -3681,7 +3689,7 @@ fn a_realm_s_limit_errors_keep_their_meaning_once_it_is_unrooted() {
                 "{result:?}"
             );
         } else {
-            assert_eq!(result, Err(EngineError::OutOfMemory));
+            assert!(matches!(result, Err(EngineError::OutOfMemory { .. })));
         }
     }
 }

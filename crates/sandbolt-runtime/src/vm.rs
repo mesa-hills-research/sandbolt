@@ -621,12 +621,12 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    /// What the host call that stopped returns.
-    pub(crate) fn error(self) -> crate::EngineError {
+    /// What the host call that stopped returns, with where the script was.
+    pub(crate) fn error(self, frames: Vec<crate::Frame>) -> crate::EngineError {
         match self {
-            Self::Interrupt => crate::EngineError::Interrupted,
-            Self::Deadline => crate::EngineError::DeadlineExceeded,
-            Self::OutOfMemory => crate::EngineError::OutOfMemory,
+            Self::Interrupt => crate::EngineError::Interrupted { frames },
+            Self::Deadline => crate::EngineError::DeadlineExceeded { frames },
+            Self::OutOfMemory => crate::EngineError::OutOfMemory { frames },
         }
     }
 }
@@ -1051,6 +1051,8 @@ pub struct VmState {
     pub can_block: bool,
     pub limits: EngineLimits,
     pub(crate) thrown_frames: Vec<crate::Frame>,
+    /// Where the script was when a stop reached it, for the host's error.
+    pub(crate) stop_frames: Vec<crate::Frame>,
     pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
@@ -1077,6 +1079,7 @@ impl VmState {
             can_block: false,
             limits,
             thrown_frames: Vec::new(),
+            stop_frames: Vec::new(),
             module_loader: None,
             resolution_failed: false,
             global_lexical_epoch: 0,
