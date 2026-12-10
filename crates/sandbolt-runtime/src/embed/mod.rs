@@ -31,7 +31,9 @@ pub use function::{HostFunction, HostReturn};
 pub(crate) use module::{Build, Content};
 pub use module::{Module, ModuleExports, ModuleLoader, ModuleSource};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
-pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
+pub(crate) use promise::{
+    Settlements, SharedSettlements, apply_settlements, has_pending, take_settlements, wake,
+};
 pub use property::{IntoKey, PropertyDescriptor};
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Kept, Scope};
 pub use script::{Code, Script, Source};

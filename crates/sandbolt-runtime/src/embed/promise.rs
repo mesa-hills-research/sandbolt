@@ -46,7 +46,7 @@ pub enum PromiseState<'s> {
 type Make = Box<dyn for<'s> FnOnce(&mut Scope<'s>) -> JsResult<Handle<'s>> + Send>;
 
 /// A settlement made away from the engine, applied when it next runs jobs.
-struct Settlement {
+pub(crate) struct Settlement {
     functions: Functions,
     reject: bool,
     make: Make,
@@ -95,6 +95,18 @@ impl Settlements {
 }
 
 pub(crate) type SharedSettlements = Arc<Mutex<Settlements>>;
+
+/// Takes the settlements no job applied and the waiting future's waker,
+/// both the host's, for a dropping engine to drop as host code.
+pub(crate) fn take_settlements(
+    settlements: &Mutex<Settlements>,
+) -> (Vec<Settlement>, Option<Waker>) {
+    // The engine is going, so whatever the lock guards is taken as it is.
+    let mut shared = settlements
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (std::mem::take(&mut shared.pending), shared.waker.take())
+}
 
 /// Takes the stored waker and wakes it, outside the lock. A lock a panic
 /// poisoned belongs to an engine that refuses every call, so nothing wakes.

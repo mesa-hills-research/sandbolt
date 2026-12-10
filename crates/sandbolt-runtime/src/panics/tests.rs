@@ -938,3 +938,95 @@ fn a_registration_without_room_leaves_the_closure_with_the_host() {
     assert_eq!(drops.load(Relaxed), 1);
     assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
 }
+
+/// Host data that counts its drops and may panic with a token as it drops.
+struct Finalized {
+    drops: Arc<AtomicUsize>,
+    panics_with: Option<Token>,
+}
+
+impl crate::embed::HostData for Finalized {}
+
+impl Drop for Finalized {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Relaxed);
+        if let Some(token) = self.panics_with.take() {
+            std::panic::panic_any(token);
+        }
+    }
+}
+
+/// An engine holding `data` as globals.
+fn holding(data: Vec<Finalized>) -> Engine {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .scope(|scope| {
+            for (index, data) in data.into_iter().enumerate() {
+                let object = scope.new_host_object(data)?;
+                scope.define_global(&format!("held{index}"), object)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    engine
+}
+
+#[test]
+fn a_poisoned_engine_runs_each_finalizer_once_and_resumes_the_first_panic() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (first, second) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let finalized = |panics_with| Finalized {
+        drops: drops.clone(),
+        panics_with,
+    };
+    let mut engine = holding(vec![
+        finalized(Some(Token(first.clone()))),
+        finalized(None),
+        finalized(Some(Token(second.clone()))),
+    ]);
+    panic_at(Some(PanicPoint::Call));
+    assert!(engine.run("1").is_err());
+    let dropped = catch_unwind(AssertUnwindSafe(move || drop(engine)));
+    let resumed = token(dropped.unwrap_err());
+    assert!(Arc::ptr_eq(&resumed, &first) || Arc::ptr_eq(&resumed, &second));
+    assert_eq!(drops.load(Relaxed), 3);
+    // The other token's payload was forgotten, never dropped.
+    assert_eq!(first.load(Relaxed) + second.load(Relaxed), 0);
+}
+
+#[test]
+fn a_fault_as_an_engine_drops_its_own_state_is_swallowed() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let engine = holding(vec![Finalized {
+        drops: drops.clone(),
+        panics_with: None,
+    }]);
+    panic_at(Some(PanicPoint::Teardown));
+    drop(engine);
+    assert_eq!(drops.load(Relaxed), 1);
+}
+
+#[test]
+fn an_engine_dropped_while_its_thread_unwinds_resumes_nothing() {
+    let (drops, suppressed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let engine = holding(vec![Finalized {
+        drops: drops.clone(),
+        panics_with: Some(Token(suppressed.clone())),
+    }]);
+    /// Drops the engine as its thread unwinds.
+    struct DropsLate(Option<Engine>);
+    impl Drop for DropsLate {
+        fn drop(&mut self) {
+            drop(self.0.take());
+        }
+    }
+    let outer = Arc::new(AtomicUsize::new(0));
+    let thrown = Token(outer.clone());
+    let unwound = catch_unwind(AssertUnwindSafe(move || {
+        let _late = DropsLate(Some(engine));
+        std::panic::panic_any(thrown)
+    }));
+    assert!(Arc::ptr_eq(&token(unwound.unwrap_err()), &outer));
+    assert_eq!(drops.load(Relaxed), 1);
+    assert_eq!(suppressed.load(Relaxed), 0);
+}

@@ -39,6 +39,18 @@ pub(crate) fn keep_first(slot: &mut Option<Box<dyn Any + Send>>, payload: Box<dy
     }
 }
 
+/// Resumes a host panic kept while an engine dropped, unless the thread is
+/// already unwinding, when a second panic would abort and it's forgotten.
+pub(crate) fn resume_unless_unwinding(payload: Option<Box<dyn Any + Send>>) {
+    if let Some(payload) = payload {
+        if std::thread::panicking() {
+            std::mem::forget(payload);
+        } else {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
 /// The message of an engine panic, for the error the call returns. The
 /// payload is forgotten rather than dropped, as nothing more is known of it.
 pub(crate) fn message(payload: Box<dyn Any + Send>) -> String {
@@ -87,6 +99,8 @@ pub enum PanicPoint {
     /// As `Engine::define_function` registers a function, before the
     /// closure moves in.
     Registration,
+    /// As an engine drops its own state, once the host's values are gone.
+    Teardown,
     /// As a heap ledger's account activates for a call, holding its lock.
     LedgerActivate,
     /// As a heap ledger's account stores its counts, holding its lock.

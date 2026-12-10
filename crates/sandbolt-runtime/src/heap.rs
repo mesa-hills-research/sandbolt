@@ -273,27 +273,36 @@ pub struct Heap {
 impl Drop for Heap {
     /// Runs the finalizers of the host objects still alive and drops the
     /// host's state, each under its own catch, then resumes the first panic
-    /// unless the thread is already unwinding, when a second panic would
-    /// abort.
+    /// unless the thread is already unwinding, when it's forgotten. An
+    /// engine's runtime has none left by now (see `Gated`), so this is for a
+    /// bare runtime.
     fn drop(&mut self) {
-        let mut first = self.state.clear();
-        self.objects.remove_where(
-            |object| object.data.runs_host_code(),
-            |object| {
-                if let Err(payload) = crate::panics::host(move || drop(object)) {
-                    crate::panics::keep_first(&mut first, payload);
-                }
-            },
-        );
-        if let Some(payload) = first
-            && !std::thread::panicking()
-        {
-            std::panic::resume_unwind(payload);
-        }
+        let mut first = None;
+        self.release_host_values(&mut first);
+        crate::panics::resume_unless_unwinding(first);
     }
 }
 
 impl Heap {
+    /// Drops the host's state and the host objects and functions still
+    /// alive, each under its own catch, keeping the first panic in `first`.
+    pub(crate) fn release_host_values(
+        &mut self,
+        first: &mut Option<Box<dyn std::any::Any + Send>>,
+    ) {
+        if let Some(payload) = self.state.clear() {
+            crate::panics::keep_first(first, payload);
+        }
+        self.objects.remove_where(
+            |object| object.data.runs_host_code(),
+            |object| {
+                if let Err(payload) = crate::panics::host(move || drop(object)) {
+                    crate::panics::keep_first(first, payload);
+                }
+            },
+        );
+    }
+
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limit: usize) -> AllocResult<Self> {
         let ledger = HeapLedger::new(limit, (limit / 32).min(4096))?;

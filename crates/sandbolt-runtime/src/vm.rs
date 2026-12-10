@@ -819,7 +819,6 @@ impl Interrupts {
         }
     }
 
-    /// Keeps a host panic to resume at the entry point and stops the script.
     /// Keeps a host panic, untouched, for the gate to resume, and stops the
     /// script. The first panic is the one that resumes. A later one is
     /// forgotten, since dropping it would run the host's code.
@@ -1027,6 +1026,17 @@ impl Interrupts {
     /// The engine's time at a reading the clock already gave.
     pub(crate) fn time_at(&mut self, reading: Duration) -> Duration {
         self.timeline.at(reading)
+    }
+
+    /// Takes out the host's clock and interrupt handler, for the engine to
+    /// drop each as host code.
+    pub(crate) fn take_host_values(
+        &mut self,
+    ) -> (
+        Option<Box<dyn crate::embed::Clock>>,
+        Option<crate::api::InterruptHandler>,
+    ) {
+        (self.clock.take(), self.handler.take())
     }
 
     /// Takes the clock the engine started with, whose readings it already
