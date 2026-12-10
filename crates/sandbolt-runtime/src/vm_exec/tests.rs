@@ -1518,6 +1518,43 @@ fn function_sources_are_measured_before_they_are_copied() {
     );
 }
 
+/// eval and the Function constructor measure a source's parsed text exactly
+/// before they charge or copy anything, so a wide source that fits on its
+/// length alone, but not with its parsed text and its copy, fails first.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn dynamic_sources_too_wide_to_fit_fail_before_they_are_copied() {
+    use crate::ledger::HeapLedger;
+
+    // Five million units of three bytes each, ten million bytes of string,
+    // leave about 22 MB free under a 32 MiB cap: room for three bytes a unit
+    // but not for the five that parsing them from a copy takes.
+    let units = 5_000_000;
+    for code in ["Function(source)", "eval(source)", "(0, eval)(source)"] {
+        let limits = EngineLimits {
+            heap_bytes: 32 << 20,
+            ..EngineLimits::default()
+        };
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        engine
+            .eval(
+                &format!("var source = '/*' + '\\u0800'.repeat({units}) + '*/';"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let used = ledger.used_bytes();
+        assert!(3 * units < limits.heap_bytes - used, "{code}");
+        let result = engine.eval(code, EvalOptions::default());
+        assert!(
+            matches!(result, Err(EngineError::OutOfMemory { .. })),
+            "{code}: {result:?}"
+        );
+        assert!(ledger.peak_bytes() < used + 2 * units, "{code}");
+    }
+}
+
 /// The copy of the source that the Function constructor or eval parses
 /// counts toward the heap cap while it lasts, and copying a long source polls
 /// for a stop.

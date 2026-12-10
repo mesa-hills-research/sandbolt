@@ -310,17 +310,14 @@ fn function_constructor<'s>(
         parameters_len = parameters_len.saturating_add(length(ctx, id));
     }
     let body_len = texts.get(parameter_count).map_or(0, |&id| length(ctx, id));
-    let units = frame
-        .iter()
-        .fold(parameters_len.saturating_add(body_len), |sum, text| {
-            sum.saturating_add(text.len())
-        });
-    // A unit takes three bytes of source at most, as eval counts it.
-    let bytes = units.saturating_mul(3);
+    let frame_len = frame.iter().map(|text| text.len()).sum::<usize>();
+    let units = parameters_len
+        .saturating_add(body_len)
+        .saturating_add(frame_len);
+    // The frame and the commas between parameters are ASCII.
+    let ascii = frame_len + parameter_count.saturating_sub(1);
     let mut parse = parse_options(ctx.runtime, &EvalOptions::default());
-    crate::api::within_budget(ctx, &mut parse, |_, parse| {
-        Ok((bytes <= parse.max_bytes).then_some(()))
-    })?;
+    exec::eval::check_source_size(ctx, &texts, ascii, 0, &mut parse)?;
     let (mut text, _charge) = ctx.charged_units(units)?;
     parse.max_bytes = ctx.heap_room();
     text.extend(frame[0].encode_utf16());
