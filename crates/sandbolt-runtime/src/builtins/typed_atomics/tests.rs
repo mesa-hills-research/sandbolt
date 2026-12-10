@@ -266,10 +266,26 @@ fn engines_on_two_heaps_share_the_waiter_storage() {
         .map(|i| wait_at(&backing, &second, 4 * (i % 8)))
         .collect();
     assert!(first.used_bytes() > first_base && second.used_bytes() > second_base);
-    // The first engine's waits end, as when it's dropped.
+    // The first engine's waits end, as when it's dropped. The second
+    // engine's waits outgrew the storage the first engine's paid for, so
+    // the first heap holds nothing more.
     drop(early);
+    assert_eq!(first.used_bytes(), first_base);
     let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
     assert_eq!((waiting, charged), (200, bytes));
+    // Storage the second engine's waits made smaller again is charged to
+    // the heap of the wait that shrank it.
+    assert_eq!(backing.notify(0, usize::MAX), 25);
+    for offset in (4..32).step_by(4) {
+        backing.notify(offset, 24);
+    }
+    let shrinking = wait_at(&backing, &first, 0);
+    let (waiting, shrunk, charged, _) = backing.waiter_bookkeeping();
+    assert!(shrunk < bytes / 2, "{shrunk} of {bytes}");
+    assert_eq!(charged, shrunk);
+    assert!(first.used_bytes() > first_base + shrunk / 2);
+    assert!(waiting > 0);
+    drop(shrinking);
     for offset in (0..32).step_by(4) {
         backing.notify(offset, usize::MAX);
     }

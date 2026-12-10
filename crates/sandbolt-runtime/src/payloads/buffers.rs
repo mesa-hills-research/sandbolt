@@ -123,12 +123,11 @@ const NONE: u32 = u32::MAX;
 #[derive(Debug, Default)]
 struct SharedState {
     /// Each waiter at its slot.
-    slots: Vec<Option<Waiter>>,
+    slots: Charged<Option<Waiter>>,
     /// The slots no waiter holds, with room for every slot.
-    free: Vec<u32>,
+    free: Charged<u32>,
     queues: Queues,
     waiting: usize,
-    charges: Charges,
     /// The waiters notifies have looked at, and how often the storage was
     /// replaced, for tests that count the work.
     #[cfg(test)]
@@ -299,21 +298,21 @@ impl SharedState {
         }
         if self.queues.len * 8 < self.queues.table.len() && self.queues.table.len() > 4 {
             let size = (self.queues.len * 4).next_power_of_two().max(4);
-            self.queues.resize(size, ledger, &mut self.charges)?;
+            self.queues.resize(size, ledger)?;
             self.count_resize();
         }
         if self.free.is_empty() && self.slots.len() == self.slots.capacity() {
             let capacity = (self.slots.capacity() * 2).max(4);
             // The free list grows first, so it has room for every slot
             // whichever of the two fails.
-            reallocate(&mut self.free, capacity, ledger, &mut self.charges)?;
-            reallocate(&mut self.slots, capacity, ledger, &mut self.charges)?;
+            self.free.reallocate(capacity, ledger)?;
+            self.slots.reallocate(capacity, ledger)?;
             self.count_resize();
         }
         if self.queues.find(offset).is_none() && (self.queues.len + 1) * 2 > self.queues.table.len()
         {
             let size = (self.queues.table.len() * 2).max(4);
-            self.queues.resize(size, ledger, &mut self.charges)?;
+            self.queues.resize(size, ledger)?;
             self.count_resize();
         }
         Ok(())
@@ -331,13 +330,10 @@ impl SharedState {
     /// allocated before anything moves.
     fn renumber(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
         let capacity = (self.waiting * 2).max(4);
-        let mut slots = Vec::new();
-        reallocate(&mut slots, capacity, ledger, &mut self.charges)?;
-        let mut free = Vec::new();
-        if let Err(error) = reallocate(&mut free, capacity, ledger, &mut self.charges) {
-            release(slots, &mut self.charges);
-            return Err(error);
-        }
+        let mut slots = Charged::default();
+        slots.reallocate(capacity, ledger)?;
+        let mut free = Charged::default();
+        free.reallocate(capacity, ledger)?;
         // Each ticket learns its new slot first, so the links and queues
         // can be read in the new numbering while the old slots hold everyone.
         for (next, waiter) in self.slots.iter().flatten().enumerate() {
@@ -364,11 +360,13 @@ impl SharedState {
             waiter.before = before;
             waiter.after = after;
         }
-        let old = std::mem::replace(&mut self.slots, slots);
-        let old_bytes = old.capacity() * size_of::<Option<Waiter>>();
-        self.slots.extend(old.into_iter().flatten().map(Some));
-        self.charges.release(old_bytes);
-        release(std::mem::replace(&mut self.free, free), &mut self.charges);
+        let mut old = std::mem::replace(&mut self.slots, slots);
+        for waiter in old.drain(..).flatten() {
+            self.slots.push(Some(waiter));
+        }
+        // The old storage goes, and then its charge.
+        drop(old);
+        self.free = free;
         self.count_resize();
         Ok(())
     }
@@ -408,10 +406,9 @@ impl SharedState {
         self.free.push(slot);
         self.waiting -= 1;
         if self.waiting == 0 {
-            release(std::mem::take(&mut self.slots), &mut self.charges);
-            release(std::mem::take(&mut self.free), &mut self.charges);
-            self.queues.clear(&mut self.charges);
-            self.charges.clear();
+            self.slots = Charged::default();
+            self.free = Charged::default();
+            self.queues.clear();
         }
         waiter
     }
@@ -430,7 +427,7 @@ struct Queue {
 /// an eighth, so it holds a quarter to a half after either.
 #[derive(Debug)]
 struct Queues {
-    table: Vec<Option<Queue>>,
+    table: Charged<Option<Queue>>,
     len: usize,
     seed: u64,
 }
@@ -438,7 +435,7 @@ struct Queues {
 impl Default for Queues {
     fn default() -> Self {
         Self {
-            table: Vec::new(),
+            table: Charged::default(),
             len: 0,
             seed: super::collections::collection_seed(),
         }
@@ -509,25 +506,19 @@ impl Queues {
 
     /// Moves the queues to a new table of `size` places, charged before
     /// it's allocated, and frees the old one.
-    fn resize(
-        &mut self,
-        size: usize,
-        ledger: &HeapLedger,
-        charges: &mut Charges,
-    ) -> AllocResult<()> {
-        let mut table = Vec::new();
-        reallocate(&mut table, size, ledger, charges)?;
+    fn resize(&mut self, size: usize, ledger: &HeapLedger) -> AllocResult<()> {
+        let mut table = Charged::default();
+        table.reallocate(size, ledger)?;
         table.resize(size, None);
         let old = std::mem::replace(&mut self.table, table);
         for queue in old.iter().flatten() {
             self.place(*queue);
         }
-        release(old, charges);
         Ok(())
     }
 
-    fn clear(&mut self, charges: &mut Charges) {
-        release(std::mem::take(&mut self.table), charges);
+    fn clear(&mut self) {
+        self.table = Charged::default();
         self.len = 0;
     }
 
@@ -539,95 +530,65 @@ impl Queues {
     }
 }
 
-/// The charges for a buffer's waiter storage, one on each heap that grew
-/// it. Freed storage gives its bytes back to any of them, from any thread.
-/// Each also pays for two places in this list.
-#[derive(Debug, Default)]
-struct Charges(Vec<HeapCharge>);
+/// Storage for a fixed number of items, charged to the heap that allocated
+/// it, before it's allocated, until it's freed. New storage from another
+/// engine is charged to that engine's heap, and the old storage's charge
+/// goes with it.
+#[derive(Debug)]
+struct Charged<T> {
+    // Fields drop in order, so the storage is freed before its charge goes.
+    items: Vec<T>,
+    charge: Option<HeapCharge>,
+}
 
-const RECORD_BYTES: usize = 2 * size_of::<HeapCharge>();
-
-impl Charges {
-    /// The bytes charged for the storage, without the list's own places.
-    #[cfg(test)]
-    fn total(&self) -> usize {
-        self.0
-            .iter()
-            .map(|charge| charge.bytes() - RECORD_BYTES)
-            .sum()
-    }
-
-    fn add(&mut self, ledger: &HeapLedger, bytes: usize) -> AllocResult<()> {
-        if let Some(charge) = self
-            .0
-            .iter_mut()
-            .find(|charge| charge.is_charged_to(ledger))
-        {
-            let total = charge.bytes().checked_add(bytes).ok_or(AllocError::Limit)?;
-            return charge.resize(total);
+impl<T> Default for Charged<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            charge: None,
         }
-        let charge = HeapCharge::new(
-            ledger,
-            bytes.checked_add(RECORD_BYTES).ok_or(AllocError::Limit)?,
-        )?;
-        self.0
-            .try_reserve_exact(1)
+    }
+}
+
+impl<T> Charged<T> {
+    /// Moves the items to new storage with room for `capacity` of them,
+    /// charged to `ledger`, and frees the old storage.
+    fn reallocate(&mut self, capacity: usize, ledger: &HeapLedger) -> AllocResult<()> {
+        debug_assert!(capacity >= self.items.len());
+        let bytes = capacity
+            .checked_mul(size_of::<T>())
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or(AllocError::Limit)?;
+        let charge = HeapCharge::new(ledger, bytes)?;
+        let mut items = Vec::new();
+        items
+            .try_reserve_exact(capacity)
             .map_err(|_| AllocError::Allocator)?;
-        self.0.push(charge);
+        debug_assert_eq!(items.capacity(), capacity);
+        items.append(&mut self.items);
+        self.items = items;
+        self.charge = Some(charge);
         Ok(())
     }
 
-    fn release(&mut self, mut bytes: usize) {
-        while bytes > 0 {
-            let charge = self.0.last_mut().expect("charged storage");
-            let held = charge.bytes() - RECORD_BYTES;
-            let taken = held.min(bytes);
-            // A charge can shrink anywhere.
-            let _ = charge.resize(charge.bytes() - taken);
-            bytes -= taken;
-            if taken == held {
-                self.0.pop();
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        debug_assert!(self.0.iter().all(|charge| charge.bytes() == RECORD_BYTES));
-        self.0 = Vec::new();
+    /// The bytes charged for the storage.
+    #[cfg(test)]
+    fn charged(&self) -> usize {
+        self.charge.as_ref().map_or(0, HeapCharge::bytes)
     }
 }
 
-/// Gives `items` new storage with room for exactly `capacity` items,
-/// charging it before it's allocated and giving back the old storage's
-/// charge once it's freed.
-fn reallocate<T>(
-    items: &mut Vec<T>,
-    capacity: usize,
-    ledger: &HeapLedger,
-    charges: &mut Charges,
-) -> AllocResult<()> {
-    debug_assert!(capacity >= items.len());
-    let bytes = capacity
-        .checked_mul(size_of::<T>())
-        .filter(|&bytes| bytes <= isize::MAX as usize)
-        .ok_or(AllocError::Limit)?;
-    charges.add(ledger, bytes)?;
-    let mut next = Vec::new();
-    if next.try_reserve_exact(capacity).is_err() {
-        charges.release(bytes);
-        return Err(AllocError::Allocator);
+impl<T> std::ops::Deref for Charged<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.items
     }
-    debug_assert_eq!(next.capacity(), capacity);
-    next.append(items);
-    release(std::mem::replace(items, next), charges);
-    Ok(())
 }
 
-/// Frees `items` and gives back its storage's charge.
-fn release<T>(items: Vec<T>, charges: &mut Charges) {
-    let bytes = items.capacity() * size_of::<T>();
-    drop(items);
-    charges.release(bytes);
+impl<T> std::ops::DerefMut for Charged<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.items
+    }
 }
 
 /// What a waiter's own charge pays for: its ticket. The rest of its storage
@@ -732,7 +693,8 @@ impl SharedBufferBacking {
         let bytes = state.slots.capacity() * size_of::<Option<Waiter>>()
             + state.free.capacity() * size_of::<u32>()
             + state.queues.table.capacity() * size_of::<Option<Queue>>();
-        (state.waiting, bytes, state.charges.total(), state.resized)
+        let charged = state.slots.charged() + state.free.charged() + state.queues.table.charged();
+        (state.waiting, bytes, charged, state.resized)
     }
 
     /// How many waiters notifies have looked at.
