@@ -214,15 +214,21 @@ impl OrderedCollection {
             ValueKind::Float64(n) => mix64(self.seed ^ if n == 0.0 { 0 } else { n.to_bits() }),
             ValueKind::String(id) => {
                 let string = heap.string(id);
+                heap.note_reads(string.len() as usize);
                 let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
                 let mut hash = UnitHash::new(state);
                 let mut add = |chunk| match chunk {
                     Chunk::Latin1(bytes) => hash.run(bytes, u64::from),
                     Chunk::Utf16(units) => hash.run(units, u64::from),
                 };
-                match flat_chunk(&heap.strings, id) {
-                    Some(chunk) => add(chunk),
-                    None => StringChunks::new(&heap.strings, id).for_each(add),
+                if let Some(bytes) = string.as_latin1() {
+                    add(Chunk::Latin1(bytes));
+                } else if let Some(units) = string.as_utf16() {
+                    add(Chunk::Utf16(units));
+                } else if let Some(chunk) = flat_chunk(&heap.strings, id) {
+                    add(chunk);
+                } else {
+                    StringChunks::new(&heap.strings, id).for_each(add);
                 }
                 hash.finish()
             }

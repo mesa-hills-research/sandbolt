@@ -3473,6 +3473,53 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     }
 }
 
+/// Comparing and hashing strings count the units they read toward a poll
+/// for a stop, so a short loop of them on long strings polls as a long loop
+/// does, at the first tick after each 64 K units.
+#[test]
+fn string_comparisons_and_hashes_count_toward_polls() {
+    use crate::tests::Shared;
+
+    let units = 1 << 20;
+    for (setup, code) in [
+        (
+            "var t = s.slice(1) + 'x'; var u = s.slice(1) + 'y';",
+            "for (let i = 0; i < 100; i++) t === u;",
+        ),
+        (
+            "var t = s.slice(1) + 'x'; var u = s.slice(1) + 'y';",
+            "for (let i = 0; i < 100; i++) t < u;",
+        ),
+        (
+            "var set = new Set([1]), has = Set.prototype.has;",
+            "for (let i = 0; i < 100; i++) has.call(set, s);",
+        ),
+        (
+            "var map = new Map([[s, 1]]), get = Map.prototype.get;",
+            "for (let i = 0; i < 100; i++) get.call(map, s);",
+        ),
+    ] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                &format!("var s = 'x'.repeat({units}); {setup}"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        engine.eval(code, EvalOptions::default()).unwrap();
+        // Each pass reads more than 64 K units, so each polls.
+        assert!(polls.get() >= 100, "{code}: {} polls", polls.get());
+    }
+}
+
 /// A stop set from another thread ends a running loop within a bound,
 /// whether the loop is plain, allocates, calls, iterates an array or a
 /// generator, or runs in an async function before or after an `await`.

@@ -488,6 +488,7 @@ impl<'s> ExecCtx<'_, 's> {
     /// Counts `weight` ticks toward a poll for a stop, see
     /// [`crate::vm::Interrupts::tick`], and is interrupted once one says stop.
     pub(crate) fn tick_interrupt(&mut self, weight: u32) -> JsResult<()> {
+        let weight = weight.saturating_add(self.runtime.heap.take_read_ticks());
         if self.runtime.vm.interrupts.tick(weight) {
             self.take_exception();
             Err(Abrupt::Interrupted)
@@ -500,6 +501,7 @@ impl<'s> ExecCtx<'_, 's> {
     /// asks to, or a stop was already reported. Long host code calls it to
     /// end early.
     pub fn check_interrupt(&mut self) -> JsResult<()> {
+        self.runtime.heap.take_read_ticks();
         if self.runtime.vm.interrupts.poll() {
             self.take_exception();
             Err(Abrupt::Interrupted)
