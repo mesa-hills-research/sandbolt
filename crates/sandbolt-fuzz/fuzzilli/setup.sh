@@ -2,18 +2,26 @@
 # Installs the pinned Swift toolchain and Fuzzilli checkout under DIR, adds
 # the Sandbolt profile and builds Fuzzilli in release.
 #
-#   setup.sh DIR
+#   setup.sh [--compiler] DIR
 #
 # DIR gets downloads/, swift-6.4.3/ and fuzzilli/, whose FuzzilliCli is
-# fuzzilli/.build/release/FuzzilliCli. Running it again checks every hash,
+# fuzzilli/.build/release/FuzzilliCli. --compiler also installs the
+# JavaScript parser's packages that parser/package-lock.json pins, and
+# builds fuzzilli/.build/release/FuzzILTool, which seeds.py needs and which
+# runs node. Running it again checks every hash,
 # resets the checkout to the pinned commit and rebuilds what changed. It
 # leaves alone, and stops at, a swift-6.4.3/ or fuzzilli/ it didn't make.
 # It needs Ubuntu 26.04 on x86_64, curl and git, and gpg to check the
 # toolchain's signature too.
 set -euo pipefail
 
+compiler=
+if [ "${1:-}" = --compiler ]; then
+    compiler=1
+    shift
+fi
 if [ $# -ne 1 ]; then
-    echo "usage: setup.sh DIR" >&2
+    echo "usage: setup.sh [--compiler] DIR" >&2
     exit 64
 fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -116,6 +124,20 @@ git -C "$src" apply "$here/fuzzilli.patch"
 cp "$here/SandboltProfile.swift" "$src/Sources/Fuzzilli/Profiles/SandboltProfile.swift"
 cp "$here/Package.resolved" "$src/Package.resolved"
 
-say "building Fuzzilli"
-(cd "$src" && nice swift build -c release --product FuzzilliCli --force-resolved-versions)
-say "built $src/.build/release/FuzzilliCli"
+products=(FuzzilliCli)
+if [ -n "$compiler" ]; then
+    # The parser runs from Fuzzilli's resources, which the build copies.
+    parser=$src/Sources/Fuzzilli/Compiler/Parser
+    cp "$here/parser/package.json" "$here/parser/package-lock.json" "$parser/"
+    python3 -I "$here/parser/fetch.py" "$here/parser/package-lock.json" "$parser" >/dev/null
+    products+=(FuzzILTool)
+fi
+# Swift 6.4.3's default build system now and then fails while it plans the
+# build, asking /usr/bin/ld for Apple's -version_details. The native one,
+# deprecated but working, asks no such thing.
+for product in "${products[@]}"; do
+    say "building $product"
+    (cd "$src" && nice swift build -c release --build-system native --force-resolved-versions \
+        --product "$product")
+    say "built $src/.build/release/$product"
+done

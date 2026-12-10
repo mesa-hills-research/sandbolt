@@ -104,6 +104,21 @@ It runs every file in the campaign's `crashes/`, `crashes/duplicates/` and `time
 
 The profile turns off nothing, since Fuzzilli's Wasm generators only run with `--wasm`. It adds `print` and `ShadowRealm` to Fuzzilli's model of the global object, with a generator that evaluates code in a new `ShadowRealm`. Fuzzilli's model already covers Intl and Temporal. Sandbolt has no `WebAssembly`, which Fuzzilli's model still names, so a program that touches it throws.
 
+## Seeds
+
+Fuzzilli imports a corpus of its own programs, and its compiler turns JavaScript into them with a babel-based parser that runs in node. `setup.sh --compiler` installs the parser's packages, pinned with their hashes in `parser/package-lock.json`, through `parser/fetch.py` (npm isn't needed), and builds `FuzzILTool`. `seeds.py` then prepends each Test262 test's harness, with assertions emptied so a failed one doesn't end the program, and compiles the tests:
+
+```sh
+crates/sandbolt-fuzz/fuzzilli/setup.sh --compiler ~/fuzzilli
+crates/sandbolt-test262/fetch-test262.sh ~/test262
+python3 -I crates/sandbolt-fuzz/fuzzilli/seeds.py --fuzziltool ~/fuzzilli/fuzzilli/.build/release/FuzzILTool \
+    --test262 ~/test262 ~/seeds/test262
+crates/sandbolt-fuzz/fuzzilli/run.sh --setup ~/fuzzilli --time 6h --jobs 12 ~/campaigns/seeded -- \
+    --importCorpus="$HOME/seeds/test262" --corpusImportMode=unminimized --parallelImport
+```
+
+Modules, raw, negative and agent tests are left out. The compiler takes about 0.6 s a test on one thread and accepts about 82% of the rest. Imported with Fuzzilli's default mode, each program is minimized, which took about 10 minutes for 40 programs on one job, so `unminimized` keeps every program that adds coverage as it is.
+
 ## gc_stress
 
 `--gc-stress` builds the engine with its `gc_stress` feature, which collects garbage at every allocation point to find values a collection frees while something still uses them. An empty script takes 3 ms instead of under 1 ms, and building and parsing a 2,000-property JSON object takes 4.1 s instead of 22 ms. Most programs then reach a 500 ms deadline, so a gc_stress campaign raises `SANDBOLT_REPRL_DEADLINE_MS`.
