@@ -118,6 +118,7 @@ impl Tracer<'_> {
     }
 
     /// Hands the rows that waited for `key` to `released`, now that it is marked.
+    #[cold]
     fn release(&self, key: WeakKey, map: NonZeroU32) {
         let last = self.last_row(key, map);
         if let Some(before) = self.released.replace(Some(last)) {
@@ -218,17 +219,21 @@ trace_ids!(StrId => strings, ShapeId => shapes, BigIntId => bigints, BcId => byt
 
 impl Trace for ObjId {
     fn trace(&self, tracer: &Tracer<'_>) {
-        if let Some(map) = tracer.heap.objects.mark(*self) {
-            tracer.release(WeakKey::Object(*self), map);
-        }
+        let key = WeakKey::Object(*self);
+        tracer
+            .heap
+            .objects
+            .mark_then(*self, |map| tracer.release(key, map));
     }
 }
 
 impl Trace for SymId {
     fn trace(&self, tracer: &Tracer<'_>) {
-        if let Some(map) = tracer.heap.symbols.mark(*self) {
-            tracer.release(WeakKey::Symbol(*self), map);
-        }
+        let key = WeakKey::Symbol(*self);
+        tracer
+            .heap
+            .symbols
+            .mark_then(*self, |map| tracer.release(key, map));
     }
 }
 

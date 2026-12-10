@@ -46,7 +46,7 @@ pub(crate) enum Store {
 enum Mark {
     White,
     /// Unmarked, with weak map entries waiting for the cell to be marked. `next` holds the
-    /// link the collector gave [`Arena::wait`] first, and [`Arena::mark`] hands it back.
+    /// link the collector gave [`Arena::wait`] first, and [`Arena::mark_then`] hands it back.
     Waiting,
     Gray,
     Black,
@@ -312,22 +312,28 @@ impl<T: ArenaItem> Arena<T> {
         }
     }
 
-    /// Marks a cell, returning the link it held while entries waited for it.
-    pub(crate) fn mark(&self, id: T::Id) -> SlotLink {
-        let Some(slot) = self.slot(id) else {
+    pub(crate) fn mark(&self, id: T::Id) {
+        self.mark_then(id, |_| {});
+    }
+
+    /// Marks a cell, and hands `released` the link it held if entries waited for it.
+    #[inline]
+    pub(crate) fn mark_then(&self, id: T::Id, released: impl FnOnce(NonZeroU32)) {
+        if let Some(slot) = self.slot(id) {
+            let mark = slot.mark.get();
+            if mark == Mark::White {
+                slot.mark.set(Mark::Gray);
+                slot.next.set(self.gray.replace(link(id.index())));
+            } else if mark == Mark::Waiting {
+                let waiting = slot.next.get().expect("a waiting cell holds a link");
+                slot.mark.set(Mark::Gray);
+                slot.next.set(self.gray.replace(link(id.index())));
+                released(waiting);
+            }
+        } else {
             #[cfg(feature = "gc_stress")]
             panic!("USE-AFTER-GC: unrooted or stale handle");
-            #[cfg(not(feature = "gc_stress"))]
-            return None;
-        };
-        let waiting = match slot.mark.get() {
-            Mark::White => None,
-            Mark::Waiting => slot.next.get(),
-            _ => return None,
-        };
-        slot.mark.set(Mark::Gray);
-        slot.next.set(self.gray.replace(link(id.index())));
-        waiting
+        }
     }
 
     /// Lets the collector make entries wait for an unmarked cell. The cell holds `link` until
@@ -726,10 +732,13 @@ mod tests {
         assert!(matches!(again, Wait::After(link) if link == first));
         assert!(matches!(arena.wait(lost, first), Wait::First));
         assert!(!arena.is_marked(kept));
-        assert_eq!(arena.mark(kept), Some(first));
+        let mut released = Vec::new();
+        arena.mark_then(kept, |link| released.push(link));
+        assert_eq!(released, [first]);
         assert!(arena.is_marked(kept));
         assert!(matches!(arena.wait(kept, first), Wait::Marked));
-        assert_eq!(arena.mark(kept), None);
+        arena.mark_then(kept, |link| released.push(link));
+        assert_eq!(released, [first]);
         assert_eq!(arena.pop_gray().map(|(id, _)| id), Some(kept));
         assert!(arena.pop_gray().is_none());
         arena.sweep();
