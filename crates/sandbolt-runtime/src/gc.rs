@@ -1,14 +1,15 @@
-use crate::arena::{Arena, ArenaItem};
+use crate::arena::{Arena, ArenaItem, Wait};
 use crate::atom::PropKey;
 #[cfg(feature = "gc_stress")]
 use crate::atom::{AtomTable, KeyKind};
 use std::any::Any;
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::heap::{Heap, HeapId};
 use crate::ledger::TrackedVec;
-use crate::object::{ObjectData, WeakKey};
+use crate::object::{ObjectData, WeakEntries, WeakKey};
 use crate::realm::Runtime;
 use crate::value::*;
 use crate::vm::Job;
@@ -35,6 +36,114 @@ pub struct Tracer<'h> {
     heap: &'h Heap,
     /// The first panic of host data's `trace`, which abandons the marking.
     panic: Cell<Option<Box<dyn Any + Send>>>,
+    /// The last of the weak map rows whose keys were marked after the rows waited for them.
+    /// The rows form a ring through their links.
+    released: Cell<Option<Row>>,
+}
+
+/// A row of a weak map that marking has reached, by the map's slot and the row's index. A
+/// map's rows have distinct live keys, and each arena holds fewer than 2^31 cells, so a row's
+/// index fits in 32 bits.
+#[derive(Clone, Copy, PartialEq)]
+struct Row {
+    map: u32,
+    row: u32,
+}
+
+impl Row {
+    fn bits(self) -> u64 {
+        (u64::from(self.map) << 32) | u64::from(self.row)
+    }
+
+    fn from_bits(bits: u64) -> Self {
+        Self {
+            map: (bits >> 32) as u32,
+            row: bits as u32,
+        }
+    }
+}
+
+// A weak map's row waits for its key without memory of its own. An unmarked key holds the slot
+// of the first map whose row waits for it, and the rows waiting for one key form a ring through
+// the links their maps keep, with that map's row last. Marking the key hands the ring to
+// `released`, and the loop in `collect` traces the values in it. Each row is looked at once when
+// its map is traced and at most once more when its key is marked.
+impl Tracer<'_> {
+    fn rows(&self, map: u32) -> &WeakEntries<(WeakKey, Value)> {
+        let id = self.heap.objects.live_id(map).expect("a traced weak map");
+        let ObjectData::WeakMap(data) = &self.heap.objects.get_weak(id).unwrap().data else {
+            unreachable!()
+        };
+        &data.entries
+    }
+
+    fn row(&self, row: Row) -> (Value, &Cell<u64>) {
+        self.rows(row.map).at(row.row as usize)
+    }
+
+    /// The last row of the ring waiting for `key`, which holds `map`.
+    fn last_row(&self, key: WeakKey, map: NonZeroU32) -> Row {
+        let map = map.get() - 1;
+        let row = self.rows(map).row(key).expect("a waiting key has a row");
+        Row {
+            map,
+            row: row as u32,
+        }
+    }
+
+    /// Traces the values whose keys are marked, and makes the other rows wait for their keys.
+    fn weak_map(&self, map: ObjId, entries: &WeakEntries<(WeakKey, Value)>) {
+        let held = NonZeroU32::new(map.index() + 1).unwrap();
+        for (row, &(key, value)) in entries.iter().enumerate() {
+            #[cfg(test)]
+            entry_visits::add();
+            let wait = match key {
+                WeakKey::Object(id) => self.heap.objects.wait(id, held),
+                WeakKey::Symbol(id) => self.heap.symbols.wait(id, held),
+            };
+            let this = Row {
+                map: map.index(),
+                row: row as u32,
+            };
+            let link = entries.at(row).1;
+            match wait {
+                Wait::Marked => value.trace(self),
+                Wait::First => link.set(this.bits()),
+                Wait::After(first) => {
+                    let last = self.row(self.last_row(key, first)).1;
+                    link.set(last.replace(this.bits()));
+                }
+            }
+        }
+    }
+
+    /// Hands the rows that waited for `key` to `released`, now that it is marked.
+    fn release(&self, key: WeakKey, map: NonZeroU32) {
+        let last = self.last_row(key, map);
+        if let Some(before) = self.released.replace(Some(last)) {
+            // Swapping the links of two rings' last rows joins the rings.
+            self.row(before).1.swap(self.row(last).1);
+        }
+    }
+
+    /// Traces the values of the rows released so far. Returns whether there were any.
+    fn trace_released(&self) -> bool {
+        let Some(last) = self.released.take() else {
+            return false;
+        };
+        let mut at = Row::from_bits(self.row(last).1.get());
+        loop {
+            #[cfg(test)]
+            entry_visits::add();
+            let (value, link) = self.row(at);
+            let next = Row::from_bits(link.get());
+            value.trace(self);
+            if at == last {
+                return true;
+            }
+            at = next;
+        }
+    }
 }
 
 impl Tracer<'_> {
@@ -104,8 +213,24 @@ macro_rules! trace_ids {
     )+};
 }
 
-trace_ids!(ObjId => objects, StrId => strings, ShapeId => shapes, SymId => symbols, BigIntId => bigints,
-    BcId => bytecode, ModId => modules, VarRefId => var_refs, AccId => accessors, CoroId => coroutines, RealmId => realms);
+trace_ids!(StrId => strings, ShapeId => shapes, BigIntId => bigints, BcId => bytecode,
+    ModId => modules, VarRefId => var_refs, AccId => accessors, CoroId => coroutines, RealmId => realms);
+
+impl Trace for ObjId {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        if let Some(map) = tracer.heap.objects.mark(*self) {
+            tracer.release(WeakKey::Object(*self), map);
+        }
+    }
+}
+
+impl Trace for SymId {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        if let Some(map) = tracer.heap.symbols.mark(*self) {
+            tracer.release(WeakKey::Symbol(*self), map);
+        }
+    }
+}
 
 impl Trace for Value {
     fn trace(&self, tracer: &Tracer<'_>) {
@@ -164,6 +289,7 @@ impl Runtime {
             let tracer = Tracer {
                 heap,
                 panic: Cell::new(None),
+                released: Cell::new(None),
             };
             self.vm.stack.trace(&tracer);
             self.vm.key_roots.trace(&tracer);
@@ -198,59 +324,43 @@ impl Runtime {
             }
 
             loop {
-                let mut traced = false;
-                loop {
-                    let mut advanced = false;
-                    while let Some((id, object)) = heap.objects.pop_gray() {
-                        let head = match object.data {
-                            ObjectData::WeakMap(_) => Some(&mut weak_maps),
-                            ObjectData::FinalizationRegistry(_) => Some(&mut finalizers),
-                            ObjectData::WeakSet(_) | ObjectData::WeakRef(_) => {
-                                Some(&mut other_weak)
-                            }
-                            _ => None,
-                        };
-                        if let Some(head) = head {
-                            heap.objects.link_black(id, head);
+                let mut advanced = false;
+                while let Some((id, object)) = heap.objects.pop_gray() {
+                    let head = match &object.data {
+                        ObjectData::WeakMap(map) => {
+                            tracer.weak_map(id, &map.entries);
+                            Some(&mut weak_maps)
                         }
-                        object.trace(&tracer);
+                        ObjectData::FinalizationRegistry(_) => Some(&mut finalizers),
+                        ObjectData::WeakSet(_) | ObjectData::WeakRef(_) => Some(&mut other_weak),
+                        _ => None,
+                    };
+                    if let Some(head) = head {
+                        heap.objects.link_black(id, head);
+                    }
+                    object.trace(&tracer);
+                    advanced = true;
+                }
+                macro_rules! drain_all {
+                    (objects, $($arena:ident),+ $(,)?) => { $( advanced |= drain(&heap.$arena, &tracer); )+ };
+                }
+                heap_arenas!(drain_all);
+                advanced |= tracer.trace_released();
+                for &id in self.modules.iter() {
+                    if !heap.modules.is_marked(id)
+                        && heap
+                            .modules
+                            .get(id)
+                            .unwrap()
+                            .realm
+                            .is_none_or(|realm| heap.realms.is_marked(realm))
+                    {
+                        id.trace(&tracer);
                         advanced = true;
                     }
-                    macro_rules! drain_all {
-                        (objects, $($arena:ident),+ $(,)?) => { $( advanced |= drain(&heap.$arena, &tracer); )+ };
-                    }
-                    heap_arenas!(drain_all);
-                    for &id in self.modules.iter() {
-                        if !heap.modules.is_marked(id)
-                            && heap
-                                .modules
-                                .get(id)
-                                .unwrap()
-                                .realm
-                                .is_none_or(|realm| heap.realms.is_marked(realm))
-                        {
-                            id.trace(&tracer);
-                            advanced = true;
-                        }
-                    }
-                    if !advanced {
-                        break;
-                    }
-                    traced = true;
                 }
-                if !traced || weak_maps.is_none() {
+                if !advanced {
                     break;
-                }
-                // An ephemeron value can reach another map or another key.
-                for object in heap.objects.linked(weak_maps) {
-                    let ObjectData::WeakMap(map) = &object.data else {
-                        unreachable!()
-                    };
-                    for &(key, value) in map.entries.iter() {
-                        if marked(&heap.objects, &heap.symbols, key) {
-                            value.trace(&tracer);
-                        }
-                    }
                 }
             }
             tracer.panic.into_inner()
@@ -356,12 +466,162 @@ impl Runtime {
     }
 }
 
+/// Counts how many times marking looks at a weak map entry on this thread.
+#[cfg(test)]
+pub(crate) mod entry_visits {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add() {
+        VISITS.set(VISITS.get() + 1);
+    }
+
+    pub(crate) fn take() -> usize {
+        VISITS.replace(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
     use crate::ledger::AllocError;
     use crate::ops::weak::{new_weak_map, weak_map_set};
+
+    fn run(engine: &mut JsEngine, script: &str) -> String {
+        engine
+            .eval_to_string(script, EvalOptions::default())
+            .unwrap()
+    }
+
+    /// Runs `setup`, collects, and gives what `check` says after the collection.
+    fn after_collection(setup: &str, check: &str) -> String {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        run(&mut engine, setup);
+        engine.collect_garbage();
+        engine.run_jobs().unwrap();
+        run(&mut engine, check)
+    }
+
+    #[test]
+    fn marking_a_chain_of_weak_map_entries_visits_each_entry_a_few_times() {
+        const N: usize = 20_000;
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        // Inserted from the far end, so each key is marked only after its row was first seen.
+        run(
+            &mut engine,
+            &format!(
+                "var keys = [], map = new WeakMap();
+                for (var i = 0; i <= {N}; i++) keys.push({{}});
+                for (var i = {N} - 1; i >= 0; i--) map.set(keys[i], keys[i + 1]);
+                var root = keys[0], end = new WeakRef(keys[{N}]);
+                keys = null;"
+            ),
+        );
+        entry_visits::take();
+        engine.collect_garbage();
+        let visits = entry_visits::take();
+        assert!(visits <= 2 * N, "{visits} visits for {N} entries");
+        assert_eq!(run(&mut engine, "end.deref() !== undefined"), "true");
+        run(&mut engine, "root = null");
+        engine.collect_garbage();
+        assert_eq!(run(&mut engine, "end.deref() === undefined"), "true");
+    }
+
+    #[test]
+    fn a_weak_map_value_lives_while_its_key_lives() {
+        let setup = "var map = new WeakMap(), key = {}, gone = {}, symbol = Symbol(), lost = Symbol();
+            map.set(key, {}).set(gone, {}).set(symbol, {}).set(lost, {});
+            var refs = [key, gone, symbol, lost].map(function (k) { return new WeakRef(map.get(k)); });
+            gone = lost = null;";
+        let check = "refs.map(function (r) { return r.deref() !== undefined; }).join()";
+        assert_eq!(after_collection(setup, check), "true,false,true,false");
+    }
+
+    #[test]
+    fn chains_through_weak_maps_live_from_their_root_in_either_order() {
+        for order in ["forward", "reverse"] {
+            let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+            run(
+                &mut engine,
+                &format!(
+                    "var maps = [new WeakMap(), new WeakMap(), new WeakMap()], keys = [], steps = [];
+                    for (var i = 0; i <= 90; i++) keys.push(i % 3 == 1 ? Symbol() : {{}});
+                    for (var i = 0; i < 90; i++) steps.push(i);
+                    if ('{order}' == 'reverse') steps.reverse();
+                    steps.forEach(function (i) {{ maps[i % 3].set(keys[i], keys[i + 1]); }});
+                    var root = keys[0];
+                    var ends = [keys[45], keys[46], keys[90]].map(function (k) {{ return new WeakRef(k); }});
+                    keys = steps = null;"
+                ),
+            );
+            let alive = "ends.map(function (r) { return r.deref() !== undefined; }).join()";
+            engine.collect_garbage();
+            assert_eq!(run(&mut engine, alive), "true,true,true", "{order}");
+            run(&mut engine, "root = null");
+            engine.collect_garbage();
+            assert_eq!(run(&mut engine, alive), "false,false,false", "{order}");
+        }
+    }
+
+    #[test]
+    fn weak_map_entries_keep_nothing_alive_by_themselves() {
+        let cases = [
+            // Two maps whose entries point at each other's keys.
+            "var a = new WeakMap(), b = new WeakMap(), x = {}, y = {};
+            a.set(x, y); b.set(y, x); var ref = new WeakRef(y); x = y = null;",
+            // A key held only by its own value.
+            "var map = new WeakMap(), key = {}; map.set(key, {key: key});
+            var ref = new WeakRef(key); key = null;",
+            // A key that is its own value.
+            "var map = new WeakMap(), key = {}; map.set(key, key); var ref = new WeakRef(key); key = null;",
+            // A map that is the value of its own entry.
+            "var key = {}, map = new WeakMap(); map.set(key, map); var ref = new WeakRef(map); map = null;",
+            // A map that dies while its key lives.
+            "var key = {}, map = new WeakMap(); map.set(key, {}); var ref = new WeakRef(map.get(key)); map = null;",
+            // A map that is its own key, with nothing else holding it.
+            "var map = new WeakMap(); map.set(map, {}); var ref = new WeakRef(map.get(map)); map = null;",
+            // A symbol key held only by its value.
+            "var map = new WeakMap(), key = Symbol(); map.set(key, [key]); var ref = new WeakRef(key); key = null;",
+            // A set never holds its members.
+            "var set = new WeakSet(), key = {}; set.add(key); var ref = new WeakRef(key); key = null;",
+        ];
+        for setup in cases {
+            assert_eq!(
+                after_collection(setup, "ref.deref() === undefined"),
+                "true",
+                "{setup}"
+            );
+        }
+        let kept = [
+            "var a = new WeakMap(), b = new WeakMap(), x = {}, y = {};
+            a.set(x, y); b.set(y, {}); var ref = new WeakRef(b.get(y)); y = null;",
+            "var map = new WeakMap(); map.set(map, {}); var ref = new WeakRef(map.get(map));",
+        ];
+        for setup in kept {
+            assert_eq!(
+                after_collection(setup, "ref.deref() !== undefined"),
+                "true",
+                "{setup}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_held_only_as_a_weak_map_key_is_finalized() {
+        let setup = "var done = [], registry = new FinalizationRegistry(function (held) { done.push(held); });
+            var map = new WeakMap(), target = {}, kept = {};
+            map.set(target, {}).set(kept, target);
+            registry.register(target, 'target'); target = kept = null;
+            var other = {}; map.set(other, {}); registry.register(other, 'other');";
+        assert_eq!(after_collection(setup, "done.join()"), "target");
+    }
 
     #[test]
     fn ephemeron_values_can_reach_another_weak_map() {

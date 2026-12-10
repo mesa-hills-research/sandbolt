@@ -45,9 +45,22 @@ pub(crate) enum Store {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mark {
     White,
+    /// Unmarked, with weak map entries waiting for the cell to be marked. `next` holds the
+    /// link the collector gave [`Arena::wait`] first, and [`Arena::mark`] hands it back.
+    Waiting,
     Gray,
     Black,
     Retired,
+}
+
+/// How [`Arena::wait`] found a cell.
+pub(crate) enum Wait {
+    /// Already marked, so nothing waits.
+    Marked,
+    /// Unmarked, and now holding the given link.
+    First,
+    /// Already waiting, and holding this link from before.
+    After(NonZeroU32),
 }
 
 pub(crate) type SlotLink = Option<NonZeroU32>;
@@ -299,21 +312,48 @@ impl<T: ArenaItem> Arena<T> {
         }
     }
 
-    pub(crate) fn mark(&self, id: T::Id) {
-        if let Some(slot) = self.slot(id) {
-            if slot.mark.get() == Mark::White {
-                slot.mark.set(Mark::Gray);
-                slot.next.set(self.gray.replace(link(id.index())));
-            }
-        } else {
+    /// Marks a cell, returning the link it held while entries waited for it.
+    pub(crate) fn mark(&self, id: T::Id) -> SlotLink {
+        let Some(slot) = self.slot(id) else {
             #[cfg(feature = "gc_stress")]
             panic!("USE-AFTER-GC: unrooted or stale handle");
+            #[cfg(not(feature = "gc_stress"))]
+            return None;
+        };
+        let waiting = match slot.mark.get() {
+            Mark::White => None,
+            Mark::Waiting => slot.next.get(),
+            _ => return None,
+        };
+        slot.mark.set(Mark::Gray);
+        slot.next.set(self.gray.replace(link(id.index())));
+        waiting
+    }
+
+    /// Lets the collector make entries wait for an unmarked cell. The cell holds `link` until
+    /// it is marked, unless it already holds one from an earlier call.
+    pub(crate) fn wait(&self, id: T::Id, link: NonZeroU32) -> Wait {
+        let Some(slot) = self.slot(id) else {
+            #[cfg(feature = "gc_stress")]
+            panic!("USE-AFTER-GC: unrooted or stale handle");
+            // A dead cell is never marked, so its entries wait for good.
+            #[cfg(not(feature = "gc_stress"))]
+            return Wait::First;
+        };
+        match slot.mark.get() {
+            Mark::White => {
+                slot.mark.set(Mark::Waiting);
+                slot.next.set(Some(link));
+                Wait::First
+            }
+            Mark::Waiting => Wait::After(slot.next.get().expect("a waiting cell holds a link")),
+            _ => Wait::Marked,
         }
     }
 
     pub(crate) fn is_marked(&self, id: T::Id) -> bool {
         self.slot(id)
-            .is_some_and(|slot| slot.mark.get() != Mark::White)
+            .is_some_and(|slot| matches!(slot.mark.get(), Mark::Gray | Mark::Black))
     }
 
     pub(crate) fn pop_gray(&self) -> Option<(T::Id, &T)> {
@@ -352,7 +392,9 @@ impl<T: ArenaItem> Arena<T> {
     pub(crate) fn sweep_with(&mut self, mut dispose: impl FnMut(T)) {
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
-            if slot.value.is_some() && slot.mark.replace(Mark::White) == Mark::White {
+            if slot.value.is_some()
+                && matches!(slot.mark.replace(Mark::White), Mark::White | Mark::Waiting)
+            {
                 let id = T::Id::from_parts(index as u32, slot.generation);
                 if let Some(value) = self.remove(id) {
                     dispose(value);
@@ -670,6 +712,30 @@ mod tests {
         assert!(arena.get_weak(ids[1]).is_none());
         assert!(arena.get_weak(ids[1023]).is_none());
         assert!(arena.get_weak(newer).is_none());
+    }
+
+    #[test]
+    fn a_waiting_cell_stays_unmarked_until_marking_hands_back_its_link() {
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
+        let mut arena = Arena::new();
+        let kept = arena.insert(&ledger, Item).unwrap();
+        let lost = arena.insert(&ledger, Item).unwrap();
+        let first = NonZeroU32::new(7).unwrap();
+        assert!(matches!(arena.wait(kept, first), Wait::First));
+        let again = arena.wait(kept, NonZeroU32::new(9).unwrap());
+        assert!(matches!(again, Wait::After(link) if link == first));
+        assert!(matches!(arena.wait(lost, first), Wait::First));
+        assert!(!arena.is_marked(kept));
+        assert_eq!(arena.mark(kept), Some(first));
+        assert!(arena.is_marked(kept));
+        assert!(matches!(arena.wait(kept, first), Wait::Marked));
+        assert_eq!(arena.mark(kept), None);
+        assert_eq!(arena.pop_gray().map(|(id, _)| id), Some(kept));
+        assert!(arena.pop_gray().is_none());
+        arena.sweep();
+        assert!(arena.get_weak(kept).is_some());
+        assert!(arena.get_weak(lost).is_none());
+        assert!(!arena.is_marked(kept));
     }
 
     #[cfg(feature = "gc_stress")]

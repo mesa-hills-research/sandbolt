@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use super::collections::{HashIndex, collection_seed, mix64};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
@@ -21,6 +23,9 @@ impl WeakKey {
 }
 
 pub(crate) trait WeakEntry {
+    /// Whether each row keeps a link for the collector, which a row with a value needs.
+    const LINKED: bool = false;
+
     fn key(&self) -> WeakKey;
 }
 
@@ -31,6 +36,8 @@ impl WeakEntry for WeakKey {
 }
 
 impl WeakEntry for (WeakKey, Value) {
+    const LINKED: bool = true;
+
     fn key(&self) -> WeakKey {
         self.0
     }
@@ -39,6 +46,9 @@ impl WeakEntry for (WeakKey, Value) {
 #[derive(Debug)]
 pub(crate) struct WeakEntries<T> {
     rows: TrackedVec<T>,
+    /// One link for each row there is room for, when rows are linked. The collector keeps its
+    /// list of the rows that wait for their keys here, so marking needs no memory of its own.
+    links: TrackedVec<Cell<u64>>,
     index: HashIndex,
     seed: u64,
 }
@@ -47,6 +57,7 @@ impl<T> Default for WeakEntries<T> {
     fn default() -> Self {
         Self {
             rows: TrackedVec::new(),
+            links: TrackedVec::new(),
             index: HashIndex::default(),
             seed: collection_seed(),
         }
@@ -64,12 +75,21 @@ impl<T: WeakEntry> WeakEntries<T> {
         Some(&self.rows[row])
     }
 
+    /// How many rows fit without growing.
+    fn room(&self) -> usize {
+        if T::LINKED {
+            self.links.len()
+        } else {
+            self.rows.capacity()
+        }
+    }
+
     pub(crate) fn try_insert_reserved(&mut self, entry: T) -> Result<(), T> {
         let key = entry.key();
         let hash = mix64(key.value().bits() ^ self.seed);
         if let Some(row) = self.index.find(hash, |row| self.rows[row].key() == key) {
             self.rows[row] = entry;
-        } else if self.rows.len() < self.rows.capacity() && self.index.has_spare_capacity() {
+        } else if self.rows.len() < self.room() && self.index.has_spare_capacity() {
             self.index.insert(hash, self.rows.len());
             self.rows.push_reserved(entry);
         } else {
@@ -83,6 +103,13 @@ impl<T: WeakEntry> WeakEntries<T> {
             return Ok(());
         };
         self.rows.try_reserve(ledger, 1)?;
+        if T::LINKED {
+            let more = self.rows.capacity() - self.links.len();
+            self.links.try_reserve_exact(ledger, more)?;
+            for _ in 0..more {
+                self.links.push_reserved(Cell::new(0));
+            }
+        }
         self.index.reserve(ledger)?;
         let hash = mix64(entry.key().value().bits() ^ self.seed);
         self.index.insert(hash, self.rows.len());
@@ -115,6 +142,19 @@ impl<T: WeakEntry> WeakEntries<T> {
                 self.remove(entry.key());
             }
         }
+    }
+}
+
+impl WeakEntries<(WeakKey, Value)> {
+    /// The row that holds `key`.
+    pub(crate) fn row(&self, key: WeakKey) -> Option<usize> {
+        let hash = mix64(key.value().bits() ^ self.seed);
+        self.index.find(hash, |row| self.rows[row].0 == key)
+    }
+
+    /// The value of a row and its link.
+    pub(crate) fn at(&self, row: usize) -> (Value, &Cell<u64>) {
+        (self.rows[row].1, &self.links[row])
     }
 }
 
@@ -161,6 +201,40 @@ impl Trace for FinalizationRegistryData {
         self.realm.trace(tracer);
         for entry in self.entries.iter() {
             entry.held.trace(tracer);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::AllocError;
+
+    fn key(index: u32) -> WeakKey {
+        WeakKey::Object(ObjId::from_parts(index, 0))
+    }
+
+    #[test]
+    fn a_weak_map_adds_rows_only_where_the_collector_has_links_for_them() {
+        let ledger = HeapLedger::new(1 << 20, 0).unwrap();
+        let mut entries = WeakEntries::<(WeakKey, Value)>::default();
+        // The rows grow, and then the links can't.
+        ledger.fail_after(Some(1));
+        let entry = (key(0), Value::int32(0));
+        assert_eq!(entries.insert(&ledger, entry), Err(AllocError::Failpoint));
+        assert!(entries.rows.capacity() > 0);
+        assert!(entries.try_insert_reserved(entry).is_err());
+        ledger.fail_after(None);
+        for index in 0..100 {
+            let entry = (key(index), Value::int32(index as i32));
+            if let Err(entry) = entries.try_insert_reserved(entry) {
+                entries.insert(&ledger, entry).unwrap();
+            }
+            assert!(entries.rows.len() <= entries.links.len());
+        }
+        for index in 0..100 {
+            let row = entries.row(key(index)).unwrap();
+            assert_eq!(entries.at(row).0, Value::int32(index as i32));
         }
     }
 }
