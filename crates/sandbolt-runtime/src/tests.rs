@@ -510,12 +510,14 @@ fn symbols_are_weak_keys_and_deref_keeps_the_target_for_the_job() {
     });
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn many_weak_refs_in_one_job_take_time_linear_in_their_number() {
     use std::time::{Duration, Instant};
 
     let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let started = Instant::now();
     let result = engine.eval_to_string(
         "var refs = 0;\n\
@@ -601,7 +603,6 @@ fn registrations_follow_register_unregister_and_collection() {
     assert_eq!(engine.runtime().queued_jobs(), 1);
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn queueing_a_job_takes_no_longer_with_many_live_objects() {
     use std::time::{Duration, Instant};
@@ -611,6 +612,9 @@ fn queueing_a_job_takes_no_longer_with_many_live_objects() {
         ..EngineLimits::default()
     };
     let mut engine = crate::api::JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let started = Instant::now();
     let result = engine.eval_to_string(
         "var live = [];\n\
@@ -631,7 +635,6 @@ fn queueing_a_job_takes_no_longer_with_many_live_objects() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_long_job_queue_runs_in_time_linear_in_its_length() {
     use std::time::{Duration, Instant};
@@ -643,6 +646,9 @@ fn a_long_job_queue_runs_in_time_linear_in_its_length() {
         ..EngineLimits::default()
     };
     let mut runtime = Runtime::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    runtime.set_gc_stress_interval(usize::MAX);
     runtime.set_native_dispatch(&HIT_NATIVE);
     HITS.set(0);
     let started = Instant::now();

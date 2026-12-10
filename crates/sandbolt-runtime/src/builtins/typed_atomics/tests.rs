@@ -66,11 +66,13 @@ fn async_waits_deliver_only_on_the_owning_engine() {
     assert_eq!(read(&mut engine), expected);
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn many_async_waits_settle_in_time_linear_in_their_number() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let started = Instant::now();
     engine
         .eval(

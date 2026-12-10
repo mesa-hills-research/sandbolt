@@ -2616,7 +2616,6 @@ fn a_throw_keeps_the_innermost_frames_with_names_cut_short() {
     }
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
     use std::time::{Duration, Instant};
@@ -2626,6 +2625,9 @@ fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
         stack_bytes: 16 << 20,
     };
     let mut engine = JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let started = Instant::now();
     let caught = engine.eval_to_string(
         "function f(n) {\n\
@@ -2643,7 +2645,6 @@ fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     let limits = EngineLimits {
@@ -2652,15 +2653,24 @@ fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     };
     let mut engine = JsEngine::new(limits).unwrap();
     let collections = engine.runtime().heap().collection_count();
+    // Enough garbage to collect at least once, where every allocation
+    // doesn't already collect.
+    let garbage = if cfg!(feature = "gc_stress") {
+        10
+    } else {
+        200_000
+    };
     let Err(EngineError::Thrown(exception)) = engine.eval(
-        "var holder = { f() { throw 1 } };\n\
-         Object.defineProperty(holder.f, 'name', { value: ['made', 'late'].join(' ') });\n\
-         var iterator = {\n\
-             [Symbol.iterator]() { return this },\n\
-             next() { return { done: false, value: 0 } },\n\
-             return() { holder = null; for (let i = 0; i < 200000; i++) [i]; return {} },\n\
-         };\n\
-         for (var x of iterator) holder.f();",
+        &format!(
+            "var holder = {{ f() {{ throw 1 }} }};\n\
+             Object.defineProperty(holder.f, 'name', {{ value: ['made', 'late'].join(' ') }});\n\
+             var iterator = {{\n\
+                 [Symbol.iterator]() {{ return this }},\n\
+                 next() {{ return {{ done: false, value: 0 }} }},\n\
+                 return() {{ holder = null; for (let i = 0; i < {garbage}; i++) [i]; return {{}} }},\n\
+             }};\n\
+             for (var x of iterator) holder.f();"
+        ),
         EvalOptions::default(),
     ) else {
         panic!("expected a throw");
@@ -2785,7 +2795,6 @@ fn a_call_entered_inline_returns_to_its_caller_when_its_callee_runs_raw() {
     assert_eq!(result, Ok("24".into()));
 }
 
-#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn many_queued_async_generator_requests_settle_in_order() {
     let limits = EngineLimits {
@@ -2793,6 +2802,9 @@ fn many_queued_async_generator_requests_settle_in_order() {
         ..EngineLimits::default()
     };
     let mut engine = JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     engine
         .eval(
             "async function* numbers() { for (let i = 0; ; i++) yield i; }\n\
