@@ -1879,6 +1879,93 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
     );
 }
 
+// Serves modules from a list of names and sources.
+struct ListLoader(Vec<(&'static str, String)>);
+
+impl crate::api::ModuleLoader for ListLoader {
+    fn resolve(
+        &self,
+        request: crate::api::ModuleRequest<'_>,
+    ) -> Result<crate::api::ResolvedModule, String> {
+        let specifier = request.specifier();
+        let (name, source) = self
+            .0
+            .iter()
+            .find(|(name, _)| *name == specifier)
+            .ok_or_else(|| format!("unknown module {specifier}"))?;
+        Ok(crate::api::ResolvedModule::Source {
+            name: (*name).into(),
+            source: source.clone(),
+        })
+    }
+}
+
+// Runs `main` as a module that `loader` serves imports to, and returns `out` afterwards with
+// the time the module took.
+fn run_module(loader: ListLoader, main: &str) -> (String, std::time::Duration) {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_module_loader(std::sync::Arc::new(loader));
+    let module = EvalOptions {
+        filename: "main.js".into(),
+        module: true,
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    engine.eval(main, module).unwrap();
+    let elapsed = start.elapsed();
+    let out = engine
+        .eval_to_string("globalThis.out", EvalOptions::default())
+        .unwrap();
+    (out, elapsed)
+}
+
+#[test]
+fn module_namespaces_list_exports_in_order_without_ambiguous_names() {
+    let loader = ListLoader(vec![
+        (
+            "a",
+            "export const z = 1, B = 2, a10 = 3, a9 = 4;
+             export default 'da';
+             export { z as renamed };
+             export { onlyB as fromB } from 'b';
+             export * from 'b';
+             export * from 'c';
+             import * as self from 'a';
+             globalThis.selfKeys = Object.keys(self).join();"
+                .into(),
+        ),
+        (
+            "b",
+            "export const shared = 'b', onlyB = 'b'; export default 'db';".into(),
+        ),
+        ("c", "export const shared = 'c', onlyC = 'c';".into()),
+    ]);
+    let main = "import * as ns from 'a';
+        globalThis.out = [Object.keys(ns).join(), selfKeys === Object.keys(ns).join(),
+            ns.renamed, ns.fromB, ns.onlyB, ns.onlyC, 'shared' in ns, ns.default].join('|');";
+    assert_eq!(
+        run_module(loader, main).0,
+        "B,a10,a9,default,fromB,onlyB,onlyC,renamed,z|true|1|b|b|c|false|da"
+    );
+}
+
+// Stress builds collect at each allocation, which this timing would measure instead.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn a_module_with_many_exports_links_in_one_pass() {
+    let names: Vec<String> = (0..40_000).map(|i| format!("x as e{i}")).collect();
+    let big = format!(
+        "let x = 1; export {{ {} }};
+         import * as self from 'big';
+         globalThis.out = Object.keys(self).length;",
+        names.join(", ")
+    );
+    let (out, elapsed) = run_module(ListLoader(vec![("big", big)]), "import 'big';");
+    assert_eq!(out, "40000");
+    // Searching the export table for each name took seconds here.
+    assert!(elapsed.as_secs() < 3, "{elapsed:?}");
+}
+
 #[test]
 fn deferred_imports_share_a_namespace_without_running_its_body() {
     use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};

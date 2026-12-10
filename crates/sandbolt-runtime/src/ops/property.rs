@@ -472,11 +472,12 @@ fn module_namespace(heap: &Heap, id: ObjId) -> Option<&crate::vm::ModuleRecord> 
 }
 
 fn namespace_binding(heap: &Heap, module: ModId, key: PropKey) -> Option<VarRefId> {
-    heap.modules
-        .get(module)?
-        .namespace_bindings
-        .iter()
-        .find_map(|&(name, cell)| (name == key).then_some(cell))
+    let module = heap.modules.get(module)?;
+    let bindings = &module.namespace_bindings;
+    let row = module
+        .namespace_index
+        .find(key, |row| bindings[row].0 == key)?;
+    Some(bindings[row].1)
 }
 
 fn deferred_export_key(key: PropKey) -> bool {

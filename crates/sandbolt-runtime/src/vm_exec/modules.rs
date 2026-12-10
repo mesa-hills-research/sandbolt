@@ -22,13 +22,15 @@ use crate::object::{
     ObjectKind, TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
+use crate::payloads::{KeyIndex, KeySet};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::*;
 use crate::vm::{
-    ModuleExport, ModuleImport, ModuleRecord, ModuleRequest, ModuleStatus, VarRef, VarRefState,
+    ExportIndex, ModuleExport, ModuleImport, ModuleRecord, ModuleRequest, ModuleStatus, VarRef,
+    VarRefState,
 };
 
 use super::{compiled, define_flags, load, utf16_lossy, well_known};
@@ -623,6 +625,7 @@ fn link(ctx: &mut ExecCtx<'_, '_>, root: ModId) -> JsResult<()> {
         if result.is_err() {
             module.dependencies.clear();
             module.namespace_bindings.clear();
+            module.namespace_index = KeyIndex::default();
             let code = module.code;
             for index in 0..module.imports.len() {
                 let slot = module.imports[index].slot;
@@ -787,17 +790,20 @@ fn resolve_export(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
     name: PropKey,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
-    if visited.contains(&(id, name)) {
+    if !ctx.allocate(|rt| visited.insert(&rt.heap.ledger, (id, name)))? {
         return Ok(Resolution::Missing);
     }
-    ctx.allocate(|rt| visited.push(&rt.heap.ledger, (id, name)))?;
-    let len = record(ctx, id).export_bindings.len();
-    for index in 0..len {
-        let module = record(ctx, id);
-        match module.export_bindings[index] {
-            ModuleExport::Local { name: key, slot } if key == name => {
+    index_exports(ctx, id)?;
+    let module = record(ctx, id);
+    let index = module.export_index.as_ref().unwrap();
+    let row = index
+        .names
+        .find(name, |row| module.export_bindings[row].name() == Some(name));
+    if let Some(row) = row {
+        match module.export_bindings[row] {
+            ModuleExport::Local { slot, .. } => {
                 if let ValueKind::VarRef(cell) = module.exports[slot].decode() {
                     return Ok(Resolution::Binding(cell));
                 }
@@ -814,24 +820,26 @@ fn resolve_export(
                 return Ok(Resolution::Missing);
             }
             ModuleExport::Indirect {
-                name: key,
                 dependency,
                 import_name,
-            } if key == name => {
+                ..
+            } => {
                 let target = module.dependencies[dependency];
                 return resolve_from(ctx, target, import_name, visited);
             }
-            _ => {}
+            ModuleExport::Star(_) => unreachable!(),
         }
     }
     if name == Atom::get("default") {
         return Ok(Resolution::Missing);
     }
     let mut found = Resolution::Missing;
-    for index in 0..len {
+    let stars = module.export_index.as_ref().unwrap().stars.len();
+    for star in 0..stars {
         let module = record(ctx, id);
-        let ModuleExport::Star(dependency) = module.export_bindings[index] else {
-            continue;
+        let row = module.export_index.as_ref().unwrap().stars[star];
+        let ModuleExport::Star(dependency) = module.export_bindings[row] else {
+            unreachable!()
         };
         let target = module.dependencies[dependency];
         let other = resolve_from(ctx, target, Some(name), visited)?;
@@ -847,11 +855,42 @@ fn resolve_export(
     Ok(found)
 }
 
+/// Indexes the names and `export *` rows of a module's exports, once, so resolving a name
+/// doesn't search them.
+fn index_exports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
+    if record(ctx, id).export_index.is_some() {
+        return Ok(());
+    }
+    let index = ctx.allocate(|rt| {
+        let bindings = &rt.heap.modules.get(id).unwrap().export_bindings;
+        let mut index = ExportIndex {
+            names: KeyIndex::default(),
+            stars: TrackedVec::new(),
+        };
+        for (row, binding) in bindings.iter().enumerate() {
+            if let Some(name) = binding.name() {
+                if index
+                    .names
+                    .find(name, |row| bindings[row].name() == Some(name))
+                    .is_none()
+                {
+                    index.names.insert(&rt.heap.ledger, name, row)?;
+                }
+            } else {
+                index.stars.push(&rt.heap.ledger, row)?;
+            }
+        }
+        Ok(index)
+    })?;
+    record_mut(ctx, id).export_index = Some(index);
+    Ok(())
+}
+
 fn resolve_from(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
     name: Option<PropKey>,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
     if let Some(name) = name {
         with_graph_depth(ctx, |ctx| resolve_export(ctx, id, name, visited))
@@ -865,7 +904,7 @@ fn resolve_import(
     id: ModId,
     name: Option<PropKey>,
     phase: ImportPhase,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
     match phase {
         ImportPhase::Evaluation => resolve_from(ctx, id, name, visited),
@@ -885,7 +924,7 @@ fn require_export(
     name: Option<PropKey>,
     phase: ImportPhase,
 ) -> JsResult<VarRefId> {
-    match resolve_import(ctx, id, name, phase, &mut TrackedVec::new())? {
+    match resolve_import(ctx, id, name, phase, &mut KeySet::new())? {
         Resolution::Binding(id) => Ok(id),
         error => {
             let name = atom_text(ctx, name.unwrap())?;
@@ -930,7 +969,7 @@ fn link_imports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
 fn export_names(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
-    names: &mut TrackedVec<PropKey>,
+    names: &mut KeySet,
     seen: &mut TrackedVec<ModId>,
     star: bool,
 ) -> JsResult<()> {
@@ -939,11 +978,12 @@ fn export_names(
     }
     ctx.allocate(|rt| seen.push(&rt.heap.ledger, id))?;
     for index in 0..record(ctx, id).export_bindings.len() {
+        ctx.tick_interrupt(1)?;
         let module = record(ctx, id);
         match module.export_bindings[index] {
             ModuleExport::Local { name, .. } | ModuleExport::Indirect { name, .. } => {
-                if (!star || name != Atom::get("default")) && !names.contains(&name) {
-                    ctx.allocate(|rt| names.push(&rt.heap.ledger, name))?;
+                if !star || name != Atom::get("default") {
+                    ctx.allocate(|rt| names.insert(&rt.heap.ledger, name))?;
                 }
             }
             ModuleExport::Star(dependency) => {
@@ -956,13 +996,14 @@ fn export_names(
 }
 
 fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
-    let mut names = TrackedVec::new();
+    let mut names = KeySet::new();
     export_names(ctx, id, &mut names, &mut TrackedVec::new(), false)?;
+    let names = names.into_keys();
     let mut sorted = TrackedVec::new();
     ctx.allocate(|rt| sorted.try_reserve_exact(&rt.heap.ledger, names.len()))?;
     for &name in names.iter() {
-        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut TrackedVec::new())?
-        {
+        ctx.tick_interrupt(1)?;
+        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut KeySet::new())? {
             let key = convert::key_value(ctx, name)?;
             let ValueKind::String(key) = ctx.get(key).decode() else {
                 unreachable!()
@@ -974,11 +1015,18 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         ctx.heap().string_units(a).cmp(ctx.heap().string_units(b))
     });
     ctx.allocate(|rt| {
-        let names = &mut rt.heap.modules.write(id).unwrap().namespace_bindings;
-        names.try_reserve_exact(&rt.heap.ledger, sorted.len())?;
-        for &(_, key, binding) in sorted.iter() {
-            names.push_reserved((key, binding));
+        let mut index = KeyIndex::default();
+        for (row, &(_, key, _)) in sorted.iter().enumerate() {
+            index.insert(&rt.heap.ledger, key, row)?;
         }
+        let module = rt.heap.modules.write(id).unwrap();
+        module
+            .namespace_bindings
+            .try_reserve_exact(&rt.heap.ledger, sorted.len())?;
+        for &(_, key, binding) in sorted.iter() {
+            module.namespace_bindings.push_reserved((key, binding));
+        }
+        module.namespace_index = index;
         Ok(())
     })
 }
