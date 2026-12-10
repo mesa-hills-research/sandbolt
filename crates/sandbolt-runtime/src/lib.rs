@@ -163,18 +163,31 @@ pub enum EngineError {
     /// The engine's state can't be trusted after a panic partway through
     /// its work, so every later call on the same [`Engine`] returns this
     /// error again and runs nothing. The only promise left is that the
-    /// engine can be dropped. A panic in the host's own code, such as a host
-    /// function, the clock or a module loader, still resumes in the host and
-    /// leaves the engine usable, as does one that began in engine code the
-    /// host code called, such as a script run by [`Scope::call`] inside a
-    /// host function.
+    /// engine can be dropped. Host code that was running at the time, such
+    /// as a host function whose [`Scope::call`] ran into the panic, gets the
+    /// interrupted error from the [`Scope`] method, and the call returns
+    /// this error once that host code returns.
     ///
-    /// A build with `panic = "abort"` aborts at the panic instead, and so
-    /// does WebAssembly without unwinding, such as wasm32-unknown-unknown,
-    /// where a panic traps.
+    /// A panic in the host's own code, such as a host function, a
+    /// conversion of the host's type, the clock, a module loader or a
+    /// `Drop` of a host value, isn't this error. It resumes in the host with
+    /// its own payload and leaves the engine usable.
+    ///
+    /// Some panics can't become this error:
+    ///
+    /// - A panic in a [`Scope`] method that can't fail, such as
+    ///   [`Scope::as_f64`], unwinds into the host code that called it, as
+    ///   the host's own.
+    /// - A `Drop` that panics while its thread is already unwinding aborts
+    ///   the process, as Rust defines.
+    /// - A build with `panic = "abort"` aborts at the panic, and so does
+    ///   WebAssembly without unwinding, such as wasm32-unknown-unknown,
+    ///   where a panic traps.
     ///
     /// [`Engine`]: crate::embed::Engine
+    /// [`Scope`]: crate::embed::Scope
     /// [`Scope::call`]: crate::embed::Scope::call
+    /// [`Scope::as_f64`]: crate::embed::Scope::as_f64
     Internal {
         /// The panic's message.
         message: String,

@@ -15,11 +15,12 @@ use crate::embed::ModuleLoader;
 ///
 /// A panic inside the engine is a bug in Sandbolt, and it poisons the
 /// engine. The call returns [`EngineError::Internal`] with the panic's
-/// message, and so does every later call, without running anything. The
-/// setters do nothing on a poisoned engine, so it keeps the state, clock
-/// and callbacks it had, and the only promise left is that it can be
-/// dropped. A panic in host code still resumes in the host and leaves the
-/// engine usable.
+/// message, and so does every later call, without running anything. A
+/// [`Scope`] method that runs into it returns the interrupted error to the
+/// host code that called it. The setters do nothing on a poisoned engine,
+/// so it keeps the state, clock and callbacks it had, and the only promise
+/// left is that it can be dropped. A panic in host code still resumes in
+/// the host with its own payload and leaves the engine usable.
 pub struct Engine(pub(crate) api::JsEngine);
 
 impl Engine {

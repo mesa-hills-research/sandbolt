@@ -84,7 +84,7 @@ On wasm32-unknown-unknown the standard library has no clock, so an engine there 
 - `Atomics.wait` throws a TypeError, since no other thread could wake it.
 - `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
 - Date uses UTC unless the builder sets `time_zone`.
-- A panic aborts, so a panic in a host callback traps the instance instead of stopping the script.
+- A panic aborts, so a panic in a host callback traps the instance instead of stopping the script, and a panic in the engine traps it instead of returning `EngineError::Internal`.
 - There is no helper-thread fallback, so source that nests deeper than `native_stack_limit` allows gets a RangeError. With debug assertions on, the limit defaults to 576 KiB, since wasm frames also take the stack of the JavaScript engine running the module.
 
 ## Exceptions
@@ -152,6 +152,30 @@ fn main() -> Result<(), EngineError> {
     Ok(())
 }
 ```
+
+## Panics
+
+A panic inside the engine is a bug in Sandbolt. The call returns `EngineError::Internal` with the panic's message instead of unwinding into the host, so please report it with the message and, if you can, the script. The engine is poisoned. Every later call returns the same error and runs nothing, and its setters change nothing. The only promise left is that it can be dropped.
+
+```rust
+use sandbolt::{Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    if let Err(EngineError::Internal { message }) = engine.run("1 + 1") {
+        eprintln!("internal error in Sandbolt: {message}");
+        engine = Engine::new()?;
+    }
+    assert_eq!(engine.eval::<f64>("1 + 1")?, 2.0);
+    Ok(())
+}
+```
+
+Host code that was running at the time, such as a host function whose `Scope::call` ran into the panic, gets the interrupted error from the `Scope` method, and anything more it asks of the engine fails the same way. The call returns `EngineError::Internal` once that host code returns.
+
+A panic in the host's own code is the host's. That covers a host function, a conversion of the host's own type, the clock, a module loader, the console sink and the `Drop` of a host value. It resumes in the host with its own payload once the engine has unwound, so the host's own `catch_unwind` sees what it threw, and the engine stays usable.
+
+Some panics can't become the error. A `Scope` method that can't fail, such as `as_f64`, has nowhere to return it, so a panic in one unwinds into the host code that called it. A `Drop` that panics while its thread is already unwinding aborts, as Rust defines. A build with `panic = "abort"` aborts at the panic, and WebAssembly without unwinding traps.
 
 ## Calling Rust from JavaScript
 
