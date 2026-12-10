@@ -83,6 +83,10 @@ The engine finds keys through hash tables, such as an object's properties, the e
 
 `random_seed` never seeds hashing, since tests often fix it and `Math.random`'s numbers reveal it.
 
+## How tables hash
+
+An object whose property keys are all integers below 2^30, in one aligned block the size of its hash table, gives each key a bucket of its own, so those keys never collide. Other keys hash under the seed with splitmix64's finalizer, and the runtime's tables search them by linear probing. That hash mixes well, but it isn't a family with a proven bound. The cheap families that have one, such as multiply-shift, cluster badly under linear probing (Pătrașcu and Thorup, "On the k-Independence Required by Linear Probing and Minwise Independence", ICALP 2010). A collision costs only time, never a wrong result, and a deadline bounds that time. Scripts never see the hash. A host that needs a particular hash for its own data can give scripts one through `define_function`.
+
 ## WebAssembly
 
 On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:
