@@ -187,10 +187,11 @@ struct NamedGroup {
 }
 
 /// The named groups so far, found by name in constant time. Open addressing
-/// over the distinct names holds the latest group with each name, 0 marking
-/// a free slot, and each group links to the one before it with its name.
+/// over the distinct names holds the latest group with each name and its
+/// name's hash, a capture of 0 marking a free slot, and each group links to
+/// the one before it with its name.
 struct NameIndex {
-    slots: Vec<u16>,
+    slots: Vec<(u32, u16)>,
     distinct: usize,
     /// By capture number, with the capture of the previous group of the
     /// same name, 0 for none.
@@ -208,34 +209,39 @@ impl NameIndex {
         }
     }
 
-    /// The slot where the search for `name` starts. The hash takes the
-    /// name's length before its bytes, eight at a time, under the
-    /// compile's seed.
-    fn start(&self, name: &[u8]) -> usize {
-        let mut state = mix64(self.seed ^ name.len() as u64);
+    /// The hash of `name` under the compile's seed. It mixes the name eight
+    /// bytes at a time, with the length in the top byte of the last word,
+    /// which the name's last bytes never reach, so a name of seven bytes or
+    /// fewer takes one mix.
+    fn hash(&self, name: &[u8]) -> u32 {
+        let mut state = self.seed;
         let (words, tail) = name.as_chunks::<8>();
         for word in words {
             state = mix64(state ^ u64::from_le_bytes(*word));
         }
         let mut last = [0; 8];
         last[..tail.len()].copy_from_slice(tail);
-        state = mix64(state ^ u64::from_le_bytes(last));
-        state as usize & (self.slots.len() - 1)
+        last[7] = name.len() as u8;
+        (mix64(state ^ u64::from_le_bytes(last)) >> 32) as u32
     }
 
     fn name<'a>(&self, names: &'a [u8], capture: u16) -> &'a [u8] {
         name_at(names, self.groups[usize::from(capture)].0.name as usize)
     }
 
-    /// The slot that holds `name`, or the free slot where it would go.
-    fn slot(&self, names: &[u8], name: &[u8]) -> usize {
+    /// The slot that holds `name`, whose hash is `hash`, or the free slot
+    /// where it would go.
+    fn slot(&self, names: &[u8], name: &[u8], hash: u32) -> usize {
         let mask = self.slots.len() - 1;
-        let mut i = self.start(name);
-        while self.slots[i] != 0 && self.name(names, self.slots[i]) != name {
+        let mut i = hash as usize & mask;
+        loop {
+            let (held, capture) = self.slots[i];
+            if capture == 0 || (held == hash && self.name(names, capture) == name) {
+                return i;
+            }
             crate::hash::count_probe();
             i = (i + 1) & mask;
         }
-        i
     }
 
     /// The latest group named `name`.
@@ -243,7 +249,7 @@ impl NameIndex {
         if self.slots.is_empty() {
             return None;
         }
-        let capture = self.slots[self.slot(names, name)];
+        let capture = self.slots[self.slot(names, name, self.hash(name))].1;
         (capture != 0).then(|| self.groups[usize::from(capture)].0)
     }
 
@@ -268,21 +274,27 @@ impl NameIndex {
             let mut slots = Vec::new();
             let size = (self.slots.len() * 2).max(16);
             budget.reserve(&mut slots, size)?;
-            slots.resize(size, 0);
+            slots.resize(size, (0, 0));
             let old = std::mem::replace(&mut self.slots, slots);
-            for &latest in old.iter().filter(|&&latest| latest != 0) {
-                let i = self.slot(names, self.name(names, latest));
-                self.slots[i] = latest;
+            let mask = size - 1;
+            for &(hash, latest) in old.iter().filter(|&&(_, latest)| latest != 0) {
+                let mut i = hash as usize & mask;
+                while self.slots[i].1 != 0 {
+                    i = (i + 1) & mask;
+                }
+                self.slots[i] = (hash, latest);
             }
             budget.free(old);
         }
-        let i = self.slot(names, name_at(names, group.name as usize));
-        let previous = self.slots[i];
+        let name = name_at(names, group.name as usize);
+        let hash = self.hash(name);
+        let i = self.slot(names, name, hash);
+        let previous = self.slots[i].1;
         if previous == 0 {
             self.distinct += 1;
         }
         self.groups[capture] = (group, previous);
-        self.slots[i] = group.capture;
+        self.slots[i] = (hash, group.capture);
         Ok(())
     }
 

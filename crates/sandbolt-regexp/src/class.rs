@@ -159,24 +159,32 @@ pub(crate) struct Strings {
     heads: Vec<Option<usize>>,
     entries: Vec<Sequence>,
     count: usize,
-    /// Each string's entry plus one, by its seeded hash, with linear probing
+    /// Each string's seeded hash and its entry plus one, with linear probing
     /// and at most half full.
-    index: Vec<u32>,
+    index: Vec<(u32, u32)>,
 }
 
 impl Strings {
-    /// The hash of `points` under the compile's `seed`, with the length
-    /// mixed in before the points.
+    /// The hash of `points` under the compile's `seed`. It mixes two points
+    /// a word, with the length in the top 11 bits of the last word, which
+    /// code points below 2^21 never reach, so a string of one or two points
+    /// takes one mix.
     fn hash(seed: u64, points: &[u32]) -> u32 {
-        let mut state = mix64(seed ^ points.len() as u64);
-        let (pairs, last) = points.as_chunks::<2>();
-        for &[a, b] in pairs {
-            state = mix64(state ^ u64::from(a) ^ (u64::from(b) << 32));
+        let mut state = seed;
+        let mut rest = points;
+        while let [a, b, more @ ..] = rest
+            && !more.is_empty()
+        {
+            state = mix64(state ^ u64::from(*a) ^ (u64::from(*b) << 32));
+            rest = more;
         }
-        if let [last] = last {
-            state = mix64(state ^ u64::from(*last));
-        }
-        (state >> 32) as u32
+        let last = match *rest {
+            [a, b] => u64::from(a) | (u64::from(b) << 32),
+            [a] => u64::from(a),
+            _ => 0,
+        };
+        let length = (points.len() as u64) << 53;
+        (mix64(state ^ last ^ length) >> 32) as u32
     }
 
     /// libregexp's hash, which orders the strings.
@@ -191,39 +199,42 @@ impl Strings {
         (order >> (32 - self.heads.len().ilog2())) as usize
     }
 
-    fn find(&self, points: &[u32], hash: u32) -> bool {
-        if self.count == 0 {
-            return false;
+    /// Finds `points`, whose hash is `hash`, or gives the empty slot where
+    /// they would go, if the index has any.
+    fn find(&self, points: &[u32], hash: u32) -> std::result::Result<(), Option<usize>> {
+        if self.index.is_empty() {
+            return Err(None);
         }
         let mask = self.index.len() - 1;
         let mut slot = hash as usize & mask;
-        while let Some(index) = self.index[slot].checked_sub(1) {
-            crate::hash::count_probe();
-            let entry = &self.entries[index as usize];
-            if hash == entry.hash && points == entry.points {
-                return true;
+        loop {
+            let (held, entry) = self.index[slot];
+            let Some(entry) = entry.checked_sub(1) else {
+                return Err(Some(slot));
+            };
+            if held == hash && points == self.entries[entry as usize].points {
+                return Ok(());
             }
+            crate::hash::count_probe();
             slot = (slot + 1) & mask;
         }
-        false
     }
 
     fn contains(&self, seed: u64, points: &[u32]) -> bool {
-        self.find(points, Self::hash(seed, points))
+        self.find(points, Self::hash(seed, points)).is_ok()
     }
 
-    fn place(index: &mut [u32], hash: u32, entry: usize) {
+    fn place(index: &mut [(u32, u32)], hash: u32, entry: u32) {
         let mask = index.len() - 1;
         let mut slot = hash as usize & mask;
-        while index[slot] != 0 {
+        while index[slot].1 != 0 {
             slot = (slot + 1) & mask;
         }
-        index[slot] = entry as u32 + 1;
+        index[slot] = (hash, entry);
     }
 
-    /// Builds the index again with room for `room` strings, from the
-    /// strings in the chains.
-    fn reindex(&mut self, budget: &mut Budget<'_>, room: usize) -> Result<()> {
+    /// An empty index with room for `room` strings.
+    fn empty_index(budget: &mut Budget<'_>, room: usize) -> Result<Vec<(u32, u32)>> {
         let size = room
             .checked_mul(2)
             .ok_or(RegExpError::OutOfMemory)?
@@ -231,12 +242,29 @@ impl Strings {
             .max(16);
         let mut index = Vec::new();
         budget.reserve(&mut index, size)?;
-        index.resize(size, 0);
-        budget.steps(size + self.count)?;
+        index.resize(size, (0, 0));
+        budget.steps(size)?;
+        Ok(index)
+    }
+
+    /// Doubles the index, moving what it holds.
+    fn grow_index(&mut self, budget: &mut Budget<'_>) -> Result<()> {
+        let mut index = Self::empty_index(budget, self.index.len().max(8))?;
+        for &(hash, entry) in self.index.iter().filter(|&&(_, entry)| entry != 0) {
+            Self::place(&mut index, hash, entry);
+        }
+        budget.free(std::mem::replace(&mut self.index, index));
+        Ok(())
+    }
+
+    /// Builds the index again from the strings in the chains.
+    fn reindex(&mut self, budget: &mut Budget<'_>) -> Result<()> {
+        let mut index = Self::empty_index(budget, self.count)?;
+        budget.steps(self.count)?;
         for &head in &self.heads {
             let mut i = head;
             while let Some(entry) = i {
-                Self::place(&mut index, self.entries[entry].hash, entry);
+                Self::place(&mut index, self.entries[entry].hash, entry as u32 + 1);
                 i = self.entries[entry].next;
             }
         }
@@ -247,9 +275,9 @@ impl Strings {
     fn add(&mut self, budget: &mut Budget<'_>, points: &[u32]) -> Result<()> {
         budget.steps(points.len() + 1)?;
         let hash = Self::hash(budget.hash_seed(), points);
-        if self.find(points, hash) {
+        let Err(mut slot) = self.find(points, hash) else {
             return Ok(());
-        }
+        };
         if self.count == self.heads.len() {
             let mut heads = Vec::new();
             let count = (self.heads.len() * 2).max(16);
@@ -268,7 +296,8 @@ impl Strings {
             budget.free(old);
         }
         if (self.count + 1) * 2 > self.index.len() {
-            self.reindex(budget, self.count + 1)?;
+            self.grow_index(budget)?;
+            slot = None;
         }
         let order = Self::order(points);
         let bucket = self.bucket(order);
@@ -285,7 +314,10 @@ impl Strings {
             },
         )?;
         self.heads[bucket] = Some(index);
-        Self::place(&mut self.index, hash, index);
+        match slot {
+            Some(slot) => self.index[slot] = (hash, index as u32 + 1),
+            None => Self::place(&mut self.index, hash, index as u32 + 1),
+        }
         self.count += 1;
         Ok(())
     }
@@ -310,7 +342,7 @@ impl Strings {
                 }
             }
         }
-        self.reindex(budget, self.count)
+        self.reindex(budget)
     }
 
     fn free(self, budget: &mut Budget<'_>) {
