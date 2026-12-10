@@ -192,7 +192,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Promises
 
-Each call into the engine ends by running the jobs it left, such as promise reactions. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
+Each call into the engine ends by running the jobs it left, such as promise reactions. A rejected promise that nothing handled by then becomes the call's `EngineError::Thrown`, so an async function that throws can't fail unseen. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
 
 ```rust
 use sandbolt::{Engine, EngineError, EvalOptions};

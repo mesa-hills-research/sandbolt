@@ -23,7 +23,8 @@ use super::{Engine, EngineError, JsError, JsResult, Scope};
 /// use sandbolt_runtime::embed::{Engine, EvalOptions, PromiseState};
 ///
 /// let mut engine = Engine::new().unwrap();
-/// let state = engine.eval_with("Promise.reject(7)", EvalOptions::default(), |scope, promise| {
+/// let source = "const failed = Promise.reject(7); failed.catch(() => {}); failed";
+/// let state = engine.eval_with(source, EvalOptions::default(), |scope, promise| {
 ///     Ok(match scope.promise_state(promise)? {
 ///         PromiseState::Rejected(reason) => scope.from_js::<u8>(reason)?,
 ///         _ => 0,
@@ -306,16 +307,20 @@ impl<'s> Scope<'s> {
     /// Rejects a promise now with `reason`.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, PromiseState};
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// engine.scope(|scope| {
+    /// let resolver = engine.scope(|scope| {
     ///     let (promise, resolver) = scope.new_promise()?;
-    ///     let error = scope.new_error("not found")?;
-    ///     scope.reject(resolver, error)?;
-    ///     assert!(matches!(scope.promise_state(promise)?, PromiseState::Rejected(_)));
-    ///     Ok(())
+    ///     scope.define_global("lookup", promise)?;
+    ///     Ok(resolver)
     /// }).unwrap();
+    /// engine.eval("lookup.catch(e => globalThis.why = e.message)", EvalOptions::default()).unwrap();
+    /// engine.scope(|scope| {
+    ///     let error = scope.new_error("not found")?;
+    ///     scope.reject(resolver, error)
+    /// }).unwrap();
+    /// assert_eq!(engine.eval_to_string("why", EvalOptions::default()).unwrap(), "not found");
     /// ```
     pub fn reject(&mut self, resolver: PromiseResolver, reason: impl IntoJs<'s>) -> JsResult<()> {
         self.settle(resolver, reason, true)

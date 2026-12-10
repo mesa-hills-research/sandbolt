@@ -649,9 +649,16 @@ impl JsEngine {
         })
     }
 
+    /// Runs jobs until none is left, then reports a rejection nothing
+    /// handled.
+    fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
+        let drained = self.run_jobs_dry();
+        self.report_rejection(drained)
+    }
+
     /// Applies queued promise settlements and runs jobs until neither is
     /// left, then checks modules evaluated by the jobs.
-    fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
+    fn run_jobs_dry(&mut self) -> Result<(), EvalFailure> {
         let realm = self.default_realm();
         loop {
             let applied = RootScope::new(&mut self.runtime, realm)
@@ -747,8 +754,11 @@ impl JsEngine {
         let adopted = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
             let value = scope.load_persistent(promise)?;
             let id = scope.0.get(value).as_object();
-            if id.is_some_and(|id| matches!(scope.0.heap().object(id).data, ObjectData::Promise(_)))
+            if let Some(id) = id
+                && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
             {
+                // The host handles a rejection of the promise it awaits.
+                crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
                 return Ok(None);
             }
             let ctx = &mut scope.0;
@@ -759,6 +769,8 @@ impl JsEngine {
             let made =
                 crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
             let made = made.map_err(ScopedError)?;
+            let id = scope.0.object_id(made).map_err(ScopedError)?;
+            crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
             scope.persist(made).map(Some)
         });
         match adopted {

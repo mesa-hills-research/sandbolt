@@ -771,8 +771,11 @@ pub struct Runtime {
     pub(crate) job_queue: TrackedVec<Job>,
     /// Whether each host call ends by running the jobs it left.
     pub(crate) auto_jobs: bool,
-    #[cfg(feature = "internal")]
+    /// Rejected promises that nothing handled yet, while the engine tracks
+    /// them.
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
+    /// Whether the jobs running dry report a tracked rejection.
+    pub(crate) report_rejections: bool,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
@@ -837,8 +840,8 @@ impl Runtime {
             adapters: Default::default(),
             job_queue: TrackedVec::new(),
             auto_jobs: false,
-            #[cfg(feature = "internal")]
             unhandled_rejections: None,
+            report_rejections: false,
             async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),

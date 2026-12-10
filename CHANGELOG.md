@@ -16,6 +16,7 @@
 - A `ModuleLoader` names a module with `resolve(specifier, referrer)`, which returns the specifier unless overridden, and supplies it with `load(name, module_type)`, which the engine calls once per name and `type` attribute. `load` returns a `ModuleSource` made by `js`, `json`, `text`, `bytes`, `host` for exports made from Rust values, or `source_object` for a module with only a source phase. These replace `ResolvedModule`, `SyntheticModule` and `ModuleRequest`, and a closure from a name to a `ModuleSource` is a loader too. `EngineBuilder::module_loader` replaces `set_module_loader`. An import with a `type` attribute throws a TypeError unless the loader supplies that type, so such an import never runs code.
 - `Engine::await_promise::<T>(promise)` reads a promise's value as `T`, and `PromiseFuture::wait` blocks the thread until it settles, so a host needs no executor. The future still works with `.await` on any executor. `await_promise_with(promise, read)` lends a scope, as `await_promise(promise, read)` did, and `PromiseFuture` takes the value's type as its first parameter. `PromiseState` is `#[non_exhaustive]`.
 - Each call into the engine ends by running the jobs it left, such as promise reactions, as a browser runs microtasks when a task ends. `EngineBuilder::auto_jobs(false)` leaves them to `run_jobs`, as before. `run_jobs` still delivers settlements that resolvers made on other threads and `Atomics.waitAsync` results between calls.
+- A rejected promise that nothing handled when the jobs run dry is an error, `EngineError::Thrown`, from the call that ran them, once. A promise the host awaits counts as handled. `EngineBuilder::report_unhandled_rejections(false)` lets such rejections pass, for a host that tracks them itself.
 
 ### WebAssembly
 
@@ -30,6 +31,7 @@
 
 - Evaluating a module under a name the engine already holds returns `EngineError::Failed` and runs nothing, and imports of the name keep giving the first module. It used to return success with the first module in place, so a second unnamed module, changed source or a fix for a module that threw never ran. A module that fails to parse or link leaves its name free.
 - The loader supplies each module once per engine. It used to be asked for a module's source again for every module that imported it.
+- An async function that throws, a throw inside a `.then` callback and `Promise.reject` with no handler fail the call. They used to return success, so a script's error was lost.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 
 ## 0.2.0 (2026-12-02)

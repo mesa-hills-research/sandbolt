@@ -915,7 +915,11 @@ fn persist<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Persistent>
 #[test]
 fn a_scope_settles_promises_as_resolving_functions_do() {
     let source = "({ then(ok) { ok('adopted'); } })";
-    let mut engine = Engine::new().unwrap();
+    // The promise resolved with itself rejects with nothing to handle it.
+    let mut engine = Engine::builder()
+        .report_unhandled_rejections(false)
+        .build()
+        .unwrap();
     let promises = engine
         .eval_with(source, EvalOptions::default(), |scope, thenable| {
             let (plain, resolver) = scope.new_promise()?;
@@ -1092,9 +1096,11 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
     let plain = engine.eval_with("4", options(), persist).unwrap();
     assert_eq!(engine.await_promise::<f64>(plain).wait(), Ok(4.0));
 
+    // The jobs wait for the future here, so the rejection reaches it.
+    let mut manual = Engine::builder().auto_jobs(false).build().unwrap();
     let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
-    let failing = engine.eval_with(source, options(), persist).unwrap();
-    let error = engine.await_promise::<f64>(failing).wait().unwrap_err();
+    let failing = manual.eval_with(source, options(), persist).unwrap();
+    let error = manual.await_promise::<f64>(failing).wait().unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -1104,6 +1110,15 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
     assert_eq!(
         frames.first().map(|frame| frame.function.as_str()),
         Some("failing")
+    );
+    // Here the call that ran the jobs reports the rejection itself.
+    let Err(early) = engine.eval_with(source, options(), persist) else {
+        panic!("the rejection went unreported")
+    };
+    assert!(
+        matches!(early, EngineError::Thrown(ref exception)
+        if exception.to_string() == "RangeError: too far"),
+        "{early:?}"
     );
 
     let thrown = engine

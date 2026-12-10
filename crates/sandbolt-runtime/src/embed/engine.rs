@@ -336,6 +336,7 @@ pub struct EngineBuilder {
     locale: Option<String>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
     manual_jobs: bool,
+    quiet_rejections: bool,
 }
 
 /// Where `Math.random` draws from.
@@ -448,6 +449,30 @@ impl EngineBuilder {
         self
     }
 
+    /// Sets whether a rejected promise that nothing handled is an error.
+    /// It's on unless set. When the jobs run dry, as a call ends or in
+    /// [`Engine::run_jobs`], the first such rejection becomes that call's
+    /// [`EngineError::Thrown`], once, even when the call had computed a
+    /// value, as a throw late in a script replaces it. A handler attached
+    /// before the jobs run dry handles it, and a promise the host awaits
+    /// counts as handled. Turned off, such rejections pass silently.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let source = "async function main() { throw new Error('boom') } main()";
+    /// let error = engine.eval(source, EvalOptions::default()).unwrap_err();
+    /// assert!(matches!(error, EngineError::Thrown(exception) if exception.message == "boom"));
+    ///
+    /// let mut quiet = Engine::builder().report_unhandled_rejections(false).build().unwrap();
+    /// quiet.eval(source, EvalOptions::default()).unwrap();
+    /// ```
+    pub fn report_unhandled_rejections(mut self, report: bool) -> Self {
+        self.quiet_rejections = !report;
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -484,6 +509,7 @@ impl EngineBuilder {
             engine.set_module_loader(loader);
         }
         engine.set_auto_jobs(!self.manual_jobs);
+        engine.set_report_unhandled_rejections(!self.quiet_rejections);
         Ok(Engine(engine))
     }
 }

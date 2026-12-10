@@ -527,9 +527,12 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
         let (state, clock, calls) = (state.clone(), clock.clone(), calls.clone());
         move |text: &str| hear(text, &state, &clock, &calls, limits)
     };
+    // The prelude reports the failed calls that nothing read, so their
+    // rejections aren't errors of their own.
     let engine = Engine::builder()
         .heap_limit(usize::try_from(limits.heap_bytes).unwrap_or(usize::MAX))
         .stack_limit(usize::try_from(limits.stack_bytes).unwrap_or(usize::MAX))
+        .report_unhandled_rejections(false)
         .build();
     let (ended, heap_bytes) = match engine.and_then(|mut engine| {
         engine.set_interrupt_handler(Some(Box::new(polled)));

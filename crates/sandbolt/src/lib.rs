@@ -54,7 +54,8 @@
 //! ```
 //!
 //! A stop cannot be caught in JavaScript. Each call into the engine ends by
-//! running the jobs it left, such as promise reactions, and
+//! running the jobs it left, such as promise reactions, and a rejected
+//! promise that nothing handled becomes the call's error.
 //! [`Engine::run_jobs`] delivers work that finished between calls. An engine
 //! can move between threads between calls, but cannot be used by two threads
 //! at once. Share its [`InterruptHandle`] to stop a script from another
