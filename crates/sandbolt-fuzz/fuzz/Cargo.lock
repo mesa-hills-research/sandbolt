@@ -77,22 +77,22 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "sandbolt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-runtime",
 ]
 
 [[package]]
 name = "sandbolt-bigint"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "sandbolt-bytecode"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "sandbolt-compiler"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-bytecode",
  "sandbolt-regexp",
@@ -102,11 +102,11 @@ dependencies = [
 
 [[package]]
 name = "sandbolt-dtoa"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "sandbolt-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt",
  "sandbolt-runtime",
@@ -125,21 +125,21 @@ dependencies = [
 
 [[package]]
 name = "sandbolt-intl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-unicode",
 ]
 
 [[package]]
 name = "sandbolt-regexp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-unicode",
 ]
 
 [[package]]
 name = "sandbolt-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-bigint",
  "sandbolt-bytecode",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "sandbolt-syntax"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sandbolt-dtoa",
  "sandbolt-regexp",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "sandbolt-unicode"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "shlex"
