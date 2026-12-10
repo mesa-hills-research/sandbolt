@@ -41,7 +41,7 @@ const ENCODING_START: u16 = 192;
 /// Bytes a loop over raw elements moves between two ticks of the interrupt
 /// counter, a multiple of every element's size. A block is scratch space on
 /// the stack, so a small one costs a short call little to clear.
-const BLOCK: usize = 1024;
+const BLOCK: usize = 256;
 
 /// Counts the ticks of moving `bytes` bytes of elements toward a poll for a
 /// stop, one per 64 bytes, about the time an interpreted loop iteration
@@ -61,20 +61,26 @@ fn tick_element(ctx: &mut ExecCtx<'_, '_>, index: usize) -> JsResult<()> {
     }
 }
 
-/// The units of a string, counting a tick of the interrupt counter for
-/// every `per` units and ending early once a poll says stop, which
+/// The units of a string, counting `weight` ticks of the interrupt counter
+/// for every `every` units and ending early once a poll says stop, which
 /// `stopped` then records.
 fn polled_units<'a>(
     units: impl Iterator<Item = u16> + 'a,
-    per: usize,
+    every: usize,
+    weight: u32,
     interrupts: &'a mut crate::vm::Interrupts,
     stopped: &'a mut bool,
 ) -> impl Iterator<Item = u16> + 'a {
-    units.enumerate().map_while(move |(i, unit)| {
-        if i % per == 0 && interrupts.tick(1) {
-            *stopped = true;
-            return None;
+    let mut left = 0;
+    units.map_while(move |unit| {
+        if left == 0 {
+            left = every;
+            if interrupts.tick(weight) {
+                *stopped = true;
+                return None;
+            }
         }
+        left -= 1;
         Some(unit)
     })
 }
