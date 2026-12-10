@@ -729,22 +729,48 @@ pub(crate) fn for_each_run(
     .map(drop)
 }
 
+/// Does as [`for_each_run`] does, counting toward the next poll from
+/// `since_poll`, the units read since the last one, which it updates. Work
+/// that spans several strings carries its count from one to the next.
+pub(crate) fn for_each_run_counted(
+    strings: &Arena<JsString>,
+    interrupts: &mut Interrupts,
+    id: StrId,
+    since_poll: &mut usize,
+    mut each: impl FnMut(Chunk<'_>),
+) -> AllocResult<()> {
+    walk_runs(strings, interrupts, id, since_poll, |run| {
+        each(run);
+        ControlFlow::Continue(())
+    })
+    .map(drop)
+}
+
 /// Does as [`for_each_run`] does until `each` breaks, and tells whether it
 /// did.
 pub(crate) fn for_each_run_until(
     strings: &Arena<JsString>,
     interrupts: &mut Interrupts,
     id: StrId,
+    each: impl FnMut(Chunk<'_>) -> ControlFlow<()>,
+) -> AllocResult<bool> {
+    walk_runs(strings, interrupts, id, &mut 0, each)
+}
+
+fn walk_runs(
+    strings: &Arena<JsString>,
+    interrupts: &mut Interrupts,
+    id: StrId,
+    since_poll: &mut usize,
     mut each: impl FnMut(Chunk<'_>) -> ControlFlow<()>,
 ) -> AllocResult<bool> {
     enum End {
         Early,
         Stopped,
     }
-    let mut since_poll = 0;
     let walked = try_for_each_chunk(strings, id, &mut |chunk| {
-        if since_poll + chunk.len() < POLL_UNITS {
-            since_poll += chunk.len();
+        if *since_poll + chunk.len() < POLL_UNITS {
+            *since_poll += chunk.len();
             return match each(chunk) {
                 ControlFlow::Continue(()) => Ok(()),
                 ControlFlow::Break(()) => Err(End::Early),
@@ -752,7 +778,7 @@ pub(crate) fn for_each_run_until(
         }
         let mut rest = chunk;
         loop {
-            let room = POLL_UNITS - since_poll;
+            let room = POLL_UNITS - *since_poll;
             let (run, more) = match rest {
                 Chunk::Latin1(bytes) if bytes.len() > room => {
                     let (run, more) = bytes.split_at(room);
@@ -767,9 +793,9 @@ pub(crate) fn for_each_run_until(
             if each(run).is_break() {
                 return Err(End::Early);
             }
-            since_poll += run.len();
-            if since_poll == POLL_UNITS {
-                since_poll = 0;
+            *since_poll += run.len();
+            if *since_poll == POLL_UNITS {
+                *since_poll = 0;
                 if interrupts.poll() {
                     return Err(End::Stopped);
                 }

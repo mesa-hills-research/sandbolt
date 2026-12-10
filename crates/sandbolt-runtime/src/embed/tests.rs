@@ -2196,10 +2196,22 @@ fn copying_a_console_line_polls() {
         "log: ".len() + 2 * 4_000_002 + 1
     );
     // Measuring and copying each of two strings reads 4 million units.
-    let polls = polls.load(Ordering::Relaxed);
     assert!(
-        polls >= 4 * 4_000_000 / crate::string::POLL_UNITS,
-        "{polls} polls"
+        polls.load(Ordering::Relaxed) >= 4 * 4_000_000 / crate::string::POLL_UNITS,
+        "{polls:?} polls"
+    );
+    // Many arguments each shorter than a poll's worth count together.
+    polls.store(0, Ordering::Relaxed);
+    engine
+        .run("console.log.apply(null, new Array(200).fill(long.slice(0, 30000)))")
+        .unwrap();
+    assert_eq!(
+        lines.lock().unwrap()[1].len(),
+        "log: ".len() + 200 * 30_001 + 199
+    );
+    assert!(
+        polls.load(Ordering::Relaxed) >= 2 * 200 * 30_000 / crate::string::POLL_UNITS - 1,
+        "{polls:?} polls"
     );
 }
 

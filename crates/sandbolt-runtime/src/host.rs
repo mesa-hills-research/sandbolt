@@ -76,7 +76,7 @@ use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
@@ -92,28 +92,69 @@ pub(crate) struct Adapters {
 }
 
 /// Text for a host callback, charged to the heap while it lives. It grows
-/// as a heap buffer does, so many short pieces copy it a few times only.
+/// as a heap buffer does, so many short pieces copy it a few times only. It
+/// is UTF-8 as it is written, so the host reads it with no further pass,
+/// and its pieces count toward one poll interval between them.
 #[derive(Default)]
-pub(crate) struct ChargedText(TrackedVec<u8>);
+pub(crate) struct ChargedText {
+    text: String,
+    charge: Option<HeapCharge>,
+    since_poll: usize,
+}
 
 impl ChargedText {
     /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate,
-    /// and polls for a stop as it copies.
+    /// and polls for a stop as it reads it.
     pub(crate) fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
-        let bytes = ctx.utf8_len_bound(id)?;
-        ctx.allocate(|runtime| self.0.try_reserve(&runtime.heap.ledger, bytes))?;
-        ctx.push_utf8_lossy(id, &mut self.0)
+        let bytes = ctx.utf8_len_bound_counted(id, &mut self.since_poll)?;
+        self.reserve(ctx, bytes)?;
+        ctx.push_utf8_lossy(id, &mut self.text, &mut self.since_poll)
     }
 
     pub(crate) fn push_str(&mut self, ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<()> {
-        ctx.allocate(|runtime| {
-            self.0
-                .extend_from_slice(&runtime.heap.ledger, text.as_bytes())
-        })
+        self.reserve(ctx, text.len())?;
+        self.text.push_str(text);
+        Ok(())
     }
 
     pub(crate) fn text(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("text written as UTF-8")
+        &self.text
+    }
+
+    /// Makes room for `additional` more bytes as `TrackedVec::try_reserve`
+    /// does: twice the size, or else all the room left beside the old
+    /// buffer, which stays charged until the text moves.
+    fn reserve(&mut self, ctx: &mut ExecCtx<'_, '_>, additional: usize) -> JsResult<()> {
+        let Some(required) = self.text.len().checked_add(additional) else {
+            return Err(ctx.throw_oom());
+        };
+        if required <= self.text.capacity() {
+            return Ok(());
+        }
+        let doubled = required.max(self.text.capacity().saturating_mul(2)).max(64);
+        let charge = match ctx
+            .runtime
+            .allocate(|runtime| HeapCharge::new(&runtime.heap.ledger, doubled))
+        {
+            Ok(charge) => charge,
+            Err(AllocError::Limit) => {
+                let ledger = &ctx.heap().ledger;
+                let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+                let room = ceiling.saturating_sub(ledger.used_bytes());
+                ctx.charge_bytes(room.max(required))?
+            }
+            Err(error) => return Err(ctx.throw_alloc_error(error)),
+        };
+        if self
+            .text
+            .try_reserve_exact(charge.bytes() - self.text.len())
+            .is_err()
+        {
+            return Err(ctx.throw_oom());
+        }
+        // The old buffer's charge goes now that the text has moved.
+        self.charge = Some(charge);
+        Ok(())
     }
 }
 

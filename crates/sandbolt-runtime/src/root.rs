@@ -10,7 +10,7 @@ use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{
     Chunk, INLINE_LATIN1_CAPACITY, JsString, LONG_ROPE, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
-    for_each_run, try_for_each_chunk,
+    for_each_run, for_each_run_counted, try_for_each_chunk,
 };
 use crate::symbol::SymbolDescription;
 use crate::value::*;
@@ -942,12 +942,23 @@ impl<'s> ExecCtx<'_, 's> {
     /// it reaches unless the string holds surrogate pairs. Counting polls for
     /// a stop.
     pub(crate) fn utf8_len_bound(&mut self, id: StrId) -> JsResult<usize> {
+        self.utf8_len_bound_counted(id, &mut 0)
+    }
+
+    /// Does as [`Self::utf8_len_bound`] does, counting toward the next poll
+    /// from `since_poll`, which it updates.
+    pub(crate) fn utf8_len_bound_counted(
+        &mut self,
+        id: StrId,
+        since_poll: &mut usize,
+    ) -> JsResult<usize> {
         let runtime = &mut *self.runtime;
         let mut bytes = 0usize;
-        for_each_run(
+        for_each_run_counted(
             &runtime.heap.strings,
             &mut runtime.vm.interrupts,
             id,
+            since_poll,
             |run| {
                 bytes += match run {
                     Chunk::Latin1(latin1) => {
@@ -995,42 +1006,46 @@ impl<'s> ExecCtx<'_, 's> {
     }
 
     /// Appends string `id` to `out` as UTF-8, with U+FFFD for each lone
-    /// surrogate, and polls for a stop as it copies. `out` has room for
-    /// [`Self::utf8_len_bound`] more bytes.
-    pub(crate) fn push_utf8_lossy(&mut self, id: StrId, out: &mut TrackedVec<u8>) -> JsResult<()> {
-        fn put(out: &mut TrackedVec<u8>, c: char) {
-            out.extend_from_slice_reserved(c.encode_utf8(&mut [0; 4]).as_bytes());
-        }
-        fn push(out: &mut TrackedVec<u8>, high: &mut Option<u16>, unit: u16) {
+    /// surrogate, counting toward the next poll from `since_poll`, which it
+    /// updates. `out` has room for [`Self::utf8_len_bound`] more bytes, so it
+    /// doesn't grow.
+    pub(crate) fn push_utf8_lossy(
+        &mut self,
+        id: StrId,
+        out: &mut String,
+        since_poll: &mut usize,
+    ) -> JsResult<()> {
+        fn push(out: &mut String, high: &mut Option<u16>, unit: u16) {
             match unit {
                 0xd800..=0xdbff => {
                     if high.replace(unit).is_some() {
-                        put(out, char::REPLACEMENT_CHARACTER);
+                        out.push(char::REPLACEMENT_CHARACTER);
                     }
                 }
                 0xdc00..=0xdfff => {
                     let pair = high.take().and_then(|high| {
                         char::decode_utf16([high, unit]).next().and_then(Result::ok)
                     });
-                    put(out, pair.unwrap_or(char::REPLACEMENT_CHARACTER));
+                    out.push(pair.unwrap_or(char::REPLACEMENT_CHARACTER));
                 }
                 _ => {
                     if high.take().is_some() {
-                        put(out, char::REPLACEMENT_CHARACTER);
+                        out.push(char::REPLACEMENT_CHARACTER);
                     }
-                    put(out, char::from_u32(u32::from(unit)).unwrap());
+                    out.push(char::from_u32(u32::from(unit)).unwrap());
                 }
             }
         }
         let runtime = &mut *self.runtime;
         let mut high = None;
-        for_each_run(
+        for_each_run_counted(
             &runtime.heap.strings,
             &mut runtime.vm.interrupts,
             id,
+            since_poll,
             |run| match run {
                 Chunk::Latin1(bytes) if high.is_none() && bytes.is_ascii() => {
-                    out.extend_from_slice_reserved(bytes);
+                    out.push_str(std::str::from_utf8(bytes).expect("ASCII is UTF-8"));
                 }
                 Chunk::Latin1(bytes) => {
                     for &byte in bytes {
@@ -1046,7 +1061,7 @@ impl<'s> ExecCtx<'_, 's> {
         )
         .map_err(|error| self.throw_alloc_error(error))?;
         if high.is_some() {
-            put(out, char::REPLACEMENT_CHARACTER);
+            out.push(char::REPLACEMENT_CHARACTER);
         }
         Ok(())
     }
