@@ -12,4 +12,17 @@ cargo build -p sandbolt-wasm-check --target wasm32-unknown-unknown --no-default-
 node crates/sandbolt-wasm-check/check.mjs target/wasm32-unknown-unknown/debug/sandbolt_wasm_check.wasm
 ```
 
+Add `--release` to both builds and the paths for the optimized build, which also checks nesting to the depth limit.
+
+## Stack
+
+There are no threads here, so callbacks from built-ins into script, and the parsing of deeply nested source, run on the caller's stack only. Two stacks hold them: the module's own, 1 MiB at the start of linear memory by default, and the stack of the JavaScript engine running the module, which wasm frames also use (984 KB in node). `EngineBuilder::native_stack_limit` keeps both in bounds, at 768 KiB optimized and 576 KiB unoptimized. These are the deepest of the checks' cases, measured with node 24 and Rust 1.97.1:
+
+| Build | Case | Module stack | node stack |
+|---|---|---|---|
+| Unoptimized | `Array.prototype.map` recursion | 598 KiB | 801 KB |
+| Optimized | `eval` of 5,000 nested parentheses, 63 callbacks down | 771 KiB | 511 KB |
+
+In an `eval`, the optimized build accepts as deep a nesting as native builds for most forms, such as 509 nested parentheses, 512 blocks or a sum of 510 terms. Object literals stop at 499 levels, template substitutions at 449 and computed object keys at 347, where native builds take 509. The unoptimized build stops between 25 levels (computed keys) and 108 terms (a sum). Past these depths a script gets a RangeError.
+
 The [wasm workflow](../../.github/workflows/wasm.yml) runs the same commands on every push to main and every pull request. The crate isn't a default workspace member, and it's empty on other targets. It isn't published, and its exports and imports are the only unsafe code in the repository, since crossing the wasm boundary takes `no_mangle` and an `extern` block. No published crate uses unsafe code.

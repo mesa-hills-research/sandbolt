@@ -95,6 +95,13 @@ pub extern "C" fn has_intl() -> u32 {
     u32::from(cfg!(feature = "intl"))
 }
 
+/// Whether this build is optimized, which its stack use per level of
+/// nesting depends on.
+#[unsafe(no_mangle)]
+pub extern "C" fn optimized() -> u32 {
+    u32::from(!cfg!(debug_assertions))
+}
+
 /// Starts a new engine whose `Math.random` draws from `seed`, with the
 /// host's clock unless `with_clock` is 0. The output is the error, if any.
 #[unsafe(no_mangle)]
