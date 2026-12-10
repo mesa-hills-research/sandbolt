@@ -1085,3 +1085,56 @@ fn buffers_clear_their_bytes_in_proportion_to_their_size() {
     .collect::<Vec<_>>();
     assert!(short.is_empty(), "{short:#?}");
 }
+
+/// A buffer that shrank grows back into the capacity it kept, so it fits a
+/// heap with no room for a second copy, and a stop while it grows leaves its
+/// old length.
+#[test]
+fn a_buffer_grows_back_into_its_capacity_or_not_at_all() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let limits = EngineLimits {
+        heap_bytes: 600_000,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    engine
+        .eval(
+            "var b = new ArrayBuffer(300000, {maxByteLength: 400000});
+             var a = new Uint8Array(b); a[0] = 31; a[290000] = 93; b.resize(8);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let grown = engine.eval_to_string(
+        "b.resize(300000); [b.byteLength, a[0], a[290000]].join()",
+        EvalOptions::default(),
+    );
+    assert_eq!(grown, Ok("300000,31,0".into()));
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var b = new ArrayBuffer(8, {maxByteLength: 2 ** 24}); new Uint8Array(b)[7] = 5;",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = crate::tests::Shared::new(0u32);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() > 3
+        }
+    })));
+    assert!(
+        engine
+            .eval("b.resize(2 ** 24)", EvalOptions::default())
+            .is_err()
+    );
+    engine.set_interrupt_handler(None);
+    let kept = engine.eval_to_string(
+        "[b.byteLength, new Uint8Array(b)[7]].join()",
+        EvalOptions::default(),
+    );
+    assert_eq!(kept, Ok("8,5".into()));
+}
