@@ -93,6 +93,25 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+In a scope, `Scope::catch` hands back the value a call threw, as a `catch` block would, and leaves a stop such as an interrupt as an error.
+
+```rust
+use sandbolt::{Engine, EngineError, Handle};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    let code = engine.eval_with("() => { throw { code: 7 } }", |scope, handler| {
+        let called = scope.call::<Handle>(handler, (), ());
+        match scope.catch(called)? {
+            Ok(_) => Ok(None),
+            Err(thrown) => scope.get::<Option<u32>>(thrown, "code"),
+        }
+    })?;
+    assert_eq!(code, Some(7));
+    Ok(())
+}
+```
+
 Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself. Each limit's error, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever the script sets `Error.stackTraceLimit` to, and none where no script ran.
 
 ## Running out of memory
