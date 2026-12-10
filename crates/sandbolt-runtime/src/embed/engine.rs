@@ -64,7 +64,8 @@ impl Engine {
         &mut self,
         run: impl for<'s> FnOnce(&mut Scope<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.0.scope_public(run)
+        self.0
+            .scope_public(|scope| crate::panics::host(|| run(scope)))
     }
 
     /// Makes a handle any thread can use to stop this engine.

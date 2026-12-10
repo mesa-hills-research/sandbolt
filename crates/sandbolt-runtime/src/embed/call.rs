@@ -148,9 +148,11 @@ impl Engine {
                 if !scope.is_callable(function) {
                     return Err(scope.throw_type_error(&format!("{name} is not a function")));
                 }
+                // A host type's conversions are host code.
+                let args = crate::panics::host(|| scope.args(args))?;
                 scope.call(function, (), args)
             },
-            |scope, value| scope.from_js(value),
+            |scope, value| crate::panics::host(|| scope.from_js(value)),
         )
     }
 }

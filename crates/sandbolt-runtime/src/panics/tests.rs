@@ -1,0 +1,265 @@
+use std::any::Any;
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::task::{Context, Poll, Wake, Waker};
+
+use super::{PanicPoint, panic_at};
+use crate::EngineError;
+use crate::embed::{Engine, FromJs, Handle, IntoJs, JsResult, Scope};
+
+fn internal(point: PanicPoint) -> EngineError {
+    EngineError::Internal {
+        message: format!("a planted panic at {point:?}"),
+    }
+}
+
+/// The text a panic's payload holds, as `panic!` with a literal makes it.
+fn text(payload: Box<dyn Any + Send>) -> &'static str {
+    *payload
+        .downcast::<&str>()
+        .expect("a panic with a literal message")
+}
+
+/// Runs `call`, which must panic, and returns the text of its payload.
+fn panics<R>(call: impl FnOnce() -> R) -> &'static str {
+    match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(_) => panic!("the call returned"),
+        Err(payload) => text(payload),
+    }
+}
+
+/// Every call that runs code returns `error` without running anything.
+fn refuses_every_call(engine: &mut Engine, error: &EngineError) {
+    let ran = Arc::new(AtomicBool::new(false));
+    assert_eq!(engine.run("1"), Err(error.clone()));
+    assert_eq!(engine.eval::<f64>("1"), Err(error.clone()));
+    assert_eq!(engine.eval_to_string("1"), Err(error.clone()));
+    let flag = ran.clone();
+    let read = engine.eval_with("1", move |_, _| {
+        flag.store(true, Relaxed);
+        Ok(())
+    });
+    assert_eq!(read, Err(error.clone()));
+    let flag = ran.clone();
+    let scoped = engine.scope(move |_| {
+        flag.store(true, Relaxed);
+        Ok(())
+    });
+    assert_eq!(scoped, Err(error.clone()));
+    assert_eq!(engine.call::<f64>("Number", (1,)), Err(error.clone()));
+    assert_eq!(engine.run_jobs(), Err(error.clone()));
+    assert_eq!(engine.collect_garbage(), Err(error.clone()));
+    assert_eq!(engine.eval_module("m.js", "1"), Err(error.clone()));
+    assert_eq!(engine.define_function("f", |n: f64| n), Err(error.clone()));
+    assert!(!ran.load(Relaxed), "a refused call ran host code");
+}
+
+#[test]
+fn an_engine_panic_is_the_calls_error_and_poisons_the_engine() {
+    let mut engine = Engine::new().unwrap();
+    let kept = engine
+        .eval_with("({})", |scope, value| scope.persist(value))
+        .unwrap();
+    let stop = engine.interrupt_handle();
+    panic_at(Some(PanicPoint::Call));
+    let error = engine.eval_to_string("1 + 1").unwrap_err();
+    assert_eq!(error, internal(PanicPoint::Call));
+    assert_eq!(
+        error.to_string(),
+        "internal error in Sandbolt: a planted panic at Call"
+    );
+    refuses_every_call(&mut engine, &error);
+    let awaited = engine.await_promise::<f64>(kept);
+    assert_eq!(awaited.wait(), Err(error));
+    // A handle the host holds still works and drops after the engine.
+    stop.interrupt();
+    drop(engine);
+    stop.interrupt();
+}
+
+#[test]
+fn a_panic_partway_through_a_collection_poisons_the_engine() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run("globalThis.keep = []; for (let i = 0; i < 1000; i++) keep.push({ i });")
+        .unwrap();
+    let kept = engine
+        .eval_with("keep", |scope, keep| scope.persist(keep))
+        .unwrap();
+    panic_at(Some(PanicPoint::Collection));
+    let error = engine.collect_garbage().unwrap_err();
+    assert_eq!(error, internal(PanicPoint::Collection));
+    refuses_every_call(&mut engine, &error);
+    // The engine drops with its marks half made, and then the host's handle.
+    drop(engine);
+    drop(kept);
+}
+
+#[test]
+fn a_poisoned_engine_leaves_other_engines_alone() {
+    let mut poisoned = Engine::new().unwrap();
+    let mut healthy = Engine::new().unwrap();
+    panic_at(Some(PanicPoint::Call));
+    assert!(poisoned.run("1").is_err());
+    assert_eq!(healthy.eval::<f64>("[1, 2].length").unwrap(), 2.0);
+    drop(poisoned);
+    assert_eq!(healthy.eval::<f64>("3").unwrap(), 3.0);
+}
+
+#[test]
+fn an_engine_poisoned_inside_another_engines_scope_leaves_the_outer_alone() {
+    let mut engine = Engine::new().unwrap();
+    let mut inner = Engine::new().unwrap();
+    let error = engine
+        .scope(|_| {
+            panic_at(Some(PanicPoint::Call));
+            Ok(inner.run("1"))
+        })
+        .unwrap();
+    assert_eq!(error, Err(internal(PanicPoint::Call)));
+    assert_eq!(engine.eval::<f64>("2").unwrap(), 2.0);
+}
+
+#[test]
+fn an_engine_panic_under_host_code_resumes_as_the_hosts() {
+    // A panic that unwinds out of host code counts as the host's, even when
+    // it began in a collection that a script the host called ran into.
+    let mut engine = Engine::builder().heap_limit(4 << 20).build().unwrap();
+    engine
+        .run("function churn() { for (let i = 0; i < 1e5; i++) [i, i, i, i]; }")
+        .unwrap();
+    let run = catch_unwind(AssertUnwindSafe(|| {
+        engine.scope(|scope| {
+            let global = scope.global()?;
+            let churn = scope.get(global, "churn")?;
+            panic_at(Some(PanicPoint::Collection));
+            scope.call::<()>(churn, (), ())
+        })
+    }));
+    let payload = run.unwrap_err();
+    let message = payload.downcast_ref::<String>().map(String::as_str);
+    assert_eq!(message, Some("a planted panic at Collection"));
+    panic_at(None);
+}
+
+struct Bomb;
+
+impl<'s> IntoJs<'s> for Bomb {
+    fn into_js(self, _: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        panic!("into bug")
+    }
+}
+
+impl<'s> FromJs<'s> for Bomb {
+    fn from_js(_: &mut Scope<'s>, _: Handle<'s>) -> JsResult<Self> {
+        panic!("from bug")
+    }
+}
+
+/// A host panic resumes with its own payload and leaves the engine usable.
+fn resumes<R>(engine: &mut Engine, expected: &str, call: impl FnOnce(&mut Engine) -> R) {
+    assert_eq!(panics(|| call(engine)), expected);
+    assert_eq!(engine.eval_to_string("1 + 1").unwrap(), "2");
+}
+
+#[test]
+fn host_panics_resume_with_their_own_payload() {
+    let mut engine = Engine::new().unwrap();
+    engine.run("function id(x) { return x }").unwrap();
+    resumes(&mut engine, "scope bug", |engine| {
+        engine.scope(|_| -> JsResult<()> { panic!("scope bug") })
+    });
+    resumes(&mut engine, "reader bug", |engine| {
+        engine.eval_with("1", |_, _| -> JsResult<()> { panic!("reader bug") })
+    });
+    resumes(&mut engine, "from bug", |engine| engine.eval::<Bomb>("1"));
+    resumes(&mut engine, "into bug", |engine| {
+        engine.call::<f64>("id", (Bomb,))
+    });
+    resumes(&mut engine, "from bug", |engine| {
+        engine.call::<Bomb>("id", (1,))
+    });
+    resumes(&mut engine, "module bug", |engine| {
+        engine.eval_module_with("panics.js", "export const a = 1", |_, _| -> JsResult<()> {
+            panic!("module bug")
+        })
+    });
+    let promise = engine
+        .eval_with("Promise.resolve(1)", |scope, p| scope.persist(p))
+        .unwrap();
+    resumes(&mut engine, "future bug", |engine| {
+        let future =
+            engine.await_promise_with(promise, |_, _| -> JsResult<()> { panic!("future bug") });
+        future.wait()
+    });
+    resumes(&mut engine, "function bug", |engine| {
+        engine.define_function("bug", || -> f64 { panic!("function bug") })?;
+        engine.run("bug()")
+    });
+}
+
+#[test]
+fn a_panic_in_a_scope_after_a_host_function_panicked_resumes_the_first() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .define_function("bug", || -> f64 { panic!("first") })
+        .unwrap();
+    resumes(&mut engine, "first", |engine| {
+        engine.scope(|scope| -> JsResult<()> {
+            let global = scope.global()?;
+            let bug = scope.get(global, "bug")?;
+            let called = scope.call::<()>(bug, (), ());
+            assert!(called.is_err());
+            panic!("second")
+        })
+    });
+}
+
+struct PanickingWaker;
+
+impl Wake for PanickingWaker {
+    fn wake(self: Arc<Self>) {
+        panic!("waker bug")
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        panic!("waker bug")
+    }
+}
+
+#[test]
+fn a_panicking_waker_resumes_in_the_host() {
+    let mut engine = Engine::new().unwrap();
+    // A waitAsync that can time out makes the future ask to be polled again.
+    let source = "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1e6).value";
+    let promise = engine
+        .eval_with(source, |scope, p| scope.persist(p))
+        .unwrap();
+    let waker = Waker::from(Arc::new(PanickingWaker));
+    let mut context = Context::from_waker(&waker);
+    let mut future = engine.await_promise::<String>(promise);
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        Future::poll(Pin::new(&mut future), &mut context)
+    }));
+    assert_eq!(text(payload.unwrap_err()), "waker bug");
+    drop(future);
+    assert_eq!(engine.eval_to_string("1 + 1").unwrap(), "2");
+}
+
+#[test]
+fn a_poll_of_a_poisoned_engine_is_ready_with_the_error() {
+    let mut engine = Engine::new().unwrap();
+    let promise = engine
+        .eval_with("new Promise(() => {})", |scope, p| scope.persist(p))
+        .unwrap();
+    panic_at(Some(PanicPoint::Call));
+    let error = engine.run("1").unwrap_err();
+    let waker = Waker::from(Arc::new(PanickingWaker));
+    let mut context = Context::from_waker(&waker);
+    let mut future = engine.await_promise::<f64>(promise);
+    let polled = Future::poll(Pin::new(&mut future), &mut context);
+    assert_eq!(polled, Poll::Ready(Err(error)));
+}

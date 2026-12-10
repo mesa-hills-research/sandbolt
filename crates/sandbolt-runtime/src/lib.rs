@@ -29,6 +29,7 @@ pub mod internal;
 mod ledger;
 mod object;
 mod ops;
+mod panics;
 mod payloads;
 mod realm;
 mod root;
@@ -156,6 +157,28 @@ pub enum EngineError {
     },
     /// The engine could not complete the operation for another reason.
     Failed(String),
+    /// The engine panicked, which is a bug in Sandbolt. Please report it
+    /// with the message and, if you can, the script that caused it.
+    ///
+    /// The engine's state can't be trusted after a panic partway through
+    /// its work, so every later call on the same [`Engine`] returns this
+    /// error again and runs nothing. The only promise left is that the
+    /// engine can be dropped. A panic in the host's own code, such as a host
+    /// function, the clock or a module loader, still resumes in the host and
+    /// leaves the engine usable, as does one that began in engine code the
+    /// host code called, such as a script run by [`Scope::call`] inside a
+    /// host function.
+    ///
+    /// A build with `panic = "abort"` aborts at the panic instead, and so
+    /// does WebAssembly without unwinding, such as wasm32-unknown-unknown,
+    /// where a panic traps.
+    ///
+    /// [`Engine`]: crate::embed::Engine
+    /// [`Scope::call`]: crate::embed::Scope::call
+    Internal {
+        /// The panic's message.
+        message: String,
+    },
 }
 
 impl EngineError {
@@ -179,6 +202,7 @@ impl std::fmt::Display for EngineError {
             Self::StackOverflow { .. } => f.write_str("JavaScript ran out of stack"),
             Self::DeadlineExceeded { .. } => f.write_str("JavaScript ran past its deadline"),
             Self::Interrupted { .. } => f.write_str("JavaScript execution was interrupted"),
+            Self::Internal { message } => write!(f, "internal error in Sandbolt: {message}"),
         }
     }
 }

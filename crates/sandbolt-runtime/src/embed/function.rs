@@ -196,7 +196,7 @@ impl Engine {
         name: &str,
         function: impl HostFunction<Args>,
     ) -> Result<(), EngineError> {
-        self.scope(|scope| {
+        self.0.scope_public(|scope| {
             let function = scope.new_function(name, function)?;
             scope.define_global(name, function)
         })

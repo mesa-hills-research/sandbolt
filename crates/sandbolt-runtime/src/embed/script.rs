@@ -293,7 +293,7 @@ impl Engine {
     /// a SyntaxError when it runs a second time in the same engine, as
     /// evaluating its source again would.
     pub fn run(&mut self, code: impl Code) -> Result<(), EngineError> {
-        self.eval_with(code, |_, _| Ok(()))
+        self.read_result(code, |_, _| Ok(()))
     }
 
     /// Runs a script or a compiled module and reads its result as a Rust
@@ -329,6 +329,18 @@ impl Engine {
         code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
+        self.read_result(code, |scope, value| {
+            crate::panics::host(|| read(scope, value))
+        })
+    }
+
+    /// Runs a script or a compiled module and passes its result to `read`,
+    /// which [`Self::eval_with`] marks as host code.
+    fn read_result<R>(
+        &mut self,
+        code: impl Code,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
         match code.code() {
             sealed::Code::Text(text, Some(options)) => {
                 self.0.eval_public(text, options.clone(), read)
@@ -355,6 +367,6 @@ impl Engine {
     /// assert_eq!(engine.eval_to_string("[1, 2, 3]").unwrap(), "1,2,3");
     /// ```
     pub fn eval_to_string(&mut self, code: impl Code) -> Result<String, EngineError> {
-        self.eval_with(code, |scope, value| scope.to_string(value))
+        self.read_result(code, |scope, value| scope.to_string(value))
     }
 }

@@ -403,6 +403,8 @@ impl Runtime {
             self.vm.interrupts.keep_panic(payload);
             return;
         }
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::Collection);
 
         // The module cache keeps records for a live realm but doesn't root the realm itself.
         self.modules.retain(|id| heap.modules.is_marked(*id));

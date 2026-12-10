@@ -15,6 +15,7 @@ use crate::host::HostData;
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{convert, property};
+use crate::panics::{self, Caught};
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
@@ -73,6 +74,10 @@ pub struct EvalFailure {
 trait Outcome: Sized {
     fn stopped(self, error: EngineError) -> Self;
 
+    /// The call's outcome when it ran nothing or didn't finish, as when the
+    /// engine panicked.
+    fn failed(error: EngineError) -> Self;
+
     /// The call's outcome once the jobs it left have run, for a call that
     /// leaves jobs.
     fn end_call(self, _: &mut JsEngine) -> Self {
@@ -82,10 +87,16 @@ trait Outcome: Sized {
 
 impl Outcome for () {
     fn stopped(self, _: EngineError) {}
+
+    fn failed(_: EngineError) {}
 }
 
 impl<T> Outcome for Result<T, EngineError> {
     fn stopped(self, error: EngineError) -> Self {
+        Err(error)
+    }
+
+    fn failed(error: EngineError) -> Self {
         Err(error)
     }
 
@@ -101,6 +112,10 @@ impl<T> Outcome for Result<T, EvalFailure> {
         Err(eval_failure(error, phase, None, None))
     }
 
+    fn failed(error: EngineError) -> Self {
+        Err(eval_failure(error, EvalPhase::Runtime, None, None))
+    }
+
     fn end_call(self, engine: &mut JsEngine) -> Self {
         engine.end_call(self)
     }
@@ -111,12 +126,19 @@ impl<T> Outcome for Poll<Result<T, EngineError>> {
     fn stopped(self, error: EngineError) -> Self {
         Poll::Ready(Err(error))
     }
+
+    fn failed(error: EngineError) -> Self {
+        Poll::Ready(Err(error))
+    }
 }
 
 /// A JavaScript engine with its heap, realms and callbacks. It can move to
 /// another thread between calls, but two threads can't use it at once.
 pub struct JsEngine {
     runtime: Runtime,
+    /// The error of the panic that left the engine's state untrustworthy,
+    /// which every later call returns without running anything.
+    poisoned: Option<EngineError>,
 }
 
 /// Asks the script an engine is running to stop. Any thread can hold one,
@@ -263,7 +285,10 @@ impl JsEngine {
             runtime
                 .install_builtins(realm)
                 .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-            Ok(Self { runtime })
+            Ok(Self {
+                runtime,
+                poisoned: None,
+            })
         })
     }
 
@@ -290,7 +315,10 @@ impl JsEngine {
         runtime
             .install_builtins(realm)
             .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-        Ok(Self { runtime })
+        Ok(Self {
+            runtime,
+            poisoned: None,
+        })
     }
 
     /// Sets the default locale for new Intl objects in every realm.
@@ -356,26 +384,48 @@ impl JsEngine {
     }
 
     /// Runs one call from the host, the only place that settles how it
-    /// ends. A stop left from an earlier call is forgotten. A host panic that
-    /// stopped the script resumes here, after the VM has unwound, so the
-    /// engine stays usable. Otherwise a stop raised during the call, at any
-    /// poll, makes the call return its error, [`EngineError::Interrupted`]
-    /// or [`EngineError::DeadlineExceeded`], even if the code it ran
-    /// finished.
+    /// ends. A stop left from an earlier call is forgotten. A host panic
+    /// resumes here with its own payload, after the VM has unwound, so the
+    /// engine stays usable. A panic in the engine's own code poisons the
+    /// engine, and this call and every later one return
+    /// [`EngineError::Internal`] (see [`crate::panics`]). Otherwise a stop
+    /// raised during the call, at any poll, makes the call return its
+    /// error, [`EngineError::Interrupted`] or
+    /// [`EngineError::DeadlineExceeded`], even if the code it ran finished.
     fn entry<T: Outcome>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        if let Some(error) = &self.poisoned {
+            return T::failed(error.clone());
+        }
         self.runtime.vm.interrupts.begin();
         let ledger = self.runtime.heap.ledger.clone();
         // A host closure can unwind through here, and an embedder that
         // catches it may call again. The engine leaves its run either way.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ledger.with_local_counts(|| run(self).end_call(self))
+            ledger.with_local_counts(|| {
+                #[cfg(any(test, feature = "internal"))]
+                panics::reach(panics::PanicPoint::Call);
+                run(self).end_call(self)
+            })
         }));
         let interrupts = &mut self.runtime.vm.interrupts;
         interrupts.end_run();
-        if let Some(payload) = interrupts.take_panic() {
+        // A panic that host code raised first resumes, whatever followed.
+        let kept = interrupts.take_panic().map(panics::untagged);
+        let result = match result.map_err(Caught::new) {
+            Ok(result) => result,
+            Err(Caught::Host(payload)) => std::panic::resume_unwind(kept.unwrap_or(payload)),
+            Err(Caught::Engine(error)) => {
+                self.poisoned = Some(error.clone());
+                match kept {
+                    Some(payload) => std::panic::resume_unwind(payload),
+                    None => return T::failed(error),
+                }
+            }
+        };
+        if let Some(payload) = kept {
             std::panic::resume_unwind(payload);
         }
-        let result = result.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        let interrupts = &mut self.runtime.vm.interrupts;
         let stop = interrupts.stop();
         let frames = std::mem::take(&mut self.runtime.vm.stop_frames);
         match stop {
@@ -664,7 +714,8 @@ impl JsEngine {
             }
             let waits = self.runtime.has_pending_async_waits();
             let settlements = self.runtime.adapters.settlements();
-            let mut stored = Some(waker.clone());
+            // The waker is the host's, and so is its code.
+            let mut stored = Some(panics::host(|| waker.clone()));
             // The resolvers' lock, held only to look and to swap wakers.
             let next = {
                 let mut shared = settlements.lock().unwrap();
@@ -680,11 +731,11 @@ impl JsEngine {
                 }
             };
             // An old waker drops here, outside the lock.
-            drop(stored);
+            panics::host(|| drop(stored));
             match next {
                 Next::Again => continue,
                 // `Atomics.waitAsync` waits settle only when polled.
-                Next::Yield => waker.wake_by_ref(),
+                Next::Yield => panics::host(|| waker.wake_by_ref()),
                 Next::Stuck => {
                     return Poll::Ready(Err(EngineError::Failed(
                         "the promise can't settle: no job, resolver or wait is left".into(),
@@ -693,7 +744,7 @@ impl JsEngine {
                 // A stop requested before the waker was stored found
                 // nothing to wake, so this looks for one after.
                 Next::Wait if self.runtime.vm.interrupts.requested() => {
-                    waker.wake_by_ref();
+                    panics::host(|| waker.wake_by_ref());
                 }
                 Next::Wait => {}
             }
@@ -770,7 +821,7 @@ impl JsEngine {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    let read = read(scope, result);
+                    let read = panics::host(|| read(scope, result));
                     scope.end(read).map(Found::Fulfilled)
                 }
             }
@@ -864,7 +915,9 @@ impl JsEngine {
         &mut self,
         run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.scope_entry(|runtime, realm| runtime.with_scope(realm, run))
+        self.scope_entry(|runtime, realm| {
+            runtime.with_scope(realm, |ctx| panics::host(|| run(ctx)))
+        })
     }
 
     pub(crate) fn scope_public<R>(
