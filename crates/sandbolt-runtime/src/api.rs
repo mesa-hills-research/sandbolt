@@ -835,6 +835,9 @@ impl JsEngine {
         Ok(())
     }
 
+    /// Collects garbage and leaves the finalization callbacks it queues for
+    /// the next run of the jobs.
+    #[cfg(any(test, feature = "internal"))]
     pub fn collect_garbage(&mut self) {
         self.entry(|engine| engine.runtime.collect());
     }

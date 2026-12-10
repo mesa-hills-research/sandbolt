@@ -132,3 +132,48 @@ fn scripts_under_one_name_each_run() {
     engine.eval("globalThis.n += 1;", options()).unwrap();
     assert_eq!(read(&mut engine, "n"), "2");
 }
+
+#[test]
+fn a_cycle_that_fails_to_link_drops_every_module_it_loaded() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use sandbolt::ModuleLoader;
+
+    #[derive(Default)]
+    struct Cycle {
+        loads_of_a: AtomicU32,
+        attempts_of_missing: AtomicU32,
+    }
+
+    impl ModuleLoader for Cycle {
+        fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            match name {
+                "a" => {
+                    self.loads_of_a.fetch_add(1, Ordering::Relaxed);
+                    Ok(ModuleSource::js(
+                        "import { b } from 'main.js'; import 'missing'; export const a = 1;",
+                    ))
+                }
+                "missing" if self.attempts_of_missing.fetch_add(1, Ordering::Relaxed) > 0 => {
+                    Ok(ModuleSource::js(""))
+                }
+                other => Err(format!("no module {other}")),
+            }
+        }
+    }
+
+    let cycle = Arc::new(Cycle::default());
+    let mut engine = Engine::builder()
+        .module_loader(cycle.clone())
+        .build()
+        .unwrap();
+    let source = "import { a } from 'a'; export const b = 2; export const sum = a + b;";
+    let first = engine.eval_module::<()>("main.js", source);
+    assert!(matches!(first, Err(EngineError::Thrown(_))), "{first:?}");
+    let sum = engine.eval_module_with("main.js", source, |scope, exports| {
+        scope.get::<u32>(exports, "sum")
+    });
+    assert_eq!(sum, Ok(3));
+    assert_eq!(cycle.loads_of_a.load(Ordering::Relaxed), 2);
+}

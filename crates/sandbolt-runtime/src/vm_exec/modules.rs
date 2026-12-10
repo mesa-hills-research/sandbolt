@@ -40,20 +40,22 @@ const TEXT: u8 = 2;
 const BYTES: u8 = 3;
 
 /// Evaluates a module the host runs, whose name the host checked is new to
-/// the realm. A module that fails to link isn't kept, since none of its
-/// code ran, so the host can use the name again.
+/// the realm. When it fails to link, none of its code ran, so the realm
+/// drops it and every module the attempt loaded, and the host can use the
+/// name again and the loader supplies those modules afresh.
 pub(super) fn evaluate_image(
     ctx: &mut ExecCtx<'_, '_>,
     image: &ProgramImage,
     source: Option<&SourceText>,
     origin: load::Origin,
 ) -> JsResult<Value> {
+    let saved_modules = module_checkpoint(ctx);
     let registered =
         ctx.with_scope(|ctx| register_image(ctx, image, source, NO_ATTRIBUTES, origin));
     let linked = registered.and_then(|id| match ctx.with_scope(|ctx| link(ctx, id)) {
         Ok(()) => Ok(id),
         Err(error) => {
-            ctx.runtime.modules.retain(|&module| module != id);
+            rollback_modules(ctx, saved_modules);
             Err(error)
         }
     });

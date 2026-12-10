@@ -19,8 +19,10 @@ use super::{Engine, EngineError, JsError, JsResult, Scope};
 /// for a module it doesn't hold yet. An engine holds a module per realm, name
 /// and `type` attribute, as the HTML module map holds one per URL and type,
 /// so `load` runs once for each of them and every import of a name and type
-/// gets the same module. [`Engine::eval_module`] refuses a name the engine
-/// holds under any type.
+/// gets the same module. When a module the host runs fails to link, the
+/// engine drops it with the modules that attempt loaded, so `load` runs for
+/// those again. [`Engine::eval_module`] refuses a name the engine holds
+/// under any type.
 ///
 /// A closure from a name to a [`ModuleSource`] is a loader that keeps the
 /// default `resolve`, which names a module by the specifier as written.
@@ -191,7 +193,8 @@ impl ModuleSource {
     ///
     /// The loader describes the module rather than making its values, so
     /// one loader can serve many engines. `build` runs in the engine and
-    /// realm that import the module, once, and the names it exports are the
+    /// realm that import the module, once per realm, so a `ShadowRealm`
+    /// that imports it builds it again. The names it exports are the
     /// module's exports. A throw from it fails the import with that
     /// exception, and a panic stops the script and resumes in the host, as
     /// in a host function.
@@ -336,9 +339,9 @@ impl Engine {
     /// and `import()` reach the same module by it. A name the engine already
     /// holds, for a module the host ran or one an import loaded, gives
     /// [`EngineError::Failed`] and runs nothing. A module that fails to
-    /// parse or link isn't kept, so its name can be used again, while one
-    /// that threw is kept with its error, as JavaScript keeps it for every
-    /// later import.
+    /// parse or link isn't kept, nor are the modules that attempt loaded, so
+    /// its name can be used again. One that threw is kept with its error, as
+    /// JavaScript keeps it for every later import.
     ///
     /// While a top-level await waits, the engine runs jobs and applies
     /// settlements, and waits for a [`PromiseResolver`] that another thread

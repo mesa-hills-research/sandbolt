@@ -191,3 +191,31 @@ fn a_new_loader_supplies_only_names_the_engine_doesnt_hold() {
         "first from the old loader,second from the new loader,both from the new loader"
     );
 }
+
+#[test]
+fn a_host_module_is_built_once_per_realm() {
+    let builds = Arc::new(AtomicU32::new(0));
+    let counted = builds.clone();
+    let mut engine = Engine::builder()
+        .module_loader(move |name: &str| match name {
+            "host:env" => {
+                let counted = counted.clone();
+                Ok(ModuleSource::host(move |scope, exports| {
+                    let build = counted.fetch_add(1, Ordering::Relaxed) + 1;
+                    exports.export(scope, "build", build)
+                }))
+            }
+            other => Err(format!("no module {other}")),
+        })
+        .build()
+        .unwrap();
+    let source = "import { build } from 'host:env'; \
+                  const inner = await new ShadowRealm().importValue('host:env', 'build'); \
+                  const again = (await import('host:env')).build; \
+                  export const out = [build, again, inner].join();";
+    let out = engine.eval_module_with("main.js", source, |scope, exports| {
+        scope.get::<String>(exports, "out")
+    });
+    assert_eq!(out.unwrap(), "1,1,2");
+    assert_eq!(builds.load(Ordering::Relaxed), 2);
+}
