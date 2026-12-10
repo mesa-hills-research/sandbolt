@@ -38,6 +38,11 @@
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
 - A thrown value that isn't an `Error` carries the innermost 64 frames in `Exception::frames`, where it carried every frame. An `Error` still carries as many as `Error.stackTraceLimit` keeps.
 - File and function names in a `Frame` are cut to 1024 UTF-16 units.
+- A string is no longer than the heap cap could hold flat, at a byte per Latin-1 unit and two per UTF-16 unit, or 1,073,741,823 units if that is less. Past it, `+`, `concat`, `repeat`, padding and joins throw the RangeError for string length. Doubling a string used to make one far longer than the heap, such as 2^29 units from 30 shared pieces.
+- A `RegExp` literal is checked for syntax when its source is parsed, and its sets are built when the code loads. A pattern that only an engine limit refuses, such as more than 255 nested counted repeats or 65,535 ranges in a class, reports its SyntaxError then.
+- A negated class with the `v` flag is refused when its syntax may hold strings, as the specification says, so `/[^[\p{RGI_Emoji}--\p{RGI_Emoji}]]/v` is a SyntaxError.
+- `Atomics.waitAsync` results arrive in the order notifies woke them, where they came in the order the waits were made.
+- Text stored into a `BigInt64Array` or `BigUint64Array` is parsed as `BigInt(text)` parses it, and invalid text reports the same errors.
 
 ### Fixes
 
@@ -52,6 +57,16 @@
 - In an unoptimized build, recursion through a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, overflowed a 1 MiB or 2 MiB thread and aborted the process, and 250 nested computed class keys overflowed the parse thread. Callbacks now stop with a RangeError once the native stack budget is spent. The parse thread has room for every level up to the depth limit, so such source parses, and a parse that still runs out of stack stops with a RangeError.
 - On wasm32, where no parse thread can start, ordinary code failed with `EngineError::OutOfMemory`, such as a string concatenation of 40 terms, 30 `else if`s or a `then` chain of 25 links. Source now parses and compiles on the caller's stack within the native stack budget, to the same depth as elsewhere for most forms in an optimized build, and past the budget gets a RangeError instead of trapping.
 - A sum, a string concatenation, a chain of `&&`, `||` or `??`, or an `else if` chain of more than about 510 links got a RangeError. Their length is no longer limited.
+- `Function(...)` copied every argument into memory the heap cap didn't count before checking any limit, so a script could pass one 100 KB string 6,000 times and hold over a gigabyte, or end the process when the allocation failed. The source is measured first and its copy counts toward the cap.
+- A call the engine couldn't prepare its fast code for, because that ran out of memory, returned as if its caller had. With `catchable_out_of_memory` on, a later throw then panicked with an index out of range.
+- An async function that can't start, or can't reject its promise, for lack of stack or memory throws to its caller, where the error used to pass every `try` and end the call, or surface as `TypeError: not a function`.
+- A stop or a deadline now ends these promptly, where each could run for seconds or without end after it: normalizing a long run of combining marks (which was quadratic), using a very long string as a property name, a Map or Set key or an operand of `===` or `<`, searching for a long substring, reading a long string as a number or a date, decoding base64 or hex text, `JSON.stringify` of a sparse array near the heap cap, typed array `set`, `indexOf`, `fill`, `sort` and construction from an array-like, a new or grown `ArrayBuffer`, a BigInt typed array element stored from a long string (which never returned past a few million digits), a long hexadecimal, octal or binary BigInt literal, `RegExp` literals and class sets with large properties, a module with tens of thousands of imports or exports, a call through thousands of bound functions, a Proxy `ownKeys` result of tens of thousands of keys, `apply` with a huge array-like, and thousands of pending `Atomics.waitAsync` waits.
+- Queueing a job walked every object in the heap, so a `then` chain of 40,000 links took 50 seconds. Jobs, async generator requests and `FinalizationRegistry.register` take constant time.
+- A garbage collection of a WeakMap whose entries chain key to value to key took time quadratic in the entries, minutes for 100,000, and couldn't be stopped. It is linear.
+- Preparing a function's fast code held memory the heap cap didn't count, in proportion to its instructions times its `let` and `const` bindings, such as 233 MiB under a 32 MiB cap for a 290 KB script, and a larger script panicked on wasm32. The work counts toward the cap, is skipped for very large functions and polls for a stop.
+- An engine that allocated and freed for long enough ran out of object slots for good, after about 65,535 reuses of each, and one that made 2^30 distinct property names or symbols could make no more. Slots, names and symbols are reused.
+- On wasm32, an array-like whose `length` is 2^32 or more was read as if its length were the remainder, so `new Uint8Array(4).set({length: 2**32 + 1, 0: 9})` wrote where it should throw.
+- `Symbol.for` searched every registered symbol, and making a `WeakRef` searched every one made in the same job.
 
 ## 0.2.0 (2026-12-02)
 
