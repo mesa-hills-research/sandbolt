@@ -96,7 +96,7 @@ impl Tracer<'_> {
         let held = NonZeroU32::new(map.index() + 1).unwrap();
         for (row, &(key, value)) in entries.iter().enumerate() {
             #[cfg(test)]
-            entry_visits::add();
+            counts::add(&counts::ENTRY_VISITS);
             let wait = match key {
                 WeakKey::Object(id) => self.heap.objects.wait(id, held),
                 WeakKey::Symbol(id) => self.heap.symbols.wait(id, held),
@@ -135,7 +135,7 @@ impl Tracer<'_> {
         let mut at = Row::from_bits(self.row(last).1.get());
         loop {
             #[cfg(test)]
-            entry_visits::add();
+            counts::add(&counts::ENTRY_VISITS);
             let (value, link) = self.row(at);
             let next = Row::from_bits(link.get());
             value.trace(self);
@@ -351,6 +351,14 @@ impl Runtime {
                 }
                 heap_arenas!(drain_all);
                 advanced |= tracer.trace_released();
+                if advanced {
+                    continue;
+                }
+                // The cache keeps the modules of live realms. Scanning it only once the rest
+                // of the heap is marked keeps a long chain of cells from rescanning it for
+                // each round.
+                #[cfg(test)]
+                counts::add(&counts::MODULE_SCANS);
                 for &id in self.modules.iter() {
                     if !heap.modules.is_marked(id)
                         && heap
@@ -471,29 +479,35 @@ impl Runtime {
     }
 }
 
-/// Counts how many times marking looks at a weak map entry on this thread.
+/// Counts marking's work on this thread, so tests can bound it.
 #[cfg(test)]
-pub(crate) mod entry_visits {
+pub(crate) mod counts {
     use std::cell::Cell;
+    use std::thread::LocalKey;
 
     thread_local! {
-        static VISITS: Cell<usize> = const { Cell::new(0) };
+        /// How many times marking looked at a weak map entry.
+        pub(crate) static ENTRY_VISITS: Cell<usize> = const { Cell::new(0) };
+        /// How many times marking scanned the module cache.
+        pub(crate) static MODULE_SCANS: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub(crate) fn add() {
-        VISITS.set(VISITS.get() + 1);
+    pub(crate) fn add(count: &'static LocalKey<Cell<usize>>) {
+        count.set(count.get() + 1);
     }
 
-    pub(crate) fn take() -> usize {
-        VISITS.replace(0)
+    pub(crate) fn take(count: &'static LocalKey<Cell<usize>>) -> usize {
+        count.replace(0)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::EngineLimits;
-    use crate::api::{EvalOptions, JsEngine};
+    use crate::api::{EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule};
     use crate::ledger::AllocError;
     use crate::ops::weak::{new_weak_map, weak_map_set};
 
@@ -529,14 +543,54 @@ mod tests {
                 keys = null;"
             ),
         );
-        entry_visits::take();
+        counts::take(&counts::ENTRY_VISITS);
         engine.collect_garbage();
-        let visits = entry_visits::take();
+        let visits = counts::take(&counts::ENTRY_VISITS);
         assert!(visits <= 2 * N, "{visits} visits for {N} entries");
         assert_eq!(run(&mut engine, "end.deref() !== undefined"), "true");
         run(&mut engine, "root = null");
         engine.collect_garbage();
         assert_eq!(run(&mut engine, "end.deref() === undefined"), "true");
+    }
+
+    /// Serves the same small module for every specifier.
+    struct AnyModule;
+
+    impl ModuleLoader for AnyModule {
+        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+            Ok(ResolvedModule::Source {
+                name: request.specifier().to_owned(),
+                source: "export default 1;".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn marking_scans_the_module_cache_a_few_times_however_long_a_chain_it_follows() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        engine.set_module_loader(Arc::new(AnyModule));
+        // Objects linked through getters take a round of marking per link.
+        run(
+            &mut engine,
+            "for (var i = 0; i < 10; i++) import('m' + i);
+            function getter() {}
+            var head = null;
+            for (var i = 0; i < 1000; i++) {
+                var g = getter.bind(null), o = {};
+                g.next = head;
+                Object.defineProperty(o, 'p', {get: g});
+                head = o;
+            }",
+        );
+        engine.run_jobs().unwrap();
+        assert!(engine.runtime().modules.len() >= 10);
+        counts::take(&counts::MODULE_SCANS);
+        engine.collect_garbage();
+        let scans = counts::take(&counts::MODULE_SCANS);
+        assert!(scans <= 2, "{scans} scans");
+        assert!(engine.runtime().modules.len() >= 10);
     }
 
     #[test]
