@@ -892,8 +892,14 @@ impl<'s> ExecCtx<'_, 's> {
         };
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
-            heap.symbol_registry
-                .insert(&mut heap.symbols, &heap.ledger, desc, false, private)
+            heap.symbol_registry.insert(
+                &mut heap.symbols,
+                &heap.strings,
+                &heap.ledger,
+                desc,
+                false,
+                private,
+            )
         })?;
         self.root(Value::symbol(id))
     }
@@ -911,6 +917,7 @@ impl<'s> ExecCtx<'_, 's> {
                 let heap = &mut runtime.heap;
                 heap.symbol_registry.insert(
                     &mut heap.symbols,
+                    &heap.strings,
                     &heap.ledger,
                     SymbolDescription::String(id),
                     true,

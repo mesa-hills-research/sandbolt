@@ -45,9 +45,22 @@ pub(crate) enum Store {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mark {
     White,
+    /// Unmarked, with weak map entries waiting for the cell to be marked. `next` holds the
+    /// link the collector gave [`Arena::wait`] first, and [`Arena::mark_then`] hands it back.
+    Waiting,
     Gray,
     Black,
     Retired,
+}
+
+/// How [`Arena::wait`] found a cell.
+pub(crate) enum Wait {
+    /// Already marked, so nothing waits.
+    Marked,
+    /// Unmarked, and now holding the given link.
+    First,
+    /// Already waiting, and holding this link from before.
+    After(NonZeroU32),
 }
 
 pub(crate) type SlotLink = Option<NonZeroU32>;
@@ -60,10 +73,46 @@ fn index(link: NonZeroU32) -> usize {
     (link.get() - 1) as usize
 }
 
+/// The generation at which a freed slot retires instead of going back on the free list.
+fn generation_limit() -> u16 {
+    #[cfg(test)]
+    return test_limits::GENERATION.get();
+    #[cfg(not(test))]
+    u16::MAX
+}
+
+/// Tests lower the generation limit on their own thread to reach retirement quickly.
+#[cfg(test)]
+pub(crate) mod test_limits {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static GENERATION: Cell<u16> = const { Cell::new(u16::MAX) };
+    }
+
+    /// Sets the generation limit on this thread until dropped.
+    pub(crate) struct GenerationLimit(u16);
+
+    impl GenerationLimit {
+        pub(crate) fn set(limit: u16) -> Self {
+            Self(GENERATION.replace(limit))
+        }
+    }
+
+    impl Drop for GenerationLimit {
+        fn drop(&mut self) {
+            GENERATION.set(self.0);
+        }
+    }
+}
+
 #[repr(C)]
 struct Slot<T> {
     generation: u16,
     mark: Cell<Mark>,
+    /// How many times the slot came back from retirement. An id can't carry it, so it is for
+    /// holders that keep more than an id, such as `Stored`.
+    recycled: u8,
     // Free slots link to one another. Live slots use the same link for GC lists.
     next: Cell<SlotLink>,
     value: Option<T>,
@@ -78,8 +127,10 @@ pub struct Arena<T: ArenaItem> {
     free: SlotLink,
     gray: Cell<SlotLink>,
     live: usize,
-    // A stack of generations for trimmed indices, with the next index on top.
-    tail_generations: TrackedVec<u16>,
+    /// Retired slots that may still come back.
+    recyclable: usize,
+    // A stack of generations and recycle counts for trimmed indices, with the next index on top.
+    tail_generations: TrackedVec<(u16, u8)>,
 }
 
 impl<T: ArenaItem> Arena<T> {
@@ -89,6 +140,7 @@ impl<T: ArenaItem> Arena<T> {
             free: None,
             gray: Cell::new(None),
             live: 0,
+            recyclable: 0,
             tail_generations: TrackedVec::new(),
         }
     }
@@ -131,10 +183,11 @@ impl<T: ArenaItem> Arena<T> {
             T::Id::from_parts(i as u32, slot.generation)
         } else {
             let index = self.slots.len() as u32;
-            let generation = self.tail_generations.pop().unwrap_or(0);
+            let (generation, recycled) = self.tail_generations.pop().unwrap_or((0, 0));
             self.slots.push_reserved(Slot {
                 value: Some(value),
                 generation,
+                recycled,
                 next: Cell::new(None),
                 mark: Cell::new(Mark::White),
             });
@@ -214,7 +267,7 @@ impl<T: ArenaItem> Arena<T> {
         }
         let value = slot.value.take()?;
         self.live -= 1;
-        if slot.generation < u16::MAX {
+        if slot.generation < generation_limit() {
             slot.mark.set(Mark::White);
             slot.generation += 1;
             slot.next.set(self.free);
@@ -222,8 +275,42 @@ impl<T: ArenaItem> Arena<T> {
         } else {
             slot.mark.set(Mark::Retired);
             slot.next.set(None);
+            if slot.recycled < u8::MAX {
+                self.recyclable += 1;
+            }
         }
         Some(value)
+    }
+
+    /// Whether some retired slot may come back.
+    pub(crate) fn has_recyclable(&self) -> bool {
+        self.recyclable != 0
+    }
+
+    /// Puts the retired slots back on the free list at generation 0, each counting one more
+    /// recycle. The caller first makes sure nothing still holds an id of a retired slot, except
+    /// holders that also keep the slot's recycle count. A slot recycled 255 times stays retired.
+    pub(crate) fn recycle(&mut self) {
+        if self.recyclable == 0 {
+            return;
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate().rev() {
+            if slot.mark.get() == Mark::Retired && slot.recycled < u8::MAX {
+                slot.mark.set(Mark::White);
+                slot.generation = 0;
+                slot.recycled += 1;
+                slot.next.set(self.free);
+                self.free = link(i as u32);
+            }
+        }
+        self.recyclable = 0;
+    }
+
+    /// How many times the slot of `id` came back from retirement.
+    pub(crate) fn recycled(&self, id: T::Id) -> u8 {
+        self.slots
+            .get(id.index() as usize)
+            .map_or(0, |slot| slot.recycled)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (T::Id, &T)> {
@@ -300,10 +387,22 @@ impl<T: ArenaItem> Arena<T> {
     }
 
     pub(crate) fn mark(&self, id: T::Id) {
+        self.mark_then(id, |_| {});
+    }
+
+    /// Marks a cell, and hands `released` the link it held if entries waited for it.
+    #[inline]
+    pub(crate) fn mark_then(&self, id: T::Id, released: impl FnOnce(NonZeroU32)) {
         if let Some(slot) = self.slot(id) {
-            if slot.mark.get() == Mark::White {
+            let mark = slot.mark.get();
+            if mark == Mark::White {
                 slot.mark.set(Mark::Gray);
                 slot.next.set(self.gray.replace(link(id.index())));
+            } else if mark == Mark::Waiting {
+                let waiting = slot.next.get().expect("a waiting cell holds a link");
+                slot.mark.set(Mark::Gray);
+                slot.next.set(self.gray.replace(link(id.index())));
+                released(waiting);
             }
         } else {
             #[cfg(feature = "gc_stress")]
@@ -311,9 +410,30 @@ impl<T: ArenaItem> Arena<T> {
         }
     }
 
+    /// Lets the collector make entries wait for an unmarked cell. The cell holds `link` until
+    /// it is marked, unless it already holds one from an earlier call.
+    pub(crate) fn wait(&self, id: T::Id, link: NonZeroU32) -> Wait {
+        let Some(slot) = self.slot(id) else {
+            #[cfg(feature = "gc_stress")]
+            panic!("USE-AFTER-GC: unrooted or stale handle");
+            // A dead cell is never marked, so its entries wait for good.
+            #[cfg(not(feature = "gc_stress"))]
+            return Wait::First;
+        };
+        match slot.mark.get() {
+            Mark::White => {
+                slot.mark.set(Mark::Waiting);
+                slot.next.set(Some(link));
+                Wait::First
+            }
+            Mark::Waiting => Wait::After(slot.next.get().expect("a waiting cell holds a link")),
+            _ => Wait::Marked,
+        }
+    }
+
     pub(crate) fn is_marked(&self, id: T::Id) -> bool {
         self.slot(id)
-            .is_some_and(|slot| slot.mark.get() != Mark::White)
+            .is_some_and(|slot| matches!(slot.mark.get(), Mark::Gray | Mark::Black))
     }
 
     pub(crate) fn pop_gray(&self) -> Option<(T::Id, &T)> {
@@ -352,7 +472,9 @@ impl<T: ArenaItem> Arena<T> {
     pub(crate) fn sweep_with(&mut self, mut dispose: impl FnMut(T)) {
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
-            if slot.value.is_some() && slot.mark.replace(Mark::White) == Mark::White {
+            if slot.value.is_some()
+                && matches!(slot.mark.replace(Mark::White), Mark::White | Mark::Waiting)
+            {
                 let id = T::Id::from_parts(index as u32, slot.generation);
                 if let Some(value) = self.remove(id) {
                     dispose(value);
@@ -410,7 +532,8 @@ impl<T: ArenaItem> Arena<T> {
                         .is_ok())
             {
                 for slot in self.slots[new_len..].iter().rev() {
-                    self.tail_generations.push_reserved(slot.generation);
+                    self.tail_generations
+                        .push_reserved((slot.generation, slot.recycled));
                 }
                 self.slots.truncate(new_len);
                 self.free = None;
@@ -430,7 +553,7 @@ impl<T: ArenaItem> Arena<T> {
 
     pub(crate) fn slack_bytes(&self) -> usize {
         (self.capacity() - self.live) * size_of::<Slot<T>>()
-            + self.tail_generations.capacity() * size_of::<u16>()
+            + self.tail_generations.capacity() * size_of::<(u16, u8)>()
     }
 }
 
@@ -524,6 +647,7 @@ mod tests {
         generation: u16,
         next: Cell<SlotLink>,
         mark: Cell<Mark>,
+        recycled: u8,
     }
 
     const fn check_slot_layout<T>() {
@@ -670,6 +794,81 @@ mod tests {
         assert!(arena.get_weak(ids[1]).is_none());
         assert!(arena.get_weak(ids[1023]).is_none());
         assert!(arena.get_weak(newer).is_none());
+    }
+
+    #[test]
+    fn a_recycled_slot_counts_its_returns_even_through_a_trim() {
+        let _limit = test_limits::GenerationLimit::set(1);
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
+        let mut arena = Arena::new();
+        let first = arena.insert(&ledger, Item).unwrap();
+        arena.remove(first).unwrap();
+        let second = arena.insert(&ledger, Item).unwrap();
+        assert_eq!(second, ObjId::from_parts(0, 1));
+        arena.remove(second).unwrap();
+        assert!(arena.has_recyclable());
+        assert_eq!(
+            arena.insert(&ledger, Item).unwrap(),
+            ObjId::from_parts(1, 0)
+        );
+        arena.recycle();
+        assert!(!arena.has_recyclable());
+        let again = arena.insert(&ledger, Item).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(arena.recycled(again), 1);
+        arena.remove(again).unwrap();
+        arena.remove(ObjId::from_parts(1, 0)).unwrap();
+        arena.shrink_after_gc(&ledger);
+        assert_eq!(arena.slots.len(), 0);
+        let after_trim = arena.insert(&ledger, Item).unwrap();
+        assert_eq!(after_trim, ObjId::from_parts(0, 1));
+        assert_eq!(arena.recycled(after_trim), 1);
+    }
+
+    #[test]
+    fn a_slot_recycled_255_times_retires_for_good() {
+        let _limit = test_limits::GenerationLimit::set(0);
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
+        let mut arena = Arena::new();
+        for recycled in 0..=u8::MAX {
+            let id = arena.insert(&ledger, Item).unwrap();
+            assert_eq!(id, ObjId::from_parts(0, 0));
+            assert_eq!(arena.recycled(id), recycled);
+            arena.remove(id).unwrap();
+            assert_eq!(arena.has_recyclable(), recycled < u8::MAX);
+            arena.recycle();
+        }
+        assert_eq!(
+            arena.insert(&ledger, Item).unwrap(),
+            ObjId::from_parts(1, 0)
+        );
+    }
+
+    #[test]
+    fn a_waiting_cell_stays_unmarked_until_marking_hands_back_its_link() {
+        let ledger = HeapBudget::new(HeapLedger::new(4096, 0).unwrap());
+        let mut arena = Arena::new();
+        let kept = arena.insert(&ledger, Item).unwrap();
+        let lost = arena.insert(&ledger, Item).unwrap();
+        let first = NonZeroU32::new(7).unwrap();
+        assert!(matches!(arena.wait(kept, first), Wait::First));
+        let again = arena.wait(kept, NonZeroU32::new(9).unwrap());
+        assert!(matches!(again, Wait::After(link) if link == first));
+        assert!(matches!(arena.wait(lost, first), Wait::First));
+        assert!(!arena.is_marked(kept));
+        let mut released = Vec::new();
+        arena.mark_then(kept, |link| released.push(link));
+        assert_eq!(released, [first]);
+        assert!(arena.is_marked(kept));
+        assert!(matches!(arena.wait(kept, first), Wait::Marked));
+        arena.mark_then(kept, |link| released.push(link));
+        assert_eq!(released, [first]);
+        assert_eq!(arena.pop_gray().map(|(id, _)| id), Some(kept));
+        assert!(arena.pop_gray().is_none());
+        arena.sweep();
+        assert!(arena.get_weak(kept).is_some());
+        assert!(arena.get_weak(lost).is_none());
+        assert!(!arena.is_marked(kept));
     }
 
     #[cfg(feature = "gc_stress")]
