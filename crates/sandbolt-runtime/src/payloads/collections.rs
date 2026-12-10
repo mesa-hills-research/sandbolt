@@ -9,8 +9,10 @@ use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
+use crate::string::JsString;
 use crate::string::{Chunk, POLL_UNITS, StringChunks, flat_chunk};
-use crate::value::{ModId, ObjId, Value, ValueKind};
+use crate::value::{ModId, ObjId, StrId, Value, ValueKind};
+use crate::vm::Interrupts;
 
 payloads!(
     MapData {
@@ -316,33 +318,71 @@ impl OrderedCollection {
 
     pub(crate) fn hash(&self, heap: &Heap, key: Value) -> u64 {
         match key.decode() {
-            ValueKind::Int32(n) => mix64(self.seed ^ f64::from(n).to_bits()),
-            ValueKind::Float64(n) => mix64(self.seed ^ if n == 0.0 { 0 } else { n.to_bits() }),
             ValueKind::String(id) => {
                 let string = heap.string(id);
-                let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
-                // A long string's content hash is kept once computed, so
-                // looking it up again costs nothing more.
                 if string.len() as usize > POLL_UNITS {
-                    return mix64(state ^ heap.long_string_hash(id));
-                }
-                heap.note_reads(string.len() as usize);
-                let mut hash = UnitHash::new(state);
-                let mut add = |chunk| match chunk {
-                    Chunk::Latin1(bytes) => hash.run(bytes, u64::from),
-                    Chunk::Utf16(units) => hash.run(units, u64::from),
-                };
-                if let Some(bytes) = string.as_latin1() {
-                    add(Chunk::Latin1(bytes));
-                } else if let Some(units) = string.as_utf16() {
-                    add(Chunk::Utf16(units));
-                } else if let Some(chunk) = flat_chunk(&heap.strings, id) {
-                    add(chunk);
+                    self.long_string_hash(string, heap.long_string_hash(id))
                 } else {
-                    StringChunks::new(&heap.strings, id).for_each(add);
+                    self.string_hash(heap, id, string)
                 }
-                hash.finish()
             }
+            _ => self.other_hash(heap, key),
+        }
+    }
+
+    /// The hash of `key`, as [`Self::hash`] gives it. A long string whose
+    /// content hash isn't kept yet is read with a poll of `interrupts`
+    /// every 64 K units, and a stop ends it.
+    #[inline]
+    pub(crate) fn hash_polled(
+        &self,
+        heap: &Heap,
+        interrupts: &mut Interrupts,
+        key: Value,
+    ) -> AllocResult<u64> {
+        match key.decode() {
+            ValueKind::String(id) => {
+                let string = heap.string(id);
+                Ok(if string.len() as usize > POLL_UNITS {
+                    self.long_string_hash(string, heap.long_string_hash_polled(id, interrupts)?)
+                } else {
+                    self.string_hash(heap, id, string)
+                })
+            }
+            _ => Ok(self.other_hash(heap, key)),
+        }
+    }
+
+    /// A long string's hash, from its content hash, which the heap keeps
+    /// once computed, so looking it up again costs nothing more.
+    fn long_string_hash(&self, string: &JsString, content: u64) -> u64 {
+        mix64(self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len()) ^ content)
+    }
+
+    fn string_hash(&self, heap: &Heap, id: StrId, string: &JsString) -> u64 {
+        heap.note_reads(string.len() as usize);
+        let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
+        let mut hash = UnitHash::new(state);
+        let mut add = |chunk| match chunk {
+            Chunk::Latin1(bytes) => hash.run(bytes, u64::from),
+            Chunk::Utf16(units) => hash.run(units, u64::from),
+        };
+        if let Some(bytes) = string.as_latin1() {
+            add(Chunk::Latin1(bytes));
+        } else if let Some(units) = string.as_utf16() {
+            add(Chunk::Utf16(units));
+        } else if let Some(chunk) = flat_chunk(&heap.strings, id) {
+            add(chunk);
+        } else {
+            StringChunks::new(&heap.strings, id).for_each(add);
+        }
+        hash.finish()
+    }
+
+    fn other_hash(&self, heap: &Heap, key: Value) -> u64 {
+        match key.decode() {
+            ValueKind::Int32(n) => mix64(self.seed ^ f64::from(n).to_bits()),
+            ValueKind::Float64(n) => mix64(self.seed ^ if n == 0.0 { 0 } else { n.to_bits() }),
             ValueKind::ShortBigInt(n) => {
                 let magnitude = n.unsigned_abs();
                 hash_bigint(

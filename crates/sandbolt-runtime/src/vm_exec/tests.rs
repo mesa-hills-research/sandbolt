@@ -4172,6 +4172,57 @@ fn long_string_hashes_are_computed_once() {
     assert_eq!(LONG_HASH_UNITS.with(std::cell::Cell::get), units);
 }
 
+/// Where no hash can be kept, each lookup of a long key in the interpreter's
+/// inline path for Set methods hashes it again with a poll every 64 K units,
+/// so a stop ends the loop within one key's hash.
+#[test]
+fn inline_lookups_of_long_keys_poll_when_no_hash_is_kept() {
+    use crate::heap::{LONG_HASH_UNITS, REFUSE_LONG_HASHES};
+    use crate::tests::Shared;
+
+    let units = 1 << 20;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let opts = EvalOptions::default();
+    engine
+        .eval(
+            &format!(
+                "var key = 'k'.repeat({units}), set = new Set([1]);
+                 function probe(n) {{ let found = 0; for (let i = 0; i < n; i++) found += set.has(key); return found; }}"
+            ),
+            opts.clone(),
+        )
+        .unwrap();
+    REFUSE_LONG_HASHES.with(|refuse| refuse.set(true));
+    let polls = Shared::new(0usize);
+    let stop_at = Shared::new(usize::MAX);
+    engine.set_interrupt_handler(Some(Box::new({
+        let (polls, stop_at) = (polls.clone(), stop_at.clone());
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() >= stop_at.get()
+        }
+    })));
+    LONG_HASH_UNITS.with(|hashed| hashed.set(0));
+    assert_eq!(
+        engine.eval_to_string("probe(20)", opts.clone()).unwrap(),
+        "0"
+    );
+    let per_key = units / crate::string::POLL_UNITS;
+    assert_eq!(LONG_HASH_UNITS.with(std::cell::Cell::get), 20 * units);
+    assert!(polls.get() >= 20 * per_key, "{} polls", polls.get());
+    // A stop asked for partway through the third hash ends the call there.
+    polls.set(0);
+    stop_at.set(2 * per_key + per_key / 2);
+    LONG_HASH_UNITS.with(|hashed| hashed.set(0));
+    let result = engine.eval("probe(20)", opts);
+    REFUSE_LONG_HASHES.with(|refuse| refuse.set(false));
+    assert!(
+        matches!(result, Err(EngineError::Interrupted { .. })),
+        "{result:?}"
+    );
+    assert!(LONG_HASH_UNITS.with(std::cell::Cell::get) <= 3 * units);
+}
+
 /// A long property key is hashed with a poll for a stop every 64 K units,
 /// and finds the same property whether it is flat or a rope.
 #[test]

@@ -492,6 +492,29 @@ impl Heap {
         hash
     }
 
+    /// Long string `id`'s content hash, as [`Self::long_string_hash`] gives
+    /// it, read a run at a time with a poll of `interrupts` every 64 K units
+    /// when it isn't kept, so every read of the string polls in proportion
+    /// to its work, whether the table keeps the hash or not.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn long_string_hash_polled(
+        &self,
+        id: StrId,
+        interrupts: &mut crate::vm::Interrupts,
+    ) -> AllocResult<u64> {
+        if let Some(hash) = self.long_hashes.borrow().get(id) {
+            return Ok(hash);
+        }
+        #[cfg(test)]
+        LONG_HASH_UNITS.with(|units| units.set(units.get() + self.string(id).len() as usize));
+        let mut hasher = self.atoms.content_hasher();
+        crate::string::for_each_run(&self.strings, interrupts, id, |run| hasher.chunk(run))?;
+        let hash = hasher.finish();
+        self.remember_long_hash(id, hash);
+        Ok(hash)
+    }
+
     /// Keeps `hash` as long string `id`'s content hash. Where the heap has
     /// no room for another, it takes the place of one kept already.
     pub(crate) fn remember_long_hash(&self, id: StrId, hash: u64) {
@@ -652,6 +675,9 @@ impl Heap {
 thread_local! {
     /// The units of long strings this thread hashed for [`LongHashes`].
     pub(crate) static LONG_HASH_UNITS: Cell<usize> = const { Cell::new(0) };
+    /// Whether [`LongHashes`] refuses to keep hashes on this thread, as a
+    /// heap with no room left does.
+    pub(crate) static REFUSE_LONG_HASHES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The content hashes of strings longer than [`crate::string::POLL_UNITS`]
@@ -687,6 +713,10 @@ impl LongHashes {
     /// takes the place of the hash in the row `id` picks, so a string
     /// looked up again and again stays kept even then.
     fn insert_or_replace(&mut self, ledger: &HeapLedger, id: StrId, hash: u64) {
+        #[cfg(test)]
+        if REFUSE_LONG_HASHES.with(Cell::get) {
+            return;
+        }
         let key = Self::key(id);
         if self.reserve_one(ledger).is_ok() {
             let row = self.entries.len();

@@ -3016,7 +3016,13 @@ pub(crate) fn run_frame(
                                                         Value::UNDEFINED
                                                     };
                                                     let found = entries.len() > 0 && {
-                                                        let h = entries.hash(heap, key);
+                                                        let Ok(h) = entries.hash_polled(
+                                                            heap,
+                                                            &mut vm.interrupts,
+                                                            key,
+                                                        ) else {
+                                                            break FastBreak::Interrupted(call_pc);
+                                                        };
                                                         entries
                                                             .locate_bucket(heap, key, h)
                                                             .is_some()
@@ -3043,7 +3049,13 @@ pub(crate) fn run_frame(
                                                 let val = if d.entries.len() == 0 {
                                                     Value::UNDEFINED
                                                 } else {
-                                                    let h = d.entries.hash(heap, key);
+                                                    let Ok(h) = d.entries.hash_polled(
+                                                        heap,
+                                                        &mut vm.interrupts,
+                                                        key,
+                                                    ) else {
+                                                        break FastBreak::Interrupted(call_pc);
+                                                    };
                                                     d.entries
                                                         .locate(heap, key, h)
                                                         .map_or(Value::UNDEFINED, |row| {
@@ -3069,7 +3081,15 @@ pub(crate) fn run_frame(
                                                         Some(if d.entries.len() == 0 {
                                                             None
                                                         } else {
-                                                            let h = d.entries.hash(heap, key);
+                                                            let Ok(h) = d.entries.hash_polled(
+                                                                heap,
+                                                                &mut vm.interrupts,
+                                                                key,
+                                                            ) else {
+                                                                break FastBreak::Interrupted(
+                                                                    call_pc,
+                                                                );
+                                                            };
                                                             d.entries.locate_bucket(heap, key, h)
                                                         })
                                                     }
@@ -3077,7 +3097,15 @@ pub(crate) fn run_frame(
                                                         Some(if d.entries.len() == 0 {
                                                             None
                                                         } else {
-                                                            let h = d.entries.hash(heap, key);
+                                                            let Ok(h) = d.entries.hash_polled(
+                                                                heap,
+                                                                &mut vm.interrupts,
+                                                                key,
+                                                            ) else {
+                                                                break FastBreak::Interrupted(
+                                                                    call_pc,
+                                                                );
+                                                            };
                                                             d.entries.locate_bucket(heap, key, h)
                                                         })
                                                     }
@@ -3128,7 +3156,13 @@ pub(crate) fn run_frame(
                                                 };
                                                 let probe = match (&heap.object(id).data, is_set) {
                                                     (ObjectData::Map(d), false) => {
-                                                        let h = d.entries.hash(heap, key);
+                                                        let Ok(h) = d.entries.hash_polled(
+                                                            heap,
+                                                            &mut vm.interrupts,
+                                                            key,
+                                                        ) else {
+                                                            break FastBreak::Interrupted(call_pc);
+                                                        };
                                                         Some((
                                                             h,
                                                             d.entries.locate(heap, key, h),
@@ -3136,7 +3170,13 @@ pub(crate) fn run_frame(
                                                         ))
                                                     }
                                                     (ObjectData::Set(d), true) => {
-                                                        let h = d.entries.hash(heap, key);
+                                                        let Ok(h) = d.entries.hash_polled(
+                                                            heap,
+                                                            &mut vm.interrupts,
+                                                            key,
+                                                        ) else {
+                                                            break FastBreak::Interrupted(call_pc);
+                                                        };
                                                         Some((
                                                             h,
                                                             d.entries.locate(heap, key, h),
