@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::heap::{Heap, HeapId};
-use crate::ledger::TrackedVec;
+use crate::ledger::{TrackedDeque, TrackedVec};
 use crate::object::{ObjectData, WeakKey};
 use crate::realm::Runtime;
 use crate::value::*;
@@ -86,6 +86,14 @@ impl<T: Trace> Trace for [T] {
 impl<T: Trace> Trace for TrackedVec<T> {
     fn trace(&self, tracer: &Tracer<'_>) {
         (**self).trace(tracer);
+    }
+}
+
+impl<T: Trace> Trace for TrackedDeque<T> {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        for entry in self.iter() {
+            entry.trace(tracer);
+        }
     }
 }
 

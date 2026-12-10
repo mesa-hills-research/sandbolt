@@ -2680,6 +2680,30 @@ fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     assert_eq!(names, ["made late", ""]);
 }
 
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn many_queued_async_generator_requests_settle_in_order() {
+    let limits = EngineLimits {
+        heap_bytes: 128 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    engine
+        .eval(
+            "async function* numbers() { for (let i = 0; ; i++) yield i; }\n\
+             var it = numbers(), seen = [];\n\
+             for (let i = 0; i < 20000; i++) it.next().then(r => seen.push(r.value));",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    let seen = engine.eval_to_string(
+        "seen.every((value, i) => value === i) && seen.length",
+        EvalOptions::default(),
+    );
+    assert_eq!(seen, Ok("20000".into()));
+}
+
 #[test]
 fn direct_calls_restore_the_receiver_and_close_captured_slots() {
     assert_eq!(

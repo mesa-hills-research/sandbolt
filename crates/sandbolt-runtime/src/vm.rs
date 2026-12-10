@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::EngineLimits;
 use crate::arena::ArenaItem;
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{HeapCharge, TrackedBox, TrackedVec};
+use crate::ledger::{HeapCharge, TrackedBox, TrackedDeque, TrackedVec};
 use crate::value::*;
 
 #[path = "vm_exec/mod.rs"]
@@ -394,7 +394,7 @@ pub struct CoroutineState {
     pub(crate) status: CoroStatus,
     pub(crate) initial_call: bool,
     pub(crate) capability: [Value; 3],
-    pub(crate) requests: TrackedVec<CoroRequest>,
+    pub(crate) requests: TrackedDeque<CoroRequest>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

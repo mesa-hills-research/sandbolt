@@ -5,7 +5,7 @@ use crate::builtins::promise_json_extras::{
     new_promise_capability, perform_promise_then, promise_resolve,
 };
 use crate::builtins::vm_internal::{AWAIT_FULFILLED, AWAIT_REJECTED};
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{TrackedBox, TrackedDeque, TrackedVec};
 use crate::object::{
     AsyncFunctionData, AsyncGeneratorData, GeneratorData, ObjectData, ObjectFlags, ObjectKind,
 };
@@ -44,7 +44,7 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
                 status: CoroStatus::Running,
                 initial_call: true,
                 capability: [Value::UNDEFINED; 3],
-                requests: TrackedVec::new(),
+                requests: TrackedDeque::new(),
             },
         )
     })?;
@@ -459,7 +459,7 @@ fn enqueue<'s>(
 }
 
 fn drain(ctx: &mut ExecCtx<'_, '_>, id: CoroId) -> JsResult<()> {
-    while let Some(request) = state(ctx, id).requests.first().copied() {
+    while let Some(request) = state(ctx, id).requests.front().copied() {
         ctx.check_interrupt()?;
         match state(ctx, id).status {
             CoroStatus::Running | CoroStatus::Await | CoroStatus::AwaitReturn => return Ok(()),
@@ -532,7 +532,7 @@ fn complete_request(
             iterators::iterator_result(ctx, value, done)?
         };
         // Resolving the iterator result can run a then getter that queues another request.
-        state_mut(ctx, id).requests.remove(0);
+        state_mut(ctx, id).requests.pop_front();
         settle(ctx, capability, value, reject)
     })
 }

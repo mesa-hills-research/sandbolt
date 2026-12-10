@@ -6,7 +6,7 @@ use crate::atom::{Atom, PropKey};
 use crate::builtins::string_re::LegacyRegExpState;
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
-use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedDeque, TrackedVec};
 use crate::object::{
     ArrayData, AsyncWait, ErrorData, ErrorKind, NativeFunctionData, ObjectData, ObjectFlags,
     ObjectKind, PropSlots,
@@ -768,7 +768,7 @@ pub struct Runtime {
     pub(crate) heap: Heap,
     pub vm: VmState,
     pub(crate) adapters: crate::host::Adapters,
-    pub(crate) job_queue: TrackedVec<Job>,
+    pub(crate) job_queue: TrackedDeque<Job>,
     #[cfg(feature = "internal")]
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
@@ -833,7 +833,7 @@ impl Runtime {
             heap: Heap::with_ledger(ledger)?,
             vm: VmState::new(limits),
             adapters: Default::default(),
-            job_queue: TrackedVec::new(),
+            job_queue: TrackedDeque::new(),
             #[cfg(feature = "internal")]
             unhandled_rejections: None,
             async_waits: TrackedVec::new(),
@@ -1080,7 +1080,7 @@ impl Runtime {
         if self.has_pending_async_waits() {
             self.queue_ready_async_waits()?;
         }
-        let Some(job) = self.job_queue.first().copied() else {
+        let Some(job) = self.job_queue.front().copied() else {
             return Ok(false);
         };
         let result = self.with_scope(job.realm, |ctx| {
@@ -1088,7 +1088,7 @@ impl Runtime {
             let this = ctx.root(Value::UNDEFINED)?;
             let arg = ctx.root(job.argument)?;
             let args = ctx.args(&[arg])?;
-            ctx.runtime.job_queue.remove(0);
+            ctx.runtime.job_queue.pop_front();
             ctx.tick_interrupt(crate::vm::HEAVY_TICKS)?;
             crate::ops::call::call(ctx, callback, this, args)?;
             Ok(true)

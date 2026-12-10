@@ -611,6 +611,35 @@ fn queueing_a_job_takes_no_longer_with_many_live_objects() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn a_long_job_queue_runs_in_time_linear_in_its_length() {
+    use std::time::{Duration, Instant};
+
+    // Taking each job from the front of a million used to move the rest.
+    const JOBS: usize = 1_000_000;
+    let limits = EngineLimits {
+        heap_bytes: 256 << 20,
+        ..EngineLimits::default()
+    };
+    let mut runtime = Runtime::new(limits).unwrap();
+    runtime.set_native_dispatch(&HIT_NATIVE);
+    HITS.set(0);
+    let started = Instant::now();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let callback = ctx.new_native(NativeFnId(0), false).unwrap();
+        let argument = ctx.root(Value::UNDEFINED).unwrap();
+        for _ in 0..JOBS {
+            ctx.enqueue_job(callback, argument).unwrap();
+        }
+    });
+    assert_eq!(runtime.queued_jobs(), JOBS);
+    runtime.run_jobs().unwrap();
+    assert_eq!(HITS.get(), JOBS);
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
 #[test]
 fn ropes_flatten_in_place_without_losing_surrogates() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
