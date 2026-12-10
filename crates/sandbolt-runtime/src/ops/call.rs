@@ -945,7 +945,14 @@ pub(crate) fn unwind(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<bool> 
                 return Ok(true);
             }
         }
-        let handled = exec::coroutines::reject_if_async(ctx, frame)?;
+        // An async function rejects its promise with what it threw. Where
+        // that fails, as without room to call the reject function, the
+        // failure is thrown from the call instead, and the frames below
+        // handle it.
+        let handled = match exec::coroutines::reject_if_async(ctx, frame) {
+            Err(Abrupt::Thrown) => None,
+            result => result?,
+        };
         ctx.runtime.vm.frames.pop();
         ctx.runtime.vm.take_construction_result(frame.base, index);
         exec::coroutines::abort_frame(ctx, frame);

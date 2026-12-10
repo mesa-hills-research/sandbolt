@@ -2669,6 +2669,59 @@ fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     assert_eq!(names, ["made late", ""]);
 }
 
+/// An async function whose body throws returns a rejected promise, even
+/// where the stack has no room left to reject it: a rejection that fails
+/// throws from the call, and the caller handles that as any throw.
+#[test]
+fn an_async_function_that_overflows_the_stack_leaves_its_caller_running() {
+    let limits = EngineLimits {
+        stack_bytes: 64 << 10,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let result = engine.eval_to_string(
+        "async function a(n) { return a(n + 1); }\n\
+         let ended;\n\
+         try { a(0).catch(() => {}); ended = 'returned'; } catch (e) { ended = 'caught ' + e.name; }\n\
+         ended",
+        EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("returned".into()));
+}
+
+/// Running out of memory while an async function starts throws the
+/// out-of-memory error to its caller, which a script can catch.
+#[test]
+fn an_async_function_that_runs_out_of_memory_as_it_starts_throws_to_its_caller() {
+    for kind in ["async function", "async function*", "function*"] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(&format!("var f = {kind} () {{}};"), EvalOptions::default())
+            .unwrap();
+        let mut outcomes = std::collections::BTreeSet::new();
+        for k in 0..60 {
+            engine.runtime().heap().ledger.fail_after(Some(k));
+            let result = engine.eval_to_string(
+                "(() => { try { f(); return 'ok'; } catch (e) { return e.name; } })()",
+                EvalOptions::default(),
+            );
+            engine.runtime().heap().ledger.fail_after(None);
+            match result {
+                Ok(text) => {
+                    outcomes.insert(text);
+                }
+                Err(EngineError::OutOfMemory { .. }) => {}
+                Err(other) => panic!("{kind} at failpoint {k}: {other:?}"),
+            }
+        }
+        assert!(
+            outcomes.iter().all(|o| o == "ok" || o == "InternalError"),
+            "{kind}: {outcomes:?}"
+        );
+        assert!(outcomes.contains("InternalError"), "{kind}: {outcomes:?}");
+    }
+}
+
 #[test]
 fn a_call_entered_inline_returns_to_its_caller_when_its_callee_runs_raw() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();

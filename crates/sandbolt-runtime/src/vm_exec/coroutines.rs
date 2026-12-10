@@ -48,8 +48,9 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
             },
         )
     })?;
+    // The frame keeps the state alive while its owner and promise are made.
     ctx.runtime.vm.frames[index].coroutine = Some(id);
-    ctx.with_realm(frame.realm, |ctx| {
+    let made = ctx.with_realm(frame.realm, |ctx| {
         let prototype = match kind {
             FunctionKind::Async => ctx.realm().object_proto,
             FunctionKind::Generator | FunctionKind::AsyncGenerator => {
@@ -89,8 +90,14 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
             let capability = capability(ctx)?;
             state_mut(ctx, id).capability = capability;
         }
-        Ok(id)
-    })
+        Ok(())
+    });
+    // The frame runs the coroutine only once its owner and promise exist.
+    // Until then a failure throws to the caller, as a plain call's would.
+    if made.is_err() {
+        ctx.runtime.vm.frames[index].coroutine = None;
+    }
+    made.map(|()| id)
 }
 
 fn state<'a>(ctx: &'a ExecCtx<'_, '_>, id: CoroId) -> &'a CoroutineState {
