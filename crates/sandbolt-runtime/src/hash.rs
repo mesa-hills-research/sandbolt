@@ -21,6 +21,65 @@ pub(crate) fn default_seed() -> u64 {
 
 pub(crate) use sandbolt_syntax::hash::mix64;
 
+/// A keyed hash of 32-bit keys into a linear-probing table whose length is
+/// a power of two, for keys that are often runs of small integers, as an
+/// object's index keys are.
+///
+/// A key's bucket joins two parts with XOR. The key's bits below the
+/// table's length go through a permutation of that range under the seed,
+/// so keys that differ only there never share a bucket, and keys 0 to n - 1
+/// take n buckets with no collision. The rest of the key, which block of
+/// the table's length it falls in, goes through [`mix64`] with the seed, so
+/// keys of different blocks share a bucket only by chance, about once in
+/// the table's length, whatever keys a script picks. Every bit of the key
+/// and of the seed moves about half of the bucket's.
+///
+/// Like `mix64` alone, this is a heuristic random function, not a family
+/// with a proven bound. A provably universal family such as multiply-shift
+/// isn't enough here: linear probing needs 5-independence for a constant
+/// expected search, and multiply-shift fails badly on runs of keys
+/// (Pătrașcu and Thorup, "On the k-independence required by linear probing
+/// and minwise independence", ICALP 2010).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockHash {
+    seed: u64,
+    multiplier: u64,
+}
+
+impl BlockHash {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            multiplier: mix64(seed ^ 0x5851_f42d_4c95_7f2d) | 1,
+        }
+    }
+
+    /// The bucket of `key` in a table of `len` buckets.
+    #[inline]
+    pub(crate) fn bucket(self, key: u32, len: usize) -> usize {
+        debug_assert!(len.is_power_of_two());
+        let key = u64::from(key);
+        let bits = len.trailing_zeros();
+        let block = key >> bits;
+        (self.permute(key, bits) ^ mix64(block ^ self.seed)) as usize & (len - 1)
+    }
+
+    /// A permutation of the values below 2^`bits`, applied to the low
+    /// `bits` bits of `key`. It is splitmix64's finalizer worked in that
+    /// many bits, with shifts by half of them, the seed XORed in first and
+    /// its first multiplier drawn from the seed. Each step takes each value
+    /// below 2^`bits` once.
+    #[inline]
+    fn permute(self, key: u64, bits: u32) -> u64 {
+        let mask = (1 << bits) - 1;
+        let shift = bits.div_ceil(2);
+        let y = (key ^ self.seed) & mask;
+        let y = (y ^ (y >> shift)).wrapping_mul(self.multiplier) & mask;
+        let y = (y ^ (y >> shift)).wrapping_mul(0x94d0_49bb_1331_11eb) & mask;
+        y ^ (y >> shift)
+    }
+}
+
 /// The hash of a string's code units under a seed, fed a run of units at a
 /// time. It packs four units into each word it mixes in. Where the runs
 /// break doesn't change it, and Latin-1 and UTF-16 runs of the same units
@@ -219,6 +278,63 @@ mod tests {
         let pairs: Vec<_> = a.iter().zip(&b).filter(|(a, _)| full(a)).collect();
         assert!(pairs.len() > 10, "{}", pairs.len());
         assert!(pairs.iter().all(|(a, b)| a != b));
+    }
+
+    #[test]
+    fn a_block_hash_sends_the_keys_of_one_block_to_different_buckets() {
+        for bits in 0..=14 {
+            let len = 1usize << bits;
+            for seed in [0, 1, 0x5eed, u64::MAX] {
+                let hash = BlockHash::new(seed);
+                for block in [0u32, 1, 0x2345, (u32::MAX >> bits).saturating_sub(1)] {
+                    let first = block << bits;
+                    let mut taken = vec![false; len];
+                    for key in first..first + len as u32 {
+                        let bucket = hash.bucket(key, len);
+                        assert!(!taken[bucket], "bits {bits} seed {seed} key {key}");
+                        taken[bucket] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_hash_moves_with_every_bit_of_the_key_and_the_seed() {
+        // Each key bit and each seed bit flips each bucket bit for about
+        // half of the keys and seeds.
+        let len = 2048usize;
+        let trials = 4096;
+        let bucket_bits = len.trailing_zeros();
+        let sample = |i: u64| mix64(i ^ 0xabc);
+        let check = |name: &str, inputs: std::ops::Range<u32>, flip: &dyn Fn(u64, u32) -> usize| {
+            for input in inputs {
+                let mut flips = vec![0; bucket_bits as usize];
+                for i in 0..trials {
+                    let moved = flip(i, input);
+                    for (bit, count) in flips.iter_mut().enumerate() {
+                        *count += moved >> bit & 1;
+                    }
+                }
+                for (bit, &count) in flips.iter().enumerate() {
+                    let share = count as f64 / trials as f64;
+                    assert!(
+                        (0.4..0.6).contains(&share),
+                        "{name} {input} -> {bit}: {share}"
+                    );
+                }
+            }
+        };
+        let key = |i: u64| sample(i) as u32;
+        let hash = |i: u64| BlockHash::new(sample(i << 1));
+        check("key bit", 0..32, &|i, bit| {
+            hash(i).bucket(key(i), len) ^ hash(i).bucket(key(i) ^ (1 << bit), len)
+        });
+        check("seed bit", 0..64, &|i, bit| {
+            let seed = sample(i << 1);
+            let other = BlockHash::new(seed ^ (1 << bit));
+            hash(i).bucket(key(i), len) ^ other.bucket(key(i), len)
+        });
     }
 
     #[test]
