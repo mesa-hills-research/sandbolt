@@ -359,7 +359,20 @@ impl UnitBuffer {
             required.max(capacity.saturating_add(capacity / 2).min(MAX_STRING_LEN))
         };
         match self.grow(ledger, target, wide) {
-            Err(AllocError::Limit) if target > required => self.grow(ledger, required, wide),
+            Err(AllocError::Limit) if target > required => {
+                // The old buffer stays charged until the copy finishes. Take
+                // the room that fits beside it, as other heap buffers do,
+                // rather than copy the whole buffer again for each write.
+                let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+                let available = ceiling.saturating_sub(ledger.used_bytes());
+                let unit = if wide || matches!(self, Self::Utf16(_)) {
+                    size_of::<u16>()
+                } else {
+                    1
+                };
+                let room = (available / unit).min(MAX_STRING_LEN).min(target);
+                self.grow(ledger, room.max(required), wide)
+            }
             result => result,
         }
     }
@@ -885,6 +898,30 @@ mod tests {
         }
         assert_eq!(ledger.used_bytes(), used);
         assert!(used - baseline < 64);
+    }
+
+    /// Near the cap, a buffer that can't grow by half again takes the room
+    /// left beside it, so writing a unit at a time copies it a few times
+    /// only, as far from the cap.
+    #[test]
+    fn unit_buffers_take_the_room_left_near_the_cap() {
+        for wide in [false, true] {
+            let ledger = HeapLedger::new(1 << 20, 0).unwrap();
+            let mut buffer = UnitBuffer::default();
+            let mut grows = 0;
+            let mut capacity = 0;
+            while buffer.reserve(&ledger, 1, wide).is_ok() {
+                buffer.push_reserved(if wide { 0x100 } else { 0x78 });
+                if buffer.capacity() != capacity {
+                    grows += 1;
+                    capacity = buffer.capacity();
+                }
+            }
+            assert!(grows < 64, "{grows} grows");
+            // The last growth held both buffers, so about half the cap.
+            let bytes = buffer.len() * if wide { 2 } else { 1 };
+            assert!(bytes > (1 << 20) / 2 - 4096, "{bytes} bytes");
+        }
     }
 
     /// A buffer never has room past the limit, so the writes that check
