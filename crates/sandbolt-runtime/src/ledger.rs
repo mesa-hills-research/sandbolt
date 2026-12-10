@@ -552,6 +552,11 @@ impl HeapCharge {
         self.bytes
     }
 
+    /// Whether this charge is on `ledger`.
+    pub(crate) fn is_charged_to(&self, ledger: &HeapLedger) -> bool {
+        self.ledger.same_account(ledger)
+    }
+
     /// Grows or shrinks the charge to `bytes`. Growth past the cap fails and
     /// leaves the charge as it was. It doesn't collect, so growth that should
     /// collect first takes a charge from `ExecCtx::charge_bytes` and merges it.

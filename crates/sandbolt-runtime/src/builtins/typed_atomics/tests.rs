@@ -116,42 +116,167 @@ fn queueing_async_wait_results_polls_for_a_stop() {
     assert!(!engine.runtime().has_pending_async_waits());
 }
 
+/// A buffer with room for `bytes` and its backing.
+fn shared_backing(ledger: &HeapLedger, bytes: usize) -> std::sync::Arc<SharedBufferBacking> {
+    crate::object::SharedArrayBufferData::new(ledger, bytes, None)
+        .unwrap()
+        .backing
+        .clone()
+}
+
+fn wait_at(
+    backing: &std::sync::Arc<SharedBufferBacking>,
+    ledger: &HeapLedger,
+    offset: usize,
+) -> crate::object::AsyncWait {
+    backing
+        .wait_async(ledger, offset, 4, 0, None, None)
+        .unwrap()
+        .ok()
+        .unwrap()
+}
+
+/// The waiters' storage is charged byte for byte, a notify or a
+/// cancellation leaves it as it is, and the next wait shrinks what a
+/// quarter or less of it uses.
 #[test]
-fn a_buffer_sheds_the_waiters_that_stopped_waiting() {
-    use crate::api::{EvalOptions, JsEngine};
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine
-        .eval(
-            "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
-             for (let i = 0; i < 1000; i++) Atomics.waitAsync(cells, i % 2, 0);",
-            EvalOptions::default(),
-        )
-        .unwrap();
-    let backing = {
-        let realm = engine.default_realm();
-        engine.runtime_mut().with_scope(realm, |ctx| {
-            let cells = global(ctx, "cells");
-            let buffer = get(ctx, cells, "buffer");
-            let id = ctx.object_id(buffer).unwrap();
-            buffer::shared(ctx.heap(), id).unwrap().clone()
-        })
-    };
-    let bounded = |backing: &SharedBufferBacking| {
-        let (waiting, slots, room) = backing.waiter_room();
-        assert!(slots <= 2 * waiting, "{slots} slots for {waiting} waiting");
-        assert!(room <= 4 * waiting, "room for {room} for {waiting} waiting");
-        waiting
-    };
-    assert_eq!(bounded(&backing), 1000);
-    for (cell, count, left) in [(0, 300, 700), (1, 400, 300), (0, 199, 101), (1, 100, 1)] {
-        assert_eq!(backing.notify(cell * 4, count), count);
-        assert_eq!(bounded(&backing), left);
-        engine.run_jobs().unwrap();
+fn waiter_storage_is_charged_exactly_and_only_a_wait_resizes_it() {
+    let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+    let base = ledger.used_bytes();
+    let backing = shared_backing(&ledger, 64);
+    let base = ledger.used_bytes().max(base);
+    let mut waits: Vec<_> = (0..1000)
+        .map(|i| wait_at(&backing, &ledger, 4 * (i % 16)))
+        .collect();
+    let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, charged), (1000, bytes));
+    for (cell, count) in [(0, 30), (1, 63), (2, 1), (3, 62)] {
+        assert_eq!(backing.notify(4 * cell, count), count);
+        assert_eq!(backing.waiter_bookkeeping().1, bytes);
     }
-    assert_eq!(backing.notify(0, 1), 1);
-    assert_eq!(backing.waiter_room(), (0, 0, 0));
-    engine.run_jobs().unwrap();
-    assert!(!engine.runtime().has_pending_async_waits());
+    waits.truncate(200);
+    let (waiting, after, charged, _) = backing.waiter_bookkeeping();
+    assert!(waiting < 200, "{waiting}");
+    assert_eq!((after, charged), (bytes, bytes));
+    waits.push(wait_at(&backing, &ledger, 4));
+    let (waiting, shrunk, charged, _) = backing.waiter_bookkeeping();
+    assert!(shrunk < bytes / 2, "{shrunk} of {bytes}");
+    assert_eq!(charged, shrunk);
+    for cell in 0..16 {
+        backing.notify(4 * cell, usize::MAX);
+    }
+    assert_eq!(
+        backing.waiter_bookkeeping(),
+        (0, 0, 0, backing.waiter_bookkeeping().3)
+    );
+    drop(waits);
+    assert!(waiting > 0);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
+/// Waits and notifies that come and go at the same pace don't make the
+/// storage resize, whether they keep to one location or move among many.
+#[test]
+fn alternating_waits_and_notifies_resize_nothing() {
+    let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+    let backing = shared_backing(&ledger, 256);
+    // Seventeen locations fill more than half of a table of 32.
+    let mut waits: Vec<_> = (0..16).map(|i| wait_at(&backing, &ledger, 4 * i)).collect();
+    waits.extend((0..10).map(|_| wait_at(&backing, &ledger, 100)));
+    let resized = backing.waiter_bookkeeping().3;
+    for _ in 0..5 {
+        for location in [3, 11] {
+            assert_eq!(backing.notify(4 * location, 1), 1);
+        }
+        for location in [3, 11] {
+            waits.push(wait_at(&backing, &ledger, 4 * location));
+        }
+    }
+    for _ in 0..100 {
+        waits.push(wait_at(&backing, &ledger, 100));
+        assert_eq!(backing.notify(100, 1), 1);
+    }
+    let (waiting, bytes, charged, now) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, now), (26, resized));
+    assert_eq!(charged, bytes);
+}
+
+/// A wait that can't get room, as it grows, shrinks or renumbers the
+/// storage, leaves the waiters as they were, all charged.
+#[test]
+fn a_wait_that_cant_get_room_leaves_the_waiters_as_they_were() {
+    let mut refused = 0;
+    for k in 0..12 {
+        let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+        let base = ledger.used_bytes();
+        let backing = shared_backing(&ledger, 256);
+        let base = ledger.used_bytes().max(base);
+        let mut waits: Vec<_> = (0..40)
+            .map(|i| wait_at(&backing, &ledger, 4 * (i % 3)))
+            .collect();
+        // Down to a quarter, so the next wait renumbers; and at new places,
+        // so it grows the table.
+        assert_eq!(backing.notify(0, usize::MAX), 14);
+        assert_eq!(backing.notify(4, usize::MAX), 13);
+        let mut live = 13;
+        for offset in [8, 12, 16, 20, 24, 28, 32, 36] {
+            ledger.fail_after(Some(k));
+            let started = backing.wait_async(&ledger, offset, 4, 0, None, None);
+            ledger.fail_after(None);
+            match started {
+                Ok(Ok(wait)) => {
+                    waits.push(wait);
+                    live += 1;
+                }
+                _ => refused += 1,
+            }
+            let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+            assert_eq!(
+                (waiting, charged),
+                (live, bytes),
+                "failpoint {k} at {offset}"
+            );
+        }
+        let mut woken = 0;
+        for offset in (0..40).step_by(4) {
+            woken += backing.notify(offset, usize::MAX);
+        }
+        assert_eq!(woken, live);
+        assert_eq!(backing.waiter_bookkeeping().1, 0);
+        drop(waits);
+        assert_eq!(ledger.used_bytes(), base, "failpoint {k}");
+    }
+    assert!(refused > 0);
+}
+
+/// Engines on different heaps share a buffer's waiter storage, each paying
+/// for what its waits grew, and every heap gets its bytes back once no one
+/// waits, though the engine that grew the storage left first.
+#[test]
+fn engines_on_two_heaps_share_the_waiter_storage() {
+    let first = HeapLedger::new(1 << 24, 64).unwrap();
+    let second = HeapLedger::new(1 << 24, 64).unwrap();
+    let (first_base, second_base) = (first.used_bytes(), second.used_bytes());
+    let backing = shared_backing(&first, 64);
+    let first_base = first.used_bytes().max(first_base);
+    let early: Vec<_> = (0..20)
+        .map(|i| wait_at(&backing, &first, 4 * (i % 4)))
+        .collect();
+    let late: Vec<_> = (0..200)
+        .map(|i| wait_at(&backing, &second, 4 * (i % 8)))
+        .collect();
+    assert!(first.used_bytes() > first_base && second.used_bytes() > second_base);
+    // The first engine's waits end, as when it's dropped.
+    drop(early);
+    let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, charged), (200, bytes));
+    for offset in (0..32).step_by(4) {
+        backing.notify(offset, usize::MAX);
+    }
+    drop(late);
+    assert_eq!(backing.waiter_bookkeeping().1, 0);
+    assert_eq!(first.used_bytes(), first_base);
+    assert_eq!(second.used_bytes(), second_base);
 }
 
 /// A notify looks only at the waiters it wakes, however many woke before
@@ -179,12 +304,12 @@ fn notifying_waiters_one_at_a_time_looks_at_each_once() {
         }
         assert_eq!(woken, 300 / locations);
         assert_eq!(backing.waiters_looked_at(), woken);
-        assert_eq!(backing.waiter_room().0, 300 - woken);
+        assert_eq!(backing.waiter_bookkeeping().0, 300 - woken);
         for offset in (4..4 * locations).step_by(4) {
             assert_eq!(backing.notify(offset, usize::MAX), 100);
         }
         assert_eq!(backing.waiters_looked_at(), 300);
-        assert_eq!(backing.waiter_room(), (0, 0, 0));
+        assert_eq!(backing.waiter_bookkeeping().1, 0);
         drop(waits);
     }
 }

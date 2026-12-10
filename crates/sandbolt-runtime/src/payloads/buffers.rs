@@ -3,7 +3,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedDeque, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedDeque, TrackedVec};
 use crate::value::ObjId;
 
 #[derive(Debug, Default)]
@@ -87,25 +87,54 @@ pub struct SharedBufferBacking {
     changed: Condvar,
 }
 
+// The waiter bookkeeping, here for each buffer and in each engine for its
+// own waits (`realm::AsyncWaits`), holds these at all times.
+//
+// 1. Starting a wait, waking one, timing one out and cancelling one each
+//    take constant time, amortized, and an engine's deadline heap O(log n).
+// 2. An engine's pass over its ready waits takes time in proportion to the
+//    waits it delivers.
+// 3. Every byte of capacity is charged to a heap before it's allocated, and
+//    its charge goes when it's freed. While new storage replaces old, both
+//    are charged.
+// 4. A notify never allocates.
+// 5. Storage doubles when it's full and halves only once a quarter of it or
+//    less is used. The location table, which probes, grows past half full
+//    and halves below an eighth. So no run of alternating operations makes
+//    any of it resize again and again.
+// 6. A failure or a stop partway leaves every structure consistent.
+//
+// A buffer keeps its waiters in slots, linked into a queue for each
+// location with the oldest first, with a table from location to queue and a
+// free list that has room for every slot. Only starting a wait grows,
+// shrinks or renumbers them, in the waiting engine's scope, charging that
+// engine's heap for exactly what it allocates. A notify, a timeout or a
+// cancellation only unlinks a waiter, and once no one waits everything is
+// freed. An engine keeps its waits in slots, its deadlines in a heap and
+// its woken slots in a queue, all in tracked buffers that it grows before a
+// wait starts.
+
 /// Numbers every wait on every buffer in the order the waits began.
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
 
 /// No slot, at either end of a queue.
 const NONE: u32 = u32::MAX;
 
-/// The buffer's waiters, each at a slot while it waits. Each location keeps
-/// its waiters in a queue, the oldest first, so a notify takes the ones it
-/// wakes off the front, and a waiter that stops leaves its queue at once.
 #[derive(Debug, Default)]
 struct SharedState {
+    /// Each waiter at its slot.
     slots: Vec<Option<Waiter>>,
-    /// The slots no waiter holds.
+    /// The slots no waiter holds, with room for every slot.
     free: Vec<u32>,
     queues: Queues,
     waiting: usize,
-    /// The waiters notifies have looked at, for tests that count the work.
+    charges: Charges,
+    /// The waiters notifies have looked at, and how often the storage was
+    /// replaced, for tests that count the work.
     #[cfg(test)]
     looked_at: usize,
+    #[cfg(test)]
+    resized: usize,
 }
 
 #[derive(Debug)]
@@ -223,9 +252,13 @@ impl Drop for AsyncWait {
 }
 
 impl SharedState {
-    fn push(&mut self, offset: usize) -> (u64, Arc<Ticket>) {
+    /// Starts a wait at `offset`. All that can fail comes first, so a
+    /// failure leaves the waiters as they were.
+    fn push(&mut self, ledger: &HeapLedger, offset: usize) -> AllocResult<(u64, Arc<Ticket>)> {
+        self.make_room(ledger, offset)?;
         let id = NEXT_WAITER.fetch_add(1, SeqCst);
         let slot = self.free.pop().unwrap_or_else(|| {
+            debug_assert!(self.slots.len() < self.slots.capacity());
             self.slots.push(None);
             (self.slots.len() - 1) as u32
         });
@@ -255,7 +288,89 @@ impl SharedState {
             after: NONE,
         });
         self.waiting += 1;
-        (id, ticket)
+        Ok((id, ticket))
+    }
+
+    /// Shrinks what has room for four times what it holds, and grows what
+    /// a new waiter at `offset` would find full.
+    fn make_room(&mut self, ledger: &HeapLedger, offset: usize) -> AllocResult<()> {
+        if self.waiting * 4 < self.slots.len() {
+            self.renumber(ledger)?;
+        }
+        if self.queues.len * 8 < self.queues.table.len() && self.queues.table.len() > 4 {
+            let size = (self.queues.len * 4).next_power_of_two().max(4);
+            self.queues.resize(size, ledger, &mut self.charges)?;
+            self.count_resize();
+        }
+        if self.free.is_empty() && self.slots.len() == self.slots.capacity() {
+            let capacity = (self.slots.capacity() * 2).max(4);
+            // The free list grows first, so it has room for every slot
+            // whichever of the two fails.
+            reallocate(&mut self.free, capacity, ledger, &mut self.charges)?;
+            reallocate(&mut self.slots, capacity, ledger, &mut self.charges)?;
+            self.count_resize();
+        }
+        if self.queues.find(offset).is_none() && (self.queues.len + 1) * 2 > self.queues.table.len()
+        {
+            let size = (self.queues.table.len() * 2).max(4);
+            self.queues.resize(size, ledger, &mut self.charges)?;
+            self.count_resize();
+        }
+        Ok(())
+    }
+
+    fn count_resize(&mut self) {
+        #[cfg(test)]
+        {
+            self.resized += 1;
+        }
+    }
+
+    /// Moves the waiters to the first slots, in new storage with room for
+    /// twice as many, and frees the old. The new storage is charged and
+    /// allocated before anything moves.
+    fn renumber(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
+        let capacity = (self.waiting * 2).max(4);
+        let mut slots = Vec::new();
+        reallocate(&mut slots, capacity, ledger, &mut self.charges)?;
+        let mut free = Vec::new();
+        if let Err(error) = reallocate(&mut free, capacity, ledger, &mut self.charges) {
+            release(slots, &mut self.charges);
+            return Err(error);
+        }
+        // Each ticket learns its new slot first, so the links and queues
+        // can be read in the new numbering while the old slots hold everyone.
+        for (next, waiter) in self.slots.iter().flatten().enumerate() {
+            waiter.ticket.slot.store(next as u32, SeqCst);
+        }
+        let renumbered = |old: &[Option<Waiter>], slot: u32| match slot {
+            NONE => NONE,
+            slot => old[slot as usize]
+                .as_ref()
+                .unwrap()
+                .ticket
+                .slot
+                .load(SeqCst),
+        };
+        let old = &self.slots;
+        self.queues.renumber(|slot| renumbered(old, slot));
+        for i in 0..self.slots.len() {
+            let Some(waiter) = &self.slots[i] else {
+                continue;
+            };
+            let before = renumbered(&self.slots, waiter.before);
+            let after = renumbered(&self.slots, waiter.after);
+            let waiter = self.waiter_mut(i as u32);
+            waiter.before = before;
+            waiter.after = after;
+        }
+        let old = std::mem::replace(&mut self.slots, slots);
+        let old_bytes = old.capacity() * size_of::<Option<Waiter>>();
+        self.slots.extend(old.into_iter().flatten().map(Some));
+        self.charges.release(old_bytes);
+        release(std::mem::replace(&mut self.free, free), &mut self.charges);
+        self.count_resize();
+        Ok(())
     }
 
     fn waiter_mut(&mut self, slot: u32) -> &mut Waiter {
@@ -272,7 +387,8 @@ impl SharedState {
         ticket.reports.lock().unwrap().take();
     }
 
-    /// Takes the waiter at `slot` out of its queue and frees the slot.
+    /// Takes the waiter at `slot` out of its queue and frees the slot,
+    /// without allocating. Once no one waits, it frees all the storage.
     fn unlink(&mut self, slot: u32) -> Waiter {
         let waiter = self.slots[slot as usize].take().unwrap();
         let (before, after) = (waiter.before, waiter.after);
@@ -288,49 +404,16 @@ impl SharedState {
                 after => self.waiter_mut(after).before = before,
             }
         }
+        debug_assert!(self.free.len() < self.free.capacity());
         self.free.push(slot);
         self.waiting -= 1;
-        self.tidy();
-        waiter
-    }
-
-    /// Frees everything once no one waits, and numbers the slots again from
-    /// zero once they pass twice the waiters. The slots and the free list
-    /// then have room for at most four times the waiters, since the slots
-    /// grow only while every slot is taken.
-    fn tidy(&mut self) {
         if self.waiting == 0 {
-            self.slots = Vec::new();
-            self.free = Vec::new();
-            self.queues.clear();
-            return;
+            release(std::mem::take(&mut self.slots), &mut self.charges);
+            release(std::mem::take(&mut self.free), &mut self.charges);
+            self.queues.clear(&mut self.charges);
+            self.charges.clear();
         }
-        if self.slots.len() <= 2 * self.waiting {
-            return;
-        }
-        let old = std::mem::take(&mut self.slots);
-        let mut renumber = vec![NONE; old.len()];
-        let mut next = 0;
-        for (number, waiter) in renumber.iter_mut().zip(&old) {
-            if waiter.is_some() {
-                *number = next;
-                next += 1;
-            }
-        }
-        let new = |slot: u32| match slot {
-            NONE => NONE,
-            slot => renumber[slot as usize],
-        };
-        let mut slots = Vec::with_capacity(2 * self.waiting);
-        for mut waiter in old.into_iter().flatten() {
-            waiter.ticket.slot.store(slots.len() as u32, SeqCst);
-            waiter.before = new(waiter.before);
-            waiter.after = new(waiter.after);
-            slots.push(Some(waiter));
-        }
-        self.queues.renumber(new);
-        self.slots = slots;
-        self.free = Vec::new();
+        waiter
     }
 }
 
@@ -343,8 +426,8 @@ struct Queue {
 }
 
 /// The queues by location, in a table of a power-of-two size with open
-/// addressing, at most half full and, past its smallest size of four, at
-/// least a quarter full, so it has room for at most four times the queues.
+/// addressing. Starting a wait doubles it past half full and halves it below
+/// an eighth, so it holds a quarter to a half after either.
 #[derive(Debug)]
 struct Queues {
     table: Vec<Option<Queue>>,
@@ -391,10 +474,9 @@ impl Queues {
         self.table[place].as_mut()
     }
 
+    /// Adds a queue, which the table has room for.
     fn insert(&mut self, queue: Queue) {
-        if (self.len + 1) * 2 > self.table.len() {
-            self.resize((self.table.len() * 2).max(4));
-        }
+        debug_assert!((self.len + 1) * 2 <= self.table.len());
         self.place(queue);
         self.len += 1;
     }
@@ -407,6 +489,7 @@ impl Queues {
         self.table[place] = Some(queue);
     }
 
+    /// Takes a queue out, without allocating.
     fn remove(&mut self, offset: usize) {
         let mask = self.table.len() - 1;
         let mut hole = self.find(offset).unwrap();
@@ -422,20 +505,29 @@ impl Queues {
             }
             next = (next + 1) & mask;
         }
-        if self.len * 4 < self.table.len() && self.table.len() > 4 {
-            self.resize((self.len * 2).next_power_of_two().max(4));
-        }
     }
 
-    fn resize(&mut self, size: usize) {
-        let old = std::mem::replace(&mut self.table, vec![None; size]);
-        for queue in old.into_iter().flatten() {
-            self.place(queue);
+    /// Moves the queues to a new table of `size` places, charged before
+    /// it's allocated, and frees the old one.
+    fn resize(
+        &mut self,
+        size: usize,
+        ledger: &HeapLedger,
+        charges: &mut Charges,
+    ) -> AllocResult<()> {
+        let mut table = Vec::new();
+        reallocate(&mut table, size, ledger, charges)?;
+        table.resize(size, None);
+        let old = std::mem::replace(&mut self.table, table);
+        for queue in old.iter().flatten() {
+            self.place(*queue);
         }
+        release(old, charges);
+        Ok(())
     }
 
-    fn clear(&mut self) {
-        self.table = Vec::new();
+    fn clear(&mut self, charges: &mut Charges) {
+        release(std::mem::take(&mut self.table), charges);
         self.len = 0;
     }
 
@@ -447,14 +539,100 @@ impl Queues {
     }
 }
 
-/// What a waiter costs while it waits: by the bounds in
-/// [`SharedState::tidy`] and [`Queues`], four slots, four free-list places
-/// and four table places, and its ticket.
-const WAITER_BYTES: usize = 4 * size_of::<Option<Waiter>>()
-    + 4 * size_of::<u32>()
-    + 4 * size_of::<Option<Queue>>()
-    + size_of::<Ticket>()
-    + 2 * size_of::<usize>();
+/// The charges for a buffer's waiter storage, one on each heap that grew
+/// it. Freed storage gives its bytes back to any of them, from any thread.
+/// Each also pays for two places in this list.
+#[derive(Debug, Default)]
+struct Charges(Vec<HeapCharge>);
+
+const RECORD_BYTES: usize = 2 * size_of::<HeapCharge>();
+
+impl Charges {
+    /// The bytes charged for the storage, without the list's own places.
+    #[cfg(test)]
+    fn total(&self) -> usize {
+        self.0
+            .iter()
+            .map(|charge| charge.bytes() - RECORD_BYTES)
+            .sum()
+    }
+
+    fn add(&mut self, ledger: &HeapLedger, bytes: usize) -> AllocResult<()> {
+        if let Some(charge) = self
+            .0
+            .iter_mut()
+            .find(|charge| charge.is_charged_to(ledger))
+        {
+            let total = charge.bytes().checked_add(bytes).ok_or(AllocError::Limit)?;
+            return charge.resize(total);
+        }
+        let charge = HeapCharge::new(
+            ledger,
+            bytes.checked_add(RECORD_BYTES).ok_or(AllocError::Limit)?,
+        )?;
+        self.0
+            .try_reserve_exact(1)
+            .map_err(|_| AllocError::Allocator)?;
+        self.0.push(charge);
+        Ok(())
+    }
+
+    fn release(&mut self, mut bytes: usize) {
+        while bytes > 0 {
+            let charge = self.0.last_mut().expect("charged storage");
+            let held = charge.bytes() - RECORD_BYTES;
+            let taken = held.min(bytes);
+            // A charge can shrink anywhere.
+            let _ = charge.resize(charge.bytes() - taken);
+            bytes -= taken;
+            if taken == held {
+                self.0.pop();
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        debug_assert!(self.0.iter().all(|charge| charge.bytes() == RECORD_BYTES));
+        self.0 = Vec::new();
+    }
+}
+
+/// Gives `items` new storage with room for exactly `capacity` items,
+/// charging it before it's allocated and giving back the old storage's
+/// charge once it's freed.
+fn reallocate<T>(
+    items: &mut Vec<T>,
+    capacity: usize,
+    ledger: &HeapLedger,
+    charges: &mut Charges,
+) -> AllocResult<()> {
+    debug_assert!(capacity >= items.len());
+    let bytes = capacity
+        .checked_mul(size_of::<T>())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or(AllocError::Limit)?;
+    charges.add(ledger, bytes)?;
+    let mut next = Vec::new();
+    if next.try_reserve_exact(capacity).is_err() {
+        charges.release(bytes);
+        return Err(AllocError::Allocator);
+    }
+    debug_assert_eq!(next.capacity(), capacity);
+    next.append(items);
+    release(std::mem::replace(items, next), charges);
+    Ok(())
+}
+
+/// Frees `items` and gives back its storage's charge.
+fn release<T>(items: Vec<T>, charges: &mut Charges) {
+    let bytes = items.capacity() * size_of::<T>();
+    drop(items);
+    charges.release(bytes);
+}
+
+/// What a waiter's own charge pays for: its ticket. The rest of its storage
+/// is charged to whichever heap grew it.
+const WAITER_BYTES: usize = size_of::<Ticket>() + 2 * size_of::<usize>();
 
 fn charge_waiter(ledger: &HeapLedger) -> AllocResult<BackingCharge> {
     BackingCharge::new(ledger, WAITER_BYTES)
@@ -546,12 +724,15 @@ impl SharedBufferBacking {
         u64::from_le_bytes(bytes)
     }
 
-    /// How many waiters are waiting, how many slots there are and how many
-    /// the slots have room for.
+    /// How many waiters are waiting, the bytes their storage takes, the bytes
+    /// charged for it, and how often it was replaced.
     #[cfg(test)]
-    pub(crate) fn waiter_room(&self) -> (usize, usize, usize) {
+    pub(crate) fn waiter_bookkeeping(&self) -> (usize, usize, usize, usize) {
         let state = self.state.lock().unwrap();
-        (state.waiting, state.slots.len(), state.slots.capacity())
+        let bytes = state.slots.capacity() * size_of::<Option<Waiter>>()
+            + state.free.capacity() * size_of::<u32>()
+            + state.queues.table.capacity() * size_of::<Option<Queue>>();
+        (state.waiting, bytes, state.charges.total(), state.resized)
     }
 
     /// How many waiters notifies have looked at.
@@ -603,7 +784,7 @@ impl SharedBufferBacking {
             return Ok(Err(WaitResult::TimedOut));
         }
         let charge = charge_waiter(ledger)?;
-        let (id, ticket) = state.push(offset);
+        let (id, ticket) = state.push(ledger, offset)?;
         Ok(Ok(AsyncWait {
             backing: self.clone(),
             id,
@@ -639,7 +820,7 @@ impl SharedBufferBacking {
             return Ok(WaitResult::TimedOut);
         }
         let _charge = charge_waiter(ledger)?;
-        let (_, ticket) = state.push(offset);
+        let (_, ticket) = state.push(ledger, offset)?;
         let mut now = start;
         let result = loop {
             if ticket.state() == NOTIFIED {
