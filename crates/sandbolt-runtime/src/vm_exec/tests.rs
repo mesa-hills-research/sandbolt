@@ -3390,22 +3390,24 @@ fn the_lexical_binding_analysis_counts_toward_the_heap_cap() {
 
 #[test]
 fn the_lexical_binding_analysis_polls_for_a_stop() {
-    let script = nested_let_loops(300);
+    let script = nested_let_loops(1000);
     let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
     let base = ledger.used_bytes();
-    let polls = crate::tests::Shared::new(0usize);
-    let counted = polls.clone();
+    use super::fast::{ANALYSES_DONE, ANALYSIS_PASSES};
     let mut interrupts = crate::vm::Interrupts::new();
-    interrupts.set_handler(Some(Box::new(move || {
-        counted.set(counted.get() + 1);
-        true
-    })));
+    // The stop is asked for once the analysis has begun its passes, so it's
+    // their poll that sees it.
+    interrupts.set_handler(Some(Box::new(|| ANALYSIS_PASSES.get() > 0)));
+    ANALYSIS_PASSES.set(0);
+    ANALYSES_DONE.set(0);
     let (program, _, _) = compile_unrun(&script, "f", &ledger, &mut interrupts);
     assert!(matches!(
         program,
         Err(crate::ledger::AllocError::Interrupted)
     ));
-    assert_eq!(polls.get(), 1);
+    assert!(ANALYSIS_PASSES.get() >= 1);
+    assert_eq!(ANALYSES_DONE.get(), 0);
+    assert!(ledger.peak_bytes() > base);
     assert_eq!(ledger.used_bytes(), base);
 }
 

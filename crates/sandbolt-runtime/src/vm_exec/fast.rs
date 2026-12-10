@@ -410,6 +410,10 @@ struct Pass(usize);
 thread_local! {
     /// The items passes have counted, for tests of how soon a stop is seen.
     pub(super) static PASS_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The passes the analysis of lexical bindings has begun, and how many
+    /// analyses have run to their end.
+    pub(super) static ANALYSIS_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ANALYSES_DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Pass {
@@ -592,11 +596,15 @@ fn initialized_checks(
     let mut changed = true;
     let mut passes = 0;
     while changed {
+        #[cfg(test)]
+        ANALYSIS_PASSES.set(ANALYSIS_PASSES.get() + 1);
         if interrupts.tick(pass_ticks) {
             return Err(AllocError::Interrupted);
         }
         passes += 1;
         if passes > MAX_ANALYSIS_PASSES {
+            #[cfg(test)]
+            ANALYSES_DONE.set(ANALYSES_DONE.get() + 1);
             unchecked.fill(false);
             return Ok(unchecked);
         }
@@ -656,6 +664,8 @@ fn initialized_checks(
         }
     }
 
+    #[cfg(test)]
+    ANALYSES_DONE.set(ANALYSES_DONE.get() + 1);
     let mut pass = Pass(0);
     for (i, &(_, inst)) in raw.iter().enumerate() {
         pass.step(interrupts)?;
