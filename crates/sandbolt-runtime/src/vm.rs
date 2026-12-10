@@ -941,9 +941,10 @@ impl Interrupts {
         self.refresh();
     }
 
-    /// Reads the clock, or the standard library's without one. While code
-    /// runs, the clock is host code, so a panic in it stops the script and
-    /// resumes in the host. Otherwise a panic unwinds to the host's call.
+    /// Reads the clock, or the standard library's without one. The clock is
+    /// host code, so while code runs a panic in it stops the script and
+    /// resumes in the host. Otherwise the panic unwinds as the host's to the
+    /// host's call.
     pub(crate) fn read_clock<R>(
         &mut self,
         read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
@@ -953,7 +954,7 @@ impl Interrupts {
             None => &mut crate::embed::StdClock,
         };
         if !self.running {
-            return Ok(read(clock));
+            return Ok(crate::panics::host(|| read(clock)));
         }
         match catch_unwind(AssertUnwindSafe(|| read(clock))) {
             Ok(value) if !self.after_host() => Ok(value),
@@ -990,10 +991,10 @@ impl Interrupts {
     /// the old clock, which may be why the host replaces it. The new clock is
     /// read before it's in place, so a panic in it leaves the old one.
     pub(crate) fn set_clock(&mut self, mut clock: Option<Box<dyn crate::embed::Clock>>) {
-        let base = match clock.as_mut() {
+        let base = crate::panics::host(|| match clock.as_mut() {
             Some(clock) => clock.monotonic(),
             None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
-        };
+        });
         self.clock = clock;
         let now = self.timeline.last;
         self.timeline = Timeline {

@@ -505,6 +505,10 @@ pub enum LocaleError {
     InvalidIdentifier,
     /// There is not enough room in the engine's heap for the locale.
     OutOfMemory,
+    /// The engine panicked, which is a bug in Sandbolt. Every later call
+    /// returns [`EngineError::Internal`](crate::EngineError::Internal) with
+    /// the panic's message.
+    Internal,
 }
 
 impl std::fmt::Display for LocaleError {
@@ -512,6 +516,7 @@ impl std::fmt::Display for LocaleError {
         f.write_str(match self {
             Self::InvalidIdentifier => "invalid locale identifier",
             Self::OutOfMemory => "not enough engine heap for the locale",
+            Self::Internal => "internal error in Sandbolt",
         })
     }
 }

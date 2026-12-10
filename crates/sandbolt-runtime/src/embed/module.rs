@@ -370,7 +370,8 @@ impl Module {
     /// [`EngineError::OutOfMemory`]. The budget is the compiler's, not the
     /// whole process's. Compiling needs no engine, so no deadline or
     /// interrupt can stop it, and a host that compiles untrusted source
-    /// bounds its size and sets that budget.
+    /// bounds its size and sets that budget. A panic in the parser or
+    /// compiler gives [`EngineError::Internal`].
     ///
     /// Without an engine, no [`EngineBuilder`](super::EngineBuilder) setting
     /// applies either. Parsing and compiling take the default native stack
@@ -389,7 +390,8 @@ impl Module {
     pub fn compile(name: &str, source: impl Into<Source>) -> Result<Self, EngineError> {
         let source = source.into();
         let (text, options, max_bytes) = source.as_module(name);
-        let (image, source) = api::compile_script(text, &options, max_bytes)?;
+        let compile = || api::compile_script(text, &options, max_bytes);
+        let (image, source) = crate::panics::contain(compile)??;
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 

@@ -3,12 +3,15 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::task::{Context, Poll, Wake, Waker};
 
 use super::{PanicPoint, panic_at};
 use crate::EngineError;
-use crate::embed::{Engine, FromJs, Handle, IntoJs, JsResult, Scope};
+use crate::embed::{
+    Clock, Engine, FixedClock, FromJs, Handle, IntoJs, JsResult, Module, Scope, Script,
+    TimeZoneError,
+};
 
 fn internal(point: PanicPoint) -> EngineError {
     EngineError::Internal {
@@ -262,4 +265,104 @@ fn a_poll_of_a_poisoned_engine_is_ready_with_the_error() {
     let mut future = engine.await_promise::<f64>(promise);
     let polled = Future::poll(Pin::new(&mut future), &mut context);
     assert_eq!(polled, Poll::Ready(Err(error)));
+}
+
+#[test]
+fn a_panic_building_an_engine_is_its_error() {
+    panic_at(Some(PanicPoint::Contained));
+    let built = Engine::builder().time_zone("UTC").build();
+    assert_eq!(built.err(), Some(internal(PanicPoint::Contained)));
+    assert!(Engine::new().is_ok());
+}
+
+#[test]
+fn a_panic_compiling_without_an_engine_is_the_compiles_error() {
+    panic_at(Some(PanicPoint::Contained));
+    let error = Script::compile("1 + 1").unwrap_err();
+    assert_eq!(error, internal(PanicPoint::Contained));
+    panic_at(Some(PanicPoint::Contained));
+    let error = Module::compile("m.js", "export default 1").unwrap_err();
+    assert_eq!(error, internal(PanicPoint::Contained));
+    assert!(Script::compile("1 + 1").is_ok());
+}
+
+/// A clock that counts its reads and panics once it has given `left`.
+#[derive(Clone)]
+struct Counted {
+    reads: Arc<AtomicUsize>,
+    left: usize,
+}
+
+impl Counted {
+    fn new(left: usize) -> Self {
+        Self {
+            reads: Arc::default(),
+            left,
+        }
+    }
+
+    fn read(&mut self) {
+        self.reads.fetch_add(1, Relaxed);
+        if self.left == 0 {
+            panic!("clock bug");
+        }
+        self.left -= 1;
+    }
+}
+
+impl Clock for Counted {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        self.read();
+        std::time::UNIX_EPOCH
+    }
+
+    fn monotonic(&mut self) -> std::time::Duration {
+        self.read();
+        std::time::Duration::ZERO
+    }
+}
+
+#[test]
+fn a_panic_in_a_setter_poisons_the_engine() {
+    let poisoned = |set: &dyn Fn(&mut Engine)| {
+        let mut engine = Engine::new().unwrap();
+        panic_at(Some(PanicPoint::Contained));
+        set(&mut engine);
+        assert_eq!(engine.run("1"), Err(internal(PanicPoint::Contained)));
+    };
+    poisoned(&|engine| assert_eq!(engine.set_time_zone("UTC"), Err(TimeZoneError::Internal)));
+    #[cfg(feature = "_intl")]
+    poisoned(&|engine| assert_eq!(engine.set_locale("de"), Err(crate::LocaleError::Internal)));
+    poisoned(&|engine| engine.set_clock(FixedClock::new(std::time::UNIX_EPOCH)));
+    poisoned(&|engine| engine.set_deadline(std::time::Duration::from_secs(1)));
+}
+
+#[test]
+fn a_poisoned_engine_does_no_setter_work() {
+    let mut engine = Engine::new().unwrap();
+    panic_at(Some(PanicPoint::Call));
+    let error = engine.run("1").unwrap_err();
+    let clock = Counted::new(usize::MAX);
+    engine.set_clock(clock.clone());
+    engine.set_deadline(std::time::Duration::from_secs(1));
+    assert_eq!(clock.reads.load(Relaxed), 0);
+    assert_eq!(engine.set_time_zone("UTC"), Err(TimeZoneError::Internal));
+    assert_eq!(engine.run("1"), Err(error));
+}
+
+#[test]
+fn a_panicking_clock_resumes_from_building_and_setters() {
+    assert_eq!(
+        panics(|| Engine::builder().clock(Counted::new(0)).build()),
+        "clock bug"
+    );
+    let mut engine = Engine::new().unwrap();
+    resumes(&mut engine, "clock bug", |engine| {
+        engine.set_clock(Counted::new(0))
+    });
+    // The clock is read as it's set, and again for the deadline.
+    resumes(&mut engine, "clock bug", |engine| {
+        engine.set_clock(Counted::new(1));
+        engine.set_deadline(std::time::Duration::from_secs(1));
+    });
 }

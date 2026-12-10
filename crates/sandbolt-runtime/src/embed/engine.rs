@@ -12,6 +12,14 @@ use crate::embed::ModuleLoader;
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
+///
+/// A panic inside the engine is a bug in Sandbolt, and it poisons the
+/// engine. The call returns [`EngineError::Internal`] with the panic's
+/// message, and so does every later call, without running anything.
+/// Setters that do engine work, such as [`Self::set_clock`] or
+/// [`Self::set_time_zone`], do nothing on a poisoned engine, and the only
+/// promise left is that it can be dropped. A panic in host code still
+/// resumes in the host and leaves the engine usable.
 pub struct Engine(pub(crate) api::JsEngine);
 
 impl Engine {
@@ -500,7 +508,8 @@ impl EngineBuilder {
 
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
-    /// and an unknown time zone or locale gives [`EngineError::Failed`].
+    /// and an unknown time zone or locale gives [`EngineError::Failed`]. A
+    /// panic in the engine as it starts gives [`EngineError::Internal`].
     pub fn build(self) -> Result<Engine, EngineError> {
         #[cfg(all(target_family = "wasm", target_os = "unknown"))]
         if self.clock.is_none() {
@@ -523,14 +532,20 @@ impl EngineBuilder {
         if let Some(zone) = self.time_zone {
             engine.set_time_zone(&zone).map_err(|error| match error {
                 TimeZoneError::HeapLimit => EngineError::out_of_memory(),
-                error => EngineError::Failed(format!("time zone {zone:?}: {error}")),
+                error => engine
+                    .poisoned()
+                    .cloned()
+                    .unwrap_or_else(|| EngineError::Failed(format!("time zone {zone:?}: {error}"))),
             })?;
         }
         #[cfg(feature = "_intl")]
         if let Some(locale) = self.locale {
             engine.set_locale(&locale).map_err(|error| match error {
                 LocaleError::OutOfMemory => EngineError::out_of_memory(),
-                error => EngineError::Failed(format!("locale {locale:?}: {error}")),
+                error => engine
+                    .poisoned()
+                    .cloned()
+                    .unwrap_or_else(|| EngineError::Failed(format!("locale {locale:?}: {error}"))),
             })?;
         }
         if let Some(loader) = self.module_loader {

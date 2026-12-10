@@ -12,8 +12,9 @@
 //! unwinds its own frames as it does for an interrupt. Host code that the
 //! engine calls outside a script, such as a scope's closure, a result's
 //! reader or a waker, runs in [`host`], which tags its panic as it unwinds
-//! through the engine. The entry point resumes a tagged panic with the
-//! host's payload and turns any other into the error.
+//! through the engine. An entry point, or [`contain`] for engine work
+//! outside one, resumes a tagged panic with the host's payload and turns
+//! any other into the error.
 //!
 //! A panic that unwinds out of host code counts as the host's even when it
 //! began in engine code the host code called, such as a script that a host
@@ -28,8 +29,8 @@ use crate::EngineError;
 struct HostPanic(Box<dyn Any + Send>);
 
 /// Runs host code that has no catch of its own, so that a panic in it
-/// unwinds tagged as the host's. It runs only under an entry point, which
-/// takes the tag off before the panic reaches the host.
+/// unwinds tagged as the host's. It runs only under an entry point or
+/// [`contain`], which take the tag off before the panic reaches the host.
 pub(crate) fn host<R>(run: impl FnOnce() -> R) -> R {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(value) => value,
@@ -82,6 +83,20 @@ fn message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+/// Runs engine work outside an entry point. A host panic resumes as the
+/// host's, and an engine panic becomes [`EngineError::Internal`].
+pub(crate) fn contain<R>(run: impl FnOnce() -> R) -> Result<R, EngineError> {
+    let run = || {
+        #[cfg(any(test, feature = "internal"))]
+        reach(PanicPoint::Contained);
+        run()
+    };
+    catch_unwind(AssertUnwindSafe(run)).map_err(|payload| match Caught::new(payload) {
+        Caught::Host(payload) => resume_unwind(payload),
+        Caught::Engine(error) => error,
+    })
+}
+
 /// Places in the engine that a test can make panic, to check that a call
 /// contains the panic.
 #[cfg(any(test, feature = "internal"))]
@@ -91,6 +106,9 @@ pub enum PanicPoint {
     Call,
     /// Partway through a garbage collection, after marking.
     Collection,
+    /// Inside engine work outside a call, such as building an engine,
+    /// compiling without one, or a setter that does engine work.
+    Contained,
 }
 
 #[cfg(any(test, feature = "internal"))]

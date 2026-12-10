@@ -203,11 +203,14 @@ impl JsEngine {
     /// Sets the default time zone for every realm in this engine.
     /// An error leaves the previous setting in place.
     pub fn set_time_zone(&mut self, id: &str) -> Result<(), TimeZoneError> {
-        let zone =
-            crate::builtins::time_zone::TimeZone::get(id, &self.runtime.heap.ledger, || Ok(()))?;
-        self.runtime.time_zone = Some(zone);
-        self.runtime.clear_local_zone_names();
-        Ok(())
+        let set = self.work(|engine| {
+            let ledger = &engine.runtime.heap.ledger;
+            let zone = crate::builtins::time_zone::TimeZone::get(id, ledger, || Ok(()))?;
+            engine.runtime.time_zone = Some(zone);
+            engine.runtime.clear_local_zone_names();
+            Ok(())
+        });
+        set.unwrap_or(Err(TimeZoneError::Internal))
     }
 
     /// Restores the platform time zone.
@@ -220,7 +223,7 @@ impl JsEngine {
     /// system clock again with `None`. The engine's time goes on from the
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        self.runtime.vm.interrupts.set_clock(clock);
+        let _poisoned = self.work(|engine| engine.runtime.vm.interrupts.set_clock(clock));
     }
 
     /// Sets where `Math.random` draws from, or the engine's own stream again
@@ -278,18 +281,20 @@ impl JsEngine {
         clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
         let owner = ledger.clone();
-        owner.with_local_counts(|| {
-            let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
-                .map_err(|_| EngineError::out_of_memory())?;
-            let realm = runtime.default_realm();
-            runtime
-                .install_builtins(realm)
-                .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-            Ok(Self {
-                runtime,
-                poisoned: None,
+        panics::contain(|| {
+            owner.with_local_counts(|| {
+                let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
+                    .map_err(|_| EngineError::out_of_memory())?;
+                let realm = runtime.default_realm();
+                runtime
+                    .install_builtins(realm)
+                    .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
+                Ok(Self {
+                    runtime,
+                    poisoned: None,
+                })
             })
-        })
+        })?
     }
 
     /// An engine whose realms also define the families kept for tests.
@@ -324,7 +329,9 @@ impl JsEngine {
     /// Sets the default locale for new Intl objects in every realm.
     #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), crate::LocaleError> {
-        crate::builtins::intl::set_locale(&mut self.runtime, locale)
+        let set =
+            self.work(|engine| crate::builtins::intl::set_locale(&mut engine.runtime, locale));
+        set.unwrap_or(Err(crate::LocaleError::Internal))
     }
 
     /// Restores the platform's default locale.
@@ -376,11 +383,32 @@ impl JsEngine {
 
     /// Stops calls once `after` has passed on the engine's clock.
     pub fn set_deadline(&mut self, after: std::time::Duration) {
-        self.runtime.vm.interrupts.set_deadline(after);
+        let _poisoned = self.work(|engine| engine.runtime.vm.interrupts.set_deadline(after));
     }
 
     pub fn clear_deadline(&mut self) {
         self.runtime.vm.interrupts.clear_deadline();
+    }
+
+    /// Runs engine work for a host call that runs no script, such as a
+    /// setter that reads the clock or the time zone data. A host panic
+    /// resumes in the host, and an engine panic poisons the engine as one in
+    /// a call does, so the next call returns its error. A poisoned engine
+    /// runs nothing and returns that error.
+    fn work<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> Result<R, EngineError> {
+        if let Some(error) = &self.poisoned {
+            return Err(error.clone());
+        }
+        let done = panics::contain(|| run(self));
+        if let Err(error) = &done {
+            self.poisoned = Some(error.clone());
+        }
+        done
+    }
+
+    /// The error a poisoned engine returns from every call.
+    pub(crate) fn poisoned(&self) -> Option<&EngineError> {
+        self.poisoned.as_ref()
     }
 
     /// Runs one call from the host, the only place that settles how it

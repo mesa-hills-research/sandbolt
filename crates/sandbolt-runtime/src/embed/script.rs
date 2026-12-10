@@ -158,7 +158,8 @@ const _: () = {
 
 impl Script {
     /// Compiles a script from a [`Source`] or a `&str`. A syntax error is
-    /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it.
+    /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it,
+    /// and a panic in the parser or compiler gives [`EngineError::Internal`].
     ///
     /// Compiling needs no engine, so no deadline or interrupt can stop it,
     /// and only [`Source::max_bytes`] budgets its memory. A host that
@@ -182,7 +183,8 @@ impl Script {
     /// ```
     pub fn compile(source: impl Into<Source>) -> Result<Self, EngineError> {
         let source = source.into();
-        let (image, source) = api::compile_script(&source.text, &source.options, source.max_bytes)?;
+        let compile = || api::compile_script(&source.text, &source.options, source.max_bytes);
+        let (image, source) = crate::panics::contain(compile)??;
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 

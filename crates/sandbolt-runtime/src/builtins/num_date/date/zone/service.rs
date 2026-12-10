@@ -17,6 +17,10 @@ pub enum TimeZoneError {
     HeapLimit,
     #[doc(hidden)]
     Interrupted,
+    /// The engine panicked, which is a bug in Sandbolt. Every later call
+    /// returns [`EngineError::Internal`](crate::EngineError::Internal) with
+    /// the panic's message.
+    Internal,
 }
 
 impl fmt::Display for TimeZoneError {
@@ -26,6 +30,7 @@ impl fmt::Display for TimeZoneError {
             Self::Unavailable => "Time zone data is unavailable",
             Self::HeapLimit => "Can't allocate time zone data",
             Self::Interrupted => "Time zone lookup was interrupted",
+            Self::Internal => "Internal error in Sandbolt",
         })
     }
 }
@@ -576,7 +581,8 @@ pub(crate) fn zone_error(ctx: &mut ExecCtx<'_, '_>, error: TimeZoneError) -> Abr
             ctx.throw_range_error("Unknown or invalid time zone")
         }
         TimeZoneError::HeapLimit => ctx.throw_oom(),
-        TimeZoneError::Interrupted => Abrupt::Interrupted,
+        // Only the host's setter reports Internal, and a lookup never does.
+        TimeZoneError::Interrupted | TimeZoneError::Internal => Abrupt::Interrupted,
     }
 }
 
