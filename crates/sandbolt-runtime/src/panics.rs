@@ -180,6 +180,9 @@ pub enum PanicPoint {
     /// Inside engine work outside a call, such as building an engine,
     /// compiling without one, or a setter that does engine work.
     Contained,
+    /// As a new engine makes its default realm and built-ins, after it read
+    /// the clock.
+    Start,
     /// As a heap ledger's account activates for a call, holding its lock.
     LedgerActivate,
     /// As a heap ledger's account stores its counts, holding its lock.

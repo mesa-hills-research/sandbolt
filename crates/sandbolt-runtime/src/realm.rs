@@ -959,6 +959,26 @@ pub struct Runtime {
     stress_countdown: usize,
 }
 
+/// What the clock reads as an engine starts, in the order it's read: the
+/// base of the engine's time, the default realm's time origin, and the wall
+/// time at that origin.
+pub(crate) struct StartReadings {
+    base: std::time::Duration,
+    origin: std::time::Duration,
+    wall: std::time::SystemTime,
+}
+
+impl StartReadings {
+    /// Reads `clock`, which may be the host's, so a caller reads it outside
+    /// any catch of the engine's.
+    pub(crate) fn take(clock: &mut dyn crate::embed::Clock) -> Self {
+        let base = clock.monotonic();
+        let origin = clock.monotonic();
+        let wall = clock.system_time();
+        Self { base, origin, wall }
+    }
+}
+
 impl Runtime {
     pub(crate) fn clear_local_zone_names(&mut self) {
         #[cfg(feature = "intl-datetime")]
@@ -978,24 +998,16 @@ impl Runtime {
         if !ledger.is_shared() {
             return Err(AllocError::Limit);
         }
-        Self::with_ledger_inner(limits, ledger, None, false)
+        let mut runtime = Self::bare(limits, ledger)?;
+        let readings = StartReadings::take(&mut crate::embed::StdClock);
+        runtime.start(readings, false)?;
+        Ok(runtime)
     }
 
-    pub(crate) fn with_ledger_for_builtins(
-        limits: EngineLimits,
-        ledger: HeapLedger,
-        clock: Option<crate::vm::HostClock>,
-    ) -> AllocResult<Self> {
-        Self::with_ledger_inner(limits, ledger, clock, true)
-    }
-
-    fn with_ledger_inner(
-        limits: EngineLimits,
-        ledger: HeapLedger,
-        clock: Option<crate::vm::HostClock>,
-        keep_building: bool,
-    ) -> AllocResult<Self> {
-        let mut runtime = Self {
+    /// A runtime with its heap and no realm, which [`Self::start`] finishes.
+    /// It reads no clock, so a heap too small fails here first.
+    pub(crate) fn bare(limits: EngineLimits, ledger: HeapLedger) -> AllocResult<Self> {
+        Ok(Self {
             heap: Heap::with_ledger(ledger)?,
             vm: VmState::new(limits),
             adapters: Default::default(),
@@ -1023,20 +1035,26 @@ impl Runtime {
             stress_interval: 1,
             #[cfg(feature = "gc_stress")]
             stress_countdown: 1,
-        };
-        runtime.vm.interrupts.start_clock(clock);
-        runtime.create_realm_inner(keep_building)?;
-        if let Err(err) = runtime
-            .vm
-            .stack
-            .try_reserve_emergency(&runtime.heap.ledger, 8)
-        {
+        })
+    }
+
+    /// Starts the engine's time from the clock's `readings` and makes the
+    /// default realm. The clock itself goes in afterwards.
+    pub(crate) fn start(
+        &mut self,
+        readings: StartReadings,
+        keep_building: bool,
+    ) -> AllocResult<()> {
+        self.vm.interrupts.start_timeline(readings.base);
+        let origin = self.vm.interrupts.time_at(readings.origin);
+        self.make_realm(keep_building, origin, readings.wall)?;
+        if let Err(err) = self.vm.stack.try_reserve_emergency(&self.heap.ledger, 8) {
             if keep_building {
-                runtime.heap.finish_bootstrap_shapes();
+                self.heap.finish_bootstrap_shapes();
             }
             return Err(err);
         }
-        Ok(runtime)
+        Ok(())
     }
 
     pub fn heap(&self) -> &Heap {
@@ -1104,6 +1122,17 @@ impl Runtime {
             .engine_time()
             .and_then(|origin| Ok((origin, self.vm.read_clock(|clock| clock.system_time())?)))
             .map_err(|_| AllocError::Interrupted)?;
+        self.make_realm(keep_building, origin, wall)
+    }
+
+    /// A realm whose time starts at `origin` on the engine's clock, `wall`
+    /// on the clock's wall time.
+    fn make_realm(
+        &mut self,
+        keep_building: bool,
+        origin: std::time::Duration,
+        wall: std::time::SystemTime,
+    ) -> AllocResult<RealmId> {
         let realm = self.allocate(|runtime| {
             runtime.realms.try_reserve(&runtime.heap.ledger, 1)?;
             let realm = bootstrap(&mut runtime.heap, keep_building)?;

@@ -983,10 +983,26 @@ impl Interrupts {
         Ok(self.timeline.at(reading))
     }
 
-    /// Takes the clock the engine starts with, whose time starts at zero.
-    pub(crate) fn start_clock(&mut self, clock: Option<HostClock>) {
-        self.timeline = Timeline::default();
-        self.set_clock(clock);
+    /// Starts the engine's time at zero from `base`, the reading of the
+    /// clock it starts with.
+    pub(crate) fn start_timeline(&mut self, base: Duration) {
+        self.timeline = Timeline {
+            base,
+            offset: Duration::ZERO,
+            last: Duration::ZERO,
+        };
+    }
+
+    /// The engine's time at a reading the clock already gave.
+    pub(crate) fn time_at(&mut self, reading: Duration) -> Duration {
+        self.timeline.at(reading)
+    }
+
+    /// Takes the clock the engine started with, whose readings it already
+    /// has, without reading it again.
+    pub(crate) fn install_clock(&mut self, clock: Option<HostClock>) {
+        let old = std::mem::replace(&mut self.clock, clock);
+        drop(old);
     }
 
     /// Replaces the clock, or returns to the standard library's with `None`.

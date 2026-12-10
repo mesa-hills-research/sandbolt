@@ -45,6 +45,27 @@ impl Gated {
         self.poisoned.as_ref()
     }
 
+    /// Finishes building the engine from the clock's `readings`: its time,
+    /// the default realm and the built-ins. No host code runs here, so a
+    /// panic is the engine's.
+    pub(super) fn start(&mut self, readings: StartReadings) -> Result<(), EngineError> {
+        let runtime = self.live();
+        let ledger = runtime.heap.ledger.clone();
+        panics::contain(|| {
+            ledger.with_local_counts(|| {
+                #[cfg(any(test, feature = "internal"))]
+                panics::reach(panics::PanicPoint::Start);
+                runtime
+                    .start(readings, true)
+                    .map_err(|_| EngineError::out_of_memory())?;
+                let realm = runtime.default_realm();
+                runtime
+                    .install_builtins(realm)
+                    .map_err(|error| failure(runtime, error, EvalPhase::Runtime).error)
+            })
+        })?
+    }
+
     /// Runs engine work for a host call that runs no script, such as a
     /// setter that reads the clock or the time zone data. A host panic
     /// resumes in the host, and an engine panic poisons the engine as one in

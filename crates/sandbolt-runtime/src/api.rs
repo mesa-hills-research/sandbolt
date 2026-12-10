@@ -16,6 +16,7 @@ use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{convert, property};
 use crate::panics::{self, Caught};
+use crate::realm::StartReadings;
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
@@ -304,24 +305,28 @@ impl JsEngine {
     fn from_ledger(
         limits: EngineLimits,
         ledger: crate::ledger::HeapLedger,
-        clock: Option<Box<dyn crate::embed::Clock>>,
+        mut clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
         let owner = ledger.clone();
-        // The clock is the host's, and so is its drop if the engine fails.
+        // The bare heap comes first, and it can fail before the clock is read.
+        let runtime =
+            panics::contain(|| owner.with_local_counts(|| Runtime::bare(limits, ledger)))?
+                .map_err(|_| EngineError::out_of_memory())?;
+        // The engine is whole from here, so one that fails drops here, with
+        // the clock still in this frame.
+        let mut engine = Self {
+            runtime: Gated::new(runtime),
+        };
+        // The clock is the host's, so it's read here, outside any catch, in
+        // the order the engine always read it.
+        let readings = match clock.as_deref_mut() {
+            Some(clock) => StartReadings::take(clock),
+            None => StartReadings::take(&mut crate::embed::StdClock),
+        };
+        engine.runtime.start(readings)?;
         let clock = clock.map(panics::HostOwned::new);
-        panics::contain(|| {
-            owner.with_local_counts(|| {
-                let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
-                    .map_err(|_| EngineError::out_of_memory())?;
-                let realm = runtime.default_realm();
-                runtime
-                    .install_builtins(realm)
-                    .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
-                Ok(Self {
-                    runtime: Gated::new(runtime),
-                })
-            })
-        })?
+        engine.runtime.bypass().vm.interrupts.install_clock(clock);
+        Ok(engine)
     }
 
     /// An engine whose realms also define the families kept for tests.
@@ -339,10 +344,13 @@ impl JsEngine {
         let ledger =
             crate::ledger::HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
                 .map_err(|_| EngineError::out_of_memory())?;
-        let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, None)
-            .map_err(|_| EngineError::out_of_memory())?;
+        let mut runtime =
+            Runtime::bare(limits, ledger).map_err(|_| EngineError::out_of_memory())?;
         runtime.test_families = test_families;
         runtime.test_skip_temporal = skip_temporal;
+        runtime
+            .start(StartReadings::take(&mut crate::embed::StdClock), true)
+            .map_err(|_| EngineError::out_of_memory())?;
         let realm = runtime.default_realm();
         runtime
             .install_builtins(realm)

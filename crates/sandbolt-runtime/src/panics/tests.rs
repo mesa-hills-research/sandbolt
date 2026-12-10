@@ -604,3 +604,86 @@ fn an_engine_drops_once_a_shared_buffers_lock_is_poisoned() {
     assert_eq!(error, internal(PanicPoint::HeldLock));
     drop(engine);
 }
+
+/// A clock that counts its reads and its drops.
+struct Watched {
+    reads: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl Watched {
+    fn new() -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let (reads, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let clock = Self {
+            reads: reads.clone(),
+            drops: drops.clone(),
+        };
+        (clock, reads, drops)
+    }
+}
+
+impl Clock for Watched {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        self.reads.fetch_add(1, Relaxed);
+        std::time::UNIX_EPOCH
+    }
+
+    fn monotonic(&mut self) -> std::time::Duration {
+        self.reads.fetch_add(1, Relaxed);
+        std::time::Duration::ZERO
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn building_reads_the_clock_three_times_outside_any_catch() {
+    for left in 0..3 {
+        let clock = Counted::new(left);
+        let reads = clock.reads.clone();
+        assert_eq!(
+            panics(|| Engine::builder().clock(clock).build()),
+            "clock bug"
+        );
+        assert_eq!(reads.load(Relaxed), left + 1);
+    }
+    let (clock, reads, drops) = Watched::new();
+    let engine = Engine::builder().clock(clock).build().unwrap();
+    assert_eq!(reads.load(Relaxed), 3);
+    drop(engine);
+    assert_eq!(drops.load(Relaxed), 1);
+}
+
+#[test]
+fn a_heap_too_small_fails_before_the_clock_is_read() {
+    let (clock, reads, drops) = Watched::new();
+    let built = Engine::builder().heap_limit(0).clock(clock).build();
+    assert!(matches!(built, Err(EngineError::OutOfMemory { .. })));
+    assert_eq!((reads.load(Relaxed), drops.load(Relaxed)), (0, 1));
+}
+
+#[test]
+fn a_fault_in_either_step_of_building_gives_internal() {
+    for (point, read) in [(PanicPoint::Contained, 0), (PanicPoint::Start, 3)] {
+        let (clock, reads, drops) = Watched::new();
+        panic_at(Some(point));
+        let built = Engine::builder().clock(clock).build();
+        assert_eq!(built.err(), Some(internal(point)));
+        assert_eq!((reads.load(Relaxed), drops.load(Relaxed)), (read, 1));
+    }
+}
+
+#[test]
+fn a_build_that_fails_after_the_clock_is_in_drops_the_engine_whole() {
+    let (clock, reads, drops) = Watched::new();
+    let built = Engine::builder()
+        .clock(clock)
+        .time_zone("Mars/Olympus")
+        .build();
+    assert!(matches!(built, Err(EngineError::Failed(_))));
+    assert_eq!((reads.load(Relaxed), drops.load(Relaxed)), (3, 1));
+}
