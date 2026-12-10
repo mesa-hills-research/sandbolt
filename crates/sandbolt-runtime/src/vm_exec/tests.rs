@@ -1546,6 +1546,9 @@ fn proxy_own_keys_checks_each_invariant() {
 #[test]
 fn proxy_own_keys_checks_a_long_list_in_one_pass() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // Collecting at each allocation would make this timing measure the collector.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let build = "
         var target = {};
         for (var i = 0; i < 100000; i++) target['k' + i] = 1;

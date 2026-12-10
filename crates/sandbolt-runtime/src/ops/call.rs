@@ -1038,6 +1038,10 @@ mod tests {
     // while it ran and how long it took.
     fn polls_during(limits: EngineLimits, build: &str, call: &str) -> (String, u32, Duration) {
         let mut engine = JsEngine::new(limits).unwrap();
+        // Collecting at each allocation would make these long builds and timings measure the
+        // collector.
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
         let polls = crate::tests::Shared::new(0u32);
         engine.set_interrupt_handler(Some(Box::new({
             let polls = polls.clone();

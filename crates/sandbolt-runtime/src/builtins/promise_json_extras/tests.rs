@@ -678,7 +678,7 @@ fn stringify_replacer_gap_to_json_raw_json_and_surrogates() {
 }
 
 #[test]
-fn a_long_replacer_list_drops_repeats_in_one_pass() {
+fn a_replacer_list_drops_repeats_and_keeps_its_order() {
     use crate::api::{EvalOptions, JsEngine};
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let script = "JSON.stringify({ b: 1, a: 2, c: 3, 1: 4 },
@@ -689,6 +689,15 @@ fn a_long_replacer_list_drops_repeats_in_one_pass() {
             .unwrap(),
         r#"{"a":2,"b":1,"1":4,"c":3}"#
     );
+}
+
+#[test]
+fn a_long_replacer_list_drops_repeats_in_one_pass() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // Collecting at each allocation would make this timing measure the collector.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let build = "var list = []; for (var i = 0; i < 60000; i++) list.push('k' + i, 'k' + i);";
     engine
         .eval_to_string(build, EvalOptions::default())

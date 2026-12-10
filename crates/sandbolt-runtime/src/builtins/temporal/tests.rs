@@ -74,6 +74,9 @@ fn zone_sweep(day_jumps_only: bool) -> (usize, String) {
         include_str!("zone_sweep.js"),
     );
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // Collecting at each allocation would make a sweep this long take hours.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     engine.set_print_callback(Box::new(|line| println!("{line}")));
     let summary = engine
         .eval_to_string(&source, EvalOptions::default())
