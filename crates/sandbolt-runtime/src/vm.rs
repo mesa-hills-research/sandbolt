@@ -661,7 +661,7 @@ pub(crate) struct Interrupts {
 }
 
 impl Interrupts {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             handler: None,
             requests: None,

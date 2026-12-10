@@ -3214,6 +3214,103 @@ fn let_loops_run_without_checks_or_the_slow_path() {
     }
 }
 
+/// Compiles the fast program of the global function `name` in `script`
+/// without running it, against `ledger` and `interrupts`, and gives the
+/// result with the function's instruction and lexical binding counts.
+fn compile_unrun(
+    script: &str,
+    name: &str,
+    ledger: &crate::ledger::HeapLedger,
+    interrupts: &mut crate::vm::Interrupts,
+) -> (
+    crate::ledger::AllocResult<super::fast::FastProgram>,
+    usize,
+    usize,
+) {
+    use sandbolt_bytecode::{Instruction, Opcode, Operands};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.eval(script, EvalOptions::default()).unwrap();
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx
+            .root(crate::Value::object(ctx.realm().global_object))
+            .unwrap();
+        let key = ctx.intern_str(name).unwrap();
+        let function = crate::ops::property::get_property(ctx, global, key).unwrap();
+        let crate::object::ObjectData::BytecodeFunction(data) =
+            &ctx.heap().object(function.as_object().unwrap()).data
+        else {
+            panic!("{name} isn't a function");
+        };
+        let function = ctx.heap().bytecode.get(data.code).unwrap();
+        let function = function.compiled.as_ref().unwrap();
+        assert!(function.fast.is_none());
+        let (mut instructions, mut bindings, mut pc) = (0, Vec::new(), 0);
+        while pc < function.code.len() {
+            let inst = Instruction::decode(&function.code, pc).unwrap();
+            if let (Opcode::SetLocUninitialized, Operands::Local(n)) = (inst.opcode, inst.operands)
+            {
+                bindings.push(n);
+            }
+            pc += usize::from(inst.opcode.info().size);
+            instructions += 1;
+        }
+        bindings.sort_unstable();
+        bindings.dedup();
+        let program = super::fast::FastProgram::compile(ledger, function, interrupts);
+        (program, instructions, bindings.len())
+    })
+}
+
+fn nested_let_loops(bindings: usize) -> String {
+    let lets: Vec<_> = (0..bindings).map(|i| format!("a{i} = {i}")).collect();
+    let sums: Vec<_> = (0..bindings).map(|i| format!("a{i} += i + j;")).collect();
+    format!(
+        "function f(n) {{ let {}; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {{ {} }} return a0; }}",
+        lets.join(", "),
+        sums.join(" ")
+    )
+}
+
+#[test]
+fn the_lexical_binding_analysis_counts_toward_the_heap_cap() {
+    let script = nested_let_loops(1000);
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let base = ledger.used_bytes();
+    let mut interrupts = crate::vm::Interrupts::new();
+    let (program, instructions, bindings) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+    let analysis = instructions * bindings.div_ceil(64) * size_of::<u64>();
+    assert!(analysis > 1 << 20, "{analysis}");
+    assert!(
+        ledger.peak_bytes() - base > analysis,
+        "peak {} over a base of {base} for an analysis of {analysis}",
+        ledger.peak_bytes()
+    );
+    drop(program);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
+#[test]
+fn the_lexical_binding_analysis_polls_for_a_stop() {
+    let script = nested_let_loops(300);
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let base = ledger.used_bytes();
+    let polls = crate::tests::Shared::new(0usize);
+    let counted = polls.clone();
+    let mut interrupts = crate::vm::Interrupts::new();
+    interrupts.set_handler(Some(Box::new(move || {
+        counted.set(counted.get() + 1);
+        true
+    })));
+    let (program, _, _) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+    assert!(matches!(
+        program,
+        Err(crate::ledger::AllocError::Interrupted)
+    ));
+    assert_eq!(polls.get(), 1);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
 /// Where a binding may be uninitialized, reading or writing it still throws.
 #[test]
 fn bindings_that_may_be_uninitialized_keep_their_checks() {

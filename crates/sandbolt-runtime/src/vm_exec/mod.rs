@@ -36,7 +36,7 @@ use crate::builtins::{
     ARRAY_ITER_BASE, NUM_DATE_BASE, STRING_RE_BASE, coll_weak, core as core_builtins, num_date,
     string_re,
 };
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{AllocError, TrackedBox, TrackedVec};
 use crate::object::{ErrorKind, JsObject, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{call, compare, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
@@ -612,36 +612,45 @@ fn fast_math_minmax(a: Value, b: Value, max: bool) -> Option<Value> {
     }
 }
 
+/// Whether the function has a fast program, making one first. A function
+/// that can't have one runs raw. A stop that comes while it's made ends the
+/// call.
 #[inline]
-fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> bool {
+fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<bool> {
     let heap = &mut ctx.runtime.heap;
+    let interrupts = &mut ctx.runtime.vm.interrupts;
     let record = heap.bytecode.get(code).unwrap();
     let function = record.compiled.as_ref().unwrap();
     if function.fast.is_some() {
-        return true;
+        return Ok(true);
     }
     if !function.hoisted.is_empty() || heap.ledger.failpoint_armed() {
-        return false;
+        return Ok(false);
     }
     #[cfg(not(feature = "slot-tier"))]
-    let compiled = FastProgram::compile(&heap.ledger, function)
+    let compiled = FastProgram::compile(&heap.ledger, function, interrupts)
         .and_then(|prog| TrackedBox::new(&heap.ledger, prog));
     #[cfg(feature = "slot-tier")]
-    let compiled = FastProgram::compile(&heap.ledger, function).and_then(|mut prog| {
+    let compiled = FastProgram::compile(&heap.ledger, function, interrupts).and_then(|mut prog| {
         slot::attach(&heap.ledger, function, &record.constants, &mut prog);
         TrackedBox::new(&heap.ledger, prog)
     });
-    if let Ok(prog) = compiled {
-        heap.bytecode
-            .write(code)
-            .unwrap()
-            .compiled
-            .as_mut()
-            .unwrap()
-            .fast = Some(prog);
-        true
-    } else {
-        false
+    match compiled {
+        Ok(prog) => {
+            heap.bytecode
+                .write(code)
+                .unwrap()
+                .compiled
+                .as_mut()
+                .unwrap()
+                .fast = Some(prog);
+            Ok(true)
+        }
+        Err(AllocError::Interrupted) => {
+            ctx.take_exception();
+            Err(Abrupt::Interrupted)
+        }
+        Err(_) => Ok(false),
     }
 }
 
@@ -664,7 +673,7 @@ pub(crate) fn run_frame(
         let var_base = arg_base + frame.arg_slots as usize;
         let mut pc = frame.pc;
 
-        if !ensure_fast_program(ctx, code) {
+        if !ensure_fast_program(ctx, code)? {
             ctx.runtime.vm.stack.truncate(sp);
             let result = run_raw_frame(ctx, index, code)?;
             return raw_result(ctx, index, entry_index, result);
@@ -3901,7 +3910,7 @@ fn handle_fast_break(
                     &mut vm.interrupts,
                 )
             });
-            if let Err(error @ crate::ledger::AllocError::Interrupted) = built {
+            if let Err(error @ AllocError::Interrupted) = built {
                 return Err(ctx.throw_alloc_error(error));
             }
             if let Ok(Some(id)) = built {

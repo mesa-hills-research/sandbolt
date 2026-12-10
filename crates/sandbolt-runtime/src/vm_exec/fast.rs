@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use sandbolt_bytecode::{BuiltinAtom, FOR_OF_STEP, Instruction, Opcode, Operands, UnitAtom};
 
-use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
-use crate::vm::{CompiledFunc, InlineCache};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedVec};
+use crate::vm::{CompiledFunc, InlineCache, Interrupts};
 
 /// Compact 8-byte pre-decoded instruction for the fast VM dispatch loop.
 #[derive(Clone, Copy, Debug)]
@@ -402,15 +402,70 @@ fn as_plain_opcode(op: MidOp) -> Option<Opcode> {
     }
 }
 
+/// The most words the analysis of lexical bindings keeps, a bit for each
+/// binding at each instruction. Past it the analysis costs more than the
+/// checks it could drop, and they stay.
+const MAX_ANALYSIS_WORDS: usize = 1 << 18;
+
+/// The most passes the analysis makes over the code. Each pass carries the
+/// bindings' state one loop further in, so only deeper nesting needs more,
+/// and the checks stay.
+const MAX_ANALYSIS_PASSES: usize = 64;
+
+/// The words the analysis keeps for `instructions` instructions and
+/// `bindings` lexical bindings, or `None` past [`MAX_ANALYSIS_WORDS`].
+fn analysis_words(instructions: usize, bindings: usize) -> Option<usize> {
+    instructions
+        .checked_mul(bindings.div_ceil(64))
+        .filter(|&words| words <= MAX_ANALYSIS_WORDS)
+}
+
+/// What compiling `instructions` instructions over `vars` locals keeps
+/// besides the analysis, at most: the decoded code, the marks, the
+/// normalized code and the fast program as it grows.
+fn work_bytes(instructions: usize, vars: usize) -> AllocResult<usize> {
+    let per_instruction = size_of::<(u32, Instruction)>()
+        + 4 * size_of::<bool>()
+        + size_of::<u16>()
+        + size_of::<MidInsn>()
+        + 2 * (size_of::<FastOp>()
+            + size_of::<u32>()
+            + size_of::<UnitAtom>()
+            + size_of::<(usize, u32)>());
+    instructions
+        .checked_mul(per_instruction)
+        .and_then(|bytes| bytes.checked_add(vars.checked_mul(size_of::<u32>())?))
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or(AllocError::Limit)
+}
+
+/// A vector of `len` copies of `value`, or an error where the allocator
+/// refuses it.
+fn filled<T: Clone>(len: usize, value: T) -> AllocResult<Vec<T>> {
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(len)
+        .map_err(|_| AllocError::Allocator)?;
+    items.resize(len, value);
+    Ok(items)
+}
+
 /// Marks the checked loads and stores of lexical bindings that can't find
 /// their binding uninitialized, following each binding's state along every
 /// path through the code. Dropping those checks lets loops over `let`
 /// bindings fuse as loops over `var` bindings do. Only slots the code sets
 /// uninitialized are followed, and nothing is assumed where control enters
 /// from elsewhere (the start, an exception handler, the end of a `finally`).
-fn initialized_checks(function: &CompiledFunc, raw: &[(u32, Instruction)]) -> Vec<bool> {
+/// The analysis's own storage is added to `charge`, and it polls
+/// `interrupts` as it goes.
+fn initialized_checks(
+    function: &CompiledFunc,
+    raw: &[(u32, Instruction)],
+    charge: &mut HeapCharge,
+    interrupts: &mut Interrupts,
+) -> AllocResult<Vec<bool>> {
     use Opcode::*;
-    let mut unchecked = vec![false; raw.len()];
+    let mut unchecked = filled(raw.len(), false)?;
     let mut lexical: Vec<u16> = raw
         .iter()
         .filter_map(|&(_, inst)| match (inst.opcode, inst.operands) {
@@ -426,9 +481,17 @@ fn initialized_checks(function: &CompiledFunc, raw: &[(u32, Instruction)]) -> Ve
         || function.eval.is_some()
         || raw.iter().any(|&(_, inst)| inst.opcode == MakeLocRef)
     {
-        return unchecked;
+        return Ok(unchecked);
     }
+    let Some(total) = analysis_words(raw.len(), lexical.len()) else {
+        return Ok(unchecked);
+    };
     let words = lexical.len().div_ceil(64);
+    charge.resize(charge.bytes() + (total + words) * size_of::<u64>())?;
+    // Each pass reads and meets every word.
+    let pass_ticks = u32::try_from(total / 256)
+        .unwrap_or(u32::MAX)
+        .clamp(1, crate::vm::INTERRUPT_TICKS);
     let bit = |n: u16| {
         lexical
             .binary_search(&n)
@@ -441,14 +504,14 @@ fn initialized_checks(function: &CompiledFunc, raw: &[(u32, Instruction)]) -> Ve
             .and_then(|pc| raw.binary_search_by_key(&pc, |&(p, _)| p).ok())
     };
 
-    let mut targets = vec![false; raw.len()];
+    let mut targets = filled(raw.len(), false)?;
     for &(at, inst) in raw {
         if let Some(i) = inst.branch_target(at).and_then(index_of) {
             targets[i] = true;
         }
     }
     // Where control can enter without passing through the code before.
-    let mut entries = vec![false; raw.len()];
+    let mut entries = filled(raw.len(), false)?;
     if let Some(first) = entries.first_mut() {
         *first = true;
     }
@@ -489,15 +552,24 @@ fn initialized_checks(function: &CompiledFunc, raw: &[(u32, Instruction)]) -> Ve
     };
 
     // `state[i]` holds the slots initialized on every path into `i`.
-    let mut state = vec![!0u64; raw.len() * words];
+    let mut state = filled(total, !0u64)?;
     for (i, &entry) in entries.iter().enumerate() {
         if entry {
             state[i * words..(i + 1) * words].fill(0);
         }
     }
-    let mut out = vec![0u64; words];
+    let mut out = filled(words, 0u64)?;
     let mut changed = true;
+    let mut passes = 0;
     while changed {
+        if interrupts.tick(pass_ticks) {
+            return Err(AllocError::Interrupted);
+        }
+        passes += 1;
+        if passes > MAX_ANALYSIS_PASSES {
+            unchecked.fill(false);
+            return Ok(unchecked);
+        }
         changed = false;
         for (i, &(at, inst)) in raw.iter().enumerate() {
             out.copy_from_slice(&state[i * words..(i + 1) * words]);
@@ -561,7 +633,7 @@ fn initialized_checks(function: &CompiledFunc, raw: &[(u32, Instruction)]) -> Ve
             unchecked[i] = state[i * words + word] & mask != 0;
         }
     }
-    unchecked
+    Ok(unchecked)
 }
 
 /// Whether every copy of the key that `to_propkey2` at raw instruction `at`
@@ -711,20 +783,42 @@ pub(super) fn shuffle<T: Copy>(vs: &mut Vec<T>, op: Opcode) -> Option<()> {
 }
 
 impl FastProgram {
-    pub(crate) fn compile(ledger: &HeapLedger, function: &CompiledFunc) -> AllocResult<Self> {
+    /// Compiles the fast program of `function`. The work storage counts
+    /// toward the heap cap while it lives, and a stop that `interrupts`
+    /// reports ends the work with [`AllocError::Interrupted`].
+    pub(crate) fn compile(
+        ledger: &HeapLedger,
+        function: &CompiledFunc,
+        interrupts: &mut Interrupts,
+    ) -> AllocResult<Self> {
         use Opcode::*;
 
         let bytes = &function.code;
-        let mut raw: Vec<(u32, Instruction)> = Vec::new();
+        let size = |pc: usize| {
+            let inst = Instruction::decode(bytes, pc).expect("verified instruction");
+            (inst, usize::from(inst.opcode.info().size))
+        };
+        let mut count = 0;
         let mut pc = 0usize;
         while pc < bytes.len() {
-            let inst = Instruction::decode(bytes, pc).expect("verified instruction");
+            pc += size(pc).1;
+            count += 1;
+        }
+        let mut charge =
+            HeapCharge::new(ledger, work_bytes(count, usize::from(function.var_count))?)?;
+        let mut raw: Vec<(u32, Instruction)> = Vec::new();
+        raw.try_reserve_exact(count)
+            .map_err(|_| AllocError::Allocator)?;
+        let mut pc = 0usize;
+        while pc < bytes.len() {
+            let (inst, len) = size(pc);
             raw.push((pc as u32, inst));
-            pc += usize::from(inst.opcode.info().size);
+            pc += len;
         }
         // (`get_loc` and `put_loc` are the size of their checked forms, so
         // the program counters stay as they are.)
-        for (i, unchecked) in initialized_checks(function, &raw).into_iter().enumerate() {
+        let unchecked = initialized_checks(function, &raw, &mut charge, interrupts)?;
+        for (i, unchecked) in unchecked.into_iter().enumerate() {
             if unchecked {
                 let inst = &mut raw[i].1;
                 inst.opcode = if inst.opcode == GetLocCheck {
@@ -736,7 +830,7 @@ impl FastProgram {
         }
 
         // Mark all control-flow targets and exception-handler boundaries.
-        let mut is_target = vec![false; raw.len()];
+        let mut is_target = filled(raw.len(), false)?;
         if !is_target.is_empty() {
             is_target[0] = true;
         }
@@ -762,7 +856,7 @@ impl FastProgram {
         }
 
         // Count local references to prove temporary slots from `x++`/`x--` are dead.
-        let mut local_refs = vec![0u32; usize::from(function.var_count)];
+        let mut local_refs = filled(usize::from(function.var_count), 0u32)?;
         for &(_, inst) in &raw {
             match inst.operands {
                 Operands::Local(n) => {
@@ -805,7 +899,9 @@ impl FastProgram {
         };
 
         // Pass 2: normalize Set*+Drop -> Put* and dead-temp PostInc/PostDec -> Inc*/Dec*.
-        let mut mid: Vec<MidInsn> = Vec::with_capacity(raw.len());
+        let mut mid: Vec<MidInsn> = Vec::new();
+        mid.try_reserve_exact(raw.len())
+            .map_err(|_| AllocError::Allocator)?;
         let mut i = 0;
         let can_fuse_raw = |start: usize, len: usize| -> bool {
             start + len <= raw.len() && (start + 1..start + len).all(|k| !is_target[k])
@@ -1031,8 +1127,13 @@ impl FastProgram {
         }
 
         // Pass 3: superinstruction fusion + direct IC slot assignment.
-        let mut ops: Vec<FastOp> = Vec::with_capacity(mid.len());
-        let mut orig_pcs: Vec<u32> = Vec::with_capacity(mid.len() + 1);
+        let mut ops: Vec<FastOp> = Vec::new();
+        ops.try_reserve_exact(mid.len())
+            .map_err(|_| AllocError::Allocator)?;
+        let mut orig_pcs: Vec<u32> = Vec::new();
+        orig_pcs
+            .try_reserve_exact(mid.len() + 1)
+            .map_err(|_| AllocError::Allocator)?;
         let mut ic_atoms: Vec<UnitAtom> = Vec::new();
         let mut jump_fixups: Vec<(usize, u32)> = Vec::new();
 
@@ -1830,5 +1931,35 @@ impl FastProgram {
             #[cfg(feature = "ctor-templates")]
             sites,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_analysis_is_skipped_where_it_would_cost_too_much() {
+        assert_eq!(analysis_words(1000, 10), Some(1000));
+        assert_eq!(analysis_words(1000, 65), Some(2000));
+        assert_eq!(
+            analysis_words(MAX_ANALYSIS_WORDS, 64),
+            Some(MAX_ANALYSIS_WORDS)
+        );
+        assert_eq!(analysis_words(MAX_ANALYSIS_WORDS + 1, 64), None);
+        assert_eq!(analysis_words(usize::MAX, 65), None);
+        // A function with 220,000 instructions and 25,000 lexical bindings
+        // once asked for about 688 MB, past what a 32-bit target can
+        // allocate at all.
+        assert_eq!(analysis_words(220_000, 25_000), None);
+    }
+
+    #[test]
+    fn the_work_storage_fits_a_32_bit_target_wherever_the_heap_can_hold_the_code() {
+        let max = MAX_ANALYSIS_WORDS * size_of::<u64>();
+        assert!(max < i32::MAX as usize / 64);
+        let bytes = work_bytes(220_000, 25_000).unwrap();
+        assert!(bytes < i32::MAX as usize / 16, "{bytes}");
+        assert_eq!(work_bytes(usize::MAX / 2, 0), Err(AllocError::Limit));
     }
 }
