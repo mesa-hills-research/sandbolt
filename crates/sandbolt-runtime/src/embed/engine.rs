@@ -320,14 +320,16 @@ impl EngineBuilder {
     /// Caps the native stack the engine's own recursion may use below the
     /// host's call into it: built-ins calling back into script, such as a
     /// getter or an array callback, and the parsing and compiling of nested
-    /// source. Past it a script gets a RangeError instead of overflowing the
-    /// thread. The default is 768 KiB (576 KiB in an unoptimized wasm32
-    /// build), which suits the host threads it runs on, wasm32's 1 MiB stack
-    /// and 2 MiB threads included. Lower it on a smaller stack. Raise it on
-    /// a bigger one for more nesting in an unoptimized build or on wasm32,
-    /// where deep source has no helper thread to parse on. [`Self::stack_limit`]
-    /// is a different budget, of the engine's own stacks for script calls,
-    /// and doesn't measure the native stack.
+    /// source. Callbacks past it get a RangeError instead of overflowing the
+    /// thread. Source that nests deeper than it allows is parsed on a helper
+    /// thread with its own stack, up to the depth limit, except on wasm32,
+    /// which has no threads and gives the RangeError. The default is 768 KiB
+    /// (576 KiB in an unoptimized wasm32 build), which suits the host threads
+    /// it runs on, wasm32's 1 MiB stack and 2 MiB threads included. Lower it
+    /// on a smaller stack. Raise it on a bigger one for more nesting in an
+    /// unoptimized build or on wasm32. [`Self::stack_limit`] is a different
+    /// budget, of the engine's own stacks for script calls, and doesn't
+    /// measure the native stack.
     pub fn native_stack_limit(mut self, bytes: usize) -> Self {
         self.native_stack = Some(bytes);
         self

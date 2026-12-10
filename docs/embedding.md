@@ -22,7 +22,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Native stack
 
-The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set, and past it a script gets a RangeError. Callbacks nest at most 64 deep whatever the cap.
+The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set, and callbacks past it get a RangeError. Callbacks nest at most 64 deep whatever the cap.
 
 The default leaves room on a 1 MiB stack, so a host on wasm32's default stack or on a 2 MiB thread can keep it. Lower it on a smaller stack. Raise it on a bigger one for more nesting in an unoptimized build, or on wasm32. Elsewhere, source that nests deeper than the cap allows is parsed on a helper thread with its own stack, up to the depth limit.
 
