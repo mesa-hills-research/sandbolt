@@ -819,29 +819,46 @@ struct Search {
 }
 
 impl Search {
-    /// Whether `rest`, which is no shorter than `needle`, starts with it.
+    /// Whether `rest`, which is no shorter than `needle`, starts with it. A
+    /// long comparison polls partway, and the count goes on across starts.
     fn at(&mut self, ctx: &mut ExecCtx<'_, '_>, rest: &[u16], needle: &[u16]) -> JsResult<bool> {
         let rest = &rest[..needle.len()];
-        let (found, compared) = if rest.first() != needle.first() {
-            (false, 1)
-        } else {
-            let mut compared = 0;
-            let mut found = true;
-            for (a, b) in rest.chunks(64).zip(needle.chunks(64)) {
-                compared += a.len();
+        if rest.first() != needle.first() {
+            self.count(ctx, 1)?;
+            return Ok(false);
+        }
+        let mut done = 0;
+        while done < needle.len() {
+            let block = done..needle.len().min(done + POLL_UNITS - self.compared);
+            let mut seen = 0;
+            let mut equal = true;
+            for (a, b) in rest[block.clone()]
+                .chunks(64)
+                .zip(needle[block.clone()].chunks(64))
+            {
+                seen += a.len();
                 if a != b {
-                    found = false;
+                    equal = false;
                     break;
                 }
             }
-            (found, compared)
-        };
-        self.compared += compared;
+            self.count(ctx, seen)?;
+            if !equal {
+                return Ok(false);
+            }
+            done = block.end;
+        }
+        Ok(true)
+    }
+
+    /// Counts `units` compared, and polls once they reach [`POLL_UNITS`].
+    fn count(&mut self, ctx: &mut ExecCtx<'_, '_>, units: usize) -> JsResult<()> {
+        self.compared += units;
         if self.compared >= POLL_UNITS {
             self.compared = 0;
             ctx.check_interrupt()?;
         }
-        Ok(found)
+        Ok(())
     }
 }
 
@@ -1638,6 +1655,23 @@ mod tests {
             );
             assert!(polls.get() >= compared / 2, "{code}: {} polls", polls.get());
         }
+        // One long comparison that succeeds polls partway through it, and
+        // the count goes on from one start to the next.
+        let text: Vec<u16> = "ab".repeat(120_000).encode_utf16().collect();
+        let runtime = engine.runtime_mut();
+        runtime.with_scope(runtime.default_realm(), |ctx| {
+            polls.set(0);
+            let mut search = super::Search::default();
+            assert!(search.at(ctx, &text, &text.clone()).unwrap());
+            assert_eq!(polls.get(), text.len() / crate::string::POLL_UNITS);
+            polls.set(0);
+            let mut search = super::Search::default();
+            let needle = &text[..1000];
+            for _ in 0..200 {
+                assert!(search.at(ctx, &text, needle).unwrap());
+            }
+            assert_eq!(polls.get(), 200 * 1000 / crate::string::POLL_UNITS);
+        });
     }
 
     /// Normalizing polls for a stop as it works, and a long run of
