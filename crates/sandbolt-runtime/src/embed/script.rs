@@ -65,7 +65,7 @@ impl Source {
     /// Sets the budget of [`Script::compile`], the bytes that the parser
     /// and compiler count for the text and what they make of it, 64 MiB
     /// unless set, a default engine's heap. Text longer than the budget
-    /// fails before it's copied, and a compile that runs past it fails, both
+    /// fails before the parser copies it, and a compile that runs past it fails, both
     /// with [`EngineError::OutOfMemory`]. It budgets the compiler's work,
     /// not the memory of the whole process. An engine that runs the text
     /// budgets it by its free heap instead.
