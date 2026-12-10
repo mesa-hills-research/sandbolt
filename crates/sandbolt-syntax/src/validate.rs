@@ -729,39 +729,19 @@ impl<'a> Validator<'a> {
                 self.expression(*argument)?;
             }
             Expr::Update { argument, .. } => self.reference(*argument, true)?,
-            Expr::Binary { .. } => {
-                // Operators chained to the left, such as `a + b + c`, are
-                // walked in a loop, so that a long chain doesn't nest.
-                let mut rights = Vec::new();
-                let mut operand = node;
-                let leftmost = loop {
-                    let Expr::Binary { op, left, right } = &operand.kind else {
-                        unreachable!()
-                    };
-                    rights.try_reserve(1).map_err(|_| {
-                        ParseError::new(
-                            self.source,
-                            ParseErrorKind::OutOfMemory,
-                            span,
-                            "Syntax tree exceeds the memory limit",
-                        )
-                    })?;
-                    rights.push(*right);
-                    operand = self.arena.expr(*left);
-                    match &operand.kind {
-                        Expr::PrivateIdentifier(private) if *op == BinaryOp::In => {
-                            self.private_name(private)?;
-                            break None;
-                        }
-                        Expr::Binary { .. } => (),
-                        _ => break Some(*left),
+            Expr::Binary { op, left, right } => {
+                let left_node = self.arena.expr(*left);
+                if matches!(left_node.kind, Expr::Binary { .. }) {
+                    self.binary_chain(node)?;
+                } else {
+                    if *op == BinaryOp::In
+                        && let Expr::PrivateIdentifier(private) = &left_node.kind
+                    {
+                        self.private_name(private)?;
+                    } else {
+                        self.expression(*left)?;
                     }
-                };
-                if let Some(leftmost) = leftmost {
-                    self.expression(leftmost)?;
-                }
-                for &right in rights.iter().rev() {
-                    self.expression(right)?;
+                    self.expression(*right)?;
                 }
             }
             Expr::Conditional {
@@ -838,6 +818,42 @@ impl<'a> Validator<'a> {
                     self.expression(*argument)?;
                 }
             }
+        }
+        Ok(())
+    }
+    /// Validates a chain of operators to the left, such as `a + b + c`, in
+    /// a loop, so that a long chain doesn't nest.
+    fn binary_chain(&mut self, node: &'a Node<Expr>) -> Result {
+        let mut rights = Vec::new();
+        let mut operand = node;
+        let leftmost = loop {
+            let Expr::Binary { op, left, right } = &operand.kind else {
+                unreachable!()
+            };
+            rights.try_reserve(1).map_err(|_| {
+                ParseError::new(
+                    self.source,
+                    ParseErrorKind::OutOfMemory,
+                    node.span,
+                    "Syntax tree exceeds the memory limit",
+                )
+            })?;
+            rights.push(*right);
+            operand = self.arena.expr(*left);
+            match &operand.kind {
+                Expr::PrivateIdentifier(private) if *op == BinaryOp::In => {
+                    self.private_name(private)?;
+                    break None;
+                }
+                Expr::Binary { .. } => (),
+                _ => break Some(*left),
+            }
+        };
+        if let Some(leftmost) = leftmost {
+            self.expression(leftmost)?;
+        }
+        for &right in rights.iter().rev() {
+            self.expression(right)?;
         }
         Ok(())
     }

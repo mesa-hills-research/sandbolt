@@ -252,31 +252,40 @@ impl Parser<'_> {
     /// loop so that a long chain doesn't nest. Each `else if` is an `if`
     /// statement that is the alternate of the one before.
     fn if_statement(&mut self, start: u32) -> Result<StmtId> {
-        let mut chain = Vec::new();
+        // The `if`s before the one being read, kept apart from it so that a
+        // lone `if` allocates nothing.
+        let mut outer = Vec::new();
         let mut start = start;
-        let mut alternate = loop {
+        loop {
             self.expect_word("if")?;
             let test = self.paren_expression()?;
             let consequent = self.statement(Position::Branch)?;
-            chain.try_reserve(1).map_err(|_| self.oom())?;
-            chain.push((start, test, consequent));
-            if !self.eat_word("else")? {
-                break None;
-            }
-            if !self.word("if") {
-                break Some(self.statement(Position::Branch)?);
-            }
-            start = self.start();
-        };
-        while let Some((start, test, consequent)) = chain.pop() {
+            let alternate = if !self.eat_word("else")? {
+                None
+            } else if self.word("if") {
+                outer.try_reserve(1).map_err(|_| self.oom())?;
+                outer.push((start, test, consequent));
+                start = self.start();
+                continue;
+            } else {
+                Some(self.statement(Position::Branch)?)
+            };
             let kind = Stmt::If {
                 test,
                 consequent,
                 alternate,
             };
-            alternate = Some(self.stmt(start, kind)?);
+            let mut id = self.stmt(start, kind)?;
+            while let Some((start, test, consequent)) = outer.pop() {
+                let kind = Stmt::If {
+                    test,
+                    consequent,
+                    alternate: Some(id),
+                };
+                id = self.stmt(start, kind)?;
+            }
+            return Ok(id);
         }
-        Ok(alternate.expect("an if statement"))
     }
 
     fn block_statement(&mut self) -> Result<StmtId> {

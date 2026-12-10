@@ -395,13 +395,16 @@ impl<'a> Emitter<'a> {
                 // An `else if` chain compiles in a loop, so that its length
                 // doesn't nest. Each `if` ends where the ones after it do.
                 let mut node = node;
-                let mut ends = Vec::new();
-                while let Stmt::If {
-                    test,
-                    consequent,
-                    alternate,
-                } = &node.kind
-                {
+                let mut outer_ends = Vec::new();
+                loop {
+                    let Stmt::If {
+                        test,
+                        consequent,
+                        alternate,
+                    } = &node.kind
+                    else {
+                        unreachable!()
+                    };
                     self.completion_reset();
                     let otherwise = self.label();
                     let done = self.label();
@@ -410,19 +413,25 @@ impl<'a> Emitter<'a> {
                     self.single_statement(*consequent)?;
                     self.jump(done);
                     self.mark(otherwise);
-                    ends.try_reserve(1).map_err(|_| CompileError::OutOfMemory)?;
-                    ends.push(done);
-                    let Some(stmt) = *alternate else {
-                        break;
-                    };
-                    node = self.ast().stmt(stmt);
-                    if matches!(node.kind, Stmt::If { .. }) {
-                        self.source_loc(node.span);
-                    } else {
-                        self.single_statement(stmt)?;
+                    match *alternate {
+                        Some(stmt) if matches!(self.ast().stmt(stmt).kind, Stmt::If { .. }) => {
+                            outer_ends
+                                .try_reserve(1)
+                                .map_err(|_| CompileError::OutOfMemory)?;
+                            outer_ends.push(done);
+                            node = self.ast().stmt(stmt);
+                            self.source_loc(node.span);
+                        }
+                        alternate => {
+                            if let Some(stmt) = alternate {
+                                self.single_statement(stmt)?;
+                            }
+                            self.mark(done);
+                            break;
+                        }
                     }
                 }
-                for done in ends.into_iter().rev() {
+                for done in outer_ends.into_iter().rev() {
                     self.mark(done);
                 }
             }
