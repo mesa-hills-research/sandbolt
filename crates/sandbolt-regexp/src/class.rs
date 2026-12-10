@@ -14,6 +14,10 @@ pub(crate) enum Atom {
 pub(crate) struct Set {
     pub(crate) chars: CharRange,
     pub(crate) strings: Strings,
+    /// Whether the syntax allows the set strings longer or shorter than one
+    /// character, the specification's MayContainStrings. A negated class
+    /// that may contain strings is an error even if none are left in it.
+    pub(crate) may_contain_strings: bool,
 }
 
 /// Steps that canonicalizing a set's characters costs besides its own
@@ -293,7 +297,7 @@ impl<'p> Compiler<'p, '_> {
                 self.pos += 1;
                 let mut frame = stack.pop().expect("class frame");
                 if frame.invert {
-                    if !frame.set.strings.is_empty() {
+                    if frame.set.may_contain_strings {
                         return Err(syntax(
                             "negated character class with strings in regular expression debugger eval code",
                         ));
@@ -416,12 +420,14 @@ impl<'p> Compiler<'p, '_> {
     }
 
     fn apply_operand(&mut self, frame: &mut Class, set: Set) -> Result<()> {
-        let op = match frame.mode {
-            Mode::First | Mode::Union => CharRangeOp::Union,
-            Mode::Inter => CharRangeOp::Inter,
-            Mode::Sub => CharRangeOp::Sub,
+        let may = frame.set.may_contain_strings;
+        let (op, strings) = match frame.mode {
+            Mode::First | Mode::Union => (CharRangeOp::Union, may || set.may_contain_strings),
+            Mode::Inter => (CharRangeOp::Inter, may && set.may_contain_strings),
+            Mode::Sub => (CharRangeOp::Sub, may),
         };
         frame.set.op(&mut self.budget, set, op)?;
+        frame.set.may_contain_strings = strings;
         self.after_operand(frame);
         Ok(())
     }
@@ -582,6 +588,7 @@ impl<'p> Compiler<'p, '_> {
                     if let Some(err) = failure {
                         return Err(err);
                     }
+                    set.may_contain_strings = result.is_ok();
                     return self.finish_property(set, result, error, invert);
                 }
                 result
@@ -643,6 +650,7 @@ impl<'p> Compiler<'p, '_> {
                 };
                 self.budget.push(&mut seq, c)?;
             }
+            set.may_contain_strings |= seq.len() != 1;
             set.add(&mut self.budget, &seq)?;
             if self.eat(b'}') {
                 break;

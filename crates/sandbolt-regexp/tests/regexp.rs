@@ -1405,3 +1405,35 @@ fn set_operations_and_moved_code_poll_the_host_by_their_work() {
         assert!(host.polls >= expected, "{start}: {} polls", host.polls);
     }
 }
+
+#[test]
+fn negated_classes_refuse_what_may_contain_strings() {
+    // Whether a class may contain strings follows from its syntax, as the
+    // specification's MayContainStrings says, even where the set it builds
+    // holds none.
+    for (pattern, valid) in [
+        (r"[^\p{RGI_Emoji}]", false),
+        (r"[^\q{ab}]", false),
+        (r"[^\q{}]", false),
+        (r"[^\q{a|}]", false),
+        (r"[^\q{a|b}]", true),
+        (r"[^[\p{RGI_Emoji}--\p{RGI_Emoji}]]", false),
+        (r"[^\q{ab}--\q{ab}]", false),
+        (r"[^\p{RGI_Emoji}--a]", false),
+        (r"[^a--\p{RGI_Emoji}]", true),
+        (r"[^\p{RGI_Emoji}&&a]", true),
+        (r"[^a&&\q{ab}]", true),
+        (r"[^[\p{RGI_Emoji}&&\q{ab}]]", false),
+        (r"[^[a\q{ab}]--[a]]", false),
+        (r"[^[^a]]", true),
+        (r"[^\p{L}\q{a|b}]", true),
+        (r"[^\P{RGI_Emoji}]", false),
+        (r"[[^\q{ab}]]", false),
+        (r"[[\p{RGI_Emoji}]&&[a]]", true),
+        (r"[^[[\p{RGI_Emoji}]&&[a]]]", true),
+    ] {
+        let flags = F(F::UNICODE_SETS);
+        let compiled = compile(pattern.as_bytes(), flags, &mut UnlimitedRegExpHost);
+        assert_eq!(compiled.is_ok(), valid, "{pattern}");
+    }
+}
