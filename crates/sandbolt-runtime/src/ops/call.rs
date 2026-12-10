@@ -661,37 +661,9 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
             native_or_host(ctx, frame)
                 .and_then(|value| exec::native_stack(ctx, value))
                 .map(Some)
-        }
-        .and_then(|mut result| {
-            if let Some(value) = result
-                && value.as_object().is_none()
-            {
-                if frame.require_object {
-                    return Err(ctx.throw_type_error("Proxy construct trap must return an object"));
-                }
-                if frame.new_target.is_some() {
-                    let this = ctx.runtime.vm.stack[frame.base as usize + 1];
-                    if this.as_object().is_some() {
-                        result = Some(this);
-                    }
-                }
-            }
-            result
-                .map(|value| exec::coroutines::finish(ctx, frame, value))
-                .transpose()
-        });
+        };
         let step = match step {
-            Ok(Some(value)) => {
-                let vm = &mut ctx.runtime.vm;
-                vm.frames.pop();
-                let result = match vm.take_construction_result(frame.base, index) {
-                    Some(action) => exec::finish_construction(ctx, action, value),
-                    None => Ok(value),
-                };
-                let stack = &mut ctx.runtime.vm.stack;
-                stack.truncate(frame.base as usize);
-                result.map(|value| stack.push_reserved(value))
-            }
+            Ok(Some(value)) => complete_return(ctx, frame, index, value),
             // A call in tail position has replaced the frame that made it.
             Ok(None) => match ctx.runtime.vm.tail_call.take() {
                 Some(call) => enter_tail(ctx, call),
@@ -720,6 +692,41 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
         }
     }
     Ok(())
+}
+
+/// Ends the call of `frame`, the frame on top at `index`, which returned
+/// `value`. A frame step returns a value only for the frame it was asked to
+/// step, and this finishes that frame alone: it checks what a constructor
+/// returned, settles a coroutine, pops the frame and leaves the call's result
+/// where its callee was.
+pub(crate) fn complete_return(
+    ctx: &mut ExecCtx<'_, '_>,
+    frame: CallFrame,
+    index: usize,
+    mut value: Value,
+) -> JsResult<()> {
+    debug_assert_eq!(ctx.runtime.vm.frames.len(), index + 1);
+    if value.as_object().is_none() {
+        if frame.require_object {
+            return Err(ctx.throw_type_error("Proxy construct trap must return an object"));
+        }
+        if frame.new_target.is_some() {
+            let this = ctx.runtime.vm.stack[frame.base as usize + 1];
+            if this.as_object().is_some() {
+                value = this;
+            }
+        }
+    }
+    let value = exec::coroutines::finish(ctx, frame, value)?;
+    let vm = &mut ctx.runtime.vm;
+    vm.frames.pop();
+    let result = match vm.take_construction_result(frame.base, index) {
+        Some(action) => exec::finish_construction(ctx, action, value),
+        None => Ok(value),
+    };
+    let stack = &mut ctx.runtime.vm.stack;
+    stack.truncate(frame.base as usize);
+    result.map(|value| stack.push_reserved(value))
 }
 
 fn native_or_host(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {

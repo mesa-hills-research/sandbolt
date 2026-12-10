@@ -666,7 +666,8 @@ pub(crate) fn run_frame(
 
         if !ensure_fast_program(ctx, code) {
             ctx.runtime.vm.stack.truncate(sp);
-            return run_raw_frame(ctx, index, code, entry_index);
+            let result = run_raw_frame(ctx, index, code)?;
+            return raw_result(ctx, index, entry_index, result);
         }
 
         let frame_limit = {
@@ -715,7 +716,7 @@ pub(crate) fn run_frame(
                 ctx.runtime.vm.stack.truncate(sp);
                 let result = run_raw_step(ctx, index, code, pc)?;
                 if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
-                    return Ok(result);
+                    return raw_result(ctx, index, entry_index, result);
                 }
                 pc = ctx.runtime.vm.frames[index].pc;
                 sp = ctx.runtime.vm.stack.len();
@@ -3729,10 +3730,32 @@ pub(crate) fn run_frame(
                         index += 1;
                         continue 'frames;
                     }
-                    BreakOutcome::Return(result) => return Ok(result),
+                    BreakOutcome::Return(result) => {
+                        return raw_result(ctx, index, entry_index, result);
+                    }
                 },
             }
         }
+    }
+}
+
+/// Passes on what a slow step at `index` gave. The driver completes a return
+/// only for the frame it stepped, at `entry_index`, so a frame this loop
+/// entered inline completes its own return here, and the driver goes on with
+/// its caller.
+fn raw_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    index: usize,
+    entry_index: usize,
+    result: Option<Value>,
+) -> JsResult<Option<Value>> {
+    match result {
+        Some(value) if index != entry_index => {
+            let frame = ctx.runtime.vm.frames[index];
+            call::complete_return(ctx, frame, index, value)?;
+            Ok(None)
+        }
+        result => Ok(result),
     }
 }
 
@@ -4705,12 +4728,7 @@ fn run_raw_step(
 }
 
 #[cold]
-fn run_raw_frame(
-    ctx: &mut ExecCtx<'_, '_>,
-    index: usize,
-    code: BcId,
-    _entry_index: usize,
-) -> JsResult<Option<Value>> {
+fn run_raw_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, code: BcId) -> JsResult<Option<Value>> {
     let mut pc = ctx.runtime.vm.frames[index].pc;
     loop {
         let skipped = {

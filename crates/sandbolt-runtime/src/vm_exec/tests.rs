@@ -2680,6 +2680,25 @@ fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     assert_eq!(names, ["made late", ""]);
 }
 
+#[test]
+fn a_call_entered_inline_returns_to_its_caller_when_its_callee_runs_raw() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "function late(x) { return x + 1; }\n\
+             function caller(call) { let total = 10; if (call) total += late(1); return total * 2; }\n\
+             caller(false);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    // An armed failpoint keeps `late` from getting a fast program, as
+    // running out of memory while making one does, so it runs raw.
+    engine.runtime().heap().ledger.fail_after(Some(usize::MAX));
+    let result = engine.eval_to_string("caller(true)", EvalOptions::default());
+    engine.runtime().heap().ledger.fail_after(None);
+    assert_eq!(result, Ok("24".into()));
+}
+
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn many_queued_async_generator_requests_settle_in_order() {
