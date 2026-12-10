@@ -1290,3 +1290,62 @@ fn an_embedder_table_over_the_limit_is_refused() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.set_native_dispatch(&OVERSIZED_HOST_TABLE);
 }
+
+/// Scripts that recurse through built-ins calling back into script.
+const CALLBACK_RECURSION: &[&str] = &[
+    "var o = { get x() { return this.x } }; o.x",
+    "var o = { toString() { return String(this) } }; '' + o",
+    "var p = new Proxy({}, { get(t, k, r) { return r[k] } }); p.x",
+    "function f() { return [0].map(f) } f()",
+    "function g() { return [3, 2, 1].sort(g) } g()",
+    "function h() { return 'a'.replace(/a/, h) } h()",
+    "function j() { return JSON.parse('[1]', j) } j()",
+    "function m() { return eval('m()') } m()",
+    "function n() { return new Function('return n()')() } n()",
+];
+
+fn outcome(engine: &mut crate::api::JsEngine, script: &str) -> String {
+    let guarded = format!(
+        "try {{ {script}; 'finished' }} catch (e) {{ e instanceof RangeError ? 'RangeError' : String(e) }}"
+    );
+    engine
+        .eval_to_string(&guarded, crate::api::EvalOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn callbacks_into_script_stop_within_the_native_stack_budget() {
+    let depth = |engine: &mut crate::api::JsEngine| -> usize {
+        let script =
+            "var d = 0; function f() { d++; return [0].map(f) } try { f() } catch (e) {} d";
+        engine
+            .eval_to_string(script, crate::api::EvalOptions::default())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    if !cfg!(debug_assertions) {
+        assert_eq!(depth(&mut engine), crate::vm::MAX_REENTRY_DEPTH + 1);
+    }
+    engine.runtime_mut().vm.native_stack = 32 * 1024;
+    assert!(depth(&mut engine) < crate::vm::MAX_REENTRY_DEPTH / 2);
+    assert_eq!(engine.runtime().vm.native_base, None);
+    for script in CALLBACK_RECURSION {
+        assert_eq!(outcome(&mut engine, script), "RangeError", "{script}");
+    }
+    // On a host's small stack the default budget holds, optimized or not.
+    for size in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn(|| {
+                let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+                for script in CALLBACK_RECURSION {
+                    assert_eq!(outcome(&mut engine, script), "RangeError", "{script}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

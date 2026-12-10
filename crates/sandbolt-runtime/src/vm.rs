@@ -886,6 +886,13 @@ pub struct VmState {
     /// Ordinary calls and tail calls outside construction need no entry.
     pub(crate) construction_results: TrackedVec<((u32, usize), ConstructionResult)>,
     pub(crate) reentry_depth: usize,
+    /// The native stack address where the outermost call from the host
+    /// into the engine began, while one runs.
+    pub(crate) native_base: Option<usize>,
+    /// The bytes of native stack the engine's own recursion may use below
+    /// that call: callbacks from built-ins into script, and parsing and
+    /// compiling nested source.
+    pub(crate) native_stack: usize,
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
     /// How many refused allocations or compiles have ended in the
@@ -917,6 +924,8 @@ impl VmState {
             tail_call: None,
             construction_results: TrackedVec::new(),
             reentry_depth: 0,
+            native_base: None,
+            native_stack: sandbolt_syntax::DEFAULT_NATIVE_STACK,
             exception: None,
             oom_thrown: false,
             oom_count: 0,
@@ -1050,5 +1059,15 @@ impl VmState {
             );
         usage <= self.limits.stack_bytes
             && self.reentry_depth.saturating_add(reentries) <= MAX_REENTRY_DEPTH
+            && (reentries == 0 || self.native_room() > 0)
+    }
+
+    /// The bytes of native stack the engine's recursion has left below the
+    /// outermost call from the host, or all of them outside one.
+    pub(crate) fn native_room(&self) -> usize {
+        let used = self.native_base.map_or(0, |base| {
+            base.saturating_sub(sandbolt_syntax::stack_address())
+        });
+        self.native_stack.saturating_sub(used)
     }
 }
