@@ -54,7 +54,7 @@ pub(crate) use load::Origin;
 pub(crate) use coroutines::resume_generator;
 pub(crate) use objects::brand_key;
 
-pub(crate) use stack::{capture_frames, capture_throw, native_stack, saved_frames};
+pub(crate) use stack::{capture_frames, capture_stop, capture_throw, native_stack, saved_frames};
 
 impl<'s> ExecCtx<'_, 's> {
     pub fn function_source(&mut self, function: Handle<'s>) -> JsResult<Option<Handle<'s>>> {
@@ -2760,7 +2760,7 @@ pub(crate) fn run_frame(
                                                 false
                                             }
                                         }
-                                        FN_DATE_NOW if count == 0 && vm.clock.is_none() => {
+                                        FN_DATE_NOW if count == 0 && vm.interrupts.std_clock() => {
                                             stack[base] = Value::number(fast_date_now());
                                             sp = base + 1;
                                             true

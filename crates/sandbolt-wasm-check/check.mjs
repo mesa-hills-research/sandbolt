@@ -12,11 +12,21 @@ const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A fresh instance whose clock starts at `start` and moves only with `advance`. */
+/**
+ * A fresh instance whose clock starts at `start` and moves with `advance`,
+ * and by `clock.step` milliseconds each time the engine reads its monotonic
+ * time.
+ */
 function instance(start = START) {
-  const clock = { wall: start, monotonic: 0 };
+  const clock = { wall: start, monotonic: 0, step: 0 };
   const { exports: wasm } = new WebAssembly.Instance(module, {
-    host: { wall_ms: () => clock.wall, monotonic_ms: () => clock.monotonic },
+    host: {
+      wall_ms: () => clock.wall,
+      monotonic_ms: () => {
+        clock.monotonic += clock.step;
+        return clock.monotonic;
+      },
+    },
   });
   const output = () =>
     decoder.decode(new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), wasm.output_len()));
@@ -26,6 +36,7 @@ function instance(start = START) {
   };
   return {
     wasm,
+    clock,
     output,
     start: (seed = 1n) => ok(wasm.start(seed, 1), "start"),
     run: (source) => {
@@ -122,6 +133,18 @@ check("Math.random repeats from a seed", () => {
   assert.equal(draw(42n), first);
   assert.notEqual(draw(43n), first);
   for (const n of first.split(",").map(Number)) assert.ok(n >= 0 && n < 1, first);
+});
+
+check("a deadline on the host's clock ends a loop", () => {
+  const { wasm, clock, start, run, advance } = instance();
+  start();
+  assert.equal(wasm.set_deadline(100), 0);
+  advance(99);
+  assert.equal(run("1 + 1"), "2");
+  clock.step = 1;
+  assert.throws(() => run("for (;;) {}"), /DeadlineExceeded/);
+  // The deadline stands for later calls.
+  assert.throws(() => run("1 + 1"), /DeadlineExceeded/);
 });
 
 const intl = instance().wasm.has_intl() === 1;

@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sandbolt::{Clock, Engine, EngineError, EvalOptions};
+use sandbolt::{Clock, Engine, EngineError};
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -57,14 +57,33 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 }
 
 /// Keeps `result` as the output and gives 0 for success, 1 for an error.
-fn finish(state: &mut State, result: Result<String, EngineError>) -> u32 {
+fn finish(result: Result<String, EngineError>) -> u32 {
     let (text, status) = match result {
         Ok(text) => (text, 0),
         Err(EngineError::Thrown(exception)) => (exception.to_string(), 1),
         Err(error) => (format!("{error:?}"), 1),
     };
-    state.output = text;
+    state().output = text;
     status
+}
+
+/// Runs `call` with the engine and the input taken out of the state, so no
+/// lock is held while the engine calls the host's clock.
+fn with_engine(call: impl FnOnce(&mut Engine, &[u8]) -> Result<String, EngineError>) -> u32 {
+    let (engine, input) = {
+        let mut state = state();
+        (state.engine.take(), std::mem::take(&mut state.input))
+    };
+    let Some(mut engine) = engine else {
+        return finish(Err(EngineError::Failed("no engine".into())));
+    };
+    let result = call(&mut engine, &input);
+    {
+        let mut state = state();
+        state.engine = Some(engine);
+        state.input = input;
+    }
+    finish(result)
 }
 
 /// Makes room for `len` bytes of input and gives their address, where the
@@ -99,20 +118,21 @@ pub extern "C" fn has_intl() -> u32 {
 /// host's clock unless `with_clock` is 0. The output is the error, if any.
 #[unsafe(no_mangle)]
 pub extern "C" fn start(seed: u64, with_clock: u32) -> u32 {
+    state().engine = None;
     let mut builder = Engine::builder().random_seed(seed);
     if with_clock != 0 {
         builder = builder.clock(HostClock);
     }
-    let mut state = state();
-    state.engine = None;
-    let built = builder.build().map(|engine| {
-        state.engine = Some(engine);
+    let built = builder.build();
+    let result = built.map(|engine| {
+        state().engine = Some(engine);
         String::new()
     });
-    finish(&mut state, built)
+    finish(result)
 }
 
-/// Lets `Atomics.wait` block, which this target never allows.
+/// Lets `Atomics.wait` block, which this target never allows, and gives
+/// whether it may.
 #[unsafe(no_mangle)]
 pub extern "C" fn set_can_block(on: u32) -> u32 {
     let mut state = state();
@@ -123,27 +143,27 @@ pub extern "C" fn set_can_block(on: u32) -> u32 {
     u32::from(engine.can_block())
 }
 
+/// Stops calls once `ms` milliseconds have passed on the host's clock.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_deadline(ms: f64) -> u32 {
+    with_engine(|engine, _| {
+        engine.set_deadline(Duration::from_secs_f64(ms / 1000.0));
+        Ok(String::new())
+    })
+}
+
 /// Evaluates the input as a script and keeps its result as text.
 #[unsafe(no_mangle)]
 pub extern "C" fn eval() -> u32 {
-    let mut state = state();
-    let state = &mut *state;
-    let result = match (state.engine.as_mut(), std::str::from_utf8(&state.input)) {
-        (None, _) => Err(EngineError::Failed("no engine".into())),
-        (_, Err(_)) => Err(EngineError::Failed("the input isn't UTF-8".into())),
-        (Some(engine), Ok(source)) => engine.eval_to_string(source, EvalOptions::default()),
-    };
-    finish(state, result)
+    with_engine(|engine, input| match std::str::from_utf8(input) {
+        Ok(source) => engine.eval_to_string(source),
+        Err(_) => Err(EngineError::Failed("the input isn't UTF-8".into())),
+    })
 }
 
 /// Runs pending jobs, delivering `Atomics.waitAsync` results whose time
 /// has come.
 #[unsafe(no_mangle)]
 pub extern "C" fn run_jobs() -> u32 {
-    let mut state = state();
-    let result = match state.engine.as_mut() {
-        None => Err(EngineError::Failed("no engine".into())),
-        Some(engine) => engine.run_jobs().map(|()| String::new()),
-    };
-    finish(&mut state, result)
+    with_engine(|engine, _| engine.run_jobs().map(|()| String::new()))
 }

@@ -54,8 +54,9 @@ A long campaign runs with `--detach` and ends with `stop.sh`, and `--resume` pic
 |---|---|---|
 | `SANDBOLT_REPRL_HEAP` | 33554432 (32 MiB) | The heap cap |
 | `SANDBOLT_REPRL_STACK` | 262144 (256 KiB) | The stack budget |
-| `SANDBOLT_REPRL_DEADLINE_MS` | 500 | When the watchdog asks the script to stop |
-| `SANDBOLT_REPRL_GRACE_MS` | 2000 | How long the engine then has to return |
+| `SANDBOLT_REPRL_DEADLINE_MS` | 500 | The deadline the engine gets for each script |
+| `SANDBOLT_REPRL_GRACE_MS` | 2000 | How long past the deadline the engine has to return |
+| `SANDBOLT_REPRL_CATCHABLE_OOM` | 0 | Set to 1 to let scripts catch the out-of-memory error and go on at the heap cap |
 | `SANDBOLT_REPRL_MARGIN_MS` | 1000 | How much longer before a run counts as hung |
 | `SANDBOLT_REPRL_THREAD_STACK` | 1048576 (1 MiB) | The engine thread's native stack |
 | `SANDBOLT_REPRL_MEMORY` | 4 × heap + 96 MiB | The most resident memory the process may hold |
@@ -69,7 +70,7 @@ A run that breaks the engine's promise to its host prints one line on stderr, `s
 | Class | Meaning |
 |---|---|
 | `PANIC` | A Rust panic, with its location |
-| `LATE` | The engine returned later than the grace after the stop request |
+| `LATE` | The engine returned later than the grace after its deadline |
 | `HANG` | It hadn't returned by deadline + grace + margin |
 | `MEMORY` | Resident memory went over the limit during a run, at its peak, or stayed over it after the run |
 

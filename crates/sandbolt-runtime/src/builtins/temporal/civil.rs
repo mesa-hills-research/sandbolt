@@ -1115,10 +1115,13 @@ fn difference<'s, const KIND: u8, const SINCE: bool>(
             if SINCE { mode.negated() } else { mode },
         )?
     } else {
-        let nanos = mode.negate_if(SINCE).round(
-            to.nanos() - from.nanos(),
-            smallest.nanos().unwrap() * increment,
-        );
+        let nanos = mode
+            .negate_if(SINCE)
+            .round(
+                to.nanos() - from.nanos(),
+                smallest.nanos().unwrap() * increment,
+            )
+            .ok_or_else(|| range(ctx))?;
         Duration::from_time(nanos, largest)
     };
     duration::make_duration(ctx, None, if SINCE { result.negated() } else { result })
@@ -1152,7 +1155,9 @@ fn round_time<'s, const DATETIME: bool>(
     {
         return Err(range(ctx));
     }
-    let rounded = mode.round(i128::from(value.time().0), smallest.nanos().unwrap() * inc);
+    let rounded = mode
+        .round(i128::from(value.time().0), smallest.nanos().unwrap() * inc)
+        .ok_or_else(|| range(ctx))?;
     round_result(ctx, value, rounded)?.make(ctx)
 }
 
@@ -1193,7 +1198,9 @@ fn to_string<'s, const KIND: u8, const OPTIONS: bool>(
             return Err(range(ctx));
         }
         let precision = Precision::from_options(small, digits);
-        let rounded = mode.round(i128::from(value.time().0), precision.increment());
+        let rounded = mode
+            .round(i128::from(value.time().0), precision.increment())
+            .ok_or_else(|| range(ctx))?;
         let value = round_result(ctx, value, rounded)?;
         if KIND == 2 {
             format_date(&mut text, value.date());

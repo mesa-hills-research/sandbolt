@@ -189,7 +189,9 @@ fn difference<'s, const SINCE: bool>(
         return Err(range(ctx));
     }
     let delta = if SINCE { from - to } else { to - from };
-    let delta = mode.round(delta, smallest.nanos().unwrap() * inc);
+    let delta = mode
+        .round(delta, smallest.nanos().unwrap() * inc)
+        .ok_or_else(|| range(ctx))?;
     duration::make_duration(ctx, None, Duration::from_time(delta, largest))
 }
 
@@ -222,11 +224,9 @@ fn round_instant<'s>(
     if smallest < Unit::Hour || inc <= 0 || round::DAY % (smallest.nanos().unwrap() * inc) != 0 {
         return Err(range(ctx));
     }
-    make_instant(
-        ctx,
-        None,
-        epoch::round_as_positive(mode, ns, smallest.nanos().unwrap() * inc),
-    )
+    let rounded = epoch::round_as_positive(mode, ns, smallest.nanos().unwrap() * inc)
+        .ok_or_else(|| range(ctx))?;
+    make_instant(ctx, None, rounded)
 }
 
 fn to_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsResult<Value> {
@@ -260,14 +260,17 @@ fn to_string<'s, const OPTIONS: bool>(
         return Err(range(ctx));
     }
     let precision = Precision::from_options(smallest, digits);
-    let ns = epoch::round_as_positive(mode, ns, precision.increment());
+    let ns = epoch::round_as_positive(mode, ns, precision.increment()).ok_or_else(|| range(ctx))?;
     let offset = tz.as_ref().map_or(0, |tz| tz.offset(ns));
     let mut text = Text::new();
     format_date_time(&mut text, ns + offset, precision);
     if tz.is_none() {
         text.push(format_args!("Z"));
     } else {
-        write_offset(&mut text, Mode::HalfExpand.round(offset, round::MINUTE)).unwrap();
+        let offset = Mode::HalfExpand
+            .round(offset, round::MINUTE)
+            .ok_or_else(|| range(ctx))?;
+        write_offset(&mut text, offset).unwrap();
     }
     text.finish(ctx)
 }

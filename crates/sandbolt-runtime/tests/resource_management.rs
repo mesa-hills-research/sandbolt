@@ -1,12 +1,10 @@
-use sandbolt_runtime::embed::{Engine, EvalOptions};
+use sandbolt_runtime::embed::Engine;
 
 fn run(script: &str, result: &str) -> String {
     let mut engine = Engine::new().unwrap();
-    engine.eval(script, EvalOptions::default()).unwrap();
+    engine.run(script).unwrap();
     engine.run_jobs().unwrap();
-    engine
-        .eval_to_string(result, EvalOptions::default())
-        .unwrap()
+    engine.eval_to_string(result).unwrap()
 }
 
 #[test]

@@ -71,7 +71,9 @@ fn each_ending_has_its_status() {
         ("new ArrayBuffer(64 * 1024 * 1024)", 2),
         ("function f() { f() } f()", 3),
         ("for (;;) {}", 4),
-        ("Promise.resolve().then(() => { throw 1 }); 0", 0),
+        // A rejection nothing handled is the call's error.
+        ("Promise.resolve().then(() => { throw 1 }); 0", 1),
+        ("Promise.resolve().then(() => { throw 1 }).catch(() => {}); 0", 0),
     ] {
         let output = run_file("status", source);
         assert_eq!(

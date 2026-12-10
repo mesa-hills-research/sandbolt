@@ -11,7 +11,7 @@ Sandbolt is an embeddable JavaScript engine in pure Rust from Mesa Hills Researc
 - Passes 53,792 of 53,795 [Test262](https://github.com/tc39/test262/tree/2e58f87) files with Intl. [V8's four suites](crates/sandbolt/tests/v8_conformance/README.md) have zero unexpected results, and 549,149 [ICU cases](crates/sandbolt-intl/README.md#icu-conformance) have zero unexpected differences.
 - Intl (ECMA-402) and Temporal are on by default across six `intl-*` feature flags, with build-time [locale subsetting](crates/sandbolt-intl/README.md#locale-subsets).
 - Scripts run in a sandbox with no OS globals, an exact heap cap charged before allocation, a stack budget, and cross-thread interrupts JavaScript cannot catch.
-- The typed [host API](https://docs.rs/sandbolt) provides scoped handles, `IntoJs` and `FromJs` conversions, traced `HostData`, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
+- The typed [host API](https://docs.rs/sandbolt) turns Rust closures into JavaScript functions and Rust types into classes, and provides scoped handles, `IntoJs` and `FromJs` conversions, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
 
 ## Add to a project
 
@@ -22,7 +22,7 @@ cargo add sandbolt
 ## Example
 
 ```rust
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::builder()
@@ -30,11 +30,8 @@ fn main() -> Result<(), EngineError> {
         .stack_limit(256 * 1024)
         .build()?;
 
-    let sum = engine.eval_to_string(
-        "[1, 2, 3].reduce((a, b) => a + b, 0)",
-        EvalOptions::default(),
-    )?;
-    assert_eq!(sum, "6");
+    let sum: f64 = engine.eval("[1, 2, 3].reduce((a, b) => a + b, 0)")?;
+    assert_eq!(sum, 6.0);
 
     Ok(())
 }
