@@ -8,17 +8,18 @@
 //! a walk also checks how far down the stack it has gone and stops with the
 //! same depth error when its budget runs out. It starts on the caller's
 //! stack and, when that budget runs out first, runs again on a thread with
-//! room for every level. Targets without threads have the caller's stack
-//! only.
+//! room for every level. On wasm there is no helper-thread fallback, so a
+//! walk has the caller's stack only.
 
 use std::cell::Cell;
 
 /// The native stack the engine's own recursion may use below its caller by
-/// default. 64 nested callbacks from built-ins into script fit in it with
-/// room left for parsing, and so does a host's call on a 1 MiB stack. The
-/// unoptimized wasm32 build has a smaller default, so the JavaScript
-/// engine running it, whose own stack the wasm frames also take, stays
-/// within its default stack size too.
+/// default. In an optimized build, 64 nested callbacks from built-ins into
+/// script fit in it with room left for parsing, and so does a host's call
+/// near the top of a 1 MiB stack. On wasm with debug assertions on the
+/// default is smaller, so the JavaScript engine running the module, whose
+/// own stack the wasm frames also take, stays within its default stack size
+/// too.
 pub const DEFAULT_NATIVE_STACK: usize = if cfg!(all(target_family = "wasm", debug_assertions)) {
     576 * 1024
 } else {

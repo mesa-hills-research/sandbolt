@@ -353,16 +353,20 @@ impl EngineBuilder {
     /// host's call into it: built-ins calling back into script, such as a
     /// getter or an array callback, and the parsing and compiling of nested
     /// source. Callbacks past it get a RangeError instead of overflowing the
-    /// thread. Source that nests deeper than it allows is parsed on a helper
-    /// thread with its own stack, up to the depth limit, except on wasm32,
-    /// which has no threads and gives the RangeError. The default is 768 KiB
-    /// (576 KiB in an unoptimized wasm32 build), which suits the host threads
-    /// it runs on, wasm32's 1 MiB stack and 2 MiB threads included. An
-    /// unoptimized build takes more stack for each callback, so at the default
-    /// a recursion through `Array.prototype.map` stops 35 deep and one through
-    /// a getter 24 deep, where an optimized build reaches the limit of 64.
-    /// Lower it on a smaller stack. Raise it on a bigger one for more nesting
-    /// in an unoptimized build or on wasm32. [`Self::stack_limit`] is a
+    /// thread. Source that nests deeper than it allows is parsed again on a
+    /// helper thread with its own stack, up to the depth limit, except on
+    /// wasm, where there is no helper-thread fallback and the source gets the
+    /// RangeError. The default is 768 KiB, or 576 KiB on wasm with debug
+    /// assertions on.
+    ///
+    /// Size it to the stack that is left where the host calls the engine,
+    /// with room for the host's own frames. The default suits a call near the
+    /// top of a 1 MiB stack, such as wasm32's default, or of a 2 MiB thread.
+    /// Lower it when less is left, and raise it when more is, for deeper
+    /// nesting. A level takes more stack in an unoptimized build, so callbacks
+    /// and nested source stop sooner there. One x86-64 debug build stopped a
+    /// recursion through `Array.prototype.map` 35 deep at the default, where
+    /// an optimized build reaches the limit of 64. [`Self::stack_limit`] is a
     /// different budget, of the engine's own stacks for script calls, and
     /// doesn't measure the native stack.
     pub fn native_stack_limit(mut self, bytes: usize) -> Self {

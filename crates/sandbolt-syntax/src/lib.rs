@@ -57,8 +57,9 @@ pub struct ParseOptions<'a> {
     pub max_bytes: usize,
     /// The bytes of the caller's native stack that parsing and compiling may
     /// use, [`DEFAULT_NATIVE_STACK`] unless set. Where a source nests deeper
-    /// than that allows, a native build parses it again on a thread with its
-    /// own stack, and a build without threads stops with the depth error.
+    /// than that allows, it is parsed again on a thread with its own stack,
+    /// except on wasm, where there is no helper-thread fallback and the parse
+    /// stops with the depth error.
     pub native_stack: usize,
 }
 

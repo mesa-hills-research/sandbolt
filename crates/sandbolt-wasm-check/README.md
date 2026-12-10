@@ -16,7 +16,7 @@ Add `--release` to both builds and the paths for the optimized build, which also
 
 ## Stack
 
-There are no threads here, so callbacks from built-ins into script, and the parsing of deeply nested source, run on the caller's stack only. Two stacks hold them: the module's own, 1 MiB at the start of linear memory by default, and the stack of the JavaScript engine running the module, which wasm frames also use (984 KB in node). `EngineBuilder::native_stack_limit` keeps both in bounds, at 768 KiB optimized and 576 KiB unoptimized. These are the deepest of the checks' cases, measured with node 24 and Rust 1.97.1:
+There is no helper-thread fallback here, so callbacks from built-ins into script, and the parsing of deeply nested source, run on the caller's stack only. Two stacks hold them: the module's own, 1 MiB at the start of linear memory by default, and the stack of the JavaScript engine running the module, which wasm frames also use (984 KB in node). `EngineBuilder::native_stack_limit` keeps both in bounds, at 768 KiB by default and 576 KiB with debug assertions on. These are the deepest of the checks' cases, measured with node 24 and Rust 1.97.1:
 
 | Build | Case | Module stack | node stack |
 |---|---|---|---|

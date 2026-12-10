@@ -22,9 +22,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Native stack
 
-The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set, and callbacks past it get a RangeError. Callbacks nest at most 64 deep whatever the cap.
+The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set (576 KiB on wasm with debug assertions on), and callbacks past it get a RangeError. Callbacks nest at most 64 deep whatever the cap. Source that nests deeper than the cap allows is parsed again on a helper thread with its own stack, up to the depth limit, except on wasm, where there is no helper-thread fallback and the source gets the RangeError.
 
-The default leaves room on a 1 MiB stack, so a host on wasm32's default stack or on a 2 MiB thread can keep it. Lower it on a smaller stack. Raise it on a bigger one for more nesting in an unoptimized build, or on wasm32. Elsewhere, source that nests deeper than the cap allows is parsed on a helper thread with its own stack, up to the depth limit.
+Size the cap to the stack that is left where the host calls the engine, with room for the host's own frames. The default suits a call near the top of a 1 MiB stack, such as wasm32's default, or of a 2 MiB thread. Lower it when less is left, and raise it when more is, for deeper nesting. A level takes more stack in an unoptimized build, so callbacks and nested source stop sooner there.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -85,7 +85,7 @@ On wasm32-unknown-unknown the standard library has no clock, so an engine there 
 - `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
 - Date uses UTC unless the builder sets `time_zone`.
 - A panic aborts, so a panic in a host callback traps the instance instead of stopping the script.
-- There are no threads, so source that nests deeper than `native_stack_limit` allows gets a RangeError rather than moving to a helper thread. An unoptimized build defaults to 576 KiB, since its wasm frames also take the JavaScript engine's own stack.
+- There is no helper-thread fallback, so source that nests deeper than `native_stack_limit` allows gets a RangeError. With debug assertions on, the limit defaults to 576 KiB, since wasm frames also take the stack of the JavaScript engine running the module.
 
 ## Exceptions
 
