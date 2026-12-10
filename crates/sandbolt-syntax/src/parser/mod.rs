@@ -43,7 +43,7 @@ impl<'a> Parser<'a> {
         let script = matches!(opts.goal, ParseGoal::Script | ParseGoal::DirectEval { .. });
         let remaining = opts
             .max_bytes
-            .checked_sub(source.as_bytes().len())
+            .checked_sub(source.budget_bytes())
             .filter(|_| u32::try_from(source.as_bytes().len()).is_ok())
             .ok_or_else(|| {
                 ParseError::new(

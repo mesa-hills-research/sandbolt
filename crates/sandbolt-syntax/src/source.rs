@@ -91,6 +91,14 @@ impl SourceText {
         self.bytes.as_slice()
     }
 
+    /// The bytes of the encoded text and its line table, which a parse and
+    /// a compile count against their budget.
+    pub fn budget_bytes(&self) -> usize {
+        self.bytes
+            .len()
+            .saturating_add(self.line_starts.len().saturating_mul(size_of::<u32>()))
+    }
+
     /// Exact bytes, including line endings and encoded lone surrogates.
     pub fn slice(&self, span: Span) -> &[u8] {
         &self.bytes[span.start as usize..span.end as usize]

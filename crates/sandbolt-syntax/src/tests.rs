@@ -859,6 +859,13 @@ fn bytes_budget() {
     }
     let source = SourceText::from_utf8("sample.js", "let a = 1;");
     assert!(parse(&source, options).is_ok());
+    // The line table counts as well: 400 lines take 1,600 bytes of it.
+    let source = SourceText::from_utf8("sample.js", &"\n".repeat(400));
+    assert_eq!(source.budget_bytes(), 400 + 401 * 4);
+    assert_eq!(
+        parse(&source, options).unwrap_err().kind,
+        ParseErrorKind::OutOfMemory
+    );
 }
 
 #[test]

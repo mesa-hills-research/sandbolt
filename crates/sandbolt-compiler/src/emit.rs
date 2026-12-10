@@ -149,7 +149,7 @@ pub(crate) fn compile(
         named_imports: HashMap::new(),
         stack,
     };
-    emitter.charge(source.as_bytes().len())?;
+    emitter.charge(source.budget_bytes())?;
     if emitter.may_eval {
         emitter.find_eval_calls()?;
     }
