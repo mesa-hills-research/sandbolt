@@ -64,6 +64,80 @@ fn async_waits_deliver_only_on_the_owning_engine() {
     assert_eq!(read(&mut engine), expected);
 }
 
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn many_async_waits_settle_in_time_linear_in_their_number() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let started = Instant::now();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8)), settled = 0;\n\
+             for (let i = 0; i < 20000; i++)\n\
+                 Atomics.waitAsync(cells, 0, 0).value.then(() => settled++);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        engine.run_jobs().unwrap();
+    }
+    assert!(engine.runtime().has_pending_async_waits());
+    let notified = engine.eval_to_string("Atomics.notify(cells, 0)", EvalOptions::default());
+    assert_eq!(notified, Ok("20000".into()));
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+    let settled = engine.eval_to_string("settled", EvalOptions::default());
+    assert_eq!(settled, Ok("20000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn queueing_async_wait_results_polls_for_a_stop() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let notified = engine.eval_to_string(
+        "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
+         for (let i = 0; i < 2000; i++) Atomics.waitAsync(cells, 0, 0);\n\
+         Atomics.notify(cells, 0)",
+        EvalOptions::default(),
+    );
+    assert_eq!(notified, Ok("2000".into()));
+    engine.set_interrupt_handler(Some(Box::new(|| true)));
+    // The stop comes while the results are queued, before any job runs.
+    assert_eq!(engine.runtime_mut().run_one_job(), Err(Abrupt::Interrupted));
+    assert!(engine.runtime().has_pending_async_waits());
+    engine.set_interrupt_handler(None);
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+}
+
+#[test]
+fn async_waits_settle_in_the_order_notifies_woke_them() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8)), order = [];\n\
+             for (let i = 0; i < 4; i++)\n\
+                 for (let cell = 0; cell < 2; cell++)\n\
+                     Atomics.waitAsync(cells, cell, 0).value.then(() => order.push(cell + ':' + i));",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    let notified = engine.eval_to_string(
+        "[Atomics.notify(cells, 1, 3), Atomics.notify(cells, 0), Atomics.notify(cells, 1)]",
+        EvalOptions::default(),
+    );
+    assert_eq!(notified, Ok("3,4,1".into()));
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval_to_string("order.join()", EvalOptions::default()),
+        Ok("1:0,1:1,1:2,0:0,0:1,0:2,0:3,1:3".into())
+    );
+}
+
 fn runtime() -> Runtime {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.install_builtins(runtime.default_realm()).unwrap();

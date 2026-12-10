@@ -802,40 +802,41 @@ impl<T> Drop for TrackedVec<T> {
 
 /// A queue taken from the front whose buffer counts toward the heap cap, as
 /// a [`TrackedVec`]'s does.
-pub struct TrackedDeque<T> {
+pub(crate) struct TrackedDeque<T> {
     data: VecDeque<T>,
     charge: Option<HeapLedger>,
 }
 
 impl<T> TrackedDeque<T> {
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             data: VecDeque::new(),
             charge: None,
         }
     }
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.data.len()
     }
-    pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
-    }
-    pub fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         self.data.capacity()
     }
-    pub fn front(&self) -> Option<&T> {
+    pub(crate) fn front(&self) -> Option<&T> {
         self.data.front()
     }
-    pub fn pop_front(&mut self) -> Option<T> {
+    pub(crate) fn pop_front(&mut self) -> Option<T> {
         self.data.pop_front()
     }
-    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
+    pub(crate) fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
         self.data.iter()
     }
 
     /// Makes room for `additional` more items, growing as a [`TrackedVec`]
     /// does.
-    pub fn try_reserve(&mut self, ledger: &HeapLedger, additional: usize) -> AllocResult<()> {
+    pub(crate) fn try_reserve(
+        &mut self,
+        ledger: &HeapLedger,
+        additional: usize,
+    ) -> AllocResult<()> {
         let required = self
             .len()
             .checked_add(additional)
@@ -886,7 +887,7 @@ impl<T> TrackedDeque<T> {
         Ok(())
     }
 
-    pub fn push(&mut self, ledger: &HeapLedger, value: T) -> AllocResult<()> {
+    pub(crate) fn push(&mut self, ledger: &HeapLedger, value: T) -> AllocResult<()> {
         self.try_reserve(ledger, 1)?;
         self.push_reserved(value);
         Ok(())

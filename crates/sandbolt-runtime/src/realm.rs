@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::EngineLimits;
@@ -11,6 +13,7 @@ use crate::object::{
     ArrayData, AsyncWait, ErrorData, ErrorKind, NativeFunctionData, ObjectData, ObjectFlags,
     ObjectKind, PropSlots,
 };
+use crate::payloads::{WaitResult, Wakes};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::{PropFlags, Shape, ShapeProp};
 use crate::string::JsString;
@@ -764,6 +767,54 @@ impl Trace for PendingAsyncWait {
     }
 }
 
+/// The `Atomics.waitAsync` calls whose results the engine hasn't queued.
+/// Each wait's charge covers its entries here.
+#[derive(Default)]
+pub(crate) struct AsyncWaits {
+    /// By the wait's number, in the order the waits began.
+    pending: BTreeMap<u64, PendingAsyncWait>,
+    /// The waits that can time out, the soonest first.
+    deadlines: BTreeSet<(Duration, u64)>,
+    /// The waits notifies woke, in the order they woke.
+    wakes: Arc<Wakes>,
+}
+
+impl AsyncWaits {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    #[cfg(feature = "internal")]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &PendingAsyncWait> {
+        self.pending.values()
+    }
+
+    pub(crate) fn push(&mut self, pending: PendingAsyncWait) {
+        let id = pending.wait.id();
+        pending.wait.report_to(&self.wakes);
+        if let Some(deadline) = pending.wait.deadline() {
+            self.deadlines.insert((deadline, id));
+        }
+        self.pending.insert(id, pending);
+    }
+
+    fn remove(&mut self, id: u64) -> Option<PendingAsyncWait> {
+        let pending = self.pending.remove(&id)?;
+        if let Some(deadline) = pending.wait.deadline() {
+            self.deadlines.remove(&(deadline, id));
+        }
+        Some(pending)
+    }
+}
+
+impl Trace for AsyncWaits {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        for pending in self.pending.values() {
+            pending.trace(tracer);
+        }
+    }
+}
+
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub vm: VmState,
@@ -771,7 +822,7 @@ pub struct Runtime {
     pub(crate) job_queue: TrackedDeque<Job>,
     #[cfg(feature = "internal")]
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
-    pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
+    pub(crate) async_waits: AsyncWaits,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
     pub(crate) active_coroutines: TrackedVec<CoroId>,
@@ -836,7 +887,7 @@ impl Runtime {
             job_queue: TrackedDeque::new(),
             #[cfg(feature = "internal")]
             unhandled_rejections: None,
-            async_waits: TrackedVec::new(),
+            async_waits: AsyncWaits::default(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),
             active_coroutines: TrackedVec::new(),
@@ -1051,27 +1102,46 @@ impl Runtime {
         !self.async_waits.is_empty()
     }
 
+    /// Queues the results of the waits notifies woke, in the order they
+    /// woke, then of the waits whose deadline has passed, the soonest first.
     fn queue_ready_async_waits(&mut self) -> JsResult<()> {
-        // The engine reads its clock only for a wait that can time out.
-        let now = if self.async_waits.iter().any(|w| w.wait.has_deadline()) {
-            Some(self.vm.engine_time()?)
-        } else {
-            None
-        };
-        let mut i = 0;
-        while i < self.async_waits.len() {
-            let pending = &self.async_waits[i];
-            if let Some(status) = pending.wait.status(now) {
-                let resolve = pending.resolve;
-                self.with_scope(pending.realm, |ctx| {
-                    let resolve = ctx.root(resolve)?;
-                    let status = ctx.new_string(status.text().unwrap())?;
-                    ctx.enqueue_job(resolve, status)
-                })?;
-                self.async_waits.remove(i);
-            } else {
-                i += 1;
+        while let Some(id) = self.async_waits.wakes.first() {
+            if self.async_waits.pending.contains_key(&id) {
+                self.queue_async_result(id, WaitResult::Ok)?;
             }
+            self.async_waits.wakes.pop_first();
+        }
+        // The engine reads its clock only for a wait that can time out.
+        if self.async_waits.deadlines.is_empty() {
+            return Ok(());
+        }
+        let now = self.vm.engine_time()?;
+        while let Some(&(deadline, id)) = self.async_waits.deadlines.first()
+            && deadline <= now
+        {
+            if self.async_waits.pending[&id].wait.time_out() {
+                self.queue_async_result(id, WaitResult::TimedOut)?;
+            } else {
+                // A notify woke it first, and the next pass queues that.
+                self.async_waits.deadlines.remove(&(deadline, id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues the job that settles a wait's promise with `status`, and
+    /// forgets the wait.
+    fn queue_async_result(&mut self, id: u64, status: WaitResult) -> JsResult<()> {
+        let pending = &self.async_waits.pending[&id];
+        let (realm, resolve) = (pending.realm, pending.resolve);
+        self.with_scope(realm, |ctx| {
+            let resolve = ctx.root(resolve)?;
+            let status = ctx.new_string(status.text().unwrap())?;
+            ctx.enqueue_job(resolve, status)
+        })?;
+        self.async_waits.remove(id);
+        if self.vm.interrupts.tick(1) {
+            return Err(Abrupt::Interrupted);
         }
         Ok(())
     }
