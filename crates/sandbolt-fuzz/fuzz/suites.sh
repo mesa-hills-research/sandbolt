@@ -1,14 +1,17 @@
 #!/bin/sh
 # Turns the suites the repository runs into plain JavaScript files: Test262
-# at the revision crates/sandbolt-test262/test262.conf pins, and V8's mjsunit
-# at the revision crates/sandbolt/tests/v8_conformance/v8-revision.txt pins.
+# at the revision crates/sandbolt-test262/test262.conf pins, and V8's
+# mjsunit, Mozilla and WebKit suites at the revision
+# crates/sandbolt/tests/v8_conformance/v8-revision.txt pins.
 #
 #   suites.sh OUT
 #
-# OUT/test262 and OUT/mjsunit get one file per test with the suite's harness
-# in front, so each runs on its own, for coverage.sh. Test262's module tests
-# are left out. OUT/js_text gets each test's own text after a short stand-in
-# for both harnesses, small enough for libFuzzer to mutate, as seeds for the
+# OUT/test262, OUT/mjsunit, OUT/mozilla and OUT/webkit get one file per test
+# with the suite's harness around it, as the conformance runners load it,
+# so each runs on its own, for coverage.sh. Test262's module tests are left
+# out, and so are the Mozilla and WebKit files the V8 runner skips. OUT/js_text
+# gets each test's own text after a short stand-in for the Test262 and
+# mjsunit harnesses, small enough for libFuzzer to mutate, as seeds for the
 # js_text target.
 #
 # TEST262 and V8 name existing checkouts. Otherwise the repository's fetch
@@ -56,13 +59,15 @@ require_clean() {
     fi
 }
 require_clean "$test262" test harness
-require_clean "$v8" test/mjsunit
+require_clean "$v8" test/mjsunit test/mozilla test/webkit
+# V8 ignores test/mozilla/data, which is a checkout of its own.
+require_clean "$v8/test/mozilla/data" .
 
 shim="$here/seeds/harness-shim.js"
 mkdir -p -- "$out"
 touch -- "$out/$marker"
-rm -rf -- "$out/test262" "$out/mjsunit" "$out/js_text"
-mkdir -p -- "$out/test262" "$out/mjsunit" "$out/js_text"
+rm -rf -- "$out/test262" "$out/mjsunit" "$out/mozilla" "$out/webkit" "$out/js_text"
+mkdir -p -- "$out/test262" "$out/mjsunit" "$out/mozilla" "$out/webkit" "$out/js_text"
 
 # Test262: the includes and flags of each test's front matter decide its
 # harness.
@@ -124,6 +129,47 @@ while IFS= read -r file; do
     { cat "$shim"; cat "$v8/$file"; } > "$out/js_text/mjsunit_$name"
 done
 
-for set in test262 mjsunit js_text; do
+# Mozilla: the V8 runner's suites under data/, without the harness files.
+# mozilla-shell-emulation.js and the shell.js of each folder down to the
+# test's own go first.
+(cd "$v8" && find test/mozilla/data -name '*.js' \
+    ! -name browser.js ! -name shell.js ! -name jsref.js ! -name template.js | LC_ALL=C sort) |
+while IFS= read -r file; do
+    rest=${file#test/mozilla/data/}
+    case ${rest%%/*} in
+        ecma | ecma_2 | ecma_3 | js1_1 | js1_2 | js1_3 | js1_4 | js1_5) ;;
+        *) continue ;;
+    esac
+    case /$rest in */CVS/* | */.*) continue ;; esac
+    name=$(printf '%s' "$rest" | tr '/' '_')
+    {
+        cat "$v8/test/mozilla/mozilla-shell-emulation.js"
+        prefix=test/mozilla
+        dirs=${file#test/mozilla/}
+        dirs=${dirs%/*}
+        for dir in $(printf '%s' "$dirs" | tr '/' ' '); do
+            prefix=$prefix/$dir
+            if [ -f "$v8/$prefix/shell.js" ]; then cat "$v8/$prefix/shell.js"; fi
+        done
+        cat "$v8/$file"
+    } > "$out/mozilla/$name"
+    { cat "$shim"; cat "$v8/$file"; } > "$out/js_text/mozilla_$name"
+done
+
+# WebKit: every test outside resources/, between standalone-pre.js and
+# standalone-post.js.
+(cd "$v8" && find test/webkit -name '*.js' | LC_ALL=C sort) |
+while IFS= read -r file; do
+    case /${file#test/webkit/} in */resources/* | */.*) continue ;; esac
+    name=$(printf '%s' "${file#test/webkit/}" | tr '/' '_')
+    {
+        cat "$v8/test/webkit/resources/standalone-pre.js"
+        cat "$v8/$file"
+        cat "$v8/test/webkit/resources/standalone-post.js"
+    } > "$out/webkit/$name"
+    { cat "$shim"; cat "$v8/$file"; } > "$out/js_text/webkit_$name"
+done
+
+for set in test262 mjsunit mozilla webkit js_text; do
     printf '%s: %s files, %s\n' "$set" "$(ls "$out/$set" | wc -l)" "$(du -sh "$out/$set" | cut -f1)"
 done

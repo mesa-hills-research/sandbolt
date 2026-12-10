@@ -87,13 +87,13 @@ grace.
 suites the repository runs:
 
 ```sh
-./suites.sh /data/suites          # Test262 and mjsunit at their pins
+./suites.sh /data/suites    # Test262 and V8's mjsunit, Mozilla and WebKit at their pins
 $T/js_text -merge=1 -max_len=4096 corpus/js_text /data/suites/js_text
 ```
 
-`suites.sh` writes `test262/` and `mjsunit/`, one runnable file per test with
-its harness, and `js_text/`, each test after a short stand-in for the
-harness.
+`suites.sh` writes `test262/`, `mjsunit/`, `mozilla/` and `webkit/`, one
+runnable file per test with its harness, and `js_text/`, each test after a
+short stand-in for the harness.
 
 ## Collect at every allocation
 
