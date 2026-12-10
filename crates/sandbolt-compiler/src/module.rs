@@ -7,6 +7,17 @@ use sandbolt_bytecode::{
     VarKind,
 };
 use sandbolt_syntax::{ExportDeclaration, ImportBinding, ModuleName, ModuleRequest, Stmt, StmtId};
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// Makes room for one more entry in `map`, and gives the bytes its table grew
+/// by. A table has up to 8/7 as many buckets as it holds entries, and a
+/// control byte for each, so twice the entries' size covers it.
+fn grow<K: Eq + Hash, V>(map: &mut HashMap<K, V>) -> Result<usize> {
+    let before = map.capacity();
+    map.try_reserve(1).map_err(|_| CompileError::OutOfMemory)?;
+    Ok((map.capacity() - before) * 2 * (size_of::<(K, V)>() + 1))
+}
 
 impl Emitter<'_> {
     fn module_name(&mut self, name: &ModuleName) -> Result<UnitAtom> {
@@ -38,14 +49,10 @@ impl Emitter<'_> {
         if let Some(&i) = self.requests.get(&request) {
             return Ok(i);
         }
-        // The map keeps a copy of each request beside the module's list. A
-        // hash table can hold twice its entries, and a control byte each.
-        self.charge(
-            2 * (size_of::<(RequestedModule, u32)>() + 1)
-                + size_of_val(request.attributes.as_slice()),
-        )?;
+        // The map keeps a copy of each request beside the module's list.
+        let growth = grow(&mut self.requests)?;
+        self.charge(growth + size_of_val(request.attributes.as_slice()))?;
         let oom = |_| CompileError::OutOfMemory;
-        self.requests.try_reserve(1).map_err(oom)?;
         let mut attributes = Vec::new();
         attributes
             .try_reserve_exact(request.attributes.len())
@@ -88,10 +95,8 @@ impl Emitter<'_> {
                         self.fm().bytecode.closure_vars[usize::from(closure_var)].kind =
                             ClosureKind::ModuleImport;
                         if let Some(import_name) = import_name {
-                            self.charge(2 * (size_of::<(u16, (u32, UnitAtom))>() + 1))?;
-                            self.named_imports
-                                .try_reserve(1)
-                                .map_err(|_| CompileError::OutOfMemory)?;
+                            let growth = grow(&mut self.named_imports)?;
+                            self.charge(growth)?;
                             self.named_imports
                                 .entry(closure_var)
                                 .or_insert((requested_module, import_name));
