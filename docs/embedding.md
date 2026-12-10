@@ -222,4 +222,89 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Modules
+
+`eval_module` runs a module under a name and reads the namespace object that holds its exports. It returns once the module's top-level await has finished. The name is the module's identity, so other modules import it by that name, and evaluating a name the engine already holds returns `EngineError::Failed` without running anything.
+
+```rust
+use sandbolt::{Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    let source = "export const rate = await Promise.resolve(0.2);";
+    let rate = engine.eval_module_with("rates.js", source, |scope, exports| {
+        scope.get::<f64>(exports, "rate")
+    })?;
+    assert_eq!(rate, 0.2);
+
+    let again = engine.eval_module("rates.js", "export const rate = 0.3;");
+    assert!(matches!(again, Err(EngineError::Failed(_))));
+    Ok(())
+}
+```
+
+A `ModuleLoader` supplies the modules that scripts import. Its `resolve` turns an import's specifier into the module's name, and the engine calls `load` only for a name it doesn't hold, so each module loads once. A closure from a name to a `ModuleSource` is a loader that names modules by their specifiers. `ModuleSource::host` makes a module's exports from Rust values.
+
+```rust
+use sandbolt::{Engine, EngineError, ModuleSource};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::builder()
+        .module_loader(|name: &str| match name {
+            "shop" => Ok(ModuleSource::js("export const price = 21;")),
+            "host:env" => Ok(ModuleSource::host(|scope, exports| {
+                exports.export(scope, "currency", "EUR")
+            })),
+            other => Err(format!("no module {other}")),
+        })
+        .build()?;
+    let source = "import { price } from 'shop'; import { currency } from 'host:env';
+                  export const total = `${price * 2} ${currency}`;";
+    let total = engine.eval_module_with("main.js", source, |scope, exports| {
+        scope.get::<String>(exports, "total")
+    })?;
+    assert_eq!(total, "42 EUR");
+    Ok(())
+}
+```
+
+## Promises
+
+Each call into the engine ends by running the jobs it left, such as promise reactions. The first rejected promise that nothing handled by then fails the call as `EngineError::Thrown`, so an async function that throws can't fail unseen. Later ones in the same call are dropped. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
+
+```rust
+use sandbolt::{Engine, EngineError};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.scope(|scope| {
+        let lookup = scope.new_raw_function("lookup", 1, |scope, call| {
+            let key: String = scope.arg(call.args, 0)?;
+            let (promise, resolver) = scope.new_promise()?;
+            std::thread::spawn(move || resolver.resolve(key.len() as u32));
+            Ok(promise)
+        })?;
+        scope.define_global("lookup", lookup)
+    })?;
+    let source = "(async () => (await lookup('abc')) * 2)()";
+    let promise = engine.eval_with(source, |scope, p| scope.persist(p))?;
+    let n: u32 = engine.await_promise(promise).wait()?;
+    assert_eq!(n, 6);
+    Ok(())
+}
+```
+
+These calls end by running the jobs, unless `EngineBuilder::auto_jobs(false)` leaves them to `run_jobs`:
+
+| Call | Jobs run |
+|---|---|
+| `run`, `eval`, `eval_to_string`, `eval_with`, `call` | After the script or the call, before its result is read, and after any reader |
+| `eval_module`, `eval_module_with` | After the module and while its top-level await waits, then after the reader |
+| `scope` | After the closure |
+| `collect_garbage` | After the collection, so finalization callbacks have run |
+| `run_jobs` | Until none is left, whatever `auto_jobs` says |
+| `await_promise` and its `wait()` or `.await` | Until the promise settles, whatever `auto_jobs` says, then after the reader |
+
+Builders and setters such as `set_time_zone` run no JavaScript and leave the jobs alone.
+
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.

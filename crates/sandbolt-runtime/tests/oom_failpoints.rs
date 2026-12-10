@@ -2,40 +2,26 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sandbolt_runtime::internal::api::{
-    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
-};
+use sandbolt_runtime::embed::{ModuleLoader, ModuleSource};
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
 use sandbolt_runtime::internal::ledger::HeapLedger;
 use sandbolt_runtime::internal::{EngineError, EngineLimits};
 
 struct FixtureLoader;
 
 impl ModuleLoader for FixtureLoader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let specifier = request.specifier();
-        let module_type = request.module_type();
-        match (specifier, module_type) {
-            ("dep", None) => Ok(ResolvedModule::Source {
-                name: "dep".into(),
-                source: "import { second } from 'leaf'; export const n = await Promise.resolve(second + 1);".into(),
-            }),
-            ("leaf", None) => Ok(ResolvedModule::Source {
-                name: "leaf".into(),
-                source: "export const second = await Promise.resolve(40);".into(),
-            }),
-            ("simple", None) => Ok(ResolvedModule::Source {
-                name: "simple".into(),
-                source: "export const n = 41;".into(),
-            }),
-            ("data.json", Some("text")) => Ok(ResolvedModule::Text {
-                name: "data.json".into(),
-                text: "{\"v\":41}".into(),
-            }),
-            ("data.json", Some("json") | None) => Ok(ResolvedModule::Json {
-                name: "data.json".into(),
-                source: "{\"v\":41}".into(),
-            }),
-            _ => Err(format!("missing fixture module '{specifier}'")),
+    fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+        match (name, module_type) {
+            ("dep", None) => Ok(ModuleSource::js(
+                "import { second } from 'leaf'; export const n = await Promise.resolve(second + 1);",
+            )),
+            ("leaf", None) => Ok(ModuleSource::js(
+                "export const second = await Promise.resolve(40);",
+            )),
+            ("simple", None) => Ok(ModuleSource::js("export const n = 41;")),
+            ("data.json", Some("text")) => Ok(ModuleSource::text("{\"v\":41}")),
+            ("data.json", Some("json") | None) => Ok(ModuleSource::json("{\"v\":41}")),
+            _ => Err(format!("missing fixture module '{name}'")),
         }
     }
 }
@@ -277,14 +263,20 @@ fn run_sweep(case: SweepCase) {
         );
 
         // Retrying a failed module on the recovered engine must never panic or
-        // surface corrupted module state (only clean success or cached OOM).
+        // surface corrupted module state. A module that failed before it ran
+        // runs cleanly, and one that ran keeps its name. The jobs report an
+        // out-of-memory error that a waiting module recorded.
         if case.module {
             let retry = engine.eval(case.source, eval_opts.clone());
             let jobs = engine.run_jobs();
             let value = engine.eval_to_string("result", base_opts.clone());
             match (&retry, &jobs, &value) {
                 (Ok(()), Ok(()), Ok(v)) if v == "42" => {}
-                (Err(EngineError::OutOfMemory { .. }), Ok(()), Ok(v)) if v == "0" => {}
+                (
+                    Err(EngineError::Failed(why)),
+                    Ok(()) | Err(EngineError::OutOfMemory { .. }),
+                    Ok(v),
+                ) if v == "0" && why.ends_with("is already loaded") => {}
                 (Ok(()), Err(EngineError::OutOfMemory { .. }), Ok(v)) if v == "0" => {}
                 other => panic!(
                     "{} failpoint {k}: unexpected module retry state {other:?}",

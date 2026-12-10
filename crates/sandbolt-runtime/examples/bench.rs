@@ -7,9 +7,8 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sandbolt_runtime::internal::api::{
-    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
-};
+use sandbolt_runtime::embed::ModuleSource;
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
 use sandbolt_runtime::internal::object::{JsObject, ObjectData};
 use sandbolt_runtime::internal::ops::call::construct;
 use sandbolt_runtime::internal::ops::convert;
@@ -18,22 +17,16 @@ use sandbolt_runtime::internal::shape::Shape;
 use sandbolt_runtime::internal::string::JsString;
 use sandbolt_runtime::internal::{Abrupt, Args, EngineLimits, SANDBOX_PRELUDE, Value, ValueKind};
 
-struct MicrobenchLoader;
-
-impl ModuleLoader for MicrobenchLoader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let specifier = request.specifier();
-        match specifier {
-            "qjs:std" => Ok(ResolvedModule::Source {
-                name: "qjs:std".into(),
-                source: "export function open(_name, mode) { return mode === 'w' ? { puts() {}, close() {} } : null; } export function gc() {}".into(),
-            }),
-            "qjs:os" => Ok(ResolvedModule::Source {
-                name: "qjs:os".into(),
-                source: "export function now() { return Math.trunc(performance.now() * 1000); } export const cputime = undefined;".into(),
-            }),
-            other => Err(format!("unexpected module '{other}'")),
-        }
+/// The modules `microbench.js` imports.
+fn microbench_module(name: &str) -> Result<ModuleSource, String> {
+    match name {
+        "qjs:std" => Ok(ModuleSource::js(
+            "export function open(_name, mode) { return mode === 'w' ? { puts() {}, close() {} } : null; } export function gc() {}",
+        )),
+        "qjs:os" => Ok(ModuleSource::js(
+            "export function now() { return Math.trunc(performance.now() * 1000); } export const cputime = undefined;",
+        )),
+        other => Err(format!("unexpected module '{other}'")),
     }
 }
 
@@ -438,7 +431,7 @@ fn bench_gc_and_uri(test262_root: Option<&str>) {
 fn bench_microbench(path: &str, filter: &[String]) {
     let source = fs::read_to_string(path).expect("read microbench.js");
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(std::sync::Arc::new(MicrobenchLoader));
+    engine.set_module_loader(std::sync::Arc::new(microbench_module));
     engine
         .scope(|ctx| {
             let print = ctx.new_function("print", 1, |ctx, call| {

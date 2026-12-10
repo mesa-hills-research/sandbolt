@@ -1,7 +1,6 @@
 use std::future::Future as _;
 
 use super::*;
-use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
 
 fn eval<R>(
     source: &str,
@@ -902,7 +901,11 @@ fn persist<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Persistent>
 #[test]
 fn a_scope_settles_promises_as_resolving_functions_do() {
     let source = "({ then(ok) { ok('adopted'); } })";
-    let mut engine = Engine::new().unwrap();
+    // The promise resolved with itself rejects with nothing to handle it.
+    let mut engine = Engine::builder()
+        .report_unhandled_rejections(false)
+        .build()
+        .unwrap();
     let promises = engine
         .eval_with(source, |scope, thenable| {
             let (plain, resolver) = scope.new_promise()?;
@@ -936,8 +939,7 @@ fn a_scope_settles_promises_as_resolving_functions_do() {
         .unwrap();
     engine.run_jobs().unwrap();
     let [adopting, _] = promises;
-    let adopted =
-        block_on(engine.await_promise(adopting, |scope, value| scope.from_js::<String>(value)));
+    let adopted = engine.await_promise::<String>(adopting).wait();
     assert_eq!(adopted.as_deref(), Ok("adopted"));
 }
 
@@ -1063,14 +1065,16 @@ fn a_stop_keeps_unapplied_settlements_for_the_next_run() {
 fn awaiting_reads_a_value_or_reports_a_rejection() {
     let mut engine = Engine::new().unwrap();
     let sum = engine.eval_with("Promise.all([1, 2]).then(([a, b]) => a + b)", persist);
-    let sum = block_on(engine.await_promise(sum.unwrap(), read_number));
+    let sum = engine.await_promise::<f64>(sum.unwrap()).wait();
     assert_eq!(sum, Ok(3.0));
     let plain = engine.eval_with("4", persist).unwrap();
-    assert_eq!(block_on(engine.await_promise(plain, read_number)), Ok(4.0));
+    assert_eq!(engine.await_promise::<f64>(plain).wait(), Ok(4.0));
 
+    // The jobs wait for the future here, so the rejection reaches it.
+    let mut manual = Engine::builder().auto_jobs(false).build().unwrap();
     let source = "(async function failing() { await null; throw new RangeError('too far'); })()";
-    let failing = engine.eval_with(source, persist).unwrap();
-    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    let failing = manual.eval_with(source, persist).unwrap();
+    let error = manual.await_promise::<f64>(failing).wait().unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -1081,9 +1085,18 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
         frames.first().map(|frame| frame.function.as_str()),
         Some("failing")
     );
+    // Here the call that ran the jobs reports the rejection itself.
+    let Err(early) = engine.eval_with(source, persist) else {
+        panic!("the rejection went unreported")
+    };
+    assert!(
+        matches!(early, EngineError::Thrown(ref exception)
+        if exception.to_string() == "RangeError: too far"),
+        "{early:?}"
+    );
 
     let thrown = engine.eval_with("Promise.resolve('x')", persist).unwrap();
-    let error = block_on(engine.await_promise(thrown, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(thrown).wait().unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string() == "TypeError: expected a number, got string"),
@@ -1092,12 +1105,28 @@ fn awaiting_reads_a_value_or_reports_a_rejection() {
 }
 
 #[test]
+fn a_reader_can_hold_state_that_stays_on_its_thread() {
+    let mut engine = Engine::new().unwrap();
+    let promise = engine.eval_with("Promise.resolve(5)", persist).unwrap();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let into = seen.clone();
+    engine
+        .await_promise_with(promise, move |scope, value| {
+            into.set(scope.from_js::<u32>(value)?);
+            Ok(())
+        })
+        .wait()
+        .unwrap();
+    assert_eq!(seen.get(), 5);
+}
+
+#[test]
 fn awaiting_ends_when_nothing_can_settle_the_promise() {
     let mut engine = Engine::new().unwrap();
     let never = engine
         .eval_with("new Promise(() => {})", |scope, p| scope.persist(p))
         .unwrap();
-    let error = block_on(engine.await_promise(never, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(never).wait().unwrap_err();
     assert!(matches!(error, EngineError::Failed(ref message) if message.contains("can't settle")));
 
     // A resolver dropped while the future waits wakes it to see that.
@@ -1111,7 +1140,7 @@ fn awaiting_ends_when_nothing_can_settle_the_promise() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         drop(resolver);
     });
-    let error = block_on(engine.await_promise(promise, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(promise).wait().unwrap_err();
     dropper.join().unwrap();
     assert!(matches!(error, EngineError::Failed(_)), "{error:?}");
 }
@@ -1130,7 +1159,7 @@ fn a_stop_ends_a_wait_on_a_resolver() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         stop.interrupt();
     });
-    let result = block_on(engine.await_promise(promise, read_number));
+    let result = engine.await_promise::<f64>(promise).wait();
     watchdog.join().unwrap();
     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     drop(resolver);
@@ -1144,8 +1173,7 @@ fn awaiting_polls_pending_async_waits() {
     let wait = engine
         .eval_with(source, |scope, p| scope.persist(p))
         .unwrap();
-    let result =
-        block_on(engine.await_promise(wait, |scope, value| scope.from_js::<String>(value)));
+    let result = block_on(engine.await_promise::<String>(wait));
     assert_eq!(result.as_deref(), Ok("timed-out"));
 }
 
@@ -1177,7 +1205,7 @@ fn many_threads_settle_while_a_future_waits() {
         }));
     }
     let values =
-        block_on(engine.await_promise(all, |scope, values| scope.from_js::<Vec<u32>>(values)));
+        block_on(engine.await_promise_with(all, |scope, values| scope.from_js::<Vec<u32>>(values)));
     for worker in workers {
         worker.join().unwrap();
     }
@@ -1284,7 +1312,7 @@ fn dropping_a_waiting_future_releases_its_waker() {
     let wake = Arc::new(Count(AtomicU32::new(0)));
     let watch = Arc::downgrade(&wake);
     let waker = Waker::from(wake);
-    let mut future = engine.await_promise(promise, read_number);
+    let mut future = engine.await_promise_with(promise, read_number);
     let polled = std::pin::Pin::new(&mut future).poll(&mut Context::from_waker(&waker));
     assert!(polled.is_pending());
     drop(future);
@@ -1299,14 +1327,11 @@ fn awaiting_a_thenable_adopts_it_as_await_does() {
     let thenable = engine
         .eval_with("({ then(ok) { ok(77); } })", persist)
         .unwrap();
-    assert_eq!(
-        block_on(engine.await_promise(thenable, read_number)),
-        Ok(77.0)
-    );
+    assert_eq!(engine.await_promise::<f64>(thenable).wait(), Ok(77.0));
     let failing = engine
         .eval_with("({ get then() { throw new Error('no then'); } })", persist)
         .unwrap();
-    let error = block_on(engine.await_promise(failing, read_number)).unwrap_err();
+    let error = engine.await_promise::<f64>(failing).wait().unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
         if exception.to_string() == "Error: no then"),
@@ -1352,10 +1377,10 @@ impl HostModules {
 }
 
 impl ModuleLoader for HostModules {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+    fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
         let builds = self.builds.clone();
-        let module = match request.specifier() {
-            "host:values" => SyntheticModule::new(move |scope, exports| {
+        Ok(match name {
+            "host:values" => ModuleSource::host(move |scope, exports| {
                 let build = HostModules::count(&builds);
                 exports.export(scope, "build", build)?;
                 exports.export(scope, "zeta", "first")?;
@@ -1364,34 +1389,22 @@ impl ModuleLoader for HostModules {
                 exports.export(scope, "default", "the default")?;
                 Ok(())
             }),
-            "host:flaky" => SyntheticModule::new(move |scope, exports| {
+            "host:flaky" => ModuleSource::host(move |scope, exports| {
                 if HostModules::count(&builds) == 1 {
                     return Err(scope.throw_range_error("not yet"));
                 }
                 exports.export(scope, "ok", true)?;
                 Ok(())
             }),
-            "host:panics" => SyntheticModule::new(|_, _| panic!("build bug")),
-            "host:huge" => SyntheticModule::new(|scope, exports| {
+            "host:panics" => ModuleSource::host(|_, _| panic!("build bug")),
+            "host:huge" => ModuleSource::host(|scope, exports| {
                 let name = "x".repeat(4 * 1024 * 1024);
                 exports.export(scope, &name, 1)
             }),
-            specifier => {
-                let source = match specifier {
-                    "./meta.js" => "export const meta = import.meta;",
-                    "reenter.js" => "",
-                    "./reexport.js" => "export { build as again } from 'host:values';",
-                    _ => return Err(format!("no module {specifier}")),
-                };
-                return Ok(ResolvedModule::Source {
-                    name: specifier.into(),
-                    source: source.into(),
-                });
-            }
-        };
-        Ok(ResolvedModule::Synthetic {
-            name: request.specifier().into(),
-            module,
+            "./meta.js" => ModuleSource::js("export const meta = import.meta;"),
+            "reenter.js" => ModuleSource::js(""),
+            "./reexport.js" => ModuleSource::js("export { build as again } from 'host:values';"),
+            _ => return Err(format!("no module {name}")),
         })
     }
 
@@ -1419,13 +1432,11 @@ impl ModuleLoader for HostModules {
 }
 
 fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
-    let mut engine = Engine::new().unwrap();
-    engine.set_module_loader(loader);
-    engine
+    Engine::builder().module_loader(loader).build().unwrap()
 }
 
 fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
-    engine.run(Source::new(source).name(name).module(true))?;
+    engine.eval_module(name, source)?;
     engine.run_jobs()
 }
 
@@ -1516,9 +1527,9 @@ fn import_meta_read_inside_the_hook_is_the_same_object() {
 fn export_names_count_toward_the_heap_cap() {
     let mut engine = Engine::builder()
         .heap_limit(2 * 1024 * 1024)
+        .module_loader(HostModules::new())
         .build()
         .unwrap();
-    engine.set_module_loader(std::sync::Arc::new(HostModules::new()));
     let error = run_module(&mut engine, "main.js", "import 'host:huge';").unwrap_err();
     assert!(matches!(error, EngineError::OutOfMemory { .. }));
 }
@@ -1700,7 +1711,7 @@ fn a_host_class_shares_its_methods_and_makes_objects_with_new() {
             scope.define_global("Ledger", class)
         })
         .unwrap();
-    engine.collect_garbage();
+    engine.collect_garbage().unwrap();
     let read = |engine: &mut Engine, source: &str| engine.eval_to_string(source).unwrap();
     assert_eq!(read(&mut engine, "first.deposit(10)"), "15");
     assert_eq!(read(&mut engine, "first.describe()"), "ada: 15");
@@ -2140,7 +2151,44 @@ fn a_compiled_script_reports_errors_as_eval_does() {
 }
 
 #[test]
-fn a_script_cannot_import_statically() {
+fn a_compiled_module_runs_in_many_engines_once_each() {
+    let source = "import { build } from 'host:values'; export const built = build;";
+    let module = Module::compile("main.js", source).unwrap();
+    assert_eq!(module.name(), "main.js");
+    let loader = std::sync::Arc::new(HostModules::new());
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let (module, loader) = (module.clone(), loader.clone());
+            std::thread::spawn(move || {
+                let mut engine = module_engine(loader);
+                engine.eval_compiled_module_with(&module, |scope, exports| {
+                    scope.get::<u32>(exports, "built")
+                })
+            })
+        })
+        .collect();
+    let mut builds: Vec<u32> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap().unwrap())
+        .collect();
+    builds.sort_unstable();
+    assert_eq!(builds, [1, 2]);
+
+    let mut engine = module_engine(loader);
+    engine
+        .eval_compiled_module_with(&module, |_, _| Ok(()))
+        .unwrap();
+    let again = engine.eval_compiled_module_with(&module, |_, _| Ok(()));
+    assert!(
+        matches!(again, Err(EngineError::Failed(ref why)) if why.ends_with("is already loaded")),
+        "{again:?}"
+    );
+    let source = engine.eval_module("main.js", "export const other = 1;");
+    assert!(matches!(source, Err(EngineError::Failed(_))), "{source:?}");
+}
+
+#[test]
+fn a_compiled_script_cannot_import() {
     let error = Script::compile("import x from 'y'").unwrap_err();
     assert!(
         matches!(error, EngineError::Thrown(ref exception)
@@ -2628,14 +2676,10 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         assert_eq!(engine.out_of_memory_count(), before + 1);
     }
     assert_eq!(engine.eval_to_string("ran.join()"), Ok(String::new()));
-    // A promise job that runs out ends the call that runs it.
-    engine
-        .run("Promise.resolve().then(() => new ArrayBuffer(1e9));")
-        .unwrap();
-    assert!(matches!(
-        engine.run_jobs(),
-        Err(EngineError::OutOfMemory { .. })
-    ));
+    // A promise job that runs out ends the call that ran it, which is the
+    // call that queued it.
+    let queued = engine.run("Promise.resolve().then(() => new ArrayBuffer(1e9));");
+    assert!(matches!(queued, Err(EngineError::OutOfMemory { .. })));
     // A host scope sees the stop as an error it can't catch, and the call
     // reports the cap.
     let scoped = engine.scope(|scope| {

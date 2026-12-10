@@ -6,28 +6,21 @@
 use std::sync::Arc;
 use std::thread;
 
-use sandbolt::{
-    Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Scope, Source,
-    SyntheticModule,
-};
+use sandbolt::{Engine, Handle, JsResult, ModuleLoader, ModuleSource, Scope};
 
 struct Host {
     tenant: &'static str,
 }
 
 impl ModuleLoader for Host {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        match request.specifier() {
+    fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+        match name {
             "host:env" => {
                 let tenant = self.tenant;
-                let module = SyntheticModule::new(move |scope, exports| {
+                Ok(ModuleSource::host(move |scope, exports| {
                     exports.export(scope, "tenant", tenant)?;
                     exports.export(scope, "limits", vec![1_u32, 10, 100])
-                });
-                Ok(ResolvedModule::Synthetic {
-                    name: "host:env".into(),
-                    module,
-                })
+                }))
             }
             other => Err(format!("no module {other}")),
         }
@@ -49,11 +42,12 @@ impl ModuleLoader for Host {
 
 fn run(engine: &mut Engine) -> String {
     let source = "import { tenant, limits } from 'host:env'; \
-                  globalThis.out = `${tenant} ${limits.at(-1)} ${import.meta.dirname}`;";
-    let source = Source::new(source).name("/srv/app/main.js").module(true);
-    engine.run(source).unwrap();
-    engine.run_jobs().unwrap();
-    engine.eval_to_string("out").unwrap()
+                  export const out = `${tenant} ${limits.at(-1)} ${import.meta.dirname}`;";
+    engine
+        .eval_module_with("/srv/app/main.js", source, |scope, exports| {
+            scope.get(exports, "out")
+        })
+        .unwrap()
 }
 
 #[test]

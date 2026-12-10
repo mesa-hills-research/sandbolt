@@ -28,7 +28,8 @@ pub use console::ConsoleLevel;
 pub(crate) use console::ConsoleSink;
 pub use engine::{Engine, EngineBuilder};
 pub use function::{HostFunction, HostReturn};
-pub use module::{ModuleExports, SyntheticModule};
+pub(crate) use module::{Build, Content};
+pub use module::{Module, ModuleExports, ModuleLoader, ModuleSource};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};
@@ -38,7 +39,7 @@ pub use value::{FromJs, IntoJs, ValueType};
 
 #[cfg(feature = "_intl")]
 pub use crate::LocaleError;
-pub use crate::api::{InterruptHandle, ModuleLoader, ModuleRequest, ResolvedModule, TimeZoneError};
+pub use crate::api::{InterruptHandle, TimeZoneError};
 pub use crate::gc::Tracer;
 pub use crate::host::{HostCall, HostData, Stored};
 pub use crate::root::{Args, Handle, Persistent};

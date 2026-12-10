@@ -8,9 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use sandbolt_runtime::internal::api::{
-    EvalOptions, JsEngine, ModuleLoader, ModuleRequest, ResolvedModule,
-};
+use sandbolt_runtime::embed::{ModuleLoader, ModuleSource};
+use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
 use sandbolt_runtime::internal::gc::{Trace, Tracer};
 use sandbolt_runtime::internal::host::{HostData, Stored};
 use sandbolt_runtime::internal::ledger::HeapCharge;
@@ -188,9 +187,13 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
 
     struct Refusing(sandbolt_runtime::internal::api::InterruptHandle);
     impl ModuleLoader for Refusing {
-        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        fn resolve(&self, _: &str, _: &str) -> Result<String, String> {
             self.0.interrupt();
             Err("no modules".into())
+        }
+
+        fn load(&self, _: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            unreachable!("resolve refuses every module")
         }
     }
     let stop = engine.interrupt_handle();
@@ -213,15 +216,15 @@ fn two_engines_can_share_the_same_module_loader() {
     #[derive(Default)]
     struct Loader(AtomicUsize);
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            assert_eq!(request.referrer(), "entry.js");
-            assert_eq!(request.specifier(), "./note");
-            assert_eq!(request.module_type(), Some("text"));
+        fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+            assert_eq!((specifier, referrer), ("./note", "entry.js"));
+            Ok("note.txt".into())
+        }
+
+        fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+            assert_eq!((name, module_type), ("note.txt", Some("text")));
             self.0.fetch_add(1, Ordering::Relaxed);
-            Ok(ResolvedModule::Text {
-                name: "note.txt".into(),
-                text: "hello".into(),
-            })
+            Ok(ModuleSource::text("hello"))
         }
     }
     let loader = Arc::new(Loader::default());
@@ -254,7 +257,7 @@ fn two_engines_can_share_the_same_module_loader() {
 fn a_panicking_module_loader_reaches_the_host_and_leaves_the_engine_usable() {
     struct Panicking;
     impl ModuleLoader for Panicking {
-        fn resolve(&self, _: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
+        fn load(&self, _: &str, _: Option<&str>) -> Result<ModuleSource, String> {
             panic!("loader panic")
         }
     }

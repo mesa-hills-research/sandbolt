@@ -20,6 +20,9 @@
 - An uncaught stack overflow returns `EngineError::StackOverflow` rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too. Each limit's variant, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever `Error.stackTraceLimit` says, and none where no script ran. Match them as `EngineError::OutOfMemory { .. }`.
 - `Engine::set_deadline` stops calls once a time has passed on the engine's clock, with no watchdog thread, and the call returns `EngineError::DeadlineExceeded`. The deadline stands for later calls until `set_deadline` or `clear_deadline`.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
+- `Engine::eval_module(name, source)` runs a module, and `eval_module_with` lends a scope with the namespace object that holds its exports, so a host reads exports directly. Both return once the module's top-level await has finished. They replace `EvalOptions::with_module`. `Module::compile(name, source)` compiles a module once for any number of engines, as `Script::compile` compiles a script, and the name it compiles with is its identity in each engine.
+- A `ModuleLoader` names a module with `resolve(specifier, referrer)`, which returns the specifier unless overridden, and supplies it with `load(name, module_type)`, which the engine calls once per name and `type` attribute. `load` returns a `ModuleSource` made by `js`, `json`, `text`, `bytes`, `host` for exports made from Rust values, or `source_object` for a module with only a source phase. These replace `ResolvedModule`, `SyntheticModule` and `ModuleRequest`, and a closure from a name to a `ModuleSource` is a loader too. Give the loader to `EngineBuilder::module_loader`, or to `Engine::set_module_loader`, which now takes any `ModuleLoader` and keeps the modules the engine holds. An import with a `type` attribute throws a TypeError unless the loader supplies that type, so such an import never runs code.
+- `Engine::await_promise::<T>(promise)` reads a promise's value as `T`, and `PromiseFuture::wait` blocks the thread until it settles, so a host needs no executor. The future still works with `.await` on any executor. `await_promise_with(promise, read)` lends a scope, as `await_promise(promise, read)` did, and `PromiseFuture` takes the value's type as its first parameter. `PromiseState` is `#[non_exhaustive]`.
 
 ### WebAssembly
 
@@ -27,12 +30,17 @@
 
 ### Behaviour changes
 
+- Each call into the engine ends by running the jobs it left, such as promise reactions, as a browser runs microtasks when a task ends. `EngineBuilder::auto_jobs(false)` leaves them to `run_jobs`, as before. `run_jobs` still delivers settlements that resolvers made on other threads and `Atomics.waitAsync` results between calls. A Rust reader of a call's result sees what the jobs left, and jobs the reader queues run before the call returns. `Engine::collect_garbage` returns a `Result`, since the finalization callbacks it queues run before it returns.
+- The first rejected promise that nothing handled when the jobs run dry fails the call that ran them as `EngineError::Thrown`, and later ones in the same call are dropped. A rejection the host reads from a promise it awaits counts as handled. `EngineBuilder::report_unhandled_rejections(false)` lets such rejections pass, for a host that tracks them itself.
 - Running out of memory ends the call with `EngineError::OutOfMemory`, as an interrupt ends it, so a script can no longer catch the error and carry on. `EngineBuilder::catchable_out_of_memory(true)` keeps the catchable `InternalError: out of memory`.
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
 
 ### Fixes
 
 - A throw that host code dropped without catching no longer leaves its stack frames for the next throw. A host function or scope that dropped one and later threw a plain value reported the dropped throw's frames.
+- Evaluating a module under a name the engine already holds returns `EngineError::Failed` and runs nothing, and imports of the name keep giving the first module. It used to return success with the first module in place, so a second unnamed module, changed source or a fix for a module that threw never ran. A module that fails to parse or link leaves its name free, and the modules that attempt loaded are dropped with it, so the loader supplies them again.
+- The loader supplies each module once per engine. It used to be asked for a module's source again for every module that imported it.
+- An async function that throws, a throw inside a `.then` callback and `Promise.reject` with no handler fail the call. They used to return success, so a script's error was lost.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 
 ## 0.2.0 (2026-12-02)

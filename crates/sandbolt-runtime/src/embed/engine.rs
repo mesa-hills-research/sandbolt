@@ -7,7 +7,8 @@ use crate::{EngineError, EngineLimits};
 use super::{Clock, ConsoleLevel, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
-use crate::api::{InterruptHandle, ModuleLoader, TimeZoneError};
+use crate::api::{InterruptHandle, TimeZoneError};
+use crate::embed::ModuleLoader;
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
@@ -40,7 +41,14 @@ impl Engine {
         EngineBuilder::default()
     }
 
-    /// Runs pending jobs, such as promise reactions.
+    /// Applies the settlements that [`PromiseResolver`]s made from other
+    /// threads, delivers `Atomics.waitAsync` results, and runs the jobs
+    /// they and earlier calls left, until none is left. Each call into the
+    /// engine already ends by running the jobs it left, unless
+    /// [`EngineBuilder::auto_jobs`] turned that off, so a host calls this
+    /// to deliver work that finished between calls.
+    ///
+    /// [`PromiseResolver`]: crate::embed::PromiseResolver
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.0.run_jobs()
     }
@@ -127,9 +135,12 @@ impl Engine {
         self.0.set_interrupt_handler(None);
     }
 
-    /// Sets the loader that supplies imported modules.
-    pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
-        self.0.set_module_loader(loader);
+    /// Replaces the loader that [`EngineBuilder::module_loader`] set. The
+    /// modules the engine already holds stay as they are. The new loader
+    /// names each import from then on, and loads only names the engine
+    /// doesn't hold.
+    pub fn set_module_loader(&mut self, loader: impl ModuleLoader) {
+        self.0.set_module_loader(Arc::new(loader));
     }
 
     /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
@@ -175,10 +186,12 @@ impl Engine {
         self.0.out_of_memory_count()
     }
 
-    /// Collects objects that are no longer reachable and runs their Rust finalizers.
-    /// JavaScript finalization callbacks run as jobs instead.
-    pub fn collect_garbage(&mut self) {
-        self.0.collect_garbage();
+    /// Collects objects that are no longer reachable and runs their Rust
+    /// finalizers. The `FinalizationRegistry` callbacks it queues run as
+    /// jobs, before it returns unless [`EngineBuilder::auto_jobs`] turned
+    /// that off, and an error one of them throws is the call's error.
+    pub fn collect_garbage(&mut self) -> Result<(), EngineError> {
+        self.0.collect_garbage_public()
     }
 
     /// Overrides the default time zone for Date and Temporal in every realm.
@@ -287,6 +300,9 @@ pub struct EngineBuilder {
     #[cfg(feature = "_intl")]
     locale: Option<String>,
     console: Option<super::console::ConsoleSink>,
+    module_loader: Option<Arc<dyn ModuleLoader>>,
+    manual_jobs: bool,
+    quiet_rejections: bool,
 }
 
 /// Where `Math.random` draws from.
@@ -400,6 +416,60 @@ impl EngineBuilder {
         self
     }
 
+    /// Sets the loader that names and supplies the modules scripts import.
+    /// Without one, an import of a module the engine doesn't hold throws a
+    /// ReferenceError.
+    pub fn module_loader(mut self, loader: impl ModuleLoader) -> Self {
+        self.module_loader = Some(Arc::new(loader));
+        self
+    }
+
+    /// Sets whether each call into the engine ends by running the jobs it
+    /// left, such as promise reactions, as a browser runs them when a task
+    /// ends. It's on unless set. Turned off, jobs run only in
+    /// [`Engine::run_jobs`], for a host that orders its own queue against
+    /// them or attaches handlers over several calls before they run.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine};
+    ///
+    /// let mut engine = Engine::builder().auto_jobs(false).build().unwrap();
+    /// engine.run("Promise.resolve().then(() => globalThis.ran = true)").unwrap();
+    /// assert_eq!(engine.eval_to_string("typeof ran").unwrap(), "undefined");
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("ran").unwrap(), "true");
+    /// ```
+    pub fn auto_jobs(mut self, auto: bool) -> Self {
+        self.manual_jobs = !auto;
+        self
+    }
+
+    /// Sets whether a rejected promise that nothing handled is an error.
+    /// It's on unless set. When the jobs run dry, as a call ends or in
+    /// [`Engine::run_jobs`], the first such rejection fails that call as
+    /// [`EngineError::Thrown`], even when the call had computed a value, as
+    /// a throw late in a script replaces it. Later ones in the same call
+    /// are dropped, and so are all of them when the call fails for another
+    /// reason, so none fails a later call. A handler attached before the
+    /// jobs run dry handles a rejection, and so does reading it from a
+    /// promise the host awaits. Turned off, such rejections pass silently.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let source = "async function main() { throw new Error('boom') } main()";
+    /// let error = engine.run(source).unwrap_err();
+    /// assert!(matches!(error, EngineError::Thrown(exception) if exception.message == "boom"));
+    ///
+    /// let mut quiet = Engine::builder().report_unhandled_rejections(false).build().unwrap();
+    /// quiet.run(source).unwrap();
+    /// ```
+    pub fn report_unhandled_rejections(mut self, report: bool) -> Self {
+        self.quiet_rejections = !report;
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -432,6 +502,11 @@ impl EngineBuilder {
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
         }
+        if let Some(loader) = self.module_loader {
+            engine.set_module_loader(loader);
+        }
+        engine.set_auto_jobs(!self.manual_jobs);
+        engine.set_report_unhandled_rejections(!self.quiet_rejections);
         if let Some(sink) = self.console {
             super::console::install(&mut engine, sink)?;
         }

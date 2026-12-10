@@ -47,10 +47,13 @@
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Call [`Engine::run_jobs`] when you
-//! are ready to run pending jobs. An engine can move between threads between
-//! calls, but cannot be used by two threads at once. Share its
-//! [`InterruptHandle`] to stop a script from another thread.
+//! A stop cannot be caught in JavaScript. Each call into the engine ends by
+//! running the jobs it left, such as promise reactions, and a rejected
+//! promise that nothing handled becomes the call's error.
+//! [`Engine::run_jobs`] delivers work that finished between calls. An engine
+//! can move between threads between calls, but cannot be used by two threads
+//! at once. Share its [`InterruptHandle`] to stop a script from another
+//! thread.
 //!
 //! # Values and scopes
 //!
@@ -155,21 +158,18 @@
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
-//! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
-//! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
-//! | Compile once and run in many engines | [`Script::compile`], then [`Engine::run`] or [`Engine::eval`] |
+//! | Await a script's promise in Rust | [`Engine::await_promise`], then `wait()` or `.await` on the [`PromiseFuture`] |
+//! | Run a module and read its exports | [`Engine::eval_module`], [`Engine::eval_module_with`] |
+//! | Supply imported modules, from source or from Rust values | [`EngineBuilder::module_loader`] with a [`ModuleLoader`] returning a [`ModuleSource`] |
+//! | Compile once and run in many engines | [`Script::compile`] or [`Module::compile`], then [`Engine::run`] or [`Engine::eval`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //! | Show what scripts log | [`EngineBuilder::console`] and [`ConsoleLevel`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
-//! host awaits the script's result:
+//! host waits for the script's result:
 //!
 //! ```
-//! use std::future::Future;
-//! use std::sync::Arc;
-//! use std::task::{Context, Poll, Wake, Waker};
-//!
-//! use sandbolt::{Engine};
+//! use sandbolt::Engine;
 //!
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
@@ -184,24 +184,8 @@
 //!
 //! let source = "(async () => (await lookup('abc')).reduce((a, b) => a + b))()";
 //! let result = engine.eval_with(source, |scope, p| scope.persist(p)).unwrap();
-//! let future = engine.await_promise(result, |scope, sum| scope.from_js::<u32>(sum));
-//!
-//! // Any executor drives the future. This one parks the thread between polls.
-//! struct Unpark(std::thread::Thread);
-//! impl Wake for Unpark {
-//!     fn wake(self: Arc<Self>) {
-//!         self.0.unpark();
-//!     }
-//! }
-//! let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-//! let mut future = std::pin::pin!(future);
-//! let sum = loop {
-//!     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-//!         Poll::Ready(sum) => break sum,
-//!         Poll::Pending => std::thread::park(),
-//!     }
-//! };
-//! assert_eq!(sum, Ok(10));
+//! let sum: u32 = engine.await_promise(result).wait().unwrap();
+//! assert_eq!(sum, 10);
 //! ```
 //!
 //! # Intl features
@@ -252,7 +236,7 @@ pub use sandbolt_runtime::embed::{
     Args, ClassBuilder, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception,
     FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostConstructor,
     HostData, HostFunction, HostMethod, HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey,
-    JsError, JsResult, Kept, ModuleExports, ModuleLoader, ModuleRequest, Persistent, PromiseFuture,
-    PromiseResolver, PromiseState, PropertyDescriptor, ResolvedModule, Scope, Script, Source,
-    Stored, SyntheticModule, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    JsError, JsResult, Kept, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
+    PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script, Source,
+    Stored, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

@@ -21,6 +21,12 @@ use crate::vm::exec;
 use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 
 pub use crate::builtins::time_zone::TimeZoneError;
+use crate::embed::ModuleLoader;
+
+mod jobs;
+mod modules;
+
+pub(crate) use modules::ModuleCode;
 
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
@@ -38,109 +44,6 @@ impl Default for EvalOptions {
             module: false,
             annex_b: true,
         }
-    }
-}
-
-/// The contents and canonical name of a module supplied by the host.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum ResolvedModule {
-    /// JavaScript source to parse and evaluate as a module.
-    Source { name: String, source: String },
-    /// JSON source whose parsed value is the default export.
-    Json { name: String, source: String },
-    /// Text supplied as the default export.
-    Text { name: String, text: String },
-    /// Bytes supplied as a `Uint8Array` default export.
-    Bytes { name: String, bytes: Vec<u8> },
-    /// A source object with the given `Symbol.toStringTag` and no evaluation phase.
-    SourceObject { name: String, class_name: String },
-    /// Exports the host makes from Rust values in the importing engine.
-    Synthetic {
-        name: String,
-        module: crate::embed::SyntheticModule,
-    },
-}
-
-/// A module import presented to the host's loader.
-#[derive(Clone, Copy, Debug)]
-pub struct ModuleRequest<'a> {
-    referrer: &'a str,
-    specifier: &'a str,
-    module_type: Option<&'a str>,
-}
-
-impl<'a> ModuleRequest<'a> {
-    pub(crate) fn new(referrer: &'a str, specifier: &'a str, module_type: Option<&'a str>) -> Self {
-        Self {
-            referrer,
-            specifier,
-            module_type,
-        }
-    }
-
-    /// The name of the script or module that imports this module.
-    pub fn referrer(&self) -> &'a str {
-        self.referrer
-    }
-
-    /// The specifier as written in the import.
-    pub fn specifier(&self) -> &'a str {
-        self.specifier
-    }
-
-    /// The import's `type` attribute, if one was supplied.
-    pub fn module_type(&self) -> Option<&'a str> {
-        self.module_type
-    }
-}
-
-/// Resolves imports for an engine. Engines can share one loader across threads.
-pub trait ModuleLoader: Send + Sync {
-    /// Returns the module, or a message for the import's `ReferenceError`.
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String>;
-
-    /// Adds properties to a module's `import.meta`, which already holds
-    /// `url`, the module's name. It runs once per module, in the engine that
-    /// evaluates it, the first time the module reads `import.meta`. A throw
-    /// propagates from that read and the next read tries again, and a panic
-    /// stops the script and resumes in the host. The default adds nothing.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    ///
-    /// use sandbolt_runtime::embed::{
-    ///     Engine, Handle, JsResult, ModuleLoader, ModuleRequest, ResolvedModule, Source,
-    ///     Scope,
-    /// };
-    ///
-    /// struct Files;
-    ///
-    /// impl ModuleLoader for Files {
-    ///     fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-    ///         Err(format!("no module {}", request.specifier()))
-    ///     }
-    ///
-    ///     fn import_meta<'s>(&self, scope: &mut Scope<'s>, module: &str, meta: Handle<'s>) -> JsResult<()> {
-    ///         let main = module == "main.js";
-    ///         scope.set(meta, "main", main)
-    ///     }
-    /// }
-    ///
-    /// let mut engine = Engine::new().unwrap();
-    /// engine.set_module_loader(Arc::new(Files));
-    /// let source = Source::new("globalThis.meta = import.meta.url + ' ' + import.meta.main");
-    /// engine.run(source.name("main.js").module(true)).unwrap();
-    /// assert_eq!(engine.eval_to_string("meta").unwrap(), "main.js true");
-    /// ```
-    fn import_meta<'s>(
-        &self,
-        scope: &mut Scope<'s>,
-        module: &str,
-        meta: Handle<'s>,
-    ) -> ScopedResult<()> {
-        let _ = (scope, module, meta);
-        Ok(())
     }
 }
 
@@ -167,8 +70,14 @@ pub struct EvalFailure {
 
 /// What a host call returns, which a stop raised during the call turns
 /// into the stop's error.
-trait Outcome {
+trait Outcome: Sized {
     fn stopped(self, error: EngineError) -> Self;
+
+    /// The call's outcome once the jobs it left have run, for a call that
+    /// leaves jobs.
+    fn end_call(self, _: &mut JsEngine) -> Self {
+        self
+    }
 }
 
 impl Outcome for () {
@@ -179,6 +88,11 @@ impl<T> Outcome for Result<T, EngineError> {
     fn stopped(self, error: EngineError) -> Self {
         Err(error)
     }
+
+    fn end_call(self, engine: &mut JsEngine) -> Self {
+        let result = self.map_err(|error| eval_failure(error, EvalPhase::Runtime, None, None));
+        engine.end_call(result).map_err(|failure| failure.error)
+    }
 }
 
 impl<T> Outcome for Result<T, EvalFailure> {
@@ -186,8 +100,13 @@ impl<T> Outcome for Result<T, EvalFailure> {
         let phase = self.as_ref().err().map_or(EvalPhase::Runtime, |e| e.phase);
         Err(eval_failure(error, phase, None, None))
     }
+
+    fn end_call(self, engine: &mut JsEngine) -> Self {
+        engine.end_call(self)
+    }
 }
 
+/// A poll of a future awaiting a promise, which runs jobs itself.
 impl<T> Outcome for Poll<Result<T, EngineError>> {
     fn stopped(self, error: EngineError) -> Self {
         Poll::Ready(Err(error))
@@ -443,7 +362,7 @@ impl JsEngine {
         // A host closure can unwind through here, and an embedder that
         // catches it may call again. The engine leaves its run either way.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ledger.with_local_counts(|| run(self))
+            ledger.with_local_counts(|| run(self).end_call(self))
         }));
         let interrupts = &mut self.runtime.vm.interrupts;
         interrupts.end_run();
@@ -497,8 +416,9 @@ impl JsEngine {
     ) -> Result<String, EngineError> {
         self.entry(|engine| {
             engine.eval_source(source, options, |ctx, value| {
-                let value = ctx.root(value)?;
-                display_value(ctx, value)
+                jobs::read_settled(ctx, value, |scope, value| {
+                    display_value(&mut scope.0, value).map_err(ScopedError)
+                })
             })
         })
         .map_err(|e| e.error)
@@ -512,11 +432,7 @@ impl JsEngine {
     ) -> Result<R, EngineError> {
         self.entry(|engine| {
             engine.eval_source(source, options, |ctx, value| {
-                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
-                    let result = scope.0.root(value)?;
-                    let read = read(scope, result);
-                    scope.end(read).map_err(|error| error.0)
-                })
+                jobs::read_settled(ctx, value, read)
             })
         })
         .map_err(|failure| failure.error)
@@ -529,11 +445,22 @@ impl JsEngine {
         finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
     ) -> Result<T, EvalFailure> {
         self.begin_eval()?;
-        let mut parse = parse_options(&self.runtime, &options);
+        let (image, source) = self.compile_within_cap(source, &options)?;
+        self.run_image(&image, &source, finish)
+    }
+
+    /// Compiles `source` as `options` say, within the room the heap cap
+    /// leaves, after a collection if it needs more.
+    fn compile_within_cap(
+        &mut self,
+        source: &str,
+        options: &EvalOptions,
+    ) -> Result<(ProgramImage, SourceText), EvalFailure> {
+        let mut parse = parse_options(&self.runtime, options);
         if source.len() > parse.max_bytes {
             // Collect, as an allocation would, before the source fails to fit.
             self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, &options);
+            parse = parse_options(&self.runtime, options);
         }
         if source.len() > parse.max_bytes {
             self.runtime.vm.count_oom();
@@ -548,14 +475,14 @@ impl JsEngine {
         let mut compiled = sandbolt_compiler::compile_source(&source, parse);
         if matches!(compiled, Err(CompileError::OutOfMemory)) {
             self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, &options);
+            parse = parse_options(&self.runtime, options);
             compiled = sandbolt_compiler::compile_source(&source, parse);
             if matches!(compiled, Err(CompileError::OutOfMemory)) {
                 self.runtime.vm.count_oom();
             }
         }
         let image = compiled.map_err(|error| compile_failure(&source, error))?;
-        self.run_image(&image, &source, finish)
+        Ok((image, source))
     }
 
     /// Collects to make room for a compile, unless the poll at the
@@ -580,6 +507,9 @@ impl JsEngine {
         source: &SourceText,
         finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
     ) -> Result<T, EvalFailure> {
+        if !image.modules.is_empty() {
+            self.refuse_held_module(&source.filename)?;
+        }
         let realm = self.default_realm();
         let result = self.runtime.with_scope(realm, |ctx| {
             let value = exec::execute_image(ctx, image, Some(source), exec::Origin::Compiler)?;
@@ -605,11 +535,7 @@ impl JsEngine {
         self.entry(|engine| {
             engine.begin_eval()?;
             engine.run_image(image, source, |ctx, value| {
-                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
-                    let result = scope.0.root(value)?;
-                    let read = read(scope, result);
-                    scope.end(read).map_err(|error| error.0)
-                })
+                jobs::read_settled(ctx, value, read)
             })
         })
         .map_err(|failure| failure.error)
@@ -680,31 +606,36 @@ impl JsEngine {
         })
     }
 
-    /// Applies queued promise settlements and runs jobs until neither is
-    /// left, then checks modules evaluated by the jobs.
-    fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
-        let realm = self.default_realm();
-        loop {
-            let applied = RootScope::new(&mut self.runtime, realm)
-                .run_scope(|scope| crate::embed::apply_settlements(scope).map_err(|e| e.0));
-            applied.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            self.runtime
-                .run_jobs()
-                .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            // A job may have settled a promise from its host function.
-            if !crate::embed::has_pending(self.runtime.adapters.settlements.as_ref()) {
-                break;
-            }
-        }
-        self.runtime
-            .with_scope(realm, exec::modules::check_host_modules)
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
-    }
-
     /// One poll of a future awaiting `promise`, as `PromiseFuture` makes it.
     pub(crate) fn poll_promise<R, F>(
         &mut self,
         promise: &mut Persistent,
+        waker: &Waker,
+        read: &mut Option<F>,
+    ) -> Poll<Result<R, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        self.entry(|engine| {
+            if let Err(failure) = engine.begin_eval() {
+                return Poll::Ready(Err(failure.error));
+            }
+            let awaited = match engine.adopt(promise) {
+                Ok(awaited) => awaited,
+                Err(error) => return Poll::Ready(Err(error)),
+            };
+            // The drains leave the awaited promise's rejection to the read.
+            engine.runtime.awaited = Some(awaited);
+            let polled = engine.poll_adopted(promise, waker, read);
+            engine.runtime.awaited = None;
+            polled
+        })
+    }
+
+    /// One poll of an adopted promise, which `poll_promise` marks awaited.
+    fn poll_adopted<R, F>(
+        &mut self,
+        promise: &Persistent,
         waker: &Waker,
         read: &mut Option<F>,
     ) -> Poll<Result<R, EngineError>>
@@ -717,70 +648,65 @@ impl JsEngine {
             Stuck,
             Wait,
         }
-        self.entry(|engine| {
-            if let Err(failure) = engine.begin_eval() {
+        loop {
+            if let Err(failure) = self.drive_jobs() {
                 return Poll::Ready(Err(failure.error));
             }
-            if let Err(error) = engine.adopt(promise) {
-                return Poll::Ready(Err(error));
+            if let Poll::Ready(result) = self.read_promise(promise, read) {
+                // Jobs the reader queued run as the call ends.
+                return Poll::Ready(result.end_call(self));
             }
-            loop {
-                if let Err(failure) = engine.drive_jobs() {
-                    return Poll::Ready(Err(failure.error));
+            let waits = self.runtime.has_pending_async_waits();
+            let settlements = self.runtime.adapters.settlements();
+            let mut stored = Some(waker.clone());
+            // The resolvers' lock, held only to look and to swap wakers.
+            let next = {
+                let mut shared = settlements.lock().unwrap();
+                if shared.has_pending() {
+                    Next::Again
+                } else if waits {
+                    Next::Yield
+                } else if shared.live() == 0 {
+                    Next::Stuck
+                } else {
+                    stored = shared.wait(stored.take().unwrap());
+                    Next::Wait
                 }
-                if let Poll::Ready(result) = engine.read_promise(promise, read) {
-                    return Poll::Ready(result);
+            };
+            // An old waker drops here, outside the lock.
+            drop(stored);
+            match next {
+                Next::Again => continue,
+                // `Atomics.waitAsync` waits settle only when polled.
+                Next::Yield => waker.wake_by_ref(),
+                Next::Stuck => {
+                    return Poll::Ready(Err(EngineError::Failed(
+                        "the promise can't settle: no job, resolver or wait is left".into(),
+                    )));
                 }
-                let waits = engine.runtime.has_pending_async_waits();
-                let settlements = engine.runtime.adapters.settlements();
-                let mut stored = Some(waker.clone());
-                // The resolvers' lock, held only to look and to swap wakers.
-                let next = {
-                    let mut shared = settlements.lock().unwrap();
-                    if shared.has_pending() {
-                        Next::Again
-                    } else if waits {
-                        Next::Yield
-                    } else if shared.live() == 0 {
-                        Next::Stuck
-                    } else {
-                        stored = shared.wait(stored.take().unwrap());
-                        Next::Wait
-                    }
-                };
-                // An old waker drops here, outside the lock.
-                drop(stored);
-                match next {
-                    Next::Again => continue,
-                    // `Atomics.waitAsync` waits settle only when polled.
-                    Next::Yield => waker.wake_by_ref(),
-                    Next::Stuck => {
-                        return Poll::Ready(Err(EngineError::Failed(
-                            "the promise can't settle: no job, resolver or wait is left".into(),
-                        )));
-                    }
-                    // A stop requested before the waker was stored found
-                    // nothing to wake, so this looks for one after.
-                    Next::Wait if engine.runtime.vm.interrupts.requested() => {
-                        waker.wake_by_ref();
-                    }
-                    Next::Wait => {}
+                // A stop requested before the waker was stored found
+                // nothing to wake, so this looks for one after.
+                Next::Wait if self.runtime.vm.interrupts.requested() => {
+                    waker.wake_by_ref();
                 }
-                return Poll::Pending;
+                Next::Wait => {}
             }
-        })
+            return Poll::Pending;
+        }
     }
 
     /// Replaces a value that isn't a promise with the promise `await` would
-    /// make of it, which adopts a thenable through a job.
-    fn adopt(&mut self, promise: &mut Persistent) -> Result<(), EngineError> {
+    /// make of it, which adopts a thenable through a job, and returns the
+    /// promise.
+    fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
         let realm = self.default_realm();
         let adopted = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
             let value = scope.load_persistent(promise)?;
             let id = scope.0.get(value).as_object();
-            if id.is_some_and(|id| matches!(scope.0.heap().object(id).data, ObjectData::Promise(_)))
+            if let Some(id) = id
+                && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
             {
-                return Ok(None);
+                return Ok::<_, ScopedError>((id, None));
             }
             let ctx = &mut scope.0;
             let constructor = ctx
@@ -790,14 +716,16 @@ impl JsEngine {
             let made =
                 crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
             let made = made.map_err(ScopedError)?;
-            scope.persist(made).map(Some)
+            let id = scope.0.object_id(made).map_err(ScopedError)?;
+            Ok((id, Some(scope.persist(made)?)))
         });
         match adopted {
-            Ok(Some(made)) => {
-                *promise = made;
-                Ok(())
+            Ok((id, made)) => {
+                if let Some(made) = made {
+                    *promise = made;
+                }
+                Ok(id)
             }
-            Ok(None) => Ok(()),
             Err(error) => Err(failure(&mut self.runtime, error.0, EvalPhase::Runtime).error),
         }
     }
@@ -820,17 +748,19 @@ impl JsEngine {
         let realm = self.default_realm();
         let found = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
             let value = scope.load_persistent(promise)?;
-            let raw = scope.0.get(value);
-            let settled = match raw.as_object().map(|id| &scope.0.heap().object(id).data) {
-                Some(ObjectData::Promise(data)) => {
-                    data.result.map(|result| (result, data.rejected))
-                }
+            let id = scope.0.get(value).as_object().expect("an adopted promise");
+            let settled = match &scope.0.heap().object(id).data {
+                ObjectData::Promise(data) => data.result.map(|result| (result, data.rejected)),
                 _ => unreachable!("an adopted promise"),
             };
             match settled {
                 None => Ok(Found::Pending),
-                // The promise, rooted by `promise`, keeps the reason alive.
-                Some((reason, true)) => Ok(Found::Rejected(reason)),
+                // The host takes the rejection, so it's handled. The
+                // promise, rooted by `promise`, keeps the reason alive.
+                Some((reason, true)) => {
+                    crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
+                    Ok(Found::Rejected(reason))
+                }
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
@@ -855,8 +785,21 @@ impl JsEngine {
         }
     }
 
+    /// Collects garbage and leaves the finalization callbacks it queues for
+    /// the next run of the jobs.
+    #[cfg(any(test, feature = "internal"))]
     pub fn collect_garbage(&mut self) {
         self.entry(|engine| engine.runtime.collect());
+    }
+
+    /// Collects garbage as a call that ends at a checkpoint, so the
+    /// finalization callbacks the collection queued run before it returns.
+    pub(crate) fn collect_garbage_public(&mut self) -> Result<(), EngineError> {
+        self.entry(|engine| {
+            engine.runtime.collect();
+            engine.begin_eval()
+        })
+        .map_err(|failure| failure.error)
     }
 
     /// Keep rejected promises without handlers for the harness to check.
