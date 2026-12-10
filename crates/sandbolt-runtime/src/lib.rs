@@ -109,27 +109,59 @@ impl std::fmt::Display for Exception {
     }
 }
 
+/// The most frames a limit's error keeps, innermost first. The engine owns
+/// the number, so a script can't hide where it stopped by changing
+/// `Error.stackTraceLimit`.
+pub(crate) const LIMIT_FRAMES: usize = 10;
+
 /// A failure reported when control returns to the embedder.
+///
+/// A limit's variant carries the JavaScript frames where the script stopped,
+/// innermost first and at most ten. They're empty where no script was
+/// running, as when a source was too big to compile or host code ran out of
+/// memory outside any call into JavaScript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EngineError {
     /// An uncaught JavaScript exception.
     Thrown(Exception),
     /// An allocation could not fit in the heap or in the available memory.
-    OutOfMemory,
+    OutOfMemory {
+        /// Where the script ran out. Where scripts can catch the error, it's
+        /// where the error was last thrown and not caught, which a script
+        /// that caught it and threw it again moves.
+        frames: Vec<Frame>,
+    },
     /// The stack budget ran out, and the script didn't catch the RangeError
     /// that reports it.
     StackOverflow {
-        /// The JavaScript frames where the stack ran out, innermost first,
-        /// as many as `Error.stackTraceLimit` keeps.
+        /// Where the stack ran out.
         frames: Vec<Frame>,
     },
     /// The deadline passed before the call finished.
-    DeadlineExceeded,
-    /// A stop reached the engine before execution finished.
-    Interrupted,
+    DeadlineExceeded {
+        /// Where the script was when the engine saw the deadline had passed.
+        frames: Vec<Frame>,
+    },
+    /// The interrupt handler or an interrupt handle stopped the call.
+    Interrupted {
+        /// Where the script was when the engine saw the stop.
+        frames: Vec<Frame>,
+    },
     /// The engine could not complete the operation for another reason.
     Failed(String),
+}
+
+impl EngineError {
+    /// Running out of memory where no script was running.
+    pub(crate) fn out_of_memory() -> Self {
+        Self::OutOfMemory { frames: Vec::new() }
+    }
+
+    /// A stop that no script was running to see.
+    pub(crate) fn interrupted() -> Self {
+        Self::Interrupted { frames: Vec::new() }
+    }
 }
 
 impl std::fmt::Display for EngineError {
@@ -137,10 +169,10 @@ impl std::fmt::Display for EngineError {
         match self {
             Self::Thrown(exception) => exception.fmt(f),
             Self::Failed(message) => f.write_str(message),
-            Self::OutOfMemory => f.write_str("JavaScript ran out of memory"),
+            Self::OutOfMemory { .. } => f.write_str("JavaScript ran out of memory"),
             Self::StackOverflow { .. } => f.write_str("JavaScript ran out of stack"),
-            Self::DeadlineExceeded => f.write_str("JavaScript ran past its deadline"),
-            Self::Interrupted => f.write_str("JavaScript execution was interrupted"),
+            Self::DeadlineExceeded { .. } => f.write_str("JavaScript ran past its deadline"),
+            Self::Interrupted { .. } => f.write_str("JavaScript execution was interrupted"),
         }
     }
 }

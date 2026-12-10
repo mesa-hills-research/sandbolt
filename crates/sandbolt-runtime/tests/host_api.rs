@@ -65,7 +65,7 @@ fn another_thread_stops_a_loop_past_catch_and_finally() {
          try { print('go'); for (;;) {} } catch { after = 'catch'; } finally { after = 'finally'; }",
         EvalOptions::default(),
     );
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "after"), "nothing");
 }
@@ -83,7 +83,7 @@ fn a_moved_engine_is_stopped_from_the_thread_it_left() {
     wait.recv().unwrap();
     stop.interrupt();
     let (mut engine, result) = worker.join().unwrap();
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "1 + 1"), "2");
 }
@@ -98,11 +98,14 @@ fn a_request_stands_until_cleared_and_clearing_disarms_old_handles() {
     );
     // A request made between a script and its jobs still stops the jobs.
     old.interrupt();
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
-    assert_eq!(
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
+    assert!(matches!(
         engine.eval("1", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "jobs"), "0");
     // A handle made before the clear can't stop a later task.
@@ -111,10 +114,10 @@ fn a_request_stands_until_cleared_and_clearing_disarms_old_handles() {
     assert_eq!(eval(&mut engine, sum), "4999950000");
     let new = engine.interrupt_handle();
     new.interrupt();
-    assert_eq!(
+    assert!(matches!(
         engine.eval(sum, EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
 }
 
 #[test]
@@ -235,7 +238,7 @@ fn the_host_bridge_polls_the_handler_before_resuming_javascript() {
         "var after = false; try { __host(''); } finally { after = true; }",
         EvalOptions::default(),
     );
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     engine.set_interrupt_handler(None);
     assert_eq!(eval(&mut engine, "after"), "false");
 }
@@ -249,7 +252,7 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
         "var after = 'nothing'; try { print(1); after = 'print'; } finally { after = 'finally'; }",
         EvalOptions::default(),
     );
-    assert_eq!(printed, Err(EngineError::Interrupted));
+    assert!(matches!(printed, Err(EngineError::Interrupted { .. })));
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "after"), "nothing");
 
@@ -266,7 +269,10 @@ fn a_request_made_inside_host_code_stops_the_script_as_it_returns() {
         &mut engine,
         "import('m').then(() => { after = 'then'; }, () => { after = 'catch'; })",
     );
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.clear_interrupt();
     engine.run_jobs().unwrap();
     assert_eq!(eval(&mut engine, "after"), "nothing");
@@ -634,7 +640,7 @@ fn a_host_function_that_swallows_an_interrupt_still_ends_the_script() {
         "var after = 'nothing'; try { swallow(() => { stopNow(); after = 'inner'; }); after = 'outer'; } finally { after = 'finally'; }",
         EvalOptions::default(),
     );
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     engine.clear_interrupt();
     assert_eq!(eval(&mut engine, "after"), "nothing");
 }
@@ -700,7 +706,10 @@ fn a_throw_in_a_scope_becomes_an_engine_error() {
     assert_eq!(error.to_string(), "TypeError: from the host");
     let stop = engine.interrupt_handle();
     stop.interrupt();
-    assert_eq!(engine.scope(|_| Ok(())), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.scope(|_| Ok(())),
+        Err(EngineError::Interrupted { .. })
+    ));
 }
 
 /// Counts the finalizers run, through the `Finalized` it hands out.
@@ -1180,7 +1189,7 @@ fn host_data_survives_a_retried_allocation_and_drops_once_when_never_placed() {
         };
         ctx.new_host_object(None, big).map(drop)
     });
-    assert_eq!(refused, Err(EngineError::OutOfMemory));
+    assert!(matches!(refused, Err(EngineError::OutOfMemory { .. })));
     assert_eq!(drops.count(), 1);
 }
 
@@ -1232,7 +1241,7 @@ fn a_heap_charge_counts_toward_the_cap_until_it_drops() {
     });
     assert_eq!(settled(&mut engine) - base, charged);
     let refused = engine.scope(|ctx| ctx.charge_bytes(64 * 1024 * 1024).map(drop));
-    assert_eq!(refused, Err(EngineError::OutOfMemory));
+    assert!(matches!(refused, Err(EngineError::OutOfMemory { .. })));
     eval(&mut engine, "delete globalThis.buffer");
     assert!(settled(&mut engine) < base + 64 * 1024);
 }

@@ -60,8 +60,8 @@ impl Clock for SystemClock {
 }
 
 /// A clock that stands still at one instant, for a host that wants scripts
-/// to see no time pass. `performance.now` stays at 0, and a timeout or a
-/// deadline never comes.
+/// to see no time pass. `performance.now` stays at 0, and a positive
+/// timeout or deadline never comes, while a zero one comes at once.
 ///
 /// ```
 /// use std::time::{Duration, UNIX_EPOCH};

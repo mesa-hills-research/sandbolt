@@ -492,10 +492,10 @@ fn forwarding_builtins_drop_their_frames_even_from_ordinary_code() {
         args.push(args);
         apply(apply, null, args);
     ";
-    assert_eq!(
+    assert!(matches!(
         engine.eval(script, EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(polls.get(), 4096);
     assert_eq!(
         engine
@@ -525,9 +525,11 @@ fn endless_tail_recursion_is_interrupted() {
                 polls.get() == 3
             }
         })));
-        assert_eq!(
-            engine.eval(script, EvalOptions::default()),
-            Err(EngineError::Interrupted),
+        assert!(
+            matches!(
+                engine.eval(script, EvalOptions::default()),
+                Err(EngineError::Interrupted { .. })
+            ),
             "{script}"
         );
         assert_eq!(polls.get(), 3, "{script}");
@@ -554,13 +556,10 @@ fn tail_recursion_respects_the_heap_cap() {
     );
     let mut engine = JsEngine::new(limits).unwrap();
     let options = EvalOptions::default();
-    assert_eq!(
-        engine.eval(
+    assert!(matches!(engine.eval(
             "'use strict'; function grow(acc) { return grow([acc, new Array(64).fill(0)]); } grow(null)",
             options.clone(),
-        ),
-        Err(EngineError::OutOfMemory)
-    );
+        ), Err(EngineError::OutOfMemory { .. })));
     let mut engine = JsEngine::new(limits).unwrap();
     assert_eq!(
         engine

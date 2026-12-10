@@ -133,6 +133,37 @@ impl Engine {
         self.0.clear_interrupt();
     }
 
+    /// Stops calls once `after` has passed from now on the engine's clock.
+    /// A script past the deadline stops as an interrupt stops it, with no
+    /// `catch` or `finally`, and the call returns
+    /// [`EngineError::DeadlineExceeded`]. The deadline stands for later calls,
+    /// which also return that error, until the host sets another or calls
+    /// [`Self::clear_deadline`]. The engine judges it at the polls an
+    /// interrupt uses, so it needs no thread. A zero deadline has passed by
+    /// the next call. Under a clock that stands still, such as
+    /// [`FixedClock`](super::FixedClock), a positive one never comes.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.set_deadline(Duration::from_millis(20));
+    /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    /// assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
+    /// engine.clear_deadline();
+    /// assert_eq!(engine.eval_to_string("1 + 1", EvalOptions::default()).unwrap(), "2");
+    /// ```
+    pub fn set_deadline(&mut self, after: std::time::Duration) {
+        self.0.set_deadline(after);
+    }
+
+    /// Removes the deadline, so calls run without one.
+    pub fn clear_deadline(&mut self) {
+        self.0.clear_deadline();
+    }
+
     /// Sets the function polled while code runs. Returning `true` stops execution.
     /// The engine polls it every thousand backward jumps or calls, after each
     /// garbage collection, and within long built-ins.
@@ -188,7 +219,7 @@ impl Engine {
     /// ```
     /// use sandbolt_runtime::embed::{Engine, EvalOptions};
     ///
-    /// let mut engine = Engine::new().unwrap();
+    /// let mut engine = Engine::builder().catchable_out_of_memory(true).build().unwrap();
     /// let before = engine.out_of_memory_count();
     /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
     /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
@@ -252,6 +283,32 @@ impl Engine {
         self.0.set_clock(Some(Box::new(clock)));
     }
 
+    /// Seeds the engine's own `Math.random` stream, as
+    /// [`EngineBuilder::random_seed`] does, in place of the generator or
+    /// seed it had. Reseeding before each run of a reused engine makes the
+    /// runs repeat.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let mut draw = |engine: &mut Engine| {
+    ///     engine.set_random_seed(42);
+    ///     engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap()
+    /// };
+    /// assert_eq!(draw(&mut engine), draw(&mut engine));
+    /// ```
+    pub fn set_random_seed(&mut self, seed: u64) {
+        self.0.set_random_source(None);
+        self.0.seed_random(seed);
+    }
+
+    /// Sets where `Math.random` draws from, as [`EngineBuilder::random`]
+    /// does, in place of the generator or seed it had.
+    pub fn set_random(&mut self, source: impl FnMut() -> u64 + Send + 'static) {
+        self.0.set_random_source(Some(Box::new(source)));
+    }
+
     /// Sets the locale used by new Intl objects. An invalid tag leaves the previous setting in place.
     #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), LocaleError> {
@@ -279,6 +336,7 @@ pub struct EngineBuilder {
     limits: EngineLimits,
     clock: Option<Box<dyn Clock>>,
     random: Option<Random>,
+    catchable_out_of_memory: bool,
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
     locale: Option<String>,
@@ -302,7 +360,9 @@ impl std::fmt::Debug for EngineBuilder {
 
 impl EngineBuilder {
     /// Caps the bytes the heap may hold, 64 MiB unless set. Strings, objects,
-    /// compiled code and buffers all count, and so do host charges.
+    /// compiled code and buffers all count, and so do host charges. A call
+    /// that runs out ends with [`EngineError::OutOfMemory`], with no `catch`
+    /// or `finally` run, unless [`Self::catchable_out_of_memory`] says so.
     pub fn heap_limit(mut self, bytes: usize) -> Self {
         self.limits.heap_bytes = bytes;
         self
@@ -312,6 +372,15 @@ impl EngineBuilder {
     /// set. A script that runs past it gets a RangeError.
     pub fn stack_limit(mut self, bytes: usize) -> Self {
         self.limits.stack_bytes = bytes;
+        self
+    }
+
+    /// Lets scripts catch the error for running out of memory, as
+    /// `InternalError: out of memory`, rather than ending the call with
+    /// [`EngineError::OutOfMemory`]. A script can then recover, and
+    /// [`Engine::out_of_memory_count`] still tells the host it happened.
+    pub fn catchable_out_of_memory(mut self, catchable: bool) -> Self {
+        self.catchable_out_of_memory = catchable;
         self
     }
 
@@ -368,6 +437,7 @@ impl EngineBuilder {
             ));
         }
         let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
+        engine.set_out_of_memory_stops(!self.catchable_out_of_memory);
         match self.random {
             Some(Random::Seed(seed)) => engine.seed_random(seed),
             Some(Random::Source(source)) => engine.set_random_source(Some(source)),
@@ -375,14 +445,14 @@ impl EngineBuilder {
         }
         if let Some(zone) = self.time_zone {
             engine.set_time_zone(&zone).map_err(|error| match error {
-                TimeZoneError::HeapLimit => EngineError::OutOfMemory,
+                TimeZoneError::HeapLimit => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("time zone {zone:?}: {error}")),
             })?;
         }
         #[cfg(feature = "_intl")]
         if let Some(locale) = self.locale {
             engine.set_locale(&locale).map_err(|error| match error {
-                LocaleError::OutOfMemory => EngineError::OutOfMemory,
+                LocaleError::OutOfMemory => EngineError::out_of_memory(),
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
         }

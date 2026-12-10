@@ -41,6 +41,24 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Deadlines
+
+`set_deadline` stops calls once a time has passed on the engine's clock, so a sandbox needs no watchdog thread, on wasm too. A script past it stops with no `catch` or `finally`, and the call returns `EngineError::DeadlineExceeded`. Later calls return it as well until the host sets another deadline or calls `clear_deadline`.
+
+```rust
+use std::time::Duration;
+
+use sandbolt::{Engine, EngineError, EvalOptions};
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.set_deadline(Duration::from_millis(50));
+    let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
+    Ok(())
+}
+```
+
 ## WebAssembly
 
 On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:
@@ -78,17 +96,21 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow` with the frames where the stack ran out, so a host can tell the limit from a RangeError the script threw itself.
+Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself. Each limit's error, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever the script sets `Error.stackTraceLimit` to, and none where no script ran.
 
 ## Running out of memory
 
-A script that reaches the heap cap gets `InternalError: out of memory`, which it can catch. `out_of_memory_count` still tells the host that a call ran out of memory. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
+A call that reaches the heap cap ends with `EngineError::OutOfMemory`. No `catch` or `finally` runs, and the engine stays usable. `EngineBuilder::catchable_out_of_memory(true)` gives scripts the `InternalError: out of memory` to catch instead, and `out_of_memory_count` still tells the host that a call ran out. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
 
 ```rust
 use sandbolt::{Engine, EngineError, EvalOptions};
 
 fn main() -> Result<(), EngineError> {
     let mut engine = Engine::new()?;
+    let refused = engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default());
+    assert!(matches!(refused, Err(EngineError::OutOfMemory { .. })));
+
+    let mut engine = Engine::builder().catchable_out_of_memory(true).build()?;
     let before = engine.out_of_memory_count();
     engine.eval("try { new ArrayBuffer(1e9); } catch {}", EvalOptions::default())?;
     assert_eq!(engine.out_of_memory_count(), before + 1);

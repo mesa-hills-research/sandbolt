@@ -6,10 +6,11 @@
 
 - `JsEngine` is now `Engine`. Start one with `Engine::new()`, or with `Engine::builder()` and its `heap_limit`, `stack_limit`, `clock`, `random_seed` or `random`, `time_zone` and `locale`, then `build()`. `EngineLimits` is gone. `build()` reports a bad time zone or locale as `EngineError::Failed`.
 - `Clock` is a trait with `system_time` for dates and `monotonic` for `performance.now` and the timeouts of `Atomics.wait` and `Atomics.waitAsync`, which used to read the system's time whatever the clock. Give one to `EngineBuilder::clock`, which the engine reads from the start, or to `Engine::set_clock` later. When the clock changes, the engine's own time goes on from the last time it read, and it never goes back. `SystemClock` reads the system's clocks and is the default, so `set_clock(None)` becomes `set_clock(SystemClock)`. `FixedClock` stands still at one instant.
-- `EngineBuilder::random_seed` makes `Math.random` repeat from a seed, and `EngineBuilder::random` takes the host's generator. They replace `set_random_source` and `RandomSource`.
+- `EngineBuilder::random_seed` makes `Math.random` repeat from a seed, and `EngineBuilder::random` takes the host's generator. `Engine::set_random_seed` and `Engine::set_random` change them later, for example to reseed a reused engine before each run. They replace `set_random_source` and `RandomSource`.
 - `heap_bytes()` is now `heap_used()`, beside `heap_limit()`.
 - `EngineError` and `Frame` are `#[non_exhaustive]`. `EngineError::Thrown` holds an `Exception` with the error's `name`, `message` and `frames`, and displays as `TypeError: bad input`. Match `EngineError::Thrown(exception)` and read `exception.name` and `exception.message` where you read the combined `message` before.
-- An uncaught stack overflow returns `EngineError::StackOverflow` with the frames where the stack ran out, rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too.
+- An uncaught stack overflow returns `EngineError::StackOverflow` rather than a `Thrown` RangeError, so a host can tell the limit from an error a script threw. `EngineError::DeadlineExceeded` is new too. Each limit's variant, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever `Error.stackTraceLimit` says, and none where no script ran. Match them as `EngineError::OutOfMemory { .. }`.
+- `Engine::set_deadline` stops calls once a time has passed on the engine's clock, with no watchdog thread, and the call returns `EngineError::DeadlineExceeded`. The deadline stands for later calls until `set_deadline` or `clear_deadline`.
 - `Engine::out_of_memory_count` counts the times the engine ran out of memory, at the heap cap or in the system allocator, whether a script caught the error or not. Throwing the same error again doesn't count. Compare it before and after a call to learn whether the call ran out of memory.
 
 ### WebAssembly
@@ -18,6 +19,7 @@
 
 ### Behaviour changes
 
+- Running out of memory ends the call with `EngineError::OutOfMemory`, as an interrupt ends it, so a script can no longer catch the error and carry on. `EngineBuilder::catchable_out_of_memory(true)` keeps the catchable `InternalError: out of memory`.
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
 
 ### Fixes
