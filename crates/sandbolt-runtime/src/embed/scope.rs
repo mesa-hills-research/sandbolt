@@ -5,6 +5,8 @@ use crate::ops::convert;
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::{Abrupt, Value, ValueKind};
 
+use super::value::IntoJs;
+
 /// An error while working with values in a [`Scope`]. A throw leaves a
 /// JavaScript value that the host can take with [`Scope::catch`].
 #[derive(Debug, PartialEq, Eq)]
@@ -222,18 +224,31 @@ impl<'s> Scope<'s> {
         self.0.root(Value::object(global)).map_err(JsError)
     }
 
-    /// Defines a writable, configurable, non-enumerable method property.
+    /// Defines a writable, configurable, non-enumerable property, as a
+    /// class's methods are. The value converts with [`IntoJs`], as
+    /// [`Scope::set`]'s does.
     pub fn define_method(
         &mut self,
         object: Handle<'s>,
         name: &str,
-        function: Handle<'s>,
+        value: impl IntoJs<'s>,
     ) -> JsResult<()> {
-        self.0.define(object, name, function).map_err(JsError)
+        let value = value.into_js(self)?;
+        self.0.define(object, name, value).map_err(JsError)
     }
 
     /// Defines a writable, configurable, non-enumerable global property.
-    pub fn define_global(&mut self, name: &str, value: Handle<'s>) -> JsResult<()> {
+    /// The value converts with [`IntoJs`], as [`Scope::set`]'s does.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.scope(|scope| scope.define_global("limit", 42)).unwrap();
+    /// assert_eq!(engine.eval::<u32>("limit"), Ok(42));
+    /// ```
+    pub fn define_global(&mut self, name: &str, value: impl IntoJs<'s>) -> JsResult<()> {
+        let value = value.into_js(self)?;
         self.0.define_global(name, value).map_err(JsError)
     }
 

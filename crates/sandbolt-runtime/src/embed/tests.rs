@@ -1796,6 +1796,26 @@ fn a_type_without_a_class_gets_a_bare_prototype() {
 }
 
 #[test]
+fn definitions_take_rust_values_and_kept_ones() {
+    let mut engine = Engine::new().unwrap();
+    let read: Persistent = engine.eval("() => 'read'").unwrap();
+    engine
+        .scope(|scope| {
+            scope.define_global("limit", 42)?;
+            scope.define_global("name", "ledger")?;
+            let tools = scope.new_object()?;
+            scope.define_method(tools, "read", &read)?;
+            scope.define_method(tools, "max", 9.5)?;
+            scope.define_global("tools", tools)
+        })
+        .unwrap();
+    let text = engine.eval_to_string("[limit, name, tools.read(), tools.max].join()");
+    assert_eq!(text, Ok("42,ledger,read,9.5".into()));
+    let hidden = "Object.keys(globalThis).includes('limit') || Object.keys(tools).length";
+    assert_eq!(engine.eval::<u32>(hidden), Ok(0));
+}
+
+#[test]
 fn a_class_is_charged_for_what_its_closures_hold() {
     struct Small;
     impl HostData for Small {
