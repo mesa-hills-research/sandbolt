@@ -1131,4 +1131,51 @@ mod tests {
             .unwrap();
         assert_eq!(result, "true");
     }
+
+    /// A BigInt literal in any radix loads as `BigInt` reads its text, from
+    /// the small values that need no constant to ones of many limbs.
+    #[test]
+    fn bigint_literals_in_every_radix_load_their_value() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let hex = "f".repeat(3000);
+        let literals = [
+            "0n",
+            "0x0n",
+            "0b0n",
+            "0o0n",
+            "0xffn",
+            "0X7FFF_FFFFn",
+            "0x80000000n",
+            "0xffffffffn",
+            "0x1_0000_0000n",
+            "0o17n",
+            "0O777_777_777_777n",
+            "0b1_0101n",
+            "0x8000000000000000n",
+            "0xffffffffffffffffn",
+            "0x10000000000000000n",
+        ]
+        .map(String::from)
+        .into_iter()
+        .chain([
+            format!("0x{hex}n"),
+            format!("0b1{}n", "0".repeat(200)),
+            format!("0o7{}n", "1".repeat(300)),
+            "123456789012345678901234567890n".into(),
+        ]);
+        let mut checks = Vec::new();
+        for literal in literals {
+            let text = literal.strip_suffix('n').unwrap().replace('_', "");
+            checks.push(format!(
+                "{literal} === BigInt('{text}') && -{literal} === -BigInt('{text}')"
+            ));
+        }
+        let result = engine
+            .eval_to_string(
+                &format!("[{}].join()", checks.join(",")),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(result, vec!["true"; checks.len()].join(","));
+    }
 }

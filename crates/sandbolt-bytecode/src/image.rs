@@ -23,7 +23,8 @@ pub enum ConstEntry {
     Int(i32),
     Float(f64),
     String(ConstString),
-    /// Decimal digits with an optional leading minus sign.
+    /// Decimal digits with an optional leading minus sign, or hexadecimal,
+    /// octal or binary digits after a `0x`, `0o` or `0b` prefix.
     BigInt(String),
     RegExp {
         pattern: ConstString,

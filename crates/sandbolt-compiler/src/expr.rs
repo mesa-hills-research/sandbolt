@@ -320,8 +320,14 @@ impl Emitter<'_> {
         if let NumericKind::BigInt { radix } = number.kind {
             let raw = number.raw.strip_suffix('n').unwrap_or(&number.raw);
             let digits = if radix == 10 { raw } else { &raw[2..] };
-            let value = decimal_bigint(digits, radix);
-            if let Ok(small) = value.parse::<i32>() {
+            let value = bigint_constant(digits, radix);
+            let small = match radix {
+                10 => value.parse::<i32>().ok(),
+                _ => u64::from_str_radix(&value[2..], u32::from(radix))
+                    .ok()
+                    .and_then(|n| i32::try_from(n).ok()),
+            };
+            if let Some(small) = small {
                 self.op(Opcode::PushBigintI32, Operands::Signed(small));
             } else {
                 let c = self.constant(ConstEntry::BigInt(value))?;
@@ -1306,28 +1312,30 @@ pub(crate) fn method_flags(kind: MethodKind) -> u8 {
     }
 }
 
-fn decimal_bigint(digits: &str, radix: u8) -> String {
-    let bytes = digits.bytes().filter(|&b| b != b'_');
-    if radix == 10 {
-        let value: String = bytes.skip_while(|&b| b == b'0').map(char::from).collect();
-        return if value.is_empty() { "0".into() } else { value };
+/// The text of a BigInt literal's constant, in the literal's radix without
+/// separators or leading zeros. A hexadecimal, octal or binary literal keeps
+/// its `0x`, `0o` or `0b` prefix, so the engine reads it in linear time
+/// as it loads the code, where it can be stopped.
+fn bigint_constant(digits: &str, radix: u8) -> String {
+    let prefix = match radix {
+        16 => "0x",
+        8 => "0o",
+        2 => "0b",
+        _ => "",
+    };
+    let significant = || {
+        digits
+            .chars()
+            .filter(|&c| c != '_')
+            .skip_while(|&c| c == '0')
+    };
+    // The constant is charged by its length, so it holds no spare capacity.
+    let len = significant().count().max(1);
+    let mut value = String::with_capacity(prefix.len() + len);
+    value.push_str(prefix);
+    value.extend(significant().map(|c| c.to_ascii_lowercase()));
+    if value.len() == prefix.len() {
+        value.push('0');
     }
-    let mut limbs = vec![0u64];
-    for digit in bytes {
-        let mut carry = u64::from((digit as char).to_digit(u32::from(radix)).unwrap_or(0));
-        for limb in &mut limbs {
-            let n = *limb * u64::from(radix) + carry;
-            *limb = n % 1_000_000_000;
-            carry = n / 1_000_000_000;
-        }
-        if carry != 0 {
-            limbs.push(carry);
-        }
-    }
-    let mut result = limbs.pop().unwrap_or_default().to_string();
-    for limb in limbs.into_iter().rev() {
-        use std::fmt::Write;
-        let _ = write!(result, "{limb:09}");
-    }
-    result
+    value
 }

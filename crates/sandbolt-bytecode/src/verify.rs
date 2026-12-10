@@ -434,10 +434,16 @@ fn validate_metadata(
             ConstEntry::TemplateObject(template) if template.cooked.len() != template.raw.len() => {
                 return Err(error(0, "template cooked and raw arrays differ in length"));
             }
-            ConstEntry::BigInt(decimal) => {
-                let digits = decimal.strip_prefix('-').unwrap_or(decimal);
-                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(error(0, "invalid decimal BigInt constant"));
+            ConstEntry::BigInt(text) => {
+                let (digits, radix) = match text.as_bytes() {
+                    [b'0', b'x', digits @ ..] => (digits, 16),
+                    [b'0', b'o', digits @ ..] => (digits, 8),
+                    [b'0', b'b', digits @ ..] => (digits, 2),
+                    [b'-', digits @ ..] | digits => (digits, 10),
+                };
+                if digits.is_empty() || !digits.iter().all(|&byte| char::from(byte).is_digit(radix))
+                {
+                    return Err(error(0, "invalid BigInt constant"));
                 }
             }
             _ => {}

@@ -859,3 +859,51 @@ fn postfix_updates_of_locals_keep_a_temp_each() {
         assert_eq!(uses, 2, "temp {temp}");
     }
 }
+
+#[test]
+fn bigint_literals_keep_their_radix_in_constants() {
+    // Converting a hexadecimal literal to decimal at compile time costs the
+    // square of its length, so a long one keeps its digits.
+    let digits = "f".repeat(1000);
+    let image = script(&format!(
+        "x = [0x{digits}n, 0X1_0000_0000n, 0o0_777_777_777_777n, 0b1{}n, 12345678901n,
+              0xffn, 0o17n, 0b0_101n, 0x7fffffffn, 0x80000000n, 0n, 0x0n,
+              0x0000_0000_0002_0000_0000n];",
+        "0".repeat(40)
+    ));
+    let constants: Vec<&str> = image.functions[0]
+        .constants
+        .iter()
+        .filter_map(|c| match c {
+            ConstEntry::BigInt(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        constants,
+        [
+            format!("0x{digits}").as_str(),
+            "0x100000000",
+            "0o777777777777",
+            &format!("0b1{}", "0".repeat(40)),
+            "12345678901",
+            "0x80000000",
+            "0x200000000",
+        ]
+    );
+    // A constant is charged by its length, so it keeps no spare capacity.
+    for text in image.functions[0].constants.iter().filter_map(|c| match c {
+        ConstEntry::BigInt(text) => Some(text),
+        _ => None,
+    }) {
+        assert_eq!(text.capacity(), text.len(), "{text}");
+    }
+    let small: Vec<i32> = instructions(&image, 0)
+        .iter()
+        .filter_map(|i| match (i.opcode, i.operands) {
+            (Opcode::PushBigintI32, Operands::Signed(n)) => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(small, [255, 15, 5, i32::MAX, 0, 0]);
+}
