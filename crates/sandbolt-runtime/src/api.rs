@@ -1139,7 +1139,7 @@ fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
                 name: "SyntaxError".into(),
                 message,
                 frames: vec![Frame {
-                    file: source.filename.clone(),
+                    file: exec::host_name(&source.filename),
                     function: String::new(),
                     line,
                     column: col,
@@ -1182,7 +1182,7 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
     if runtime.is_oom() {
         runtime.vm.exception = None;
         runtime.vm.oom_thrown = false;
-        let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
+        let mut frames = exec::take_thrown_frames(runtime);
         frames.truncate(crate::LIMIT_FRAMES);
         return eval_failure(
             EngineError::OutOfMemory { frames },
@@ -1195,7 +1195,7 @@ fn failure(runtime: &mut Runtime, error: Abrupt, phase: EvalPhase) -> EvalFailur
     // A realm's own stack error reaches the host as the limit, rather than
     // as a RangeError a script could have thrown itself.
     let overflow = runtime.heap.emergency_kind(value) == Some(ErrorKind::Range);
-    let mut frames = std::mem::take(&mut runtime.vm.thrown_frames);
+    let mut frames = exec::take_thrown_frames(runtime);
     let result = runtime.with_scope(runtime.default_realm(), |ctx| {
         let handle = ctx.root(value)?;
         // The limit keeps where the stack ran out, which the error saved with

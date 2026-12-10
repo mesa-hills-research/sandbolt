@@ -511,6 +511,28 @@ fn symbols_are_weak_keys_and_deref_keeps_the_target_for_the_job() {
 }
 
 #[test]
+fn many_weak_refs_in_one_job_take_time_linear_in_their_number() {
+    use std::time::{Duration, Instant};
+
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let started = Instant::now();
+    let result = engine.eval_to_string(
+        "var refs = 0;\n\
+         for (let i = 0; i < 80000; i++) if (new WeakRef({}).deref()) refs++;\n\
+         refs",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("80000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    // The job's end let the targets go.
+    assert!(engine.runtime().heap().kept_objects.is_empty());
+}
+
+#[test]
 fn finalization_queues_cleanup_without_allocating_or_calling_javascript() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.set_native_dispatch(&HIT_NATIVE);
@@ -548,6 +570,100 @@ fn finalization_queues_cleanup_without_allocating_or_calling_javascript() {
     assert_eq!(runtime.run_one_job(), Ok(true));
     assert_eq!(runtime.run_one_job(), Ok(false));
     assert_eq!(HITS.get(), 1);
+}
+
+#[test]
+fn registrations_follow_register_unregister_and_collection() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    engine.runtime().heap().ledger.set_gc_threshold(usize::MAX);
+    engine
+        .eval(
+            "var registry = new FinalizationRegistry(() => {});\n\
+             var dropped = new FinalizationRegistry(() => {});\n\
+             var token = {}, kept = {};\n\
+             registry.register(kept, 1, token);\n\
+             registry.register({}, 2);\n\
+             registry.register(kept, 3);\n\
+             dropped.register(kept, 4);\n\
+             dropped.register(kept, 5);\n\
+             dropped = null;\n\
+             registry.unregister(token);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(engine.runtime().heap().registrations, 4);
+    engine.collect_garbage();
+    // The dropped registry took its entries along, and the lost target's
+    // entry became a job.
+    assert_eq!(engine.runtime().heap().registrations, 1);
+    assert_eq!(engine.runtime().queued_jobs(), 1);
+}
+
+#[test]
+fn queueing_a_job_takes_no_longer_with_many_live_objects() {
+    use std::time::{Duration, Instant};
+
+    let limits = EngineLimits {
+        heap_bytes: 256 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = crate::api::JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let started = Instant::now();
+    let result = engine.eval_to_string(
+        "var live = [];\n\
+         for (let i = 0; i < 200000; i++) live.push({});\n\
+         var ran = 0;\n\
+         for (let i = 0; i < 5000; i++) {\n\
+             queueMicrotask(() => ran++);\n\
+             Promise.resolve(i).then(() => ran++);\n\
+         }\n\
+         live.length",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("200000".into()));
+    engine.run_jobs().unwrap();
+    let ran = engine.eval_to_string("ran", crate::api::EvalOptions::default());
+    assert_eq!(ran, Ok("10000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn a_long_job_queue_runs_in_time_linear_in_its_length() {
+    use std::time::{Duration, Instant};
+
+    // Taking each job from the front of a million used to move the rest.
+    const JOBS: usize = 1_000_000;
+    let limits = EngineLimits {
+        heap_bytes: 256 << 20,
+        ..EngineLimits::default()
+    };
+    let mut runtime = Runtime::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    runtime.set_gc_stress_interval(usize::MAX);
+    runtime.set_native_dispatch(&HIT_NATIVE);
+    HITS.set(0);
+    let started = Instant::now();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let callback = ctx.new_native(NativeFnId(0), false).unwrap();
+        let argument = ctx.root(Value::UNDEFINED).unwrap();
+        for _ in 0..JOBS {
+            ctx.enqueue_job(callback, argument).unwrap();
+        }
+    });
+    assert_eq!(runtime.queued_jobs(), JOBS);
+    runtime.run_jobs().unwrap();
+    assert_eq!(HITS.get(), JOBS);
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }
 
 #[test]

@@ -248,8 +248,8 @@ fn wait_async<'s>(
         PropFlags::DEFAULT_DATA,
     )?;
     if let Some(pending) = pending {
-        ctx.allocate(|rt| rt.async_waits.try_reserve(&rt.heap.ledger, 1))?;
-        ctx.runtime.async_waits.push_reserved(pending);
+        ctx.allocate(|rt| rt.async_waits.reserve(&rt.heap.ledger))?;
+        ctx.runtime.async_waits.push(pending);
     }
     Ok(ctx.get(result))
 }

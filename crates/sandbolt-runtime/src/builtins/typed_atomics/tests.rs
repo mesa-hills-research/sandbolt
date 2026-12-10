@@ -2,7 +2,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::ledger::HeapLedger;
 use crate::object::ErrorKind;
+use crate::object::SharedBufferBacking;
 use crate::value::ValueKind;
 use crate::vm::MiniOp;
 use crate::{Abrupt, EngineLimits, Runtime};
@@ -62,6 +64,322 @@ fn async_waits_deliver_only_on_the_owning_engine() {
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(read(&mut engine), expected);
+}
+
+#[test]
+fn many_async_waits_settle_in_time_linear_in_their_number() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let started = Instant::now();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8)), settled = 0;\n\
+             for (let i = 0; i < 20000; i++)\n\
+                 Atomics.waitAsync(cells, 0, 0).value.then(() => settled++);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        engine.run_jobs().unwrap();
+    }
+    assert!(engine.runtime().has_pending_async_waits());
+    let notified = engine.eval_to_string("Atomics.notify(cells, 0)", EvalOptions::default());
+    assert_eq!(notified, Ok("20000".into()));
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+    let settled = engine.eval_to_string("settled", EvalOptions::default());
+    assert_eq!(settled, Ok("20000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn queueing_async_wait_results_polls_for_a_stop() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let notified = engine.eval_to_string(
+        "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
+         for (let i = 0; i < 2000; i++) Atomics.waitAsync(cells, 0, 0);\n\
+         Atomics.notify(cells, 0)",
+        EvalOptions::default(),
+    );
+    assert_eq!(notified, Ok("2000".into()));
+    engine.set_interrupt_handler(Some(Box::new(|| true)));
+    // The stop comes while the results are queued, before any job runs.
+    assert_eq!(engine.runtime_mut().run_one_job(), Err(Abrupt::Interrupted));
+    assert!(engine.runtime().has_pending_async_waits());
+    engine.set_interrupt_handler(None);
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+}
+
+/// A buffer with room for `bytes` and its backing.
+fn shared_backing(ledger: &HeapLedger, bytes: usize) -> std::sync::Arc<SharedBufferBacking> {
+    let mut buffer = crate::object::SharedArrayBufferData::reserve(ledger, bytes, None).unwrap();
+    while buffer.clear_more(usize::MAX) != 0 {}
+    buffer.backing.clone()
+}
+
+fn wait_at(
+    backing: &std::sync::Arc<SharedBufferBacking>,
+    ledger: &HeapLedger,
+    offset: usize,
+) -> crate::object::AsyncWait {
+    backing
+        .wait_async(ledger, offset, 4, 0, None, None)
+        .unwrap()
+        .ok()
+        .unwrap()
+}
+
+/// The waiters' storage is charged byte for byte, a notify or a
+/// cancellation leaves it as it is, and the next wait shrinks what a
+/// quarter or less of it uses.
+#[test]
+fn waiter_storage_is_charged_exactly_and_only_a_wait_resizes_it() {
+    let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+    let base = ledger.used_bytes();
+    let backing = shared_backing(&ledger, 64);
+    let base = ledger.used_bytes().max(base);
+    let mut waits: Vec<_> = (0..1000)
+        .map(|i| wait_at(&backing, &ledger, 4 * (i % 16)))
+        .collect();
+    let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, charged), (1000, bytes));
+    for (cell, count) in [(0, 30), (1, 63), (2, 1), (3, 62)] {
+        assert_eq!(backing.notify(4 * cell, count), count);
+        assert_eq!(backing.waiter_bookkeeping().1, bytes);
+    }
+    waits.truncate(200);
+    let (waiting, after, charged, _) = backing.waiter_bookkeeping();
+    assert!(waiting < 200, "{waiting}");
+    assert_eq!((after, charged), (bytes, bytes));
+    waits.push(wait_at(&backing, &ledger, 4));
+    let (waiting, shrunk, charged, _) = backing.waiter_bookkeeping();
+    assert!(shrunk < bytes / 2, "{shrunk} of {bytes}");
+    assert_eq!(charged, shrunk);
+    for cell in 0..16 {
+        backing.notify(4 * cell, usize::MAX);
+    }
+    assert_eq!(
+        backing.waiter_bookkeeping(),
+        (0, 0, 0, backing.waiter_bookkeeping().3)
+    );
+    drop(waits);
+    assert!(waiting > 0);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
+/// Waits and notifies that come and go at the same pace don't make the
+/// storage resize, whether they keep to one location or move among many.
+#[test]
+fn alternating_waits_and_notifies_resize_nothing() {
+    let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+    let backing = shared_backing(&ledger, 256);
+    // Seventeen locations fill more than half of a table of 32.
+    let mut waits: Vec<_> = (0..16).map(|i| wait_at(&backing, &ledger, 4 * i)).collect();
+    waits.extend((0..10).map(|_| wait_at(&backing, &ledger, 100)));
+    let resized = backing.waiter_bookkeeping().3;
+    for _ in 0..5 {
+        for location in [3, 11] {
+            assert_eq!(backing.notify(4 * location, 1), 1);
+        }
+        for location in [3, 11] {
+            waits.push(wait_at(&backing, &ledger, 4 * location));
+        }
+    }
+    for _ in 0..100 {
+        waits.push(wait_at(&backing, &ledger, 100));
+        assert_eq!(backing.notify(100, 1), 1);
+    }
+    let (waiting, bytes, charged, now) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, now), (26, resized));
+    assert_eq!(charged, bytes);
+}
+
+/// A wait that can't get room, as it grows, shrinks or renumbers the
+/// storage, leaves the waiters as they were, all charged.
+#[test]
+fn a_wait_that_cant_get_room_leaves_the_waiters_as_they_were() {
+    let mut refused = 0;
+    for k in 0..12 {
+        let ledger = HeapLedger::new(1 << 24, 64).unwrap();
+        let base = ledger.used_bytes();
+        let backing = shared_backing(&ledger, 256);
+        let base = ledger.used_bytes().max(base);
+        let mut waits: Vec<_> = (0..40)
+            .map(|i| wait_at(&backing, &ledger, 4 * (i % 3)))
+            .collect();
+        // Down to a quarter, so the next wait renumbers; and at new places,
+        // so it grows the table.
+        assert_eq!(backing.notify(0, usize::MAX), 14);
+        assert_eq!(backing.notify(4, usize::MAX), 13);
+        let mut live = 13;
+        for offset in [8, 12, 16, 20, 24, 28, 32, 36] {
+            ledger.fail_after(Some(k));
+            let started = backing.wait_async(&ledger, offset, 4, 0, None, None);
+            ledger.fail_after(None);
+            match started {
+                Ok(Ok(wait)) => {
+                    waits.push(wait);
+                    live += 1;
+                }
+                _ => refused += 1,
+            }
+            let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+            assert_eq!(
+                (waiting, charged),
+                (live, bytes),
+                "failpoint {k} at {offset}"
+            );
+        }
+        let mut woken = 0;
+        for offset in (0..40).step_by(4) {
+            woken += backing.notify(offset, usize::MAX);
+        }
+        assert_eq!(woken, live);
+        assert_eq!(backing.waiter_bookkeeping().1, 0);
+        drop(waits);
+        assert_eq!(ledger.used_bytes(), base, "failpoint {k}");
+    }
+    assert!(refused > 0);
+}
+
+/// Engines on different heaps share a buffer's waiter storage, each paying
+/// for what its waits grew, and every heap gets its bytes back once no one
+/// waits, though the engine that grew the storage left first.
+#[test]
+fn engines_on_two_heaps_share_the_waiter_storage() {
+    let first = HeapLedger::new(1 << 24, 64).unwrap();
+    let second = HeapLedger::new(1 << 24, 64).unwrap();
+    let (first_base, second_base) = (first.used_bytes(), second.used_bytes());
+    let backing = shared_backing(&first, 64);
+    let first_base = first.used_bytes().max(first_base);
+    let early: Vec<_> = (0..20)
+        .map(|i| wait_at(&backing, &first, 4 * (i % 4)))
+        .collect();
+    let late: Vec<_> = (0..200)
+        .map(|i| wait_at(&backing, &second, 4 * (i % 8)))
+        .collect();
+    assert!(first.used_bytes() > first_base && second.used_bytes() > second_base);
+    // The first engine's waits end, as when it's dropped. The second
+    // engine's waits outgrew the storage the first engine's paid for, so
+    // the first heap holds nothing more.
+    drop(early);
+    assert_eq!(first.used_bytes(), first_base);
+    let (waiting, bytes, charged, _) = backing.waiter_bookkeeping();
+    assert_eq!((waiting, charged), (200, bytes));
+    // Storage the second engine's waits made smaller again is charged to
+    // the heap of the wait that shrank it.
+    assert_eq!(backing.notify(0, usize::MAX), 25);
+    for offset in (4..32).step_by(4) {
+        backing.notify(offset, 24);
+    }
+    let shrinking = wait_at(&backing, &first, 0);
+    let (waiting, shrunk, charged, _) = backing.waiter_bookkeeping();
+    assert!(shrunk < bytes / 2, "{shrunk} of {bytes}");
+    assert_eq!(charged, shrunk);
+    assert!(first.used_bytes() > first_base + shrunk / 2);
+    assert!(waiting > 0);
+    drop(shrinking);
+    for offset in (0..32).step_by(4) {
+        backing.notify(offset, usize::MAX);
+    }
+    drop(late);
+    assert_eq!(backing.waiter_bookkeeping().1, 0);
+    assert_eq!(first.used_bytes(), first_base);
+    assert_eq!(second.used_bytes(), second_base);
+}
+
+/// A notify looks only at the waiters it wakes, however many woke before
+/// it and whatever waits at other locations.
+#[test]
+fn notifying_waiters_one_at_a_time_looks_at_each_once() {
+    use crate::object::SharedArrayBufferData;
+    let ledger = HeapLedger::new(1 << 22, 64).unwrap();
+    for locations in [1, 3] {
+        let mut buffer = SharedArrayBufferData::reserve(&ledger, 16, None).unwrap();
+        while buffer.clear_more(usize::MAX) != 0 {}
+        let backing = buffer.backing.clone();
+        let waits: Vec<_> = (0..300)
+            .map(|i| {
+                let offset = 4 * (i % locations);
+                backing
+                    .wait_async(&ledger, offset, 4, 0, None, None)
+                    .unwrap()
+                    .ok()
+                    .unwrap()
+            })
+            .collect();
+        let mut woken = 0;
+        while backing.notify(0, 1) == 1 {
+            woken += 1;
+        }
+        assert_eq!(woken, 300 / locations);
+        assert_eq!(backing.waiters_looked_at(), woken);
+        assert_eq!(backing.waiter_bookkeeping().0, 300 - woken);
+        for offset in (4..4 * locations).step_by(4) {
+            assert_eq!(backing.notify(offset, usize::MAX), 100);
+        }
+        assert_eq!(backing.waiters_looked_at(), 300);
+        assert_eq!(backing.waiter_bookkeeping().1, 0);
+        drop(waits);
+    }
+}
+
+#[test]
+fn an_engine_with_waits_gives_back_all_it_charged() {
+    use crate::api::{EvalOptions, JsEngine};
+    let limits = EngineLimits::default();
+    let bare = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
+        .unwrap()
+        .used_bytes();
+    let ledger = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096)).unwrap();
+    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
+             for (let i = 0; i < 300; i++) Atomics.waitAsync(cells, i % 2, 0, i % 3 ? 1e9 : Infinity);\n\
+             Atomics.notify(cells, 0, 100);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    engine
+        .eval("Atomics.notify(cells, 1, 50)", EvalOptions::default())
+        .unwrap();
+    assert!(engine.runtime().has_pending_async_waits());
+    drop(engine);
+    assert_eq!(ledger.used_bytes(), bare);
+}
+
+#[test]
+fn async_waits_settle_in_the_order_notifies_woke_them() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8)), order = [];\n\
+             for (let i = 0; i < 4; i++)\n\
+                 for (let cell = 0; cell < 2; cell++)\n\
+                     Atomics.waitAsync(cells, cell, 0).value.then(() => order.push(cell + ':' + i));",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    let notified = engine.eval_to_string(
+        "[Atomics.notify(cells, 1, 3), Atomics.notify(cells, 0), Atomics.notify(cells, 1)]",
+        EvalOptions::default(),
+    );
+    assert_eq!(notified, Ok("3,4,1".into()));
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval_to_string("order.join()", EvalOptions::default()),
+        Ok("1:0,1:1,1:2,0:0,0:1,0:2,0:3,1:3".into())
+    );
 }
 
 fn runtime() -> Runtime {

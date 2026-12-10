@@ -624,7 +624,7 @@ pub(super) fn close_exception_iterator(ctx: &mut ExecCtx<'_, '_>, index: usize) 
     }
     let original = ctx.pending_exception().unwrap_or(Value::UNDEFINED);
     let oom = ctx.is_oom();
-    let shadow = std::mem::take(&mut ctx.runtime.vm.thrown_frames);
+    let thrown = ctx.runtime.vm.thrown_frames.set_aside();
     let result = ctx.with_scope(|ctx| {
         let original = ctx.root(original)?;
         let result = close_iterator(ctx, Handle::at(index));
@@ -634,7 +634,7 @@ pub(super) fn close_exception_iterator(ctx: &mut ExecCtx<'_, '_>, index: usize) 
         ctx.throw_value(ctx.get(original), oom);
         Ok(())
     });
-    ctx.runtime.vm.thrown_frames = shadow;
+    ctx.runtime.vm.thrown_frames.restore(thrown);
     result
 }
 

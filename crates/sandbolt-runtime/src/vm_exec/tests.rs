@@ -875,8 +875,13 @@ fn a_backward_nullish_branch_keeps_interrupt_ticks() {
         )
         .unwrap();
     FUSED_NULLISH_HITS.set(0);
+    // Only the loop's polls count, not those before it starts, such as a
+    // collection's.
     let mut polls = 0;
     engine.set_interrupt_handler(Some(Box::new(move || {
+        if FUSED_NULLISH_HITS.get() == 0 {
+            return false;
+        }
         polls += 1;
         polls == 4
     })));
@@ -2708,6 +2713,254 @@ fn rethrow_keeps_error_creation_frames() {
 }
 
 #[test]
+fn a_throw_keeps_the_innermost_frames_with_names_cut_short() {
+    let limits = EngineLimits {
+        heap_bytes: 32 << 20,
+        stack_bytes: 8 << 20,
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let options = EvalOptions {
+        filename: "a".repeat(3000),
+        ..Default::default()
+    };
+    let Err(EngineError::Thrown(exception)) = engine.eval(
+        "function f(n) { if (n == 0) throw 1; f(n - 1) }\n\
+         Object.defineProperty(f, 'name', { value: '\\u{1F600}'.repeat(100000) });\n\
+         f(100)",
+        options,
+    ) else {
+        panic!("expected a throw");
+    };
+    let frames = exception.frames;
+    assert_eq!(frames.len(), 64);
+    for frame in &frames {
+        assert_eq!(frame.line, 1);
+        assert_eq!(frame.file, "a".repeat(1024));
+        assert_eq!(frame.function, "\u{1F600}".repeat(512));
+    }
+}
+
+/// A parse error's frame cuts a long file name as a thrown error's does.
+#[test]
+fn a_parse_error_cuts_a_long_file_name() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions {
+        filename: format!("{}\u{1F600}", "a".repeat(1023)),
+        ..Default::default()
+    };
+    let Err(EngineError::Thrown(exception)) = engine.eval("(", options) else {
+        panic!("expected a syntax error");
+    };
+    assert_eq!(exception.name, "SyntaxError");
+    assert_eq!(exception.frames[0].file, "a".repeat(1023));
+}
+
+#[test]
+fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
+    use std::time::{Duration, Instant};
+
+    let limits = EngineLimits {
+        heap_bytes: 64 << 20,
+        stack_bytes: 16 << 20,
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    let started = Instant::now();
+    let caught = engine.eval_to_string(
+        "function f(n) {\n\
+             if (n > 0) return f(n - 1);\n\
+             let caught = 0;\n\
+             for (let i = 0; i < 2000; i++) { try { throw i } catch { caught++ } }\n\
+             return caught;\n\
+         }\n\
+         Object.defineProperty(f, 'name', { value: 'f'.repeat(100) });\n\
+         f(5000)",
+        EvalOptions::default(),
+    );
+    assert_eq!(caught, Ok("2000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
+    let limits = EngineLimits {
+        heap_bytes: 8 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let collections = engine.runtime().heap().collection_count();
+    // Enough garbage to collect at least once, where every allocation
+    // doesn't already collect.
+    let garbage = if cfg!(feature = "gc_stress") {
+        10
+    } else {
+        200_000
+    };
+    let Err(EngineError::Thrown(exception)) = engine.eval(
+        &format!(
+            "var holder = {{ f() {{ throw 1 }} }};\n\
+             Object.defineProperty(holder.f, 'name', {{ value: ['made', 'late'].join(' ') }});\n\
+             var iterator = {{\n\
+                 [Symbol.iterator]() {{ return this }},\n\
+                 next() {{ return {{ done: false, value: 0 }} }},\n\
+                 return() {{ holder = null; for (let i = 0; i < {garbage}; i++) [i]; return {{}} }},\n\
+             }};\n\
+             for (var x of iterator) holder.f();"
+        ),
+        EvalOptions::default(),
+    ) else {
+        panic!("expected a throw");
+    };
+    assert!(engine.runtime().heap().collection_count() > collections);
+    let names: Vec<_> = exception
+        .frames
+        .iter()
+        .map(|f| f.function.as_str())
+        .collect();
+    assert_eq!(names, ["made late", ""]);
+}
+
+/// Spreading an array-like into a call's arguments polls for a stop as it
+/// reads each element, whichever way the call comes.
+#[test]
+fn spreading_an_array_like_into_arguments_polls_for_a_stop() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = crate::tests::Shared::new(0usize);
+    let counted = polls.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        counted.set(counted.get() + 1);
+        false
+    })));
+    engine
+        .eval(
+            "function f() { return arguments.length; }\n\
+             function F() { this.n = arguments.length; }\n\
+             var bound = Function.prototype.apply.bind(f);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    for call in [
+        "f.apply(null, LIST)",
+        "Reflect.apply(f, null, LIST)",
+        "Reflect.construct(F, LIST).n",
+        "Function.prototype.apply.call(f, null, LIST)",
+        "bound(null, LIST)",
+    ] {
+        let mut count = |length: usize| {
+            let source = call.replace("LIST", &format!("({{ length: {length} }})"));
+            let before = polls.get();
+            let result = engine.eval_to_string(&source, EvalOptions::default());
+            assert_eq!(result, Ok(length.to_string()), "{source}");
+            polls.get() - before
+        };
+        let idle = count(0);
+        let busy = count(30_000);
+        assert!(busy >= idle + 25, "{call}: {busy} polls against {idle}");
+    }
+}
+
+/// An async function whose body throws returns a rejected promise, even
+/// where the stack has no room left to reject it: a rejection that fails
+/// throws from the call, and the caller handles that as any throw.
+#[test]
+fn an_async_function_that_overflows_the_stack_leaves_its_caller_running() {
+    let limits = EngineLimits {
+        stack_bytes: 64 << 10,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    let result = engine.eval_to_string(
+        "async function a(n) { return a(n + 1); }\n\
+         let ended;\n\
+         try { a(0).catch(() => {}); ended = 'returned'; } catch (e) { ended = 'caught ' + e.name; }\n\
+         ended",
+        EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("returned".into()));
+}
+
+/// Running out of memory while an async function starts throws the
+/// out-of-memory error to its caller, which a script can catch.
+#[test]
+fn an_async_function_that_runs_out_of_memory_as_it_starts_throws_to_its_caller() {
+    for kind in ["async function", "async function*", "function*"] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(&format!("var f = {kind} () {{}};"), EvalOptions::default())
+            .unwrap();
+        let mut outcomes = std::collections::BTreeSet::new();
+        for k in 0..60 {
+            engine.runtime().heap().ledger.fail_after(Some(k));
+            let result = engine.eval_to_string(
+                "(() => { try { f(); return 'ok'; } catch (e) { return e.name; } })()",
+                EvalOptions::default(),
+            );
+            engine.runtime().heap().ledger.fail_after(None);
+            match result {
+                Ok(text) => {
+                    outcomes.insert(text);
+                }
+                Err(EngineError::OutOfMemory { .. }) => {}
+                Err(other) => panic!("{kind} at failpoint {k}: {other:?}"),
+            }
+        }
+        assert!(
+            outcomes.iter().all(|o| o == "ok" || o == "InternalError"),
+            "{kind}: {outcomes:?}"
+        );
+        assert!(outcomes.contains("InternalError"), "{kind}: {outcomes:?}");
+    }
+}
+
+#[test]
+fn a_call_entered_inline_returns_to_its_caller_when_its_callee_runs_raw() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "function late(x) { return x + 1; }\n\
+             function caller(call) { let total = 10; if (call) total += late(1); return total * 2; }\n\
+             caller(false);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    // An armed failpoint keeps `late` from getting a fast program, as
+    // running out of memory while making one does, so it runs raw.
+    engine.runtime().heap().ledger.fail_after(Some(usize::MAX));
+    let result = engine.eval_to_string("caller(true)", EvalOptions::default());
+    engine.runtime().heap().ledger.fail_after(None);
+    assert_eq!(result, Ok("24".into()));
+}
+
+#[test]
+fn many_queued_async_generator_requests_settle_in_order() {
+    let limits = EngineLimits {
+        heap_bytes: 128 << 20,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    // It needs collections only at their normal pace.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    engine
+        .eval(
+            "async function* numbers() { for (let i = 0; ; i++) yield i; }\n\
+             var it = numbers(), seen = [];\n\
+             for (let i = 0; i < 20000; i++) it.next().then(r => seen.push(r.value));",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    let seen = engine.eval_to_string(
+        "seen.every((value, i) => value === i) && seen.length",
+        EvalOptions::default(),
+    );
+    assert_eq!(seen, Ok("20000".into()));
+}
+
+#[test]
 fn direct_calls_restore_the_receiver_and_close_captured_slots() {
     assert_eq!(
         run(r#"
@@ -2812,6 +3065,10 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
     use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // The test counts the calls between polls, which collections at every
+    // allocation would poll among.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let options = EvalOptions::default();
     engine
         .eval(
@@ -3191,6 +3448,139 @@ fn let_loops_run_without_checks_or_the_slow_path() {
             "{script}\n{ops:?}"
         );
     }
+}
+
+/// Compiles the fast program of the global function `name` in `script`
+/// without running it, against `ledger` and `interrupts`, and gives the
+/// result with the function's instruction and lexical binding counts.
+fn compile_unrun(
+    script: &str,
+    name: &str,
+    ledger: &crate::ledger::HeapLedger,
+    interrupts: &mut crate::vm::Interrupts,
+) -> (
+    crate::ledger::AllocResult<super::fast::FastProgram>,
+    usize,
+    usize,
+) {
+    use sandbolt_bytecode::{Instruction, Opcode, Operands};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.eval(script, EvalOptions::default()).unwrap();
+    let realm = engine.default_realm();
+    engine.runtime_mut().with_scope(realm, |ctx| {
+        let global = ctx
+            .root(crate::Value::object(ctx.realm().global_object))
+            .unwrap();
+        let key = ctx.intern_str(name).unwrap();
+        let function = crate::ops::property::get_property(ctx, global, key).unwrap();
+        let crate::object::ObjectData::BytecodeFunction(data) =
+            &ctx.heap().object(function.as_object().unwrap()).data
+        else {
+            panic!("{name} isn't a function");
+        };
+        let function = ctx.heap().bytecode.get(data.code).unwrap();
+        let function = function.compiled.as_ref().unwrap();
+        assert!(function.fast.is_none());
+        let (mut instructions, mut bindings, mut pc) = (0, Vec::new(), 0);
+        while pc < function.code.len() {
+            let inst = Instruction::decode(&function.code, pc).unwrap();
+            if let (Opcode::SetLocUninitialized, Operands::Local(n)) = (inst.opcode, inst.operands)
+            {
+                bindings.push(n);
+            }
+            pc += usize::from(inst.opcode.info().size);
+            instructions += 1;
+        }
+        bindings.sort_unstable();
+        bindings.dedup();
+        super::fast::PASS_STEPS.set(0);
+        let program = super::fast::FastProgram::compile(ledger, function, interrupts);
+        (program, instructions, bindings.len())
+    })
+}
+
+fn nested_let_loops(bindings: usize) -> String {
+    let lets: Vec<_> = (0..bindings).map(|i| format!("a{i} = {i}")).collect();
+    let sums: Vec<_> = (0..bindings).map(|i| format!("a{i} += i + j;")).collect();
+    format!(
+        "function f(n) {{ let {}; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {{ {} }} return a0; }}",
+        lets.join(", "),
+        sums.join(" ")
+    )
+}
+
+#[test]
+fn the_lexical_binding_analysis_counts_toward_the_heap_cap() {
+    let script = nested_let_loops(1000);
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let base = ledger.used_bytes();
+    let mut interrupts = crate::vm::Interrupts::new();
+    let (program, instructions, bindings) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+    let analysis = instructions * bindings.div_ceil(64) * size_of::<u64>();
+    assert!(analysis > 1 << 20, "{analysis}");
+    assert!(
+        ledger.peak_bytes() - base > analysis,
+        "peak {} over a base of {base} for an analysis of {analysis}",
+        ledger.peak_bytes()
+    );
+    drop(program);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
+#[test]
+fn the_lexical_binding_analysis_polls_for_a_stop() {
+    let script = nested_let_loops(1000);
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let base = ledger.used_bytes();
+    use super::fast::{ANALYSES_DONE, ANALYSIS_PASSES};
+    let mut interrupts = crate::vm::Interrupts::new();
+    // The stop is asked for once the analysis has begun its passes, so it's
+    // their poll that sees it.
+    interrupts.set_handler(Some(Box::new(|| ANALYSIS_PASSES.get() > 0)));
+    ANALYSIS_PASSES.set(0);
+    ANALYSES_DONE.set(0);
+    let (program, _, _) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+    assert!(matches!(
+        program,
+        Err(crate::ledger::AllocError::Interrupted)
+    ));
+    assert!(ANALYSIS_PASSES.get() >= 1);
+    assert_eq!(ANALYSES_DONE.get(), 0);
+    assert!(ledger.peak_bytes() > base);
+    assert_eq!(ledger.used_bytes(), base);
+}
+
+/// Making a long function's fast program polls for a stop at least every
+/// 256 instructions a pass goes through, and a short function's doesn't
+/// tick at all.
+#[test]
+fn making_a_fast_program_polls_in_proportion_to_the_code() {
+    let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
+    let compile = |body: &str, stop: bool| {
+        let polls = crate::tests::Shared::new(0usize);
+        let counted = polls.clone();
+        let mut interrupts = crate::vm::Interrupts::new();
+        interrupts.set_handler(Some(Box::new(move || {
+            counted.set(counted.get() + 1);
+            stop
+        })));
+        let script = format!("function f(x) {{ {body} return x; }}");
+        let (program, instructions, _) = compile_unrun(&script, "f", &ledger, &mut interrupts);
+        (program.map(drop), instructions, polls.get())
+    };
+    let long = "x += 1;".repeat(512);
+    let (stopped, instructions, polls) = compile(&long, true);
+    assert!(instructions > 3000, "{instructions}");
+    assert_eq!(stopped, Err(crate::ledger::AllocError::Interrupted));
+    assert_eq!(polls, 1);
+    // The stop that was asked for before is seen at the first count of 256.
+    assert_eq!(super::fast::PASS_STEPS.get(), 256);
+    let (made, _, polls) = compile(&long, false);
+    assert_eq!(made, Ok(()));
+    assert!(polls >= 1, "{polls}");
+    let (made, instructions, polls) = compile("x += 1;", false);
+    assert!(instructions < 256, "{instructions}");
+    assert_eq!((made, polls), (Ok(()), 0));
 }
 
 /// Where a binding may be uninitialized, reading or writing it still throws.

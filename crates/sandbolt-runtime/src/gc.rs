@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::heap::{Heap, HeapId};
-use crate::ledger::TrackedVec;
+use crate::ledger::{TrackedDeque, TrackedVec};
 use crate::object::{ObjectData, WeakEntries, WeakKey};
 use crate::realm::Runtime;
 use crate::value::*;
@@ -204,6 +204,14 @@ impl<T: Trace> Trace for TrackedVec<T> {
     }
 }
 
+impl<T: Trace> Trace for TrackedDeque<T> {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        for entry in self.iter() {
+            entry.trace(tracer);
+        }
+    }
+}
+
 impl<T: Trace, U: Trace> Trace for (T, U) {
     fn trace(&self, tracer: &Tracer<'_>) {
         self.0.trace(tracer);
@@ -309,6 +317,7 @@ impl Runtime {
             }
             self.vm.exception.trace(&tracer);
             self.vm.stack_capture.trace(&tracer);
+            self.vm.thrown_frames.trace(&tracer);
             self.realms.trace(&tracer);
             self.active_coroutines.trace(&tracer);
             self.job_queue.trace(&tracer);
@@ -432,6 +441,7 @@ impl Runtime {
             self.vm.interrupts.keep_panic(payload);
         }
 
+        let mut registrations = 0;
         for list in [weak_maps, finalizers, other_weak] {
             heap.objects
                 .sweep_linked_mut(&collecting, list, |object, objects| {
@@ -454,11 +464,14 @@ impl Runtime {
                                     entry.token = None;
                                 }
                             }
+                            registrations += registry.entries.len();
                         }
                         _ => {}
                     }
                 });
         }
+        // The registries that died took their entries with them.
+        heap.registrations = registrations;
         heap.shapes.sweep_live_mut(&collecting, |shape, shapes| {
             shape.retain_transitions(shapes)
         });
@@ -481,7 +494,9 @@ impl Runtime {
     }
 
     pub fn clear_kept_objects(&mut self) {
-        self.heap.kept_objects.clear();
+        if !self.heap.kept_objects.is_empty() {
+            self.heap.kept_objects.clear();
+        }
     }
 }
 

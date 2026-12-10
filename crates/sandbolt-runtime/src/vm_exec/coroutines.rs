@@ -5,7 +5,7 @@ use crate::builtins::promise_json_extras::{
     new_promise_capability, perform_promise_then, promise_resolve,
 };
 use crate::builtins::vm_internal::{AWAIT_FULFILLED, AWAIT_REJECTED};
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{TrackedBox, TrackedDeque, TrackedVec};
 use crate::object::{
     AsyncFunctionData, AsyncGeneratorData, GeneratorData, ObjectData, ObjectFlags, ObjectKind,
 };
@@ -44,12 +44,13 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
                 status: CoroStatus::Running,
                 initial_call: true,
                 capability: [Value::UNDEFINED; 3],
-                requests: TrackedVec::new(),
+                requests: TrackedDeque::new(),
             },
         )
     })?;
+    // The frame keeps the state alive while its owner and promise are made.
     ctx.runtime.vm.frames[index].coroutine = Some(id);
-    ctx.with_realm(frame.realm, |ctx| {
+    let made = ctx.with_realm(frame.realm, |ctx| {
         let prototype = match kind {
             FunctionKind::Async => ctx.realm().object_proto,
             FunctionKind::Generator | FunctionKind::AsyncGenerator => {
@@ -89,8 +90,14 @@ fn start(ctx: &mut ExecCtx<'_, '_>, index: usize, kind: FunctionKind) -> JsResul
             let capability = capability(ctx)?;
             state_mut(ctx, id).capability = capability;
         }
-        Ok(id)
-    })
+        Ok(())
+    });
+    // The frame runs the coroutine only once its owner and promise exist.
+    // Until then a failure throws to the caller, as a plain call's would.
+    if made.is_err() {
+        ctx.runtime.vm.frames[index].coroutine = None;
+    }
+    made.map(|()| id)
 }
 
 fn state<'a>(ctx: &'a ExecCtx<'_, '_>, id: CoroId) -> &'a CoroutineState {
@@ -356,7 +363,7 @@ fn resume(ctx: &mut ExecCtx<'_, '_>, id: CoroId, mode: u16, input: Value) -> JsR
     let result = (|| {
         if throw {
             ctx.throw_value(input, false);
-            ctx.runtime.vm.thrown_frames = super::capture_frames(ctx);
+            super::capture_frames(ctx);
             if !call::unwind(ctx, depth)? {
                 return Err(Abrupt::Thrown);
             }
@@ -459,7 +466,7 @@ fn enqueue<'s>(
 }
 
 fn drain(ctx: &mut ExecCtx<'_, '_>, id: CoroId) -> JsResult<()> {
-    while let Some(request) = state(ctx, id).requests.first().copied() {
+    while let Some(request) = state(ctx, id).requests.front().copied() {
         ctx.check_interrupt()?;
         match state(ctx, id).status {
             CoroStatus::Running | CoroStatus::Await | CoroStatus::AwaitReturn => return Ok(()),
@@ -532,7 +539,7 @@ fn complete_request(
             iterators::iterator_result(ctx, value, done)?
         };
         // Resolving the iterator result can run a then getter that queues another request.
-        state_mut(ctx, id).requests.remove(0);
+        state_mut(ctx, id).requests.pop_front();
         settle(ctx, capability, value, reject)
     })
 }

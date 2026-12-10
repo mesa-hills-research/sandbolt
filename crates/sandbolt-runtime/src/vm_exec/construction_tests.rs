@@ -526,8 +526,9 @@ fn constructions_count_their_ticks_while_interrupts_are_on() {
     assert!(super::fixed_ctor::TEMPLATE_HITS.get() > 500_000);
 }
 
-/// The polls the test above makes at ticks, as main's frames count them.
-const POLLS: u32 = 301_802;
+/// The polls the test above makes at ticks, as main's frames count them,
+/// with a tick for each argument `apply` reads from `arguments`.
+const POLLS: u32 = 302_702;
 
 /// Constructions that need a collection first build their objects after it.
 #[test]

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicUsize;
@@ -799,6 +800,137 @@ impl<T> Drop for TrackedVec<T> {
     }
 }
 
+/// A queue taken from the front whose buffer counts toward the heap cap, as
+/// a [`TrackedVec`]'s does.
+pub(crate) struct TrackedDeque<T> {
+    data: VecDeque<T>,
+    charge: Option<HeapLedger>,
+}
+
+impl<T> TrackedDeque<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            data: VecDeque::new(),
+            charge: None,
+        }
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+    pub(crate) fn capacity(&self) -> usize {
+        self.data.capacity()
+    }
+    pub(crate) fn front(&self) -> Option<&T> {
+        self.data.front()
+    }
+    pub(crate) fn pop_front(&mut self) -> Option<T> {
+        self.data.pop_front()
+    }
+    pub(crate) fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
+        self.data.iter()
+    }
+
+    /// Makes room for `additional` more items, growing as a [`TrackedVec`]
+    /// does.
+    pub(crate) fn try_reserve(
+        &mut self,
+        ledger: &HeapLedger,
+        additional: usize,
+    ) -> AllocResult<()> {
+        let required = self
+            .len()
+            .checked_add(additional)
+            .ok_or(AllocError::Limit)?;
+        if required <= self.capacity() {
+            return Ok(());
+        }
+        let target = required.max(self.capacity().saturating_mul(2)).max(4);
+        match self.grow(ledger, target) {
+            Err(AllocError::Limit) if target != required => {
+                let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+                let available = ceiling.saturating_sub(ledger.used_bytes());
+                let capacity = available
+                    .min(isize::MAX as usize)
+                    .checked_div(size_of::<T>())
+                    .unwrap_or(required);
+                self.grow(ledger, capacity.max(required))
+            }
+            result => result,
+        }
+    }
+
+    fn grow(&mut self, ledger: &HeapLedger, target: usize) -> AllocResult<()> {
+        if let Some(previous) = &self.charge {
+            assert!(previous.same_account(ledger), "mismatched heap ledger");
+        }
+        let old = self.capacity();
+        if target <= old {
+            return Ok(());
+        }
+        let bytes = target
+            .checked_mul(size_of::<T>())
+            .filter(|bytes| *bytes <= isize::MAX as usize)
+            .ok_or(AllocError::Limit)?;
+        ledger.charge(bytes, false)?;
+        let mut next = VecDeque::new();
+        if next.try_reserve_exact(target).is_err() {
+            ledger.release_bytes(bytes);
+            return Err(AllocError::Allocator);
+        }
+        debug_assert_eq!(next.capacity(), target);
+        next.append(&mut self.data);
+        self.data = next;
+        if self.charge.is_none() {
+            self.charge = Some(ledger.clone());
+        }
+        ledger.release_bytes(old * size_of::<T>());
+        Ok(())
+    }
+
+    pub(crate) fn push(&mut self, ledger: &HeapLedger, value: T) -> AllocResult<()> {
+        self.try_reserve(ledger, 1)?;
+        self.push_reserved(value);
+        Ok(())
+    }
+
+    pub(crate) fn push_reserved(&mut self, value: T) {
+        assert!(self.len() < self.capacity());
+        self.data.push_back(value);
+    }
+}
+
+impl<T> Default for TrackedDeque<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for TrackedDeque<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.data.fmt(f)
+    }
+}
+
+impl<T> std::ops::Index<usize> for TrackedDeque<T> {
+    type Output = T;
+    fn index(&self, index: usize) -> &T {
+        &self.data[index]
+    }
+}
+
+impl<T> Drop for TrackedDeque<T> {
+    fn drop(&mut self) {
+        if let Some(ledger) = &self.charge {
+            let bytes = self.capacity() * size_of::<T>();
+            drop(std::mem::take(&mut self.data));
+            ledger.release_bytes(bytes);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TrackedBox<T>(Box<[TrackedBoxInner<T>; 1]>);
 
@@ -1142,6 +1274,64 @@ mod tests {
         assert!(ledger.peak_bytes() <= ledger.limit_bytes() - ledger.reserve_bytes());
         ledger.release_bytes(held);
         assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn a_deque_charges_its_buffer_and_keeps_order_across_wraps() {
+        let ledger = HeapLedger::new(4096, 64).unwrap();
+        let base = ledger.used_bytes();
+        {
+            let mut queue = TrackedDeque::<u64>::new();
+            queue.try_reserve(&ledger, 8).unwrap();
+            assert_eq!(queue.capacity(), 8);
+            assert_eq!(ledger.used_bytes(), base + 64);
+            for value in 0..6 {
+                queue.push_reserved(value);
+            }
+            assert_eq!(queue.pop_front(), Some(0));
+            assert_eq!(queue.pop_front(), Some(1));
+            // These wrap around the end of the buffer.
+            for value in 6..10 {
+                queue.push_reserved(value);
+            }
+            assert_eq!(queue.len(), 8);
+            assert_eq!(ledger.used_bytes(), base + 64);
+            queue.push(&ledger, 10).unwrap();
+            assert_eq!(queue.capacity(), 16);
+            assert_eq!(ledger.used_bytes(), base + 128);
+            assert_eq!(ledger.peak_bytes(), base + 64 + 128);
+            assert_eq!(queue[0], 2);
+            assert!(queue.iter().copied().eq(2..11));
+            while queue.pop_front().is_some() {}
+            assert_eq!(ledger.used_bytes(), base + 128);
+        }
+        assert_eq!(ledger.used_bytes(), base);
+    }
+
+    #[test]
+    fn a_deque_grows_into_the_room_left_when_doubling_cannot_fit() {
+        let ledger = HeapLedger::new(1024, 32).unwrap();
+        let base = ledger.used_bytes();
+        let mut queue = TrackedDeque::<u64>::new();
+        queue.try_reserve(&ledger, 50).unwrap();
+        for value in 0..50 {
+            queue.push_reserved(value);
+        }
+        let before = ledger.used_bytes();
+        let capacity = (ledger.limit_bytes() - ledger.reserve_bytes() - before) / size_of::<u64>();
+        assert!((51..100).contains(&capacity));
+        queue.push(&ledger, 50).unwrap();
+        assert_eq!(queue.capacity(), capacity);
+        assert!(queue.iter().copied().eq(0..51));
+        assert_eq!(ledger.used_bytes(), base + capacity * size_of::<u64>());
+        ledger.fail_after(Some(0));
+        let full = queue.capacity() - queue.len();
+        assert_eq!(
+            queue.try_reserve(&ledger, full + 1),
+            Err(AllocError::Failpoint)
+        );
+        assert_eq!(queue.capacity(), capacity);
+        assert!(queue.iter().copied().eq(0..51));
     }
 
     #[test]

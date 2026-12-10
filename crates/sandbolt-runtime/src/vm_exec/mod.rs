@@ -36,7 +36,7 @@ use crate::builtins::{
     ARRAY_ITER_BASE, NUM_DATE_BASE, STRING_RE_BASE, coll_weak, core as core_builtins, num_date,
     string_re,
 };
-use crate::ledger::{TrackedBox, TrackedVec};
+use crate::ledger::{AllocError, TrackedBox, TrackedVec};
 use crate::object::{ErrorKind, JsObject, ObjectData, ObjectFlags, ObjectKind};
 use crate::ops::{call, compare, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
@@ -54,7 +54,10 @@ pub(crate) use load::Origin;
 pub(crate) use coroutines::resume_generator;
 pub(crate) use objects::brand_key;
 
-pub(crate) use stack::{capture_frames, capture_stop, capture_throw, native_stack, saved_frames};
+pub(crate) use stack::{
+    capture_frames, capture_stop, capture_throw, host_name, native_stack, saved_frames,
+    take_thrown_frames,
+};
 
 impl<'s> ExecCtx<'_, 's> {
     pub fn function_source(&mut self, function: Handle<'s>) -> JsResult<Option<Handle<'s>>> {
@@ -610,36 +613,45 @@ fn fast_math_minmax(a: Value, b: Value, max: bool) -> Option<Value> {
     }
 }
 
+/// Whether the function has a fast program, making one first. A function
+/// that can't have one runs raw. A stop that comes while it's made ends the
+/// call.
 #[inline]
-fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> bool {
+fn ensure_fast_program(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<bool> {
     let heap = &mut ctx.runtime.heap;
+    let interrupts = &mut ctx.runtime.vm.interrupts;
     let record = heap.bytecode.get(code).unwrap();
     let function = record.compiled.as_ref().unwrap();
     if function.fast.is_some() {
-        return true;
+        return Ok(true);
     }
     if !function.hoisted.is_empty() || heap.ledger.failpoint_armed() {
-        return false;
+        return Ok(false);
     }
     #[cfg(not(feature = "slot-tier"))]
-    let compiled = FastProgram::compile(&heap.ledger, function)
+    let compiled = FastProgram::compile(&heap.ledger, function, interrupts)
         .and_then(|prog| TrackedBox::new(&heap.ledger, prog));
     #[cfg(feature = "slot-tier")]
-    let compiled = FastProgram::compile(&heap.ledger, function).and_then(|mut prog| {
+    let compiled = FastProgram::compile(&heap.ledger, function, interrupts).and_then(|mut prog| {
         slot::attach(&heap.ledger, function, &record.constants, &mut prog);
         TrackedBox::new(&heap.ledger, prog)
     });
-    if let Ok(prog) = compiled {
-        heap.bytecode
-            .write(code)
-            .unwrap()
-            .compiled
-            .as_mut()
-            .unwrap()
-            .fast = Some(prog);
-        true
-    } else {
-        false
+    match compiled {
+        Ok(prog) => {
+            heap.bytecode
+                .write(code)
+                .unwrap()
+                .compiled
+                .as_mut()
+                .unwrap()
+                .fast = Some(prog);
+            Ok(true)
+        }
+        Err(AllocError::Interrupted) => {
+            ctx.take_exception();
+            Err(Abrupt::Interrupted)
+        }
+        Err(_) => Ok(false),
     }
 }
 
@@ -662,9 +674,10 @@ pub(crate) fn run_frame(
         let var_base = arg_base + frame.arg_slots as usize;
         let mut pc = frame.pc;
 
-        if !ensure_fast_program(ctx, code) {
+        if !ensure_fast_program(ctx, code)? {
             ctx.runtime.vm.stack.truncate(sp);
-            return run_raw_frame(ctx, index, code, entry_index);
+            let result = run_raw_frame(ctx, index, code)?;
+            return raw_result(ctx, index, entry_index, result);
         }
 
         let frame_limit = {
@@ -713,7 +726,7 @@ pub(crate) fn run_frame(
                 ctx.runtime.vm.stack.truncate(sp);
                 let result = run_raw_step(ctx, index, code, pc)?;
                 if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
-                    return Ok(result);
+                    return raw_result(ctx, index, entry_index, result);
                 }
                 pc = ctx.runtime.vm.frames[index].pc;
                 sp = ctx.runtime.vm.stack.len();
@@ -3727,10 +3740,32 @@ pub(crate) fn run_frame(
                         index += 1;
                         continue 'frames;
                     }
-                    BreakOutcome::Return(result) => return Ok(result),
+                    BreakOutcome::Return(result) => {
+                        return raw_result(ctx, index, entry_index, result);
+                    }
                 },
             }
         }
+    }
+}
+
+/// Passes on what a slow step at `index` gave. The driver completes a return
+/// only for the frame it stepped, at `entry_index`, so a frame this loop
+/// entered inline completes its own return here, and the driver goes on with
+/// its caller.
+fn raw_result(
+    ctx: &mut ExecCtx<'_, '_>,
+    index: usize,
+    entry_index: usize,
+    result: Option<Value>,
+) -> JsResult<Option<Value>> {
+    match result {
+        Some(value) if index != entry_index => {
+            let frame = ctx.runtime.vm.frames[index];
+            call::complete_return(ctx, frame, index, value)?;
+            Ok(None)
+        }
+        result => Ok(result),
     }
 }
 
@@ -3876,7 +3911,7 @@ fn handle_fast_break(
                     &mut vm.interrupts,
                 )
             });
-            if let Err(error @ crate::ledger::AllocError::Interrupted) = built {
+            if let Err(error @ AllocError::Interrupted) = built {
                 return Err(ctx.throw_alloc_error(error));
             }
             if let Ok(Some(id)) = built {
@@ -4703,12 +4738,7 @@ fn run_raw_step(
 }
 
 #[cold]
-fn run_raw_frame(
-    ctx: &mut ExecCtx<'_, '_>,
-    index: usize,
-    code: BcId,
-    _entry_index: usize,
-) -> JsResult<Option<Value>> {
+fn run_raw_frame(ctx: &mut ExecCtx<'_, '_>, index: usize, code: BcId) -> JsResult<Option<Value>> {
     let mut pc = ctx.runtime.vm.frames[index].pc;
     loop {
         let skipped = {
@@ -5606,6 +5636,7 @@ fn expand_array_like<'s>(
     let start = ctx.runtime.vm.stack.len();
     replace(ctx, 0, &[callee, this]);
     for n in 0..count {
+        ctx.tick_interrupt(1)?;
         let value = ctx.with_scope(|ctx| {
             let arg_array = ctx.root(raw)?;
             let key = load::index_key(ctx, n as u64)?;

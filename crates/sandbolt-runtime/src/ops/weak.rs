@@ -224,10 +224,10 @@ pub fn weak_ref_deref<'s>(ctx: &mut ExecCtx<'_, 's>, reference: Handle<'s>) -> J
 }
 
 fn keep_during_job(ctx: &mut ExecCtx<'_, '_>, key: WeakKey) -> JsResult<()> {
-    if ctx.heap().kept_objects.contains(&key) {
+    if ctx.heap().kept_objects.get(key).is_some() {
         return Ok(());
     }
-    ctx.allocate(|runtime| runtime.heap.kept_objects.push(&runtime.heap.ledger, key))
+    ctx.allocate(|runtime| runtime.heap.kept_objects.insert(&runtime.heap.ledger, key))
 }
 
 pub(crate) fn require_weak_key<'s>(
@@ -323,7 +323,9 @@ pub fn finalization_register<'s>(
                 held,
                 token,
             },
-        )
+        )?;
+        heap.registrations += 1;
+        Ok(())
     })
 }
 
@@ -334,13 +336,16 @@ pub fn finalization_unregister<'s>(
 ) -> JsResult<bool> {
     let id = require_registry(ctx, registry)?;
     let token = require_weak_key(ctx, token)?;
-    let object = ctx.runtime.heap.objects.write(id).unwrap();
-    let ObjectData::FinalizationRegistry(registry) = &mut object.data else {
+    let heap = &mut ctx.runtime.heap;
+    let ObjectData::FinalizationRegistry(registry) = &mut heap.objects.write(id).unwrap().data
+    else {
         unreachable!()
     };
     let before = registry.entries.len();
     registry.entries.retain(|entry| entry.token != Some(token));
-    Ok(before != registry.entries.len())
+    let removed = before - registry.entries.len();
+    heap.registrations -= removed;
+    Ok(removed != 0)
 }
 
 fn require_registry<'s>(ctx: &mut ExecCtx<'_, 's>, registry: Handle<'s>) -> JsResult<ObjId> {

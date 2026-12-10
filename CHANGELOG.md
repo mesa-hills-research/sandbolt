@@ -35,6 +35,8 @@
 - The first rejected promise that nothing handled when the jobs run dry fails the call that ran them as `EngineError::Thrown`, and later ones in the same call are dropped. A rejection the host reads from a promise it awaits counts as handled. `EngineBuilder::report_unhandled_rejections(false)` lets such rejections pass, for a host that tracks them itself.
 - Running out of memory ends the call with `EngineError::OutOfMemory`, as an interrupt ends it, so a script can no longer catch the error and carry on. `EngineBuilder::catchable_out_of_memory(true)` keeps the catchable `InternalError: out of memory`.
 - `Atomics.notify` wakes an `Atomics.waitAsync` whose timeout has passed until its engine next runs jobs, since the timeout's job hasn't run yet. Each engine judges its own timeouts, as engines sharing a buffer may read different clocks.
+- A thrown value that isn't an `Error` carries the innermost 64 frames in `Exception::frames`, where it carried every frame. An `Error` still carries as many as `Error.stackTraceLimit` keeps.
+- File and function names in a `Frame` are cut to 1024 UTF-16 units.
 
 ### Fixes
 
@@ -42,6 +44,7 @@
 - Evaluating a module under a name the engine already holds returns `EngineError::Failed` and runs nothing, and imports of the name keep giving the first module. It used to return success with the first module in place, so a second unnamed module, changed source or a fix for a module that threw never ran. A module that fails to parse or link leaves its name free, and the modules that attempt loaded are dropped with it, so the loader supplies them again.
 - The loader supplies each module once per engine. It used to be asked for a module's source again for every module that imported it.
 - An async function that throws, a throw inside a `.then` callback and `Promise.reject` with no handler fail the call. They used to return success, so a script's error was lost.
+- A throw records at most 64 frames, each a code position and a name, and makes text of them only for an error that reaches the host. Every throw used to copy all active frames with their function names into memory the heap cap didn't count, so a deep throw from a function with a long name could take gigabytes, and a throw caught deep in the stack took time in proportion to the depth.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 - Rounding to days relative to a `ZonedDateTime` panicked with a division by zero when one of the two whole-day results it rounded between fell in a calendar day the time zone skipped, such as 2011-12-30 in `Pacific/Apia`, and resolved onto the other, which wasn't the end. It throws `RangeError` now, as [Open edge cases](docs/differences.md#open-edge-cases) explains.
 

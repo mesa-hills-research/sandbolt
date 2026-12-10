@@ -80,9 +80,10 @@ impl Default for EngineLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Frame {
-    /// The script or module name.
+    /// The script or module name. A longer one is cut to its first 1024
+    /// UTF-16 units, without splitting a character.
     pub file: String,
-    /// The function's name.
+    /// The function's name, cut as `file` is.
     pub function: String,
     /// The source line.
     pub line: u32,
