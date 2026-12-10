@@ -60,9 +60,13 @@ if command -v gpg >/dev/null; then
     # gpg exits 2 when some old keys in the file don't import, and the
     # signature check below is what counts.
     gpg --homedir "$keyring" --batch --quiet --import "$dir/downloads/swift-keys.asc" 2>/dev/null || true
-    signer=$(gpg --homedir "$keyring" --batch --status-fd 1 --verify "$tarball.sig" "$tarball" 2>/dev/null |
-        awk '$2 == "VALIDSIG" { print $NF }') || true
-    if [ "$signer" != "$swift_key" ]; then
+    # The check passes only when gpg accepts the signature and the key that
+    # made it is the pinned one.
+    verified=1
+    report=$(gpg --homedir "$keyring" --batch --status-fd 1 --verify "$tarball.sig" "$tarball" 2>/dev/null) ||
+        verified=0
+    signer=$(awk '$2 == "VALIDSIG" { print $NF }' <<<"$report")
+    if [ "$verified" -ne 1 ] || [ "$signer" != "$swift_key" ]; then
         say "$tarball has no good signature by $swift_key"
         exit 1
     fi
@@ -91,12 +95,15 @@ export PATH=$toolchain/usr/bin:$PATH
 swift --version
 
 # Fuzzilli at the pinned commit, with the profile and the pinned packages.
+# A checkout this script made holds .git/sandbolt-setup, which git clean
+# leaves alone, and only such a checkout gets reset and cleaned.
 src=$dir/fuzzilli
 if [ ! -e "$src" ]; then
     git init -q "$src"
     git -C "$src" remote add origin "$fuzzilli_url"
-elif [ ! -d "$src/.git" ] || [ "$(git -C "$src" remote get-url origin 2>/dev/null)" != "$fuzzilli_url" ]; then
-    say "$src exists and isn't a checkout of $fuzzilli_url. Move it away first."
+    touch "$src/.git/sandbolt-setup"
+elif [ ! -f "$src/.git/sandbolt-setup" ]; then
+    say "$src exists and wasn't made by setup.sh. Move it away first."
     exit 1
 fi
 if ! git -C "$src" cat-file -e "$fuzzilli_commit^{commit}" 2>/dev/null; then
