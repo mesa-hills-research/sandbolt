@@ -2637,8 +2637,7 @@ mod tests {
         let mut failures = Vec::new();
         for data in inputs(3000) {
             let source = program(&data);
-            let options = sandbolt::EvalOptions::default();
-            if let Err(error) = sandbolt::CompiledScript::compile(&source, options) {
+            if let Err(error) = sandbolt::Script::compile(source.as_str()) {
                 let line = match &error {
                     sandbolt::EngineError::Thrown(exception) => {
                         exception.frames.first().map_or(0, |frame| frame.line)

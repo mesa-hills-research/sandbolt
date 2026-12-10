@@ -2,27 +2,31 @@
 //!
 //! The input is split at every `0xFF` byte, and each piece becomes one call
 //! on a small world of up to three engines and the values that outlive a
-//! scope: persistents, stored values, promise resolvers, heap charges and
-//! compiled scripts. Those are shared across engines on purpose, so a value
-//! from one engine is often handed to another, which must refuse it with an
-//! error. A careless embedder is simulated too. After a call fails, the
-//! next one sometimes runs without taking the pending exception.
+//! call: persistents, stored values, promise resolvers, heap charges, and
+//! compiled scripts and modules. Those are shared across engines on
+//! purpose, so a value from one engine is often handed to another, which
+//! must refuse it with an error. A careless embedder is simulated too.
+//! After a call fails, the next one sometimes runs without taking the
+//! pending exception.
 //!
 //! Every call is a method of [`World`] listed in [`World::step`], and every
 //! call inside a scope is listed in [`ScopeCalls::step`], so the lists follow
-//! the API by editing one match each. Two calls the API documents as panics
+//! the API by editing one match each. `SANDBOLT_FUZZ_VERBOSE` prints the
+//! number of each call as it starts. Two calls the API documents as panics
 //! are never made: merging heap charges of different engines, and polling
 //! a promise future after it returned `Ready`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arbitrary::{Arbitrary, Unstructured};
 use sandbolt::{
-    Clock, CompiledScript, Engine, EvalOptions, FixedClock, Handle, HeapCharge, HostData,
-    JsResult, ModuleExports, ModuleLoader, ModuleRequest, Persistent, PromiseResolver,
-    PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule, Tracer, TypedArrayKind,
+    ClassBuilder, Clock, ConsoleLevel, Engine, EngineError, FixedClock, Handle, HeapCharge,
+    HostData, JsResult, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
+    PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script, Source, Stored, Tracer,
+    TypedArrayKind,
 };
 
 /// The byte that separates calls in the input.
@@ -83,6 +87,7 @@ const HEAPS: &[usize] = &[
     (1 << 20) - 1,
 ];
 const STACKS: &[usize] = &[256 << 10, 0, 1, 1024, 16 << 10, 64 << 10, 512 << 10];
+const DEADLINES: &[u64] = &[0, 1, 5, 50, 200];
 const ZONES: &[&str] = &[
     "UTC",
     "America/New_York",
@@ -123,6 +128,7 @@ const NAMES: &[&str] = &[
     "host_call",
     "\u{1F600}",
 ];
+const MODULE_NAMES: &[&str] = &["main.js", "m:a", "m:host", "", "main.js", "m:deep-0", "\u{0}"];
 const INDICES: &[u32] = &[0, 1, 7, 255, 65535, 1 << 31, u32::MAX - 1, u32::MAX];
 const NUMBERS: &[f64] = &[
     0.0,
@@ -166,8 +172,8 @@ const KINDS: &[TypedArrayKind] = &[
     TypedArrayKind::BigUint64,
 ];
 
-/// Scripts that end by themselves. Several use the host functions that
-/// [`install_host_functions`] defines, which may be missing.
+/// Scripts that end by themselves. Several use the host functions and
+/// classes that [`install_host`] defines, which may be missing.
 const SCRIPTS: &[&str] = &[
     "1 + 1",
     "globalThis.x = {a: [1, 2, 3], b: 'str', c: new Uint8Array(8), d: new ArrayBuffer(8, {maxByteLength: 64})}",
@@ -176,19 +182,21 @@ const SCRIPTS: &[&str] = &[
     "globalThis.p = host_promise(1); p.then((v) => { globalThis.r = v; })",
     "host_charge(1 << 20)",
     "for (let i = 0; i < 64; i++) host_charge(1 << 16)",
-    "globalThis.h = host_object({x: [1, 2]}); new Array(1e4).fill({}); host_load(h)",
+    "globalThis.h = host_object({x: [1, 2]}); new Array(1e4).fill({}); h.size + new Holder()",
     "var b = new ArrayBuffer(16, {maxByteLength: 64}); var u = new Uint8Array(b); host_poke(u); b.resize(0); host_poke(u); host_bytes(b)",
     "var b = new ArrayBuffer(8); var c = b.transfer(); host_bytes(b); host_bytes(c)",
     "host_keys(new Proxy({}, {ownKeys() { return ['a', 'b', 'a']; }}))",
     "host_throw(new Error('x'))",
     "host_utf16('a\\uD800b')",
-    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)",
+    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 1, 5)",
     "new Date().toISOString() + Temporal.Now.instant() + performance.now() + Date.now()",
     "new Intl.DateTimeFormat().format(0) + new Intl.NumberFormat().format(1e21)",
     "import('m:a').then((m) => { globalThis.m = m; })",
-    "import('m:synthetic').then((m) => m.add(1, 2))",
+    "import('m:host').then((m) => m.add(1, 2))",
     "import('m:missing').catch((e) => e)",
     "import('m:json', {with: {type: 'json'}})",
+    "Promise.reject(new Error('unhandled'))",
+    "(async () => { throw 1; })()",
     "host_define(globalThis, 'g', () => host_call(() => 1)); g",
     "host_with_scope(() => [1, 2, 3])",
     "new Promise((r) => r(host_promise(2))).then(() => host_state())",
@@ -196,6 +204,12 @@ const SCRIPTS: &[&str] = &[
     "host_typed(9, new SharedArrayBuffer(16), 8, 1)",
     "host_vec([1, 2, {valueOf() { return 3; }}])",
     "host_vec({length: 2 ** 32 - 1})",
+    "add(1, 2) + add('1', {})",
+    "half(7)",
+    "let c = new Counter(40); c.add(2); c.value = 'x'; c.value",
+    "Counter.prototype.add.call({}, 1)",
+    "class Sub extends Counter { constructor() { super(1); } } new Sub().add(1)",
+    "Object.setPrototypeOf(new Counter(1), null); new Counter(2 ** 31).add(2 ** 31)",
     "JSON.stringify(host_object(globalThis))",
     "(async () => { for await (const v of [host_promise(3)]) {} })()",
     "queueMicrotask(() => host_call(() => { throw 1; }))",
@@ -205,14 +219,16 @@ const SCRIPTS: &[&str] = &[
     "host_construct(class { constructor(a) { this.a = a; } }, 1)",
     "host_construct(host_call)",
     "Error.stackTraceLimit = 1e9; new Error('deep').stack",
-    "Math.random() + crypto?.getRandomValues?.(new Uint8Array(4))",
+    "console.log('a', Symbol('b'), {toString() { throw 1; }})",
+    "console.warn('x'.repeat(1 << 16)); console.error(); console.debug(1n)",
     "var o = {}; for (let i = 0; i < 1000; i++) o['k' + i] = i; host_keys(o)",
-    "host_get(globalThis, 'x')",
     "host_check(); 1",
     "print?.('x')",
+    "function area(w, h) { return w * h; } globalThis.area = area",
 ];
 
-/// Scripts that run until something stops them.
+/// Scripts that run until something stops them, or that wait on the
+/// engine's clock, which may stand still.
 const ENDLESS: &[&str] = &[
     "for (;;) {}",
     "for (;;) host_check()",
@@ -220,26 +236,32 @@ const ENDLESS: &[&str] = &[
     "for (;;) host_call(() => 1)",
     "let s = ''; for (;;) s += 'x'",
     "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)",
+    "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)",
     "(async () => { for (;;) await null; })()",
     "for (;;) { try { host_throw(1); } catch {} }",
-    "/(a*)*b/.exec('a'.repeat(40))",
+    "for (;;) console.log('x')",
     "for (;;) JSON.parse('[' + '1,'.repeat(1000) + '1]')",
+    "for (;;) new Counter(1).add(1)",
 ];
 
-/// Module sources, run with the module flag.
+/// Module sources.
 const MODULES: &[&str] = &[
-    "import { add, version } from 'm:synthetic'; globalThis.out = add(2, 3) + version;",
-    "import data from 'm:json' with { type: 'json' }; globalThis.out = data;",
-    "import * as a from 'm:a'; globalThis.out = a;",
+    "import { add, version } from 'm:host'; export const out = add(2, 3) + version;",
+    "import data from 'm:json' with { type: 'json' }; export default data;",
+    "import * as a from 'm:a'; export { a };",
     "export * from 'm:deep-0';",
     "await host_promise(1); export const x = 1;",
     "import 'm:self';",
-    "import text from 'm:text' with { type: 'text' }; text.length",
-    "import bytes from 'm:bytes' with { type: 'bytes' }; bytes.byteLength",
-    "import.meta.url + import.meta.extra",
-    "import { nope } from 'm:synthetic';",
+    "import text from 'm:text' with { type: 'text' }; export const n = text.length;",
+    "import bytes from 'm:bytes' with { type: 'bytes' }; export const n = bytes.byteLength;",
+    "export const url = import.meta.url + import.meta.extra;",
+    "import { nope } from 'm:host';",
     "import 'm:throws';",
     "export default await import('m:a');",
+    "import source s from 'm:source'; export { s };",
+    "import './relative.js'; import '../up.js';",
+    "await new Promise(() => {});",
+    "export const p = Promise.reject(1);",
 ];
 
 /// Everything the calls keep between scopes.
@@ -251,7 +273,11 @@ struct Kept {
     resolvers: Vec<PromiseResolver>,
     /// Each with the engine slot it came from, so merges stay within one.
     charges: Vec<(usize, HeapCharge)>,
-    scripts: Vec<CompiledScript>,
+    scripts: Vec<Script>,
+    modules: Vec<Module>,
+    /// Whether each engine slot's clock stands still, as every custom
+    /// clock here does, so that a deadline there never comes.
+    still_clocks: [bool; MAX_ENGINES],
 }
 
 #[derive(Default)]
@@ -271,18 +297,20 @@ impl World {
             let name = pick(u, &crate::planted::GLOBALS);
             return self.with_engine(u, |engine, _| {
                 let _ = crate::planted::install(engine);
-                let _ = engine.eval(&format!("{name}()"), EvalOptions::default());
+                let _ = engine.run(format!("{name}()"));
             });
         }
-        match below(u, 30) {
+        let call = below(u, 33);
+        if crate::verbose() {
+            eprintln!("api call {call}");
+        }
+        match call {
             0 => self.new_engine(u),
             1 => self.drop_engine(u),
             2..=4 => self.eval(u),
             5 => self.eval_module(u),
-            6 => self.with_engine(u, |engine, _| {
-                let _ = engine.run_jobs();
-            }),
-            7 => self.with_engine(u, |engine, _| engine.collect_garbage()),
+            6 => self.with_engine(u, |engine, _| drop(engine.run_jobs())),
+            7 => self.with_engine(u, |engine, _| drop(engine.collect_garbage())),
             8 => self.interrupt_before(u),
             9 => self.interrupt_during(u),
             10 => self.with_engine(u, |engine, _| engine.clear_interrupt()),
@@ -291,54 +319,85 @@ impl World {
             13 => self.time_zone(u),
             14 => self.locale(u),
             15 => self.with_engine(u, |engine, u| engine.set_can_block(chance(u, 50))),
-            16 => self.with_engine(u, |engine, _| engine.set_module_loader(Arc::new(Loader))),
-            17 => self.with_engine(u, |engine, _| {
-                let _ = engine.scope(install_host_functions);
-            }),
+            16 => self.with_engine(u, |engine, _| engine.set_module_loader(Loader)),
+            17 => self.with_engine(u, |engine, _| drop(install_host(engine))),
             18 => self.compile(u),
-            19 => self.execute(u),
+            19 => self.run_compiled(u),
             20..=23 => self.scope(u),
             24 => self.await_promise(u),
             25 => self.change_charge(u),
             26 => self.settle_from_thread(u),
             27 => self.forget(u),
-            28 => self.host_bridge(u),
+            28 => self.deadline(u),
+            29 => self.call(u),
+            30 => self.with_engine(u, |engine, u| {
+                if chance(u, 50) {
+                    engine.set_random_seed(u64::arbitrary(u).unwrap_or(0));
+                } else {
+                    let mut next = u64::arbitrary(u).unwrap_or(0);
+                    engine.set_random(move || {
+                        next = next.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        next
+                    });
+                }
+                let _ = engine.eval::<f64>("Math.random()");
+            }),
+            31 => self.define_functions(u),
             _ => self.with_engine(u, |engine, u| {
                 engine.set_state(Counter(0));
                 let _ = (engine.heap_used(), engine.heap_limit(), engine.out_of_memory_count());
                 let _ = (engine.has_pending_async_waits(), engine.can_block());
                 if chance(u, 30) {
-                    let _ = engine.call_global("host_call", "1");
+                    let _ = engine.eval_to_string("host_state(), typeof console");
                 }
             }),
         }
     }
 
-    /// An engine with limits from the input, in a free slot or in place of
-    /// an old one.
+    /// An engine with limits and settings from the input, in a free slot or
+    /// in place of an old one.
     fn new_engine(&mut self, u: &mut Unstructured) {
         let mut builder = Engine::builder()
             .heap_limit(pick(u, HEAPS))
             .stack_limit(pick(u, STACKS))
-            .random_seed(u64::arbitrary(u).unwrap_or(0));
+            .catchable_out_of_memory(chance(u, 50))
+            .auto_jobs(!chance(u, 25))
+            .report_unhandled_rejections(!chance(u, 25));
+        if chance(u, 50) {
+            builder = builder.random_seed(u64::arbitrary(u).unwrap_or(0));
+        }
         if chance(u, 30) {
             builder = builder.time_zone(pick(u, ZONES));
         }
         if chance(u, 30) {
             builder = builder.locale(pick(u, LOCALES));
         }
-        if chance(u, 30) {
+        let still_clock = chance(u, 30);
+        if still_clock {
             builder = builder.clock(clock(u));
+        }
+        if chance(u, 60) {
+            let lines = Arc::new(AtomicU64::new(0));
+            builder = builder.console(move |level: ConsoleLevel, line: &str| {
+                let _ = (level.name(), line.len());
+                lines.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        if chance(u, 40) {
+            builder = builder.module_loader(Loader);
         }
         let Ok(engine) = builder.build() else {
             return;
         };
-        if self.engines.len() < MAX_ENGINES {
+        let slot = if self.engines.len() < MAX_ENGINES {
             self.engines.push(Some(engine));
+            self.engines.len() - 1
         } else {
             let slot = below(u, self.engines.len());
             self.engines[slot] = Some(engine);
-        }
+            slot
+        };
+        self.kept.still_clocks[slot] = still_clock;
     }
 
     fn drop_engine(&mut self, u: &mut Unstructured) {
@@ -349,12 +408,13 @@ impl World {
     }
 
     /// Runs `call` on an engine the input picks, making a default one if
-    /// there is none. The engine is taken out of its slot meanwhile, so the
-    /// call may use the kept values.
+    /// there is none.
     fn with_engine(&mut self, u: &mut Unstructured, call: impl FnOnce(&mut Engine, &mut Unstructured)) {
         self.with_engine_kept(u, |engine, _, _, u| call(engine, u));
     }
 
+    /// Like [`Self::with_engine`], with the engine's slot and the kept
+    /// values. The engine is out of its slot meanwhile.
     fn with_engine_kept(
         &mut self,
         u: &mut Unstructured,
@@ -366,14 +426,16 @@ impl World {
             let Ok(engine) = Engine::builder().heap_limit(16 << 20).random_seed(1).build() else {
                 return;
             };
-            if self.engines.len() < MAX_ENGINES {
+            let slot = if self.engines.len() < MAX_ENGINES {
                 self.engines.push(Some(engine));
                 self.engines.len() - 1
             } else {
                 let slot = below(u, self.engines.len());
                 self.engines[slot] = Some(engine);
                 slot
-            }
+            };
+            self.kept.still_clocks[slot] = false;
+            slot
         } else {
             live[below(u, live.len())]
         };
@@ -385,39 +447,53 @@ impl World {
     }
 
     fn eval(&mut self, u: &mut Unstructured) {
-        self.with_engine(u, |engine, u| {
-            let source = pick(u, SCRIPTS);
-            let options = EvalOptions::default()
-                .with_filename("api.js")
-                .with_strict(chance(u, 20))
-                .with_annex_b(!chance(u, 10));
-            match below(u, 3) {
-                0 => {
-                    let _ = engine.eval(source, options);
-                }
-                1 => {
-                    let _ = engine.eval_to_string(source, options);
-                }
+        self.with_engine_kept(u, |engine, slot, kept, u| {
+            let mut source = Source::new(pick(u, SCRIPTS));
+            if chance(u, 30) {
+                source = source
+                    .name(pick(u, NAMES))
+                    .strict(chance(u, 30))
+                    .annex_b(!chance(u, 10));
+            }
+            if chance(u, 15) {
+                source = source.max_bytes(pick(u, &[0, 1, 16, 4096, usize::MAX]));
+            }
+            match below(u, 8) {
+                0 => drop(engine.run(source)),
+                1 => drop(engine.eval_to_string(&source)),
+                2 => drop(engine.eval::<f64>(source)),
+                3 => drop(engine.eval::<String>(source)),
+                4 => drop(engine.eval::<Vec<f64>>(source)),
+                5 => drop(engine.eval::<Option<u32>>(source)),
+                6 => drop(engine.eval::<()>(source)),
                 _ => {
-                    let _ = engine.eval_with(source, options, |scope, value| {
+                    let result = engine.eval_with(source, |scope, value| {
                         let _ = scope.to_string(value);
-                        let _ = scope.from_js::<Vec<f64>>(value);
                         scope.persist(value)
                     });
+                    if let Ok(persistent) = result {
+                        keep(&mut kept.persistents, (slot, persistent), u);
+                    }
                 }
-            }
-            if chance(u, 50) {
-                let _ = engine.run_jobs();
             }
         });
     }
 
     fn eval_module(&mut self, u: &mut Unstructured) {
-        self.with_engine(u, |engine, u| {
+        self.with_engine_kept(u, |engine, slot, kept, u| {
+            let name = pick(u, MODULE_NAMES);
             let source = pick(u, MODULES);
-            let options = EvalOptions::default().with_filename("main.mjs").with_module(true);
-            let _ = engine.eval(source, options);
-            let _ = engine.run_jobs();
+            if chance(u, 50) {
+                let _ = engine.eval_module(name, source);
+            } else {
+                let result = engine.eval_module_with(name, source, |scope, exports| {
+                    let _ = scope.own_keys(exports)?;
+                    scope.persist(exports)
+                });
+                if let Ok(persistent) = result {
+                    keep(&mut kept.persistents, (slot, persistent), u);
+                }
+            }
         });
     }
 
@@ -425,7 +501,7 @@ impl World {
         self.with_engine(u, |engine, u| {
             engine.interrupt_handle().interrupt();
             if chance(u, 70) {
-                let _ = engine.eval(pick(u, SCRIPTS), EvalOptions::default());
+                let _ = engine.run(pick(u, SCRIPTS));
             }
             if chance(u, 50) {
                 let _ = engine.scope(|scope| scope.check_interrupt());
@@ -434,55 +510,78 @@ impl World {
     }
 
     /// Starts a script that never ends by itself and stops it from another
-    /// thread. An engine that ignores the stop hangs, which libFuzzer's
-    /// `-timeout` reports.
+    /// thread or by a deadline. An engine that ignores both hangs, which
+    /// libFuzzer's `-timeout` reports.
     fn interrupt_during(&mut self, u: &mut Unstructured) {
-        self.with_engine(u, |engine, u| {
+        self.with_engine_kept(u, |engine, slot, kept, u| {
             engine.clear_interrupt();
-            let handle = engine.interrupt_handle();
             let delay = Duration::from_micros(u64::from(u8::arbitrary(u).unwrap_or(0)) * 20);
-            let stopper = std::thread::spawn(move || {
-                std::thread::sleep(delay);
-                handle.interrupt();
-            });
+            // Under a clock that stands still a deadline never comes, as
+            // `Engine::set_deadline` says, so only a thread can stop it.
+            let by_deadline = !kept.still_clocks[slot] && chance(u, 40);
+            let stopper = if by_deadline {
+                engine.set_deadline(delay);
+                None
+            } else {
+                // A deadline far off, in case the stop from the thread is
+                // missed, would hide that bug, so there is none.
+                engine.clear_deadline();
+                let handle = engine.interrupt_handle();
+                Some(std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    handle.interrupt();
+                }))
+            };
             let source = pick(u, ENDLESS);
-            let _ = engine.eval(source, EvalOptions::default());
-            let _ = engine.run_jobs();
-            let _ = stopper.join();
+            let _ = engine.run(source);
+            if let Some(stopper) = stopper {
+                let _ = stopper.join();
+            }
             if chance(u, 70) {
                 engine.clear_interrupt();
+                engine.clear_deadline();
             }
         });
     }
 
     fn interrupt_handler(&mut self, u: &mut Unstructured) {
         self.with_engine(u, |engine, u| {
-            let handler: Option<sandbolt::InterruptHandler> = match below(u, 3) {
-                0 => None,
-                1 => Some(Box::new(|| false)),
+            match below(u, 3) {
+                0 => engine.clear_interrupt_handler(),
+                1 => engine.set_interrupt_handler(|| false),
                 _ => {
                     let mut calls = 0u32;
                     let limit = u32::from(u8::arbitrary(u).unwrap_or(0));
-                    Some(Box::new(move || {
+                    engine.set_interrupt_handler(move || {
                         calls += 1;
                         calls > limit
-                    }))
+                    });
                 }
-            };
-            engine.set_interrupt_handler(handler);
+            }
             if chance(u, 60) {
-                let _ = engine.eval(pick(u, SCRIPTS), EvalOptions::default());
+                let _ = engine.run(pick(u, SCRIPTS));
+            }
+        });
+    }
+
+    fn deadline(&mut self, u: &mut Unstructured) {
+        self.with_engine(u, |engine, u| {
+            if chance(u, 30) {
+                engine.clear_deadline();
+            } else {
+                engine.set_deadline(Duration::from_millis(pick(u, DEADLINES)));
+            }
+            if chance(u, 60) {
+                let _ = engine.run(pick(u, SCRIPTS));
             }
         });
     }
 
     fn set_clock(&mut self, u: &mut Unstructured) {
-        self.with_engine(u, |engine, u| {
+        self.with_engine_kept(u, |engine, slot, kept, u| {
             engine.set_clock(clock(u));
-            let _ = engine.eval(
-                "[Date.now(), performance.now(), Temporal.Now.instant().epochNanoseconds]",
-                EvalOptions::default(),
-            );
+            kept.still_clocks[slot] = true;
+            let _ = engine.run("[Date.now(), performance.now(), Temporal.Now.instant().epochNanoseconds]");
         });
     }
 
@@ -493,10 +592,7 @@ impl World {
             } else {
                 let _ = engine.set_time_zone(pick(u, ZONES));
             }
-            let _ = engine.eval(
-                "new Date(2020, 2, 8, 2, 30).toString() + Temporal.Now.zonedDateTimeISO()",
-                EvalOptions::default(),
-            );
+            let _ = engine.run("new Date(2020, 2, 8, 2, 30).toString() + Temporal.Now.zonedDateTimeISO()");
         });
     }
 
@@ -507,53 +603,62 @@ impl World {
             } else {
                 let _ = engine.set_locale(pick(u, LOCALES));
             }
-            let _ = engine.eval(
+            let _ = engine.run(
                 "new Intl.Collator().compare('a', 'b') + (1e6).toLocaleString() + new Date(0).toLocaleString()",
-                EvalOptions::default(),
             );
         });
     }
 
     fn compile(&mut self, u: &mut Unstructured) {
-        let module = chance(u, 30);
-        let source = if module { pick(u, MODULES) } else { pick(u, SCRIPTS) };
-        let options = EvalOptions::default().with_module(module);
-        if let Ok(script) = CompiledScript::compile(source, options) {
-            keep(&mut self.kept.scripts, script, u);
+        if chance(u, 30) {
+            if let Ok(module) = Module::compile(pick(u, MODULE_NAMES), pick(u, MODULES)) {
+                keep(&mut self.kept.modules, module, u);
+            }
+        } else {
+            let mut source = Source::new(pick(u, SCRIPTS));
+            if chance(u, 20) {
+                source = source.max_bytes(pick(u, &[0, 1, 16, 4096]));
+            }
+            if let Ok(script) = Script::compile(source) {
+                keep(&mut self.kept.scripts, script, u);
+            }
         }
     }
 
-    /// Runs a compiled script in an engine other than the one it may have
-    /// run in before.
-    fn execute(&mut self, u: &mut Unstructured) {
-        if self.kept.scripts.is_empty() {
+    /// Runs a compiled script or module in an engine other than the one it
+    /// may have run in before.
+    fn run_compiled(&mut self, u: &mut Unstructured) {
+        if self.kept.scripts.is_empty() && self.kept.modules.is_empty() {
             return self.compile(u);
         }
         self.with_engine_kept(u, |engine, slot, kept, u| {
-            let script = kept.scripts[below(u, kept.scripts.len())].clone();
-            if chance(u, 50) {
-                let _ = engine.execute(&script);
+            let use_module = !kept.modules.is_empty() && (kept.scripts.is_empty() || chance(u, 40));
+            let result = if use_module {
+                let module = kept.modules[below(u, kept.modules.len())].clone();
+                engine.eval_with(&module, |scope, exports| scope.persist(exports))
             } else {
-                let result = engine.execute_with(&script, |scope, value| scope.persist(value));
-                if let Ok(persistent) = result {
-                    keep(&mut kept.persistents, (slot, persistent), u);
+                let script = kept.scripts[below(u, kept.scripts.len())].clone();
+                if chance(u, 50) {
+                    engine.run(&script).and_then(|()| engine.eval_with("0", |scope, value| scope.persist(value)))
+                } else {
+                    engine.eval_with(&script, |scope, value| scope.persist(value))
                 }
+            };
+            if let Ok(persistent) = result {
+                keep(&mut kept.persistents, (slot, persistent), u);
             }
-            let _ = engine.run_jobs();
         });
     }
 
     fn scope(&mut self, u: &mut Unstructured) {
         self.with_engine_kept(u, |engine, slot, kept, u| {
             let _ = engine.scope(|scope| ScopeCalls::new(scope, slot, kept)?.run(u, 0));
-            if chance(u, 30) {
-                let _ = engine.run_jobs();
-            }
         });
     }
 
     /// Polls a future for a kept promise a few times, perhaps in an engine
-    /// the promise doesn't belong to, then drops it.
+    /// the promise doesn't belong to, then drops it. Waiting outright could
+    /// block for good on a promise nothing settles.
     fn await_promise(&mut self, u: &mut Unstructured) {
         self.with_engine_kept(u, |engine, _, kept, u| {
             if kept.persistents.is_empty() {
@@ -562,14 +667,38 @@ impl World {
             let index = below(u, kept.persistents.len());
             let (_, persistent) = kept.persistents.swap_remove(index);
             let polls = 1 + below(u, 4);
-            let mut future = std::pin::pin!(
-                engine.await_promise(persistent, |scope, value| scope.to_string(value))
-            );
             let mut context = Context::from_waker(Waker::noop());
-            for _ in 0..polls {
-                if future.as_mut().poll(&mut context).is_ready() {
-                    break;
+            if chance(u, 50) {
+                let mut future = std::pin::pin!(engine.await_promise::<String>(persistent));
+                for _ in 0..polls {
+                    if future.as_mut().poll(&mut context).is_ready() {
+                        break;
+                    }
                 }
+            } else {
+                let mut future = std::pin::pin!(
+                    engine.await_promise_with(persistent, |scope, value| scope.from_js::<Vec<f64>>(value))
+                );
+                for _ in 0..polls {
+                    if future.as_mut().poll(&mut context).is_ready() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    /// `Engine::call` with typed arguments and results, on globals that
+    /// scripts or the host defined, or that don't exist.
+    fn call(&mut self, u: &mut Unstructured) {
+        self.with_engine(u, |engine, u| {
+            let name = pick(u, &["area", "add", "half", "host_call", "missing", "Counter", "eval"]);
+            match below(u, 5) {
+                0 => drop(engine.call::<f64>(name, (3, 4.5))),
+                1 => drop(engine.call::<String>(name, ("1+1",))),
+                2 => drop(engine.call::<Vec<f64>>(name, ())),
+                3 => drop(engine.call::<Option<i32>>(name, (f64::NAN, -0.0, u64::MAX))),
+                _ => drop(engine.call::<()>(name, (vec![1.0, 2.0], "x", true))),
             }
         });
     }
@@ -628,19 +757,40 @@ impl World {
 
     fn forget(&mut self, u: &mut Unstructured) {
         let kept = &mut self.kept;
-        match below(u, 4) {
+        match below(u, 5) {
             0 => kept.persistents.clear(),
             1 => kept.stored.clear(),
             2 => kept.resolvers.clear(),
+            3 => kept.modules.clear(),
             _ => kept.scripts.clear(),
         }
     }
 
-    fn host_bridge(&mut self, u: &mut Unstructured) {
+    /// Functions of plain Rust values, which convert their arguments and
+    /// results, and fail with an error for a value of the wrong type.
+    fn define_functions(&mut self, u: &mut Unstructured) {
         self.with_engine(u, |engine, u| {
-            let reply = pick(u, &["", "{}", "\u{D7FF}", "x".repeat(4).leak()]);
-            let _ = engine.install_host_bridge(Box::new(move |_| reply.to_owned()));
-            let _ = engine.call_global(pick(u, &["host", "__host", "eval", "print"]), "{\"a\":1}");
+            let _ = engine.define_function("add", |a: f64, b: f64| a + b);
+            let _ = engine.define_function("half", |n: i32| if n % 2 == 0 { Ok(n / 2) } else { Err("odd") });
+            let _ = engine.define_function("join", |parts: Vec<String>, sep: Option<String>| {
+                parts.join(sep.as_deref().unwrap_or(","))
+            });
+            let _ = engine.define_function("bytes", |n: u32| vec![7u8; (n as usize).min(1 << 16)]);
+            if chance(u, 60) {
+                let script = pick(
+                    u,
+                    &[
+                        "add(1, 2) + half(4)",
+                        "half(2 ** 31)",
+                        "join(['a', 'b'], undefined) + join([1], 2)",
+                        "join({length: 2 ** 32 - 1})",
+                        "bytes(2 ** 32 - 1).length",
+                        "add(...new Array(9))",
+                        "new add(1, 2)",
+                    ],
+                );
+                let _ = engine.run(script);
+            }
         });
     }
 }
@@ -659,7 +809,10 @@ fn clock(u: &mut Unstructured) -> AnyClock {
     match below(u, 4) {
         0 => AnyClock::Fixed(FixedClock::new(UNIX_EPOCH)),
         1 => {
-            let seconds = pick(u, &[1u64, 8_640_000_000_000, 8_640_000_000_001, u64::MAX / 4, 253_402_300_800]);
+            let seconds = pick(
+                u,
+                &[1u64, 8_640_000_000_000, 8_640_000_000_001, u64::MAX / 4, 253_402_300_800],
+            );
             let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds)).unwrap_or(UNIX_EPOCH);
             AnyClock::Fixed(FixedClock::new(time))
         }
@@ -711,11 +864,24 @@ impl Clock for Backwards {
     }
 }
 
-/// Engine state a host keeps.
-struct Counter(u64);
-impl HostData for Counter {}
+/// A host class with a constructor, methods, a getter and a setter.
+struct Counter(i64);
 
-/// Host data holding JavaScript values, which it traces.
+impl HostData for Counter {
+    fn class(class: &mut ClassBuilder<Self>) {
+        class.constructor(|start: i32| Counter(i64::from(start)));
+        class.method("add", |this: &mut Counter, by: i32| {
+            this.0 = this.0.saturating_add(i64::from(by));
+            this.0 as f64
+        });
+        class.method("fail", |_: &Counter, message: String| -> Result<(), String> { Err(message) });
+        class.getter("value", |this: &Counter| this.0 as f64);
+        class.setter("value", |this: &mut Counter, value: i32| this.0 = i64::from(value));
+    }
+}
+
+/// A host class holding JavaScript values, which it traces, and perhaps a
+/// heap charge.
 struct Holder {
     values: Vec<Stored>,
     _charge: Option<HeapCharge>,
@@ -727,183 +893,187 @@ impl HostData for Holder {
             value.trace(tracer);
         }
     }
+
+    fn class(class: &mut ClassBuilder<Self>) {
+        class.name("Holder");
+        class.getter("size", |this: &Holder| this.values.len() as f64);
+    }
 }
 
-/// Modules for every kind of resolution, including failures, cycles and a
-/// chain deeper than a careful host would allow.
+/// Modules for every kind of source, including failures, cycles, relative
+/// names and a chain deeper than a careful host would allow.
 struct Loader;
 
 impl ModuleLoader for Loader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let specifier = request.specifier();
-        let name = specifier.to_owned();
-        let source = |text: &str| Ok(ResolvedModule::Source { name: name.clone(), source: text.to_owned() });
-        match specifier {
-            "m:a" => source("import * as b from 'm:b'; export const a = 1; export { b };"),
-            "m:b" => source("import { a } from 'm:a'; export const b = () => a;"),
-            "m:self" => source("import 'm:self'; export const me = 1;"),
-            "m:throws" => source("throw new Error('module');"),
-            "m:json" => Ok(ResolvedModule::Json { name, source: "{\"a\": [1, 2, {\"b\": null}]}".into() }),
-            "m:text" => Ok(ResolvedModule::Text { name, text: "\u{D7FF}text".into() }),
-            "m:bytes" => Ok(ResolvedModule::Bytes { name, bytes: vec![0, 1, 2, 255] }),
-            "m:synthetic" => Ok(ResolvedModule::Synthetic {
-                name,
-                module: SyntheticModule::new(|scope, exports: &mut ModuleExports<'_>| {
-                    let add = scope.new_function("add", 2, |scope, call| {
-                        let a: f64 = scope.arg(call.args, 0)?;
-                        let b: f64 = scope.arg(call.args, 1)?;
-                        scope.to_js(a + b)
-                    })?;
-                    exports.export(scope, "add", add)?;
-                    exports.export(scope, "version", "1.0")?;
-                    exports.export(scope, "default", vec![1.0, 2.0])
-                }),
-            }),
-            _ => match specifier.strip_prefix("m:deep-").and_then(|n| n.parse::<u32>().ok()) {
-                Some(n) if n < 5000 => source(&format!("export * from 'm:deep-{}'; export const d{n} = {n};", n + 1)),
-                Some(_) => source("export const end = 1;"),
-                None => Err(format!("no module {specifier}")),
-            },
+    fn resolve(&self, specifier: &str, referrer: &str) -> Result<String, String> {
+        match specifier.strip_prefix("./").or_else(|| specifier.strip_prefix("../")) {
+            Some(rest) if referrer.is_empty() => Err(format!("no base for {rest}")),
+            Some(rest) => Ok(format!("{referrer}/{rest}")),
+            None => Ok(specifier.to_owned()),
         }
     }
 
-    fn import_meta<'s>(&self, scope: &mut Scope<'s>, module: &str, meta: Handle<'s>) -> JsResult<()> {
-        let length = module.len() as f64;
+    fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+        let _ = module_type;
+        Ok(match name {
+            "m:a" => ModuleSource::js("import * as b from 'm:b'; export const a = 1; export { b };"),
+            "m:b" => ModuleSource::js("import { a } from 'm:a'; export const b = () => a;"),
+            "m:self" => ModuleSource::js("import 'm:self'; export const me = 1;"),
+            "m:throws" => ModuleSource::js("throw new Error('module');"),
+            "m:json" => ModuleSource::json("{\"a\": [1, 2, {\"b\": null}]}"),
+            "m:text" => ModuleSource::text("\u{D7FF}text"),
+            "m:bytes" => ModuleSource::bytes(vec![0, 1, 2, 255]),
+            "m:source" => ModuleSource::source_object("WebAssembly.Module"),
+            "m:host" => ModuleSource::host(|scope, exports: &mut ModuleExports<'_>| {
+                let add = scope.new_function("add", |a: f64, b: f64| a + b)?;
+                exports.export(scope, "add", add)?;
+                exports.export(scope, "version", "1.0")?;
+                exports.export(scope, "default", vec![1.0, 2.0])
+            }),
+            _ => match name.strip_prefix("m:deep-").and_then(|n| n.parse::<u32>().ok()) {
+                Some(n) if n < 5000 => {
+                    ModuleSource::js(format!("export * from 'm:deep-{}'; export const d{n} = {n};", n + 1))
+                }
+                Some(_) => ModuleSource::js("export const end = 1;"),
+                None => return Err(format!("no module {name}")),
+            },
+        })
+    }
+
+    fn import_meta<'s>(&self, scope: &mut Scope<'s>, name: &str, meta: Handle<'s>) -> JsResult<()> {
+        let length = name.len() as f64;
         scope.set(meta, "extra", length)
     }
 }
 
-/// Defines globals that call back into the engine, hold host data, charge
-/// the heap and settle promises from other threads.
-fn install_host_functions(scope: &mut Scope<'_>) -> JsResult<()> {
-    let host_call = scope.new_function("host_call", 1, |scope, call| {
-        let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let this = scope.undefined()?;
-        let rest: Vec<_> = call.args.iter().skip(1).collect();
-        scope.call(function, this, &rest)
-    })?;
-    scope.define_global("host_call", host_call)?;
-    let charge = scope.new_function("host_charge", 1, |scope, call| {
-        let bytes: f64 = scope.arg(call.args, 0)?;
-        let charge = scope.charge_bytes(bytes as usize)?;
-        scope.new_host_object(None, Holder { values: Vec::new(), _charge: Some(charge) })
-    })?;
-    scope.define_global("host_charge", charge)?;
-    let promise = scope.new_function("host_promise", 1, |scope, call| {
-        let value: f64 = scope.arg(call.args, 0).unwrap_or(0.0);
-        let (promise, resolver) = scope.new_promise()?;
-        std::thread::spawn(move || resolver.resolve(value));
-        Ok(promise)
-    })?;
-    scope.define_global("host_promise", promise)?;
-    let object = scope.new_function("host_object", 1, |scope, call| {
-        let values = call.args.iter().map(|value| scope.store(value)).collect();
-        scope.new_host_object(None, Holder { values, _charge: None })
-    })?;
-    scope.define_global("host_object", object)?;
-    let load = scope.new_function("host_load", 1, |scope, call| {
-        let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let first = scope.host_data::<Holder>(object)?.values.first().copied();
-        match first {
-            Some(stored) => scope.load(stored),
-            None => scope.undefined(),
-        }
-    })?;
-    scope.define_global("host_load", load)?;
-    let bytes = scope.new_function("host_bytes", 1, |scope, call| {
-        let buffer = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let length = scope.array_buffer_bytes(buffer)?.len();
-        scope.to_js(length)
-    })?;
-    scope.define_global("host_bytes", bytes)?;
-    let poke = scope.new_function("host_poke", 1, |scope, call| {
-        let view = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        for byte in scope.view_bytes_mut(view)? {
-            *byte = byte.wrapping_add(1);
-        }
-        scope.undefined()
-    })?;
-    scope.define_global("host_poke", poke)?;
-    let keys = scope.new_function("host_keys", 1, |scope, call| {
-        let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let keys = scope.own_keys(object)?;
-        scope.new_array_from(&keys)
-    })?;
-    scope.define_global("host_keys", keys)?;
-    let throw = scope.new_function("host_throw", 1, |scope, call| {
-        let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        Err(scope.throw(value))
-    })?;
-    scope.define_global("host_throw", throw)?;
-    let utf16 = scope.new_function("host_utf16", 1, |scope, call| {
-        let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let mut units = scope.as_utf16(value).unwrap_or_default();
-        units.reverse();
-        scope.new_utf16(&units)
-    })?;
-    scope.define_global("host_utf16", utf16)?;
-    let check = scope.new_function("host_check", 0, |scope, _| {
-        scope.check_interrupt()?;
-        scope.undefined()
-    })?;
-    scope.define_global("host_check", check)?;
-    let state = scope.new_function("host_state", 0, |scope, _| {
-        if let Some(counter) = scope.state_mut::<Counter>() {
-            counter.0 += 1;
-        }
-        scope.undefined()
-    })?;
-    scope.define_global("host_state", state)?;
-    let get = scope.new_function("host_get", 2, |scope, call| {
-        let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let key = call.args.get(1).map_or_else(|| scope.undefined(), Ok)?;
-        scope.get::<Handle<'_>>(object, key)
-    })?;
-    scope.define_global("host_get", get)?;
-    let define = scope.new_function("host_define", 3, |scope, call| {
-        let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let name: String = scope.arg(call.args, 1)?;
-        let getter = call.args.get(2).map_or_else(|| scope.undefined(), Ok)?;
-        let descriptor = PropertyDescriptor::new().with_get(getter).with_configurable(true);
-        scope.define_property(object, name, descriptor)?;
-        scope.undefined()
-    })?;
-    scope.define_global("host_define", define)?;
-    let construct = scope.new_function("host_construct", 1, |scope, call| {
-        let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let rest: Vec<_> = call.args.iter().skip(1).collect();
-        scope.construct(function, &rest)
-    })?;
-    scope.define_global("host_construct", construct)?;
-    let typed = scope.new_function("host_typed", 4, |scope, call| {
-        let kind: usize = scope.arg(call.args, 0)?;
-        let buffer = call.args.get(1).map_or_else(|| scope.undefined(), Ok)?;
-        let offset: usize = scope.arg(call.args, 2)?;
-        let length: Option<usize> = scope.arg(call.args, 3)?;
-        scope.new_typed_array(KINDS[kind % KINDS.len()], buffer, offset, length)
-    })?;
-    scope.define_global("host_typed", typed)?;
-    let vec = scope.new_function("host_vec", 1, |scope, call| {
-        let values: Vec<f64> = scope.arg(call.args, 0)?;
-        scope.new_typed_array_from(&values)
-    })?;
-    scope.define_global("host_vec", vec)?;
-    let to_string = scope.new_function("host_to_string", 1, |scope, call| {
-        let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        let text = scope.to_string(value)?;
-        scope.to_js(text)
-    })?;
-    scope.define_global("host_to_string", to_string)?;
-    let with_scope = scope.new_function("host_with_scope", 1, |scope, call| {
-        let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-        scope.with_scope_escape([function], |inner, [function]| {
-            let this = inner.undefined()?;
-            let value = inner.call(function, this, &[])?;
-            let _ = inner.from_js::<Vec<String>>(value);
-            Ok(value)
-        })
-    })?;
-    scope.define_global("host_with_scope", with_scope)
+/// Defines globals and classes that call back into the engine, hold host
+/// data, charge the heap and settle promises from other threads.
+fn install_host(engine: &mut Engine) -> Result<(), EngineError> {
+    engine.scope(|scope| {
+        let host_call = scope.new_raw_function("host_call", 1, |scope, call| {
+            let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let rest: Vec<_> = call.args.iter().skip(1).collect();
+            scope.call::<Handle<'_>>(function, (), rest)
+        })?;
+        scope.define_global("host_call", host_call)?;
+        let charge = scope.new_raw_function("host_charge", 1, |scope, call| {
+            let bytes: f64 = scope.arg(call.args, 0)?;
+            let charge = scope.charge_bytes(bytes as usize)?;
+            scope.new_host_object(Holder { values: Vec::new(), _charge: Some(charge) })
+        })?;
+        scope.define_global("host_charge", charge)?;
+        let promise = scope.new_raw_function("host_promise", 1, |scope, call| {
+            let value: f64 = scope.arg(call.args, 0).unwrap_or(0.0);
+            let (promise, resolver) = scope.new_promise()?;
+            std::thread::spawn(move || resolver.resolve(value));
+            Ok(promise)
+        })?;
+        scope.define_global("host_promise", promise)?;
+        let bytes = scope.new_raw_function("host_bytes", 1, |scope, call| {
+            let buffer = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let length = scope.array_buffer_bytes(buffer)?.len();
+            scope.to_js(length)
+        })?;
+        scope.define_global("host_bytes", bytes)?;
+        let poke = scope.new_raw_function("host_poke", 1, |scope, call| {
+            let view = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            for byte in scope.view_bytes_mut(view)? {
+                *byte = byte.wrapping_add(1);
+            }
+            scope.undefined()
+        })?;
+        scope.define_global("host_poke", poke)?;
+        let keys = scope.new_raw_function("host_keys", 1, |scope, call| {
+            let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let keys = scope.own_keys(object)?;
+            scope.new_array_from(&keys)
+        })?;
+        scope.define_global("host_keys", keys)?;
+        let throw = scope.new_raw_function("host_throw", 1, |scope, call| {
+            let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            Err(scope.throw(value))
+        })?;
+        scope.define_global("host_throw", throw)?;
+        let utf16 = scope.new_raw_function("host_utf16", 1, |scope, call| {
+            let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let mut units = scope.as_utf16(value).unwrap_or_default();
+            units.reverse();
+            scope.new_utf16(&units)
+        })?;
+        scope.define_global("host_utf16", utf16)?;
+        let check = scope.new_raw_function("host_check", 0, |scope, _| {
+            scope.check_interrupt()?;
+            scope.undefined()
+        })?;
+        scope.define_global("host_check", check)?;
+        let state = scope.new_raw_function("host_state", 0, |scope, _| {
+            if let Some(counter) = scope.state_mut::<Counter>() {
+                counter.0 += 1;
+            }
+            scope.undefined()
+        })?;
+        scope.define_global("host_state", state)?;
+        let get = scope.new_raw_function("host_get", 2, |scope, call| {
+            let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let key = call.args.get(1).map_or_else(|| scope.undefined(), Ok)?;
+            scope.get::<Handle<'_>>(object, key)
+        })?;
+        scope.define_global("host_get", get)?;
+        let define = scope.new_raw_function("host_define", 3, |scope, call| {
+            let object = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let name: String = scope.arg(call.args, 1)?;
+            let getter = call.args.get(2).map_or_else(|| scope.undefined(), Ok)?;
+            let descriptor = PropertyDescriptor::new().with_get(getter).with_configurable(true);
+            scope.define_property(object, name, descriptor)?;
+            scope.undefined()
+        })?;
+        scope.define_global("host_define", define)?;
+        let construct = scope.new_raw_function("host_construct", 1, |scope, call| {
+            let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let rest: Vec<_> = call.args.iter().skip(1).collect();
+            scope.construct(function, &rest)
+        })?;
+        scope.define_global("host_construct", construct)?;
+        let typed = scope.new_raw_function("host_typed", 4, |scope, call| {
+            let kind: usize = scope.arg(call.args, 0)?;
+            let buffer = call.args.get(1).map_or_else(|| scope.undefined(), Ok)?;
+            let offset: usize = scope.arg(call.args, 2)?;
+            let length: Option<usize> = scope.arg(call.args, 3)?;
+            scope.new_typed_array(KINDS[kind % KINDS.len()], buffer, offset, length)
+        })?;
+        scope.define_global("host_typed", typed)?;
+        let vec = scope.new_raw_function("host_vec", 1, |scope, call| {
+            let values: Vec<f64> = scope.arg(call.args, 0)?;
+            scope.new_typed_array_from(&values)
+        })?;
+        scope.define_global("host_vec", vec)?;
+        let to_string = scope.new_raw_function("host_to_string", 1, |scope, call| {
+            let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            let text = scope.to_string(value)?;
+            scope.to_js(text)
+        })?;
+        scope.define_global("host_to_string", to_string)?;
+        let with_scope = scope.new_raw_function("host_with_scope", 1, |scope, call| {
+            let function = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+            scope.with_scope_escape([function], |inner, [function]| {
+                let value = inner.call::<Handle<'_>>(function, (), ())?;
+                let _ = inner.from_js::<Vec<String>>(value);
+                Ok(value)
+            })
+        })?;
+        scope.define_global("host_with_scope", with_scope)?;
+        let counter = scope.class::<Counter>()?;
+        scope.define_global("Counter", counter)?;
+        let holder = scope.class::<Holder>()?;
+        scope.define_global("Holder", holder)?;
+        // A typed constructor can't take handles, so a raw function makes
+        // holders of the values it's given.
+        let object = scope.new_raw_function("host_object", 1, |scope, call| {
+            let values = call.args.iter().map(|value| scope.store(value)).collect();
+            scope.new_host_object(Holder { values, _charge: None })
+        })?;
+        scope.define_global("host_object", object)
+    })
 }
 
 /// The calls of one scope, with the handles made in it.
@@ -929,9 +1099,16 @@ impl<'k, 's> ScopeCalls<'k, 's> {
                 break;
             }
             last = self.step(u, depth);
-            // A careful host takes the exception, and a careless one goes on.
+            // A careful host catches the throw, and a careless one goes on.
             if last.is_err() && chance(u, 50) {
-                let _ = self.scope.take_exception();
+                match self.scope.catch(last) {
+                    Ok(Err(thrown)) => {
+                        self.push(thrown);
+                        last = Ok(());
+                    }
+                    Ok(Ok(())) => last = Ok(()),
+                    Err(error) => last = Err(error),
+                }
             }
         }
         last
@@ -950,9 +1127,9 @@ impl<'k, 's> ScopeCalls<'k, 's> {
     /// One call in the scope. To add or remove a call, edit this match.
     fn step(&mut self, u: &mut Unstructured, depth: u32) -> JsResult<()> {
         let scope = &mut *self.scope;
-        match below(u, 27) {
+        match below(u, 28) {
             0 => {
-                let value = match below(u, 12) {
+                let value = match below(u, 14) {
                     0 => scope.null()?,
                     1 => scope.boolean(chance(u, 50))?,
                     2 => scope.number(pick(u, NUMBERS))?,
@@ -970,6 +1147,11 @@ impl<'k, 's> ScopeCalls<'k, 's> {
                         let (promise, resolver) = scope.new_promise()?;
                         keep(&mut self.kept.resolvers, resolver, u);
                         promise
+                    }
+                    11 => scope.new_host_object(Counter(i64::from(i32::arbitrary(u).unwrap_or(0))))?,
+                    12 => {
+                        let prototype = self.handle(u);
+                        self.scope.new_host_object_with_prototype(prototype, Counter(0))?
                     }
                     _ => scope.to_js(vec![pick(u, NUMBERS); below(u, 8)])?,
                 };
@@ -1046,7 +1228,23 @@ impl<'k, 's> ScopeCalls<'k, 's> {
             8 => {
                 let (function, this) = (self.handle(u), self.handle(u));
                 let args: Vec<_> = (0..below(u, 4)).map(|_| self.handle(u)).collect();
-                let value = self.scope.call(function, this, &args)?;
+                let value = match below(u, 4) {
+                    0 => self.scope.call::<Handle<'s>>(function, this, args)?,
+                    1 => {
+                        let text = self.scope.call::<String>(function, (), (1, "two", 3.5))?;
+                        self.scope.to_js(text)?
+                    }
+                    2 => {
+                        let numbers = self.scope.call::<Vec<f64>>(function, this, &args)?;
+                        self.scope.to_js(numbers)?
+                    }
+                    _ => {
+                        let called = self.scope.call::<Handle<'s>>(function, this, args);
+                        match self.scope.catch(called)? {
+                            Ok(value) | Err(value) => value,
+                        }
+                    }
+                };
                 self.push(value);
             }
             9 => {
@@ -1082,9 +1280,7 @@ impl<'k, 's> ScopeCalls<'k, 's> {
                 let _ = self.scope.is_array(value)?;
                 let _ = self.scope.typed_array_kind(value);
                 match self.scope.promise_state(value)? {
-                    sandbolt::PromiseState::Fulfilled(result) | sandbolt::PromiseState::Rejected(result) => {
-                        self.push(result)
-                    }
+                    PromiseState::Fulfilled(result) | PromiseState::Rejected(result) => self.push(result),
                     _ => {}
                 }
             }
@@ -1117,7 +1313,7 @@ impl<'k, 's> ScopeCalls<'k, 's> {
                 // Possibly another engine's.
                 if !self.kept.persistents.is_empty() {
                     let index = below(u, self.kept.persistents.len());
-                    let value = self.scope.load_persistent(&self.kept.persistents[index].1)?;
+                    let value = self.scope.load(&self.kept.persistents[index].1)?;
                     self.push(value);
                 }
             }
@@ -1154,10 +1350,14 @@ impl<'k, 's> ScopeCalls<'k, 's> {
             }
             20 => {
                 let value = self.handle(u);
-                let error = self.scope.throw(value);
+                let error = match below(u, 3) {
+                    0 => self.scope.throw(value),
+                    1 => self.scope.throw_error(pick(u, NAMES)),
+                    _ => self.scope.throw_type_error(pick(u, NAMES)),
+                };
                 if chance(u, 60) {
-                    if let Some(exception) = self.scope.take_exception()? {
-                        self.push(exception);
+                    if let Err(thrown) = self.scope.catch::<()>(Err(error))? {
+                        self.push(thrown);
                     }
                 } else {
                     return Err(error);
@@ -1190,24 +1390,41 @@ impl<'k, 's> ScopeCalls<'k, 's> {
             24 => {
                 let value = self.handle(u);
                 let values = vec![self.scope.store(value)];
-                let object = self.scope.new_host_object(None, Holder { values, _charge: None })?;
+                let object = self.scope.new_host_object(Holder { values, _charge: None })?;
                 self.push(object);
                 let other = self.handle(u);
                 let _ = self.scope.try_host_data::<Holder>(other).map(|holder| holder.values.len());
                 let _ = self.scope.host_data_mut::<Counter>(other)?;
+                let _ = self.scope.host_data::<Holder>(other)?;
             }
             25 => {
                 let object = self.handle(u);
-                let function = self.scope.new_function("f", 1, |scope, call| {
-                    let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
-                    let this = call.this;
-                    scope.call(value, this, &[])
-                })?;
+                let function = if chance(u, 50) {
+                    self.scope.new_raw_function("f", 1, |scope, call| {
+                        let value = call.args.get(0).map_or_else(|| scope.undefined(), Ok)?;
+                        scope.call::<Handle<'_>>(value, call.this, ())
+                    })?
+                } else {
+                    self.scope.new_function("g", |a: Option<f64>, b: Vec<String>| {
+                        if b.len() > 3 { Err(format!("{} strings", b.len())) } else { Ok(a.unwrap_or(-0.0)) }
+                    })?
+                };
                 self.scope.define_method(object, "m", function)?;
                 self.push(function);
             }
+            26 => {
+                let class = if chance(u, 50) {
+                    self.scope.class::<Counter>()?
+                } else {
+                    self.scope.class::<Holder>()?
+                };
+                self.push(class);
+            }
             _ => {
-                let _ = install_host_functions(self.scope);
+                let _ = self.scope.new_error(pick(u, NAMES)).and_then(|error| {
+                    let error = self.scope.throw(error);
+                    self.scope.catch::<()>(Err(error))
+                });
             }
         }
         Ok(())

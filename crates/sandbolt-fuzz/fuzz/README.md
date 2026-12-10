@@ -9,14 +9,15 @@ workspace keeps no external dependencies.
 |---|---|---|
 | `js_ast` | Bytes that pick a program from a grammar (`src/ast.rs`) | Builtins called with boundary arguments, callbacks that change what a native operation walks, deep structures, generated `eval` and regexp text |
 | `js_text` | Script source text | The lexer, parser and compiler |
-| `api_calls` | Bytes that pick embedding API calls (`src/api.rs`) | A careless host: odd limits, values handed between engines, stops from other threads, calls with an exception pending |
+| `api_calls` | Bytes that pick embedding API calls (`src/api.rs`) | A careless host: odd limits and clocks, values, scripts and modules handed between engines, host functions and classes, deadlines and stops from other threads, job and rejection settings, calls with an exception pending |
 
 Each script runs in a new engine on a thread with 1 MiB of native stack, the
 default on wasm32, under a 16 MiB heap, a 256 KiB stack budget and a 200 ms
-deadline. An input fails when
+deadline. An input of odd length runs with catchable out-of-memory errors, so
+scripts go on at the heap's brim. An input fails when
 
 - the engine panics,
-- it returns more than a second after the stop request (`js_ast`, `js_text`),
+- it returns more than a second after its deadline (`js_ast`, `js_text`),
 - it overflows the native stack,
 - it never returns (libFuzzer's `-timeout`), or
 - the host holds more than four times the heap cap plus 64 MiB at once
@@ -79,14 +80,16 @@ harness.
 
 ## Reproduce
 
-A `js_text` crash file is the script itself:
+A `js_text` crash file is the script itself. Add `--catchable-oom` when the
+file's length is odd:
 
 ```sh
 sandbolt-run --heap 16777216 --stack 262144 --deadline-ms 200 \
     --thread-stack 1048576 artifacts/crash-…
 ```
 
-For `js_ast`, turn the input into its program first:
+For `js_ast`, turn the input into its program first. A program whose first
+line is `// catchable-oom` needs `--catchable-oom` too:
 
 ```sh
 mkdir program

@@ -4,8 +4,8 @@
 //! Each script runs in a new engine on a thread with 1 MiB of native stack,
 //! as on wasm32, under a 16 MiB heap cap, a 256 KiB stack budget and a
 //! 200 ms deadline. A run fails when the engine panics, returns more than a
-//! second after the stop request, or holds far more host memory than its
-//! heap cap. A run that never returns is left to libFuzzer's `-timeout`.
+//! second after its deadline, or holds far more host memory than its heap
+//! cap. A run that never returns is left to libFuzzer's `-timeout`.
 
 #![deny(unsafe_code)]
 
@@ -22,15 +22,23 @@ pub use sandbolt_fuzz::{Limits, Outcome};
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;
 
-/// The limits a fuzzed script runs under.
-pub fn script_limits() -> Limits {
+/// The limits a fuzzed script runs under. With `catchable_out_of_memory`
+/// the script may catch running out of memory and go on at the heap's brim.
+pub fn script_limits(catchable_out_of_memory: bool) -> Limits {
     Limits {
         heap: 16 << 20,
         stack: 256 << 10,
         deadline: Duration::from_millis(200),
         grace: Duration::from_millis(1000),
         module: false,
+        catchable_out_of_memory,
     }
+}
+
+/// Whether an input runs with catchable out-of-memory errors, which an
+/// input of odd length does. Its length leaves the program the same.
+pub fn catchable_out_of_memory(data: &[u8]) -> bool {
+    data.len() % 2 == 1
 }
 
 /// Host bytes a run may hold at once before the harness reports memory
@@ -45,7 +53,7 @@ pub fn run_script(source: &str, limits: Limits) -> (Outcome, alloc::Usage) {
     let source = source.to_owned();
     thread::run(move || {
         alloc::begin(memory_limit(limits.heap));
-        let outcome = sandbolt_fuzz::run_with(&source, limits, planted::install);
+        let outcome = sandbolt_fuzz::run_with(&source, limits, |_| {}, planted::install);
         (outcome, alloc::end())
     })
 }
@@ -123,12 +131,12 @@ pub mod planted {
     pub fn install(engine: &mut Engine) -> Result<(), EngineError> {
         use std::time::{Duration, Instant};
         engine.scope(|scope| {
-            let panic = scope.new_function("__planted_panic", 0, |_, _| {
+            let panic = scope.new_raw_function("__planted_panic", 0, |_, _| {
                 panic!("a planted panic");
             })?;
             scope.define_global("__planted_panic", panic)?;
             // Busy for three seconds without polling for a stop.
-            let late = scope.new_function("__planted_late", 0, |scope, _| {
+            let late = scope.new_raw_function("__planted_late", 0, |scope, _| {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(3) {
                     std::hint::spin_loop();
@@ -136,7 +144,7 @@ pub mod planted {
                 scope.undefined()
             })?;
             scope.define_global("__planted_late", late)?;
-            let hang = scope.new_function("__planted_hang", 0, |scope, _| {
+            let hang = scope.new_raw_function("__planted_hang", 0, |scope, _| {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
                     if std::hint::black_box(false) {
@@ -146,13 +154,13 @@ pub mod planted {
             })?;
             scope.define_global("__planted_hang", hang)?;
             // Holds a gigabyte the ledger never sees.
-            let leak = scope.new_function("__planted_leak", 0, |scope, _| {
+            let leak = scope.new_raw_function("__planted_leak", 0, |scope, _| {
                 let held: Vec<u8> = vec![1; 1 << 30];
                 std::hint::black_box(&held);
                 scope.undefined()
             })?;
             scope.define_global("__planted_leak", leak)?;
-            let recurse = scope.new_function("__planted_recurse", 0, |scope, _| {
+            let recurse = scope.new_raw_function("__planted_recurse", 0, |scope, _| {
                 fn deeper(depth: u64) -> u64 {
                     let frame = std::hint::black_box([depth; 64]);
                     if frame[0] == u64::MAX {
