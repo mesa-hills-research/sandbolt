@@ -357,11 +357,14 @@ impl EngineBuilder {
     /// thread with its own stack, up to the depth limit, except on wasm32,
     /// which has no threads and gives the RangeError. The default is 768 KiB
     /// (576 KiB in an unoptimized wasm32 build), which suits the host threads
-    /// it runs on, wasm32's 1 MiB stack and 2 MiB threads included. Lower it
-    /// on a smaller stack. Raise it on a bigger one for more nesting in an
-    /// unoptimized build or on wasm32. [`Self::stack_limit`] is a different
-    /// budget, of the engine's own stacks for script calls, and doesn't
-    /// measure the native stack.
+    /// it runs on, wasm32's 1 MiB stack and 2 MiB threads included. An
+    /// unoptimized build takes more stack for each callback, so at the default
+    /// a recursion through `Array.prototype.map` stops 35 deep and one through
+    /// a getter 24 deep, where an optimized build reaches the limit of 64.
+    /// Lower it on a smaller stack. Raise it on a bigger one for more nesting
+    /// in an unoptimized build or on wasm32. [`Self::stack_limit`] is a
+    /// different budget, of the engine's own stacks for script calls, and
+    /// doesn't measure the native stack.
     pub fn native_stack_limit(mut self, bytes: usize) -> Self {
         self.native_stack = Some(bytes);
         self
