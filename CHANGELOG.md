@@ -71,6 +71,7 @@
 - An engine that allocated and freed for long enough ran out of object slots for good, after about 65,535 reuses of each, and one that made 2^30 distinct property names or symbols could make no more. Slots, names and symbols are reused.
 - On wasm32, an array-like whose `length` is 2^32 or more was read as if its length were the remainder, so `new Uint8Array(4).set({length: 2**32 + 1, 0: 9})` wrote where it should throw.
 - `Symbol.for` searched every registered symbol, and making a `WeakRef` searched every one made in the same job.
+- Outside 1900–2102, where Sandbolt computes the Chinese and Dangi calendars, about 3% of years started a month early, on the leap month that ended the year before. Their first month had the code `M00L`, the year before ended in a month of no days, and `Temporal.PlainYearMonth.from({ calendar: 'chinese', year: -1, month: 13 })` panicked, as did `since` and `until` in years across them. These years now match V8.
 
 ## 0.2.0 (2026-12-02)
 

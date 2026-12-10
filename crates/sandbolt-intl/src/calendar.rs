@@ -493,22 +493,41 @@ mod tests {
     }
 
     #[test]
-    fn lunar_months_remain_consecutive_at_table_edges() {
+    fn lunar_months_remain_consecutive() {
+        // Chinese and Dangi years outside 1900–2102 come from mean new moons and solar terms,
+        // so check every year near the tables and a sample of Temporal's whole range.
+        let computed = (-500..=2500)
+            .chain((-271_822..=275_760).step_by(97))
+            .chain(-271_822..=-271_800)
+            .chain(275_740..=275_760);
         for (cal, years) in [
-            (Calendar::Chinese, [1899, 1900, 2102, 2103]),
-            (Calendar::Dangi, [1899, 1900, 2102, 2103]),
-            (Calendar::IslamicUmmAlQura, [1299, 1300, 1600, 1601]),
+            (Calendar::Chinese, computed.clone().collect::<Vec<_>>()),
+            (Calendar::Dangi, computed.collect()),
+            (Calendar::IslamicUmmAlQura, vec![1299, 1300, 1600, 1601]),
         ] {
             for year in years {
                 let months = cal.months_in_year(year);
+                assert_eq!(
+                    cal.month_code(year, 1),
+                    MonthCode::regular(1),
+                    "{cal:?} {year}"
+                );
+                for month in 1..=months {
+                    let length = cal.month_length(year, month);
+                    assert!(
+                        (29..=30).contains(&length),
+                        "{cal:?} {year}-{month}: {length}"
+                    );
+                }
                 let next = cal.date(year + 1, 1, 1, false).unwrap();
                 let last = cal.fields(next - 1);
-                assert_eq!((last.year, last.month), (year, months));
+                assert_eq!((last.year, last.month), (year, months), "{cal:?} {year}");
                 assert_eq!(last.day, last.days_in_month);
                 assert!((29..=30).contains(&last.day));
                 assert_eq!(
                     cal.month_index(year + 1, 1),
-                    cal.month_index(year, months) + 1
+                    cal.month_index(year, months) + 1,
+                    "{cal:?} {year}"
                 );
                 let start = cal.date(year, 1, 1, false).unwrap();
                 assert_eq!(cal.add(start, 0, i128::from(months), 0, false), Some(next));

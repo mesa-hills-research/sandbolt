@@ -50,7 +50,9 @@ fn approximate(year: i32, dangi: bool) -> LunarYear {
         if term_number == 12 && !is_leap {
             break;
         }
-        if term_number >= 0 {
+        // A leap month before the year's first major term is M12L, the last month of the
+        // year before, so the year starts at the month after it.
+        if term_number > 0 || (term_number == 0 && !is_leap) {
             if month == 0 {
                 start = local_day(moon);
             }
