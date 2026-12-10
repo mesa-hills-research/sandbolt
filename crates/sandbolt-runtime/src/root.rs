@@ -9,8 +9,8 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox,
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{
-    Chunk, INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
-    for_each_run,
+    Chunk, INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, StringChunks,
+    UnitBuffer, for_each_run,
 };
 use crate::symbol::SymbolDescription;
 use crate::value::*;
@@ -20,27 +20,57 @@ use crate::vm::{BytecodeFunc, MiniOp};
 
 type Brand<'s> = PhantomData<fn(&'s ()) -> &'s ()>;
 
-// The caller reserves space for the entire string before walking the rope.
+/// Appends the bytes of Latin-1 string `id` to `out`, which has room for
+/// them, a run at a time.
 pub(crate) fn append_latin1_bytes(heap: &Heap, id: StrId, out: &mut TrackedVec<u8>) {
-    let bytes = match heap.string(id) {
-        JsString::Rope { left, right, .. } => {
-            append_latin1_bytes(heap, *left, out);
-            return append_latin1_bytes(heap, *right, out);
-        }
-        JsString::Slice {
-            base, start, len, ..
-        } => {
-            let start = *start as usize;
-            &heap.string(*base).as_latin1().unwrap()[start..start + *len as usize]
-        }
-        flat => flat.as_latin1().unwrap(),
-    };
-    if let [byte] = bytes {
-        out.push_reserved(*byte);
-    } else {
-        out.extend_from_slice(&heap.ledger, bytes)
-            .expect("pre-reserved string buffer");
+    for chunk in StringChunks::new(&heap.strings, id) {
+        let Chunk::Latin1(bytes) = chunk else {
+            panic!("a wide run in a Latin-1 string");
+        };
+        out.extend_from_slice_reserved(bytes);
     }
+}
+
+/// A flat string of the units of `parts` in order, `len` in all, stored wide
+/// when `wide` says. It charges the whole string before it copies a unit,
+/// copies a run at a time, and polls for a stop every
+/// [`crate::string::POLL_UNITS`] units.
+fn flat_string(
+    runtime: &mut Runtime,
+    parts: &[StrId],
+    len: usize,
+    wide: bool,
+) -> AllocResult<JsString> {
+    let heap = &runtime.heap;
+    let interrupts = &mut runtime.vm.interrupts;
+    if len <= INLINE_LATIN1_CAPACITY {
+        let units = parts.iter().flat_map(|&id| heap.string_units(id));
+        return JsString::from_units(&heap.ledger, len, wide, units);
+    }
+    if wide {
+        let mut data = TrackedVec::new();
+        data.try_reserve_exact(&heap.ledger, len)?;
+        for &id in parts {
+            for_each_run(&heap.strings, interrupts, id, |run| match run {
+                Chunk::Latin1(bytes) => data.extend_reserved(bytes.iter().map(|&b| u16::from(b))),
+                Chunk::Utf16(units) => data.extend_from_slice_reserved(units),
+            })?;
+        }
+        return Ok(JsString::Utf16(data));
+    }
+    let mut data = TrackedVec::new();
+    data.try_reserve_exact(&heap.ledger, len)?;
+    let mut is_ascii = true;
+    for &id in parts {
+        for_each_run(&heap.strings, interrupts, id, |run| {
+            let Chunk::Latin1(bytes) = run else {
+                panic!("a wide run in a Latin-1 string");
+            };
+            is_ascii &= bytes.is_ascii();
+            data.extend_from_slice_reserved(bytes);
+        })?;
+    }
+    JsString::from_latin1_vec(data, is_ascii)
 }
 
 impl crate::vm::VmState {
@@ -757,8 +787,22 @@ impl<'s> ExecCtx<'_, 's> {
         if right.is_empty() {
             return Ok(a);
         }
-        if left.len() as usize + right.len() as usize > MAX_STRING_LEN {
+        let len = left.len() as usize + right.len() as usize;
+        if len > MAX_STRING_LEN {
             return Err(self.throw_string_length());
+        }
+        // A rope's sides can share their units, as in `s + s`, so a few ropes
+        // can stand for far more units than the heap holds. No string is
+        // longer than the heap cap could hold flat, so code that reads every
+        // unit of one does work bounded by the cap. A flat string is charged
+        // for its units, and this is the only place a rope is made.
+        let unit = if left.is_wide() || right.is_wide() {
+            size_of::<u16>()
+        } else {
+            1
+        };
+        if len * unit > self.heap().ledger.limit_bytes() {
+            return Err(self.throw_oom());
         }
         self.allocate(|runtime| {
             let heap = &mut runtime.heap;
@@ -787,21 +831,7 @@ impl<'s> ExecCtx<'_, 's> {
                 return Ok(id);
             }
             let string = if depth > MAX_ROPE_DEPTH {
-                if is_wide {
-                    JsString::from_units(
-                        &heap.ledger,
-                        len as usize,
-                        true,
-                        heap.string_units(a).chain(heap.string_units(b)),
-                    )?
-                } else {
-                    let mut data = TrackedVec::new();
-                    data.try_reserve_exact(&heap.ledger, len as usize)?;
-                    append_latin1_bytes(heap, a, &mut data);
-                    append_latin1_bytes(heap, b, &mut data);
-                    let is_ascii = data.is_ascii();
-                    JsString::from_latin1_vec(data, is_ascii)?
-                }
+                flat_string(runtime, &[a, b], len as usize, is_wide)?
             } else {
                 JsString::Rope {
                     left: a,
@@ -811,6 +841,7 @@ impl<'s> ExecCtx<'_, 's> {
                     depth,
                 }
             };
+            let heap = &mut runtime.heap;
             let result = heap.strings.insert(&heap.ledger, string)?;
             if memoize {
                 heap.remember_rope_join(a, b, result);
@@ -827,19 +858,10 @@ impl<'s> ExecCtx<'_, 's> {
             return Ok(());
         }
         self.allocate(|runtime| {
-            let heap = &mut runtime.heap;
-            let string = heap.string(id);
-            let len = string.len() as usize;
-            let flat = if string.is_wide() || len <= INLINE_LATIN1_CAPACITY {
-                JsString::from_units(&heap.ledger, len, string.is_wide(), heap.string_units(id))?
-            } else {
-                let mut data = TrackedVec::new();
-                data.try_reserve_exact(&heap.ledger, len)?;
-                append_latin1_bytes(heap, id, &mut data);
-                let is_ascii = data.is_ascii();
-                JsString::from_latin1_vec(data, is_ascii)?
-            };
-            *heap.strings.write(id).unwrap() = flat;
+            let string = runtime.heap.string(id);
+            let (len, wide) = (string.len() as usize, string.is_wide());
+            let flat = flat_string(runtime, &[id], len, wide)?;
+            *runtime.heap.strings.write(id).unwrap() = flat;
             Ok(())
         })
     }

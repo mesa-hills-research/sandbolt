@@ -736,6 +736,11 @@ impl<T> TrackedVec<T> {
         self.data.push(make());
     }
 
+    pub(crate) fn extend_reserved(&mut self, items: impl ExactSizeIterator<Item = T>) {
+        assert!(self.capacity() - self.len() >= items.len());
+        self.data.extend(items);
+    }
+
     pub(crate) fn extend_from_slice_reserved(&mut self, items: &[T])
     where
         T: Copy,
