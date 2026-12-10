@@ -298,6 +298,12 @@ impl JsEngine {
         self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
+    /// Caps the native stack the engine's own recursion may use below a
+    /// call from the host.
+    pub fn set_native_stack_limit(&mut self, bytes: usize) {
+        self.runtime.vm.native_stack = bytes;
+    }
+
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
         Self::with_clock(limits, None)
