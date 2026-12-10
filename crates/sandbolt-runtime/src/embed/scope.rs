@@ -31,6 +31,7 @@ pub struct HeapCharge(Charge);
 
 /// A requested heap charge could not be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HeapChargeError;
 
 impl std::fmt::Display for HeapChargeError {
