@@ -1,0 +1,23 @@
+diff --git a/Package.swift b/Package.swift
+index c524d70..7b709b7 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -29,7 +29,7 @@ let package = Package(
+         // ensure that they are always regenerated with a consistent version. So this entry locks
+         // the version. It can be bumped arbitrarily, however, the generated files should be
+         // regenerated, whenever the version is bumped.
+-        .package(url: "https://github.com/apple/swift-protobuf.git", exact: "1.35.0"),
++        .package(url: "https://github.com/apple/swift-protobuf.git", exact: "1.42.1"),
+         .package(
+             url: "https://github.com/apple/swift-collections.git",
+             .upToNextMinor(from: "1.2.0")
+diff --git a/Sources/Fuzzilli/Profiles/Profile.swift b/Sources/Fuzzilli/Profiles/Profile.swift
+index 01c4bd7..91cfb85 100644
+--- a/Sources/Fuzzilli/Profiles/Profile.swift
++++ b/Sources/Fuzzilli/Profiles/Profile.swift
+@@ -77,4 +77,5 @@ public let profiles = [
+     "serenity": serenityProfile,
+     "njs": njsProfile,
+     "workerd": workerdProfile,
++    "sandbolt": sandboltProfile,
+ ]
