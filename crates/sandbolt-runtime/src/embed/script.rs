@@ -62,13 +62,14 @@ impl Source {
         self
     }
 
-    /// Sets the budget of [`Script::compile`], the bytes that the parser
-    /// and compiler count for the text and what they make of it, 64 MiB
-    /// unless set, a default engine's heap. Text longer than the budget
-    /// fails before the parser copies it, and a compile that runs past it fails, both
-    /// with [`EngineError::OutOfMemory`]. It budgets the compiler's work,
-    /// not the memory of the whole process. An engine that runs the text
-    /// budgets it by its free heap instead.
+    /// Sets the budget of [`Script::compile`] and
+    /// [`Module::compile`](crate::embed::Module::compile), the bytes that
+    /// the parser and compiler count for the text and what they make of it,
+    /// 64 MiB unless set, a default engine's heap. Text longer than the
+    /// budget fails before the parser copies it, and a compile that runs
+    /// past it fails, both with [`EngineError::OutOfMemory`]. It budgets the
+    /// compiler's work, not the memory of the whole process. An engine that
+    /// runs the text budgets it by its free heap instead.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
@@ -80,6 +81,20 @@ impl Source {
     pub fn max_bytes(mut self, bytes: usize) -> Self {
         self.max_bytes = bytes;
         self
+    }
+}
+
+impl Source {
+    /// The text, its compile options as the module `name`, and its budget.
+    /// The name argument names the module, and a module is always strict.
+    pub(crate) fn as_module(&self, name: &str) -> (&str, api::EvalOptions, usize) {
+        let options = api::EvalOptions {
+            filename: name.to_owned(),
+            module: true,
+            annex_b: self.options.annex_b,
+            ..api::EvalOptions::default()
+        };
+        (&self.text, options, self.max_bytes)
     }
 }
 

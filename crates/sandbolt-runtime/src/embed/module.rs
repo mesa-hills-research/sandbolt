@@ -12,7 +12,7 @@ use crate::ledger::TrackedVec;
 use crate::root::Handle;
 
 use super::value::IntoJs;
-use super::{Engine, EngineError, JsError, JsResult, Scope};
+use super::{Engine, EngineError, JsError, JsResult, Scope, Source};
 
 /// Names and supplies the modules that scripts and modules import. Give it
 /// to [`EngineBuilder::module_loader`]. Engines on any number of threads can
@@ -356,22 +356,33 @@ const _: () = {
 };
 
 impl Module {
-    /// Compiles `source` as the module `name`. A syntax error is the
-    /// [`EngineError::Thrown`] that [`Engine::eval_module`] would give for
-    /// it. The parser and compiler count the source and what they make of
-    /// it against a budget of 64 MiB, a default engine's heap, and source
-    /// longer than that, or a compile that runs past it, fails with
+    /// Compiles `source`, a `&str`, a `String` or a [`Source`], as the
+    /// module `name`. A syntax error is the [`EngineError::Thrown`] that
+    /// [`Engine::eval_module`] would give for it.
+    ///
+    /// `name` alone names the module, since the name is its identity in an
+    /// engine, so a [`Source`]'s own name doesn't count, and neither does
+    /// its strict mode, since a module is always strict. Its Annex B setting
+    /// and its budget, [`Source::max_bytes`], apply as they do to a script.
+    /// The parser and compiler count the source and what they make of it
+    /// against that budget, 64 MiB unless set, a default engine's heap, and
+    /// source longer than it, or a compile that runs past it, fails with
     /// [`EngineError::OutOfMemory`]. The budget is the compiler's, not the
     /// whole process's. Compiling needs no engine, so no deadline or
     /// interrupt can stop it, and a host that compiles untrusted source
-    /// bounds its size first.
-    pub fn compile(name: &str, source: &str) -> Result<Self, EngineError> {
-        let options = api::EvalOptions {
-            filename: name.to_owned(),
-            module: true,
-            ..api::EvalOptions::default()
-        };
-        let (image, source) = api::compile_script(source, &options, api::COMPILE_BYTES)?;
+    /// bounds its size and sets that budget.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineError, Module, Source};
+    ///
+    /// let untrusted = Source::new("export const big = 1;".repeat(100)).max_bytes(256);
+    /// let error = Module::compile("plugin.js", untrusted).unwrap_err();
+    /// assert!(matches!(error, EngineError::OutOfMemory { .. }));
+    /// ```
+    pub fn compile(name: &str, source: impl Into<Source>) -> Result<Self, EngineError> {
+        let source = source.into();
+        let (text, options, max_bytes) = source.as_module(name);
+        let (image, source) = api::compile_script(text, &options, max_bytes)?;
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 
