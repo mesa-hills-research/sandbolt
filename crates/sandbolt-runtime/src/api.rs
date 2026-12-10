@@ -1199,6 +1199,7 @@ pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOp
                 .limit_bytes()
                 .saturating_sub(runtime.heap().ledger.used_bytes()),
         )
+        .with_native_stack(runtime.vm.native_room())
 }
 
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {

@@ -1349,3 +1349,28 @@ fn callbacks_into_script_stop_within_the_native_stack_budget() {
             .unwrap();
     }
 }
+
+#[test]
+fn eval_inside_callbacks_parses_within_the_stack_they_leave() {
+    let script = |levels: usize, callbacks: usize| {
+        format!(
+            "function f(n) {{ return n ? [0].map(() => f(n - 1))[0] : eval('x=' + '('.repeat({levels}) + '1' + ')'.repeat({levels})) }} f({callbacks})"
+        )
+    };
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+            for callbacks in [0, 8, 16, 24, 30, 63] {
+                let deep = script(5000, callbacks);
+                assert_eq!(outcome(&mut engine, &deep), "RangeError", "{callbacks}");
+            }
+            for callbacks in [0, 8] {
+                let fits = script(300, callbacks);
+                assert_eq!(outcome(&mut engine, &fits), "finished", "{callbacks}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
