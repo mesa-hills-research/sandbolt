@@ -31,6 +31,11 @@ usage() {
 [ $# -ge 2 ] || usage
 action=$1 dir=$2
 shift 2
+# Absolute and with symlinks resolved, as /proc/PID/exe names the target,
+# so that `running` recognizes it whichever way DIR was given.
+if [ -d "$dir" ]; then
+    dir=$(cd "$dir" && pwd -P)
+fi
 
 # Whether the process in DIR/TARGET/pid is still that target.
 running() {
@@ -53,7 +58,7 @@ start)
         esac
     done
     mkdir -p "$dir"
-    dir=$(cd "$dir" && pwd)
+    dir=$(cd "$dir" && pwd -P)
     for target in "${targets[@]}"; do
         if running "$dir/$target"; then
             echo "campaign.sh: $target already runs in $dir" >&2
