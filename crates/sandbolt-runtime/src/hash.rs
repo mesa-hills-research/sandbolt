@@ -3,6 +3,8 @@
 //! [`crate::ledger::HeapLedger::table_seed`], so a script can't pick keys
 //! that collide in it without knowing the seed.
 
+use crate::string::Chunk;
+
 /// The seed of a heap whose host sets none. Native targets draw it from the
 /// operating system's randomness, through the keys `RandomState` takes from
 /// it. wasm32-unknown-unknown has no randomness to draw from, so a fixed
@@ -26,8 +28,72 @@ pub(crate) fn mix64(word: u64) -> u64 {
     word ^ (word >> 31)
 }
 
+/// The hash of a string's code units under a seed, fed a run of units at a
+/// time. It packs four units into each word it mixes in. Where the runs
+/// break doesn't change it, and Latin-1 and UTF-16 runs of the same units
+/// hash alike.
+pub(crate) struct UnitHash {
+    state: u64,
+    packed: u64,
+    shift: u32,
+}
+
+impl UnitHash {
+    /// Starts the hash of a string of `len` units. The length is mixed in
+    /// before any unit, so no difference in the first units can cancel a
+    /// difference in length whatever the seed.
+    pub(crate) fn new(seed: u64, len: u32) -> Self {
+        Self {
+            state: mix64(seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(len)),
+            packed: 0,
+            shift: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn chunk(&mut self, chunk: Chunk<'_>) {
+        match chunk {
+            Chunk::Latin1(bytes) => self.run(bytes, u64::from),
+            Chunk::Utf16(units) => self.run(units, u64::from),
+        }
+    }
+
+    #[inline]
+    fn run<T: Copy>(&mut self, mut units: &[T], word: impl Fn(T) -> u64) {
+        while self.shift != 0
+            && let [first, rest @ ..] = units
+        {
+            self.push(word(*first));
+            units = rest;
+        }
+        let (chunks, tail) = units.as_chunks::<4>();
+        for &[a, b, c, d] in chunks {
+            let packed = word(a) | (word(b) << 16) | (word(c) << 32) | (word(d) << 48);
+            self.state = mix64(self.state ^ packed);
+        }
+        for &unit in tail {
+            self.push(word(unit));
+        }
+    }
+
+    fn push(&mut self, unit: u64) {
+        self.packed |= unit << self.shift;
+        self.shift += 16;
+        if self.shift == 64 {
+            self.state = mix64(self.state ^ self.packed);
+            self.packed = 0;
+            self.shift = 0;
+        }
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        mix64(self.state ^ self.packed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
     use crate::ledger::HeapLedger;
@@ -127,6 +193,76 @@ mod tests {
         assert_eq!(a.hash_seed(), b.hash_seed());
         let (a, b) = (layouts(&a), layouts(&b));
         assert_eq!(a.len(), b.len());
-        assert!(a.iter().zip(&b).all(|(a, b)| a != b));
+        // Tables of a few keys can match by chance, and empty ones always do.
+        let full = |layout: &Vec<u32>| layout.iter().filter(|&&row| row != 0).count() > 8;
+        let pairs: Vec<_> = a.iter().zip(&b).filter(|(a, _)| full(a)).collect();
+        assert!(pairs.len() > 10, "{}", pairs.len());
+        assert!(pairs.iter().all(|(a, b)| a != b));
+    }
+
+    #[test]
+    fn a_unit_hash_is_the_same_however_its_runs_break() {
+        for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 63, 64, 65, 200] {
+            let units: Vec<u16> = (0..len).map(|i| (i * 7919 % 251) as u16).collect();
+            let bytes: Vec<u8> = units.iter().map(|&unit| unit as u8).collect();
+            let whole = {
+                let mut hash = UnitHash::new(5, len as u32);
+                hash.chunk(Chunk::Utf16(&units));
+                hash.finish()
+            };
+            let one_by_one = {
+                let mut hash = UnitHash::new(5, len as u32);
+                for unit in &units {
+                    hash.chunk(Chunk::Utf16(std::slice::from_ref(unit)));
+                }
+                hash.finish()
+            };
+            assert_eq!(whole, one_by_one, "{len}");
+            for split in [1, 3, 5] {
+                let split = split.min(len);
+                let mut hash = UnitHash::new(5, len as u32);
+                hash.chunk(Chunk::Latin1(&bytes[..split]));
+                hash.chunk(Chunk::Utf16(&units[split..]));
+                assert_eq!(hash.finish(), whole, "{len} {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn short_strings_hash_apart_under_every_seed() {
+        // Every string of up to three units from eight, with the hashes it
+        // gets under four seeds. Two strings that share all four collide
+        // whatever the seed.
+        let mut strings = vec![vec![]];
+        for len in 1..=3 {
+            for mut i in 0..8usize.pow(len) {
+                let units = (0..len).map(|_| {
+                    let unit = (i % 8) as u16;
+                    i /= 8;
+                    unit
+                });
+                strings.push(units.collect::<Vec<u16>>());
+            }
+        }
+        let signature = |units: &Vec<u16>| {
+            [0, 1, 0x1234, u64::MAX].map(|seed| {
+                let mut hash = UnitHash::new(seed, units.len() as u32);
+                hash.chunk(Chunk::Utf16(units));
+                hash.finish()
+            })
+        };
+        let signatures: std::collections::HashSet<_> = strings.iter().map(signature).collect();
+        assert_eq!(signatures.len(), strings.len());
+    }
+
+    #[test]
+    fn a_unit_hash_tells_trailing_zero_units_apart() {
+        let hash = |units: &[u16]| {
+            let mut hash = UnitHash::new(5, units.len() as u32);
+            hash.chunk(Chunk::Utf16(units));
+            hash.finish()
+        };
+        assert_ne!(hash(&[97, 98]), hash(&[97, 98, 0]));
+        assert_ne!(hash(&[97]), hash(&[97, 0, 0, 0, 0]));
     }
 }

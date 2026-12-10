@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
-use crate::hash::mix64;
+use crate::hash::{UnitHash, mix64};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
@@ -398,20 +398,15 @@ impl OrderedCollection {
 
     fn string_hash(&self, heap: &Heap, id: StrId, string: &JsString) -> u64 {
         heap.note_reads(string.len() as usize);
-        let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
-        let mut hash = UnitHash::new(state);
-        let mut add = |chunk| match chunk {
-            Chunk::Latin1(bytes) => hash.run(bytes, u64::from),
-            Chunk::Utf16(units) => hash.run(units, u64::from),
-        };
+        let mut hash = UnitHash::new(self.seed, string.len());
         if let Some(bytes) = string.as_latin1() {
-            add(Chunk::Latin1(bytes));
+            hash.chunk(Chunk::Latin1(bytes));
         } else if let Some(units) = string.as_utf16() {
-            add(Chunk::Utf16(units));
+            hash.chunk(Chunk::Utf16(units));
         } else if let Some(chunk) = flat_chunk(&heap.strings, id) {
-            add(chunk);
+            hash.chunk(chunk);
         } else {
-            StringChunks::new(&heap.strings, id).for_each(add);
+            StringChunks::new(&heap.strings, id).for_each(|chunk| hash.chunk(chunk));
         }
         hash.finish()
     }
@@ -550,63 +545,15 @@ pub(crate) fn canonical_key(key: Value) -> Value {
     }
 }
 
-/// A string's hash, packing four units into each word it mixes in, fed a
-/// run of units at a time. Where the runs break doesn't change it.
-struct UnitHash {
-    state: u64,
-    packed: u64,
-    shift: u32,
-}
-
-impl UnitHash {
-    fn new(state: u64) -> Self {
-        Self {
-            state,
-            packed: 0,
-            shift: 0,
-        }
-    }
-
-    #[inline]
-    fn run<T: Copy>(&mut self, mut units: &[T], word: impl Fn(T) -> u64) {
-        while self.shift != 0
-            && let [first, rest @ ..] = units
-        {
-            self.push(word(*first));
-            units = rest;
-        }
-        let (chunks, tail) = units.as_chunks::<4>();
-        for &[a, b, c, d] in chunks {
-            let packed = word(a) | (word(b) << 16) | (word(c) << 32) | (word(d) << 48);
-            self.state = mix64(self.state ^ packed);
-        }
-        for &unit in tail {
-            self.push(word(unit));
-        }
-    }
-
-    fn push(&mut self, unit: u64) {
-        self.packed |= unit << self.shift;
-        self.shift += 16;
-        if self.shift == 64 {
-            self.state = mix64(self.state ^ self.packed);
-            self.packed = 0;
-            self.shift = 0;
-        }
-    }
-
-    fn finish(self) -> u64 {
-        mix64(self.state ^ self.packed)
-    }
-}
-
 fn hash_bigint(seed: u64, negative: bool, limbs: &[u32]) -> u64 {
     let len = limbs
         .iter()
         .rposition(|&limb| limb != 0)
         .map_or(0, |i| i + 1);
+    // The length and the sign are mixed in before any limb, so no difference
+    // in the first limbs can cancel them whatever the seed.
     let mut state =
-        seed ^ 0xa076_1d64_78bd_642f ^ ((len as u64) << 1) ^ u64::from(negative && len != 0);
+        mix64(seed ^ 0xa076_1d64_78bd_642f ^ ((len as u64) << 1) ^ u64::from(negative && len != 0));
     let (chunks, tail) = limbs[..len].as_chunks::<2>();
     for &[low, high] in chunks {
         state = mix64(state ^ (u64::from(low) | (u64::from(high) << 32)));
@@ -709,6 +656,15 @@ mod tests {
         }
         assert_eq!(hash(Value::int32(-42)), hash(Value::number(-42.0)));
         assert_eq!(hash(Value::int32(0)), hash(Value::number(-0.0)));
+    }
+
+    #[test]
+    fn small_bigints_hash_apart_under_every_seed() {
+        let signature = |n: i32| {
+            [0, 1, 0x1234, u64::MAX].map(|seed| hash_bigint(seed, n < 0, &[n.unsigned_abs()]))
+        };
+        let signatures: std::collections::HashSet<_> = (-256..=256).map(signature).collect();
+        assert_eq!(signatures.len(), 513);
     }
 
     #[test]
