@@ -356,10 +356,10 @@ fn normalization_orders_marks_and_respects_blocking() {
     assert_eq!(normalize(&[0x344], Nfc).unwrap(), [0x308, 0x301]);
 }
 
-/// A run of combining marks sorts by class stably with a few class lookups
-/// a mark, however the classes come.
+/// A run of combining marks sorts by class stably with one class lookup a
+/// mark, however the classes come.
 #[test]
-fn combining_marks_sort_in_a_few_lookups_each() {
+fn combining_marks_sort_in_one_lookup_each() {
     use UnicodeNormalization::{Nfc, Nfd};
     // Classes 230 and 220 in turn, the worst order for an insertion sort.
     let marks = 5000;
@@ -372,7 +372,13 @@ fn combining_marks_sort_in_a_few_lookups_each() {
         crate::normalize::CCC_LOOKUPS.with(|lookups| lookups.set(0));
         let normalized = normalize(&src, form).unwrap();
         let lookups = crate::normalize::CCC_LOOKUPS.with(std::cell::Cell::get);
-        assert!(lookups <= 8 * src.len(), "{form:?}: {lookups} lookups");
+        // Composing reads classes too.
+        let limit = if form == Nfd {
+            src.len()
+        } else {
+            4 * src.len()
+        };
+        assert!(lookups <= limit, "{form:?}: {lookups} lookups");
         if form == Nfd {
             assert_eq!(normalized, expected);
         } else {

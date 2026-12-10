@@ -258,10 +258,11 @@ impl Poll<'_> {
 }
 
 /// Puts each run of combining marks in canonical order: a stable sort by
-/// combining class. A run of up to 32 marks sorts on the stack with each
-/// class read once. A longer run is placed by a counting sort that reads
-/// each class twice and uses `scratch`, at most one unit a mark, so the
-/// memory [`normalize_polled`] promises holds.
+/// combining class, reading each mark's class once. A run of up to 32 marks
+/// sorts on the stack. A longer run is placed by a counting sort that keeps
+/// each class in the top byte of its mark, free since code points take 21
+/// bits, and uses `scratch`, a unit a mark, so the memory
+/// [`normalize_polled`] promises holds.
 fn sort_cc(
     buf: &mut [u32],
     scratch: &mut Vec<u32>,
@@ -283,6 +284,7 @@ fn sort_cc(
             if let Some(slot) = small.get_mut(marks) {
                 *slot = (class, buf[i]);
             }
+            buf[i] |= class << 24;
             marks += 1;
             i += 1;
             poll.work(1)?;
@@ -305,7 +307,7 @@ fn sort_cc(
         }
         let mut starts = [0usize; 256];
         for &c in run.iter() {
-            starts[ccc(c) as usize] += 1;
+            starts[(c >> 24) as usize] += 1;
             poll.work(1)?;
         }
         let mut next = 0;
@@ -325,8 +327,8 @@ fn sort_cc(
         scratch.clear();
         scratch.resize(marks, 0);
         for &c in run.iter() {
-            let class = ccc(c) as usize;
-            scratch[starts[class]] = c;
+            let class = (c >> 24) as usize;
+            scratch[starts[class]] = c & 0x00ff_ffff;
             starts[class] += 1;
             poll.work(1)?;
         }
