@@ -66,7 +66,7 @@ start)
         fi
     done
     "$here/build.sh" $gc_stress
-    built=$(cd "$here" && cargo metadata --format-version 1 --no-deps |
+    built=$(cd "$here" && ${CARGO:-cargo} metadata --locked --format-version 1 --no-deps |
         python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
     built=$built/$(rustc -vV | sed -n 's/^host: //p')/$profile
     for target in "${targets[@]}"; do
