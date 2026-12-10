@@ -1126,30 +1126,33 @@ impl<'a> Validator<'a> {
         self.export_name(ident.name.encode_utf16().collect(), ident.span)
     }
     fn export_pattern(&mut self, id: PatternId) -> Result {
-        match &self.arena.pattern(id).kind {
-            Pattern::Identifier(id) => self.export_ident(id)?,
-            Pattern::Object { properties, rest } => {
-                for prop in properties {
-                    self.export_pattern(prop.target)?;
+        let node = self.arena.pattern(id);
+        self.nest(node.span, |v| {
+            match &node.kind {
+                Pattern::Identifier(id) => v.export_ident(id)?,
+                Pattern::Object { properties, rest } => {
+                    for prop in properties {
+                        v.export_pattern(prop.target)?;
+                    }
+                    if let Some(id) = rest {
+                        v.export_pattern(*id)?;
+                    }
                 }
-                if let Some(id) = rest {
-                    self.export_pattern(*id)?;
+                Pattern::Array { items, rest } => {
+                    for &id in items.iter().flatten() {
+                        v.export_pattern(id)?;
+                    }
+                    if let Some(id) = rest {
+                        v.export_pattern(*id)?;
+                    }
                 }
+                Pattern::Default { target, .. } | Pattern::Rest(target) => {
+                    v.export_pattern(*target)?
+                }
+                Pattern::Reference(_) => (),
             }
-            Pattern::Array { items, rest } => {
-                for &id in items.iter().flatten() {
-                    self.export_pattern(id)?;
-                }
-                if let Some(id) = rest {
-                    self.export_pattern(*id)?;
-                }
-            }
-            Pattern::Default { target, .. } | Pattern::Rest(target) => {
-                self.export_pattern(*target)?
-            }
-            Pattern::Reference(_) => (),
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 

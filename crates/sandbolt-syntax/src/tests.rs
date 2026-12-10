@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use super::*;
 
 fn script(text: &str) -> Result<ParsedProgram, ParseError> {
@@ -717,8 +719,11 @@ fn wrap(before: &str, open: &str, middle: &str, close: &str, n: usize) -> String
     format!("{before}{}{middle}{}", open.repeat(n), close.repeat(n))
 }
 
-/// Each form the parser reaches by recursion, nested `n` deep.
-const RECURSIVE_FORMS: &[(&str, fn(usize) -> String)] = &[
+/// A form of the grammar nested `n` deep.
+type Form = fn(usize) -> String;
+
+/// Each form the parser reaches by recursion.
+const RECURSIVE_FORMS: &[(&str, Form)] = &[
     ("parentheses", |n| wrap("x=", "(", "1", ")", n)),
     ("comma", |n| wrap("x=", "(a,", "1", ")", n)),
     ("array", |n| wrap("x=", "[", "1", "]", n)),
@@ -822,15 +827,11 @@ fn parse_only(text: &str, goal: ParseGoal, max_depth: usize) -> Result<ParsedPro
 
 #[test]
 fn every_recursive_form_counts_toward_the_parse_depth() {
-    let export = |n| wrap("export default ", "class extends ", "Object", "{}", n);
+    let export: Form = |n| wrap("export default ", "class extends ", "Object", "{}", n);
     let forms = RECURSIVE_FORMS
         .iter()
         .map(|&(name, form)| (name, ParseGoal::Script, form))
-        .chain([(
-            "exported class heritage",
-            ParseGoal::Module,
-            export as fn(usize) -> String,
-        )]);
+        .chain([("exported class heritage", ParseGoal::Module, export)]);
     for (name, goal, form) in forms {
         let opts = ParseOptions {
             goal,
@@ -859,4 +860,207 @@ fn bytes_budget() {
     }
     let source = SourceText::from_utf8("sample.js", "let a = 1;");
     assert!(parse(&source, options).is_ok());
+}
+
+/// Blanks out comments and string and character literals, keeping lines.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let literal_end = match c {
+            '/' if chars.get(i + 1) == Some(&'/') => (i..chars.len()).find(|&j| chars[j] == '\n'),
+            '"' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != '"' {
+                    j += if chars[j] == '\\' { 2 } else { 1 };
+                }
+                Some(j + 1)
+            }
+            '\'' if chars.get(i + 1) == Some(&'\\') => (i + 3..chars.len())
+                .find(|&j| chars[j] == '\'')
+                .map(|j| j + 1),
+            '\'' if chars.get(i + 2) == Some(&'\'') => Some(i + 3),
+            _ => None,
+        };
+        match literal_end {
+            Some(end) => {
+                let end = end.min(chars.len());
+                out.extend(
+                    chars[i..end]
+                        .iter()
+                        .map(|&c| if c == '\n' { c } else { ' ' }),
+                );
+                i = end;
+            }
+            None => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Each function's name and its text, from the header to the line that
+/// closes it at the header's indentation, as rustfmt lays it out.
+fn functions(code: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = code.lines().collect();
+    let mut functions = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        let unqualified = ["pub(crate) ", "pub(super) ", "pub "]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p))
+            .unwrap_or(trimmed);
+        let Some(rest) = unqualified.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let close = format!("{indent}}}");
+        let end = if trimmed.ends_with('}') {
+            i + 1
+        } else {
+            (i..lines.len())
+                .find(|&j| lines[j] == close)
+                .map_or(lines.len(), |j| j + 1)
+        };
+        functions.push((name, lines[i..end].join("\n")));
+    }
+    functions
+}
+
+fn ident_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The calls a function's text makes to `known` functions, through `self`,
+/// `Self` or a one-letter closure parameter, each with whether it sits
+/// inside a call of `counter`.
+fn calls(text: &str, counter: &str, known: &HashSet<&str>) -> Vec<(String, bool)> {
+    let bytes = text.as_bytes();
+    let mut counted = Vec::new();
+    let call = format!(".{counter}(");
+    for (at, _) in text.match_indices(&call) {
+        let open = at + call.len() - 1;
+        let mut depth = 0;
+        let close = (open..bytes.len()).find(|&j| {
+            depth += i32::from(bytes[j] == b'(') - i32::from(bytes[j] == b')');
+            depth == 0
+        });
+        counted.push(open..close.unwrap_or(bytes.len()));
+    }
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !ident_char(bytes[i]) || (i > 0 && ident_char(bytes[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let end = (i..bytes.len())
+            .find(|&j| !ident_char(bytes[j]))
+            .unwrap_or(bytes.len());
+        let name = &text[i..end];
+        let before = &text[..i];
+        let path = before.ends_with("Self::");
+        let receiver = before.ends_with("self.")
+            || (before.ends_with('.')
+                && before.len() >= 2
+                && bytes[i - 2].is_ascii_lowercase()
+                && (i < 3 || !ident_char(bytes[i - 3])));
+        let free =
+            !before.ends_with('.') && !before.ends_with(':') && !before.trim_end().ends_with("fn");
+        let called = bytes.get(end) == Some(&b'(');
+        if known.contains(name) && name != counter && (path || called && (receiver || free)) {
+            found.push((name.to_owned(), counted.iter().any(|r| r.contains(&i))));
+        }
+        i = end;
+    }
+    found
+}
+
+/// The groups of functions that can call one another in a cycle without
+/// passing `counter`.
+fn uncounted_cycles(sources: &[String], counter: &str) -> Vec<Vec<String>> {
+    let code: Vec<String> = sources.iter().map(|s| code_only(s)).collect();
+    let functions: Vec<(String, String)> = code.iter().flat_map(|c| functions(c)).collect();
+    let known: HashSet<&str> = functions.iter().map(|(name, _)| name.as_str()).collect();
+    let mut edges: HashMap<&str, HashSet<String>> = HashMap::new();
+    for (name, text) in &functions {
+        let uncounted = calls(text, counter, &known)
+            .into_iter()
+            .filter(|(_, counted)| !counted)
+            .map(|(callee, _)| callee);
+        edges.entry(name.as_str()).or_default().extend(uncounted);
+    }
+    let reach = |from: &str| {
+        let mut seen = HashSet::new();
+        let mut next = vec![from.to_owned()];
+        while let Some(name) = next.pop() {
+            for callee in edges.get(name.as_str()).into_iter().flatten() {
+                if seen.insert(callee.clone()) {
+                    next.push(callee.clone());
+                }
+            }
+        }
+        seen
+    };
+    let reachable: HashMap<&str, HashSet<String>> =
+        known.iter().map(|&name| (name, reach(name))).collect();
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+    for &name in &known {
+        if !reachable[name].contains(name) || cycles.iter().flatten().any(|n| n == name) {
+            continue;
+        }
+        let mut cycle: Vec<String> = reachable[name]
+            .iter()
+            .filter(|other| reachable[other.as_str()].contains(name))
+            .cloned()
+            .collect();
+        cycle.sort();
+        cycles.push(cycle);
+    }
+    cycles.sort();
+    cycles
+}
+
+fn sources(paths: &[&str]) -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for path in paths {
+        let path = root.join(path);
+        if path.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(&path)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            files.extend(entries);
+        } else {
+            files.push(path);
+        }
+    }
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+/// A recursion that never passes the depth count runs as deep as its input
+/// nests and can overflow the native stack. Every cycle of calls in the
+/// parser and the validator has to pass `nest`.
+#[test]
+fn every_recursive_call_passes_a_depth_count() {
+    for paths in [&["parser"][..], &["lexer.rs"], &["validate.rs"]] {
+        assert_eq!(
+            uncounted_cycles(&sources(paths), "nest"),
+            Vec::<Vec<String>>::new(),
+            "{paths:?}"
+        );
+    }
 }
