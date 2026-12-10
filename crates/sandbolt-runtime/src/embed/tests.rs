@@ -1955,6 +1955,100 @@ fn a_dropped_throw_leaves_nothing_behind() {
     assert!(engine.0.runtime().vm.thrown_frames.is_empty());
 }
 
+/// Calls the global `fail`, which throws a new object and keeps it in a
+/// WeakRef, and drops the throw.
+fn drop_a_throw(scope: &mut Scope<'_>) -> JsResult<()> {
+    let global = scope.global()?;
+    let fail = scope.get(global, "fail")?;
+    let failed = scope.call::<()>(fail, (), ());
+    assert!(failed.unwrap_err().is_thrown());
+    Ok(())
+}
+
+const FAIL: &str = "globalThis.fail = function fail() { \
+                    const item = {}; globalThis.weak = new WeakRef(item); throw item; }";
+
+/// Whether the engine holds nothing of a throw host code dropped: the
+/// exception's value is free to collect and no saved frames are left.
+fn nothing_left_of_a_throw(engine: &mut Engine) -> bool {
+    let runtime = engine.0.runtime();
+    let clean = runtime.pending_exception().is_none() && runtime.vm.thrown_frames.is_empty();
+    // A call ends the job that made the WeakRef, which kept its target.
+    engine.run("0").unwrap();
+    engine.collect_garbage().unwrap();
+    clean && engine.eval::<bool>("weak.deref() === undefined") == Ok(true)
+}
+
+#[test]
+fn every_host_closure_drops_the_throw_it_left() {
+    // A reader of an awaited value.
+    let mut engine = Engine::new().unwrap();
+    engine.run(FAIL).unwrap();
+    let promise: Persistent = engine.eval("Promise.resolve(1)").unwrap();
+    engine
+        .await_promise_with(promise, |scope, _| drop_a_throw(scope))
+        .wait()
+        .unwrap();
+    assert!(
+        nothing_left_of_a_throw(&mut engine),
+        "an awaited value's reader"
+    );
+
+    // A settlement made from Rust.
+    let mut engine = Engine::new().unwrap();
+    engine.run(FAIL).unwrap();
+    let resolver = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            scope.define_global("settled", promise)?;
+            Ok(resolver)
+        })
+        .unwrap();
+    resolver.resolve_with(|scope| {
+        drop_a_throw(scope)?;
+        scope.to_js(5)
+    });
+    engine.run_jobs().unwrap();
+    assert!(nothing_left_of_a_throw(&mut engine), "a settlement");
+
+    // A module made from Rust, and a loader's import.meta.
+    struct Hooks;
+    impl ModuleLoader for Hooks {
+        fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            match name {
+                "host:built" => Ok(ModuleSource::host(|scope, exports| {
+                    drop_a_throw(scope)?;
+                    exports.export(scope, "built", true)
+                })),
+                other => Err(format!("no module {other}")),
+            }
+        }
+
+        fn import_meta<'s>(&self, scope: &mut Scope<'s>, _: &str, _: Handle<'s>) -> JsResult<()> {
+            drop_a_throw(scope)
+        }
+    }
+    for source in ["import 'host:built'; throw 2", "import.meta;\nthrow 2"] {
+        let mut engine = Engine::builder().module_loader(Hooks).build().unwrap();
+        engine.run(FAIL).unwrap();
+        let Err(EngineError::Thrown(exception)) = engine.eval_module("main.js", source) else {
+            panic!("no throw from {source}");
+        };
+        assert_eq!(exception.message, "2");
+        let frames: Vec<_> = exception
+            .frames
+            .iter()
+            .map(|f| f.function.as_str())
+            .collect();
+        assert!(
+            !frames.contains(&"fail"),
+            "{source}: {:?}",
+            exception.frames
+        );
+        assert!(nothing_left_of_a_throw(&mut engine), "{source}");
+    }
+}
+
 /// An engine whose console lines collect in the returned list.
 fn console_engine() -> (Engine, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

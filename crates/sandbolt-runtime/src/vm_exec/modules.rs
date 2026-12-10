@@ -531,7 +531,7 @@ fn host_module(
         let mut exports = ModuleExports::new();
         let built = catch_unwind(AssertUnwindSafe(|| build(scope, &mut exports)));
         let ctx = &mut scope.0;
-        host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
+        crate::host::host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
         let entries = exports.entries();
         let id = register(ctx, key, attributes, None, false)?;
         ctx.allocate(|rt| {
@@ -557,32 +557,6 @@ fn host_module(
         rollback_modules(ctx, saved_modules);
     }
     result
-}
-
-/// What host code that ran with a scope returned, as a host function's
-/// return is taken: a panic is kept and stops the script, a stop requested
-/// meanwhile ends it, and a throw with nothing thrown becomes a TypeError.
-fn host_returned<T>(
-    ctx: &mut ExecCtx<'_, '_>,
-    returned: std::thread::Result<JsResult<T>>,
-) -> JsResult<T> {
-    let returned = match returned {
-        Ok(returned) => returned,
-        Err(payload) => {
-            ctx.runtime.vm.interrupts.keep_panic(payload);
-            return Err(Abrupt::Interrupted);
-        }
-    };
-    if ctx.runtime.vm.interrupts.after_host() {
-        ctx.take_exception();
-        return Err(Abrupt::Interrupted);
-    }
-    match returned {
-        Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
-            Err(ctx.throw_type_error("host code threw without an exception"))
-        }
-        returned => returned,
-    }
 }
 
 fn check_request_phase(
@@ -1048,7 +1022,7 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
             let ran = catch_unwind(AssertUnwindSafe(|| loader.import_meta(scope, &name, meta)));
             Ok(ran.map(|ran| ran.map_err(|error| error.0)))
         })?;
-        if let Err(error) = host_returned(ctx, ran) {
+        if let Err(error) = crate::host::host_returned(ctx, ran) {
             // A throw leaves the next read to try again with a new object.
             record_mut(ctx, id).meta = None;
             return Err(error);

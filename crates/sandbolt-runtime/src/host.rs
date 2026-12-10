@@ -518,6 +518,38 @@ impl std::fmt::Debug for HostFunctionData {
     }
 }
 
+/// What host code that ran with a scope returned, as a host function's
+/// return is taken: a panic is kept and stops the script, a stop requested
+/// meanwhile ends it, a throw with nothing thrown becomes a TypeError, and
+/// a normal return drops whatever throw the code left uncaught, with its
+/// saved frames, so nothing of it reaches a later throw or call.
+pub(crate) fn host_returned<T>(
+    ctx: &mut ExecCtx<'_, '_>,
+    returned: std::thread::Result<JsResult<T>>,
+) -> JsResult<T> {
+    let returned = match returned {
+        Ok(returned) => returned,
+        Err(payload) => {
+            ctx.runtime.vm.interrupts.keep_panic(payload);
+            return Err(Abrupt::Interrupted);
+        }
+    };
+    if ctx.runtime.vm.interrupts.after_host() {
+        ctx.take_exception();
+        return Err(Abrupt::Interrupted);
+    }
+    match returned {
+        Ok(value) => {
+            ctx.discard_exception();
+            Ok(value)
+        }
+        Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
+            Err(ctx.throw_type_error("host code threw without an exception"))
+        }
+        returned => returned,
+    }
+}
+
 /// Calls the host function of `frame`.
 pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
     let ObjectData::HostFunction(data) = &ctx.heap().object(frame.callee).data else {
@@ -893,6 +925,9 @@ impl<'s> ExecCtx<'_, 's> {
 
     /// Drops the pending exception with what was saved of its throw, as
     /// when host code returns normally after a throw it didn't propagate.
+    /// Every place host code returns into the engine does this: a host
+    /// function, [`host_returned`], and a scope or reader through
+    /// `Scope::end`.
     pub(crate) fn discard_exception(&mut self) {
         self.take_exception();
         self.runtime.vm.thrown_frames.clear();

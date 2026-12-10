@@ -764,7 +764,8 @@ impl JsEngine {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    read(scope, result).map(Found::Fulfilled)
+                    let read = read(scope, result);
+                    scope.end(read).map(Found::Fulfilled)
                 }
             }
         });

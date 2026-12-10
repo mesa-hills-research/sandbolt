@@ -432,26 +432,19 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     let made = catch_unwind(AssertUnwindSafe(|| {
         scope.with_scope_escape([], |scope, []| make(scope))
     }));
-    // As any host code returns, a stop it requested, or one that stands,
-    // ends the run before anything else is applied.
-    if made.is_ok() && scope.0.runtime.vm.interrupts.after_host() {
-        scope.0.take_exception();
-        return Err(JsError(Abrupt::Interrupted));
-    }
+    // It returns as any host code does, so a stop it requested, or one that
+    // stands, ends the run before anything else is applied.
+    let made = crate::host::host_returned(&mut scope.0, made.map(|made| made.map_err(|e| e.0)));
     let (value, reject) = match made {
-        Ok(Ok(value)) => (value, reject),
-        Ok(Err(error)) if error.is_thrown() => match scope.take_exception()? {
+        Ok(value) => (value, reject),
+        Err(Abrupt::Thrown) => match scope.take_exception()? {
             Some(reason) => (reason, true),
             None => (
                 scope.new_error("a settlement threw without an exception")?,
                 true,
             ),
         },
-        Ok(Err(error)) => return Err(error),
-        Err(payload) => {
-            scope.0.runtime.vm.interrupts.keep_panic(payload);
-            return Err(JsError(Abrupt::Interrupted));
-        }
+        Err(error) => return Err(JsError(error)),
     };
     let function = if reject {
         &functions.reject
