@@ -2,7 +2,7 @@
 //! is left, as a browser runs microtasks when a task ends, and then reports
 //! a rejected promise that nothing handled.
 //!
-//! Every host call goes through `entry`, and every one whose outcome is a
+//! Every host call goes through the gate, and every one whose outcome is a
 //! `Result` ends at a checkpoint in [`Outcome::end_call`], after any Rust
 //! reader it ran, so jobs a reader queued run too. A call that hands a
 //! result to a Rust reader passes one more before the reader sees it, in
@@ -17,41 +17,44 @@ impl JsEngine {
     /// Sets whether each host call ends by running the jobs it left, as
     /// `run_jobs` would.
     pub fn set_auto_jobs(&mut self, auto: bool) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.auto_jobs = auto;
+        self.runtime.bypass().auto_jobs = auto;
     }
 
     /// Sets whether the jobs running dry report a rejected promise that
     /// nothing handled, as the error of the call that ran them.
     pub fn set_report_unhandled_rejections(&mut self, report: bool) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
+        let runtime = self.runtime.bypass();
         if report {
-            self.runtime
+            runtime
                 .unhandled_rejections
                 .get_or_insert_with(Default::default);
         }
-        self.runtime.report_rejections = report;
+        runtime.report_rejections = report;
     }
+}
 
+impl Runtime {
     /// Ends a host call at a checkpoint, when the engine runs jobs itself.
     /// A call that threw runs them too, as a browser runs microtasks after
     /// a script that threw, and keeps its own error unless the jobs hit a
     /// limit. A call that a limit or a stop ended leaves them for the next
     /// call, and its unhandled rejections go with its error.
     pub(super) fn end_call<T>(&mut self, result: Result<T, EvalFailure>) -> Result<T, EvalFailure> {
-        if !self.runtime.auto_jobs {
+        if !self.auto_jobs {
             return result;
         }
-        let limited = self.runtime.vm.interrupts.raised()
+        let limited = self.vm.interrupts.raised()
             || result
                 .as_ref()
                 .is_err_and(|failure| !thrown(&failure.error));
         if limited {
-            forget_rejections(&mut self.runtime);
+            forget_rejections(self);
             return result;
         }
         if !self.has_jobs() {
@@ -69,14 +72,13 @@ impl JsEngine {
     /// handled. See [`drain`].
     pub(super) fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
         let realm = self.default_realm();
-        self.runtime
-            .with_scope(realm, drain)
-            .map_err(|error| failure(&mut self.runtime, error, EvalPhase::Runtime))
+        self.with_scope(realm, drain)
+            .map_err(|error| failure(self, error, EvalPhase::Runtime))
     }
 
     /// Whether anything is left for [`drain`] to do.
     fn has_jobs(&self) -> bool {
-        let runtime = &self.runtime;
+        let runtime = self;
         !runtime.job_queue.is_empty()
             || runtime.has_pending_async_waits()
             || crate::embed::has_pending(runtime.adapters.settlements.as_ref())

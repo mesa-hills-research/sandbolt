@@ -24,8 +24,11 @@ use crate::{EngineError, EngineLimits, Exception, Frame, Runtime};
 pub use crate::builtins::time_zone::TimeZoneError;
 use crate::embed::ModuleLoader;
 
+mod gate;
 mod jobs;
 mod modules;
+
+use gate::Gated;
 
 pub(crate) use modules::ModuleCode;
 
@@ -80,7 +83,7 @@ trait Outcome: Sized {
 
     /// The call's outcome once the jobs it left have run, for a call that
     /// leaves jobs.
-    fn end_call(self, _: &mut JsEngine) -> Self {
+    fn end_call(self, _: &mut Runtime) -> Self {
         self
     }
 }
@@ -100,9 +103,9 @@ impl<T> Outcome for Result<T, EngineError> {
         Err(error)
     }
 
-    fn end_call(self, engine: &mut JsEngine) -> Self {
+    fn end_call(self, runtime: &mut Runtime) -> Self {
         let result = self.map_err(|error| eval_failure(error, EvalPhase::Runtime, None, None));
-        engine.end_call(result).map_err(|failure| failure.error)
+        runtime.end_call(result).map_err(|failure| failure.error)
     }
 }
 
@@ -116,8 +119,8 @@ impl<T> Outcome for Result<T, EvalFailure> {
         Err(eval_failure(error, EvalPhase::Runtime, None, None))
     }
 
-    fn end_call(self, engine: &mut JsEngine) -> Self {
-        engine.end_call(self)
+    fn end_call(self, runtime: &mut Runtime) -> Self {
+        runtime.end_call(self)
     }
 }
 
@@ -135,10 +138,7 @@ impl<T> Outcome for Poll<Result<T, EngineError>> {
 /// A JavaScript engine with its heap, realms and callbacks. It can move to
 /// another thread between calls, but two threads can't use it at once.
 pub struct JsEngine {
-    runtime: Runtime,
-    /// The error of the panic that left the engine's state untrustworthy,
-    /// which every later call returns without running anything.
-    poisoned: Option<EngineError>,
+    runtime: Gated,
 }
 
 /// Asks the script an engine is running to stop. Any thread can hold one,
@@ -203,11 +203,11 @@ impl JsEngine {
     /// Sets the default time zone for every realm in this engine.
     /// An error leaves the previous setting in place.
     pub fn set_time_zone(&mut self, id: &str) -> Result<(), TimeZoneError> {
-        let set = self.work(|engine| {
-            let ledger = &engine.runtime.heap.ledger;
+        let set = self.runtime.work(|runtime| {
+            let ledger = &runtime.heap.ledger;
             let zone = crate::builtins::time_zone::TimeZone::get(id, ledger, || Ok(()))?;
-            engine.runtime.time_zone = Some(zone);
-            engine.runtime.clear_local_zone_names();
+            runtime.time_zone = Some(zone);
+            runtime.clear_local_zone_names();
             Ok(())
         });
         set.unwrap_or(Err(TimeZoneError::Internal))
@@ -215,11 +215,11 @@ impl JsEngine {
 
     /// Restores the platform time zone.
     pub fn clear_time_zone(&mut self) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.time_zone = None;
-        self.runtime.clear_local_zone_names();
+        self.runtime.bypass().time_zone = None;
+        self.runtime.bypass().clear_local_zone_names();
     }
 
     /// Sets the clock the engine reads the current time from, or the
@@ -227,33 +227,36 @@ impl JsEngine {
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
         let clock = clock.map(HostOwned::new);
-        let _poisoned = self.work(|engine| engine.runtime.vm.interrupts.set_clock(clock));
+        let _poisoned = self
+            .runtime
+            .work(|runtime| runtime.vm.interrupts.set_clock(clock));
     }
 
     /// Sets where `Math.random` draws from, or the engine's own stream again
     /// with `None`.
     pub fn set_random_source(&mut self, source: Option<RandomSource>) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.random_source = source;
+        self.runtime.bypass().vm.random_source = source;
     }
 
     /// Seeds the engine's own `Math.random` stream.
     pub fn seed_random(&mut self, seed: u64) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
+        self.runtime.bypass().vm.random =
+            crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
     /// Caps the native stack the engine's own recursion may use below a
     /// call from the host.
     pub fn set_native_stack_limit(&mut self, bytes: usize) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.native_stack = bytes;
+        self.runtime.bypass().vm.native_stack = bytes;
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -305,8 +308,7 @@ impl JsEngine {
                     .install_builtins(realm)
                     .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
                 Ok(Self {
-                    runtime,
-                    poisoned: None,
+                    runtime: Gated::new(runtime),
                 })
             })
         })?
@@ -336,53 +338,54 @@ impl JsEngine {
             .install_builtins(realm)
             .map_err(|error| failure(&mut runtime, error, EvalPhase::Runtime).error)?;
         Ok(Self {
-            runtime,
-            poisoned: None,
+            runtime: Gated::new(runtime),
         })
     }
 
     /// Sets the default locale for new Intl objects in every realm.
     #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), crate::LocaleError> {
-        let set =
-            self.work(|engine| crate::builtins::intl::set_locale(&mut engine.runtime, locale));
+        let set = self
+            .runtime
+            .work(|runtime| crate::builtins::intl::set_locale(runtime, locale));
         set.unwrap_or(Err(crate::LocaleError::Internal))
     }
 
     /// Restores the platform's default locale.
     #[cfg(feature = "_intl")]
     pub fn clear_locale(&mut self) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.locale = None;
-        self.runtime.clear_local_zone_names();
+        self.runtime.bypass().locale = None;
+        self.runtime.bypass().clear_local_zone_names();
     }
 
     pub fn runtime(&self) -> &Runtime {
-        &self.runtime
+        self.runtime.runtime()
     }
     #[cfg(any(test, feature = "internal"))]
     pub fn runtime_mut(&mut self) -> &mut Runtime {
-        &mut self.runtime
+        self.runtime.runtime_mut()
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn default_realm(&self) -> RealmId {
-        self.runtime.default_realm()
+        self.runtime.runtime().default_realm()
     }
 
     pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.set_interrupt_handler(handler);
+        self.runtime.bypass().set_interrupt_handler(handler);
     }
 
     /// A handle that another thread can use to stop the running script. The
     /// engine polls for requests from the first call on, beside any
     /// interrupt handler.
     pub fn interrupt_handle(&mut self) -> InterruptHandle {
-        let (requests, generation) = self.runtime.vm.interrupts.requests();
-        let settlements = self.runtime.adapters.settlements();
+        let (requests, generation) = self.runtime.bypass().vm.interrupts.requests();
+        let settlements = self.runtime.bypass().adapters.settlements();
         InterruptHandle {
             requests,
             generation,
@@ -393,134 +396,64 @@ impl JsEngine {
     /// Drops a standing interrupt request, so the next call runs, and
     /// disarms every [`InterruptHandle`] made before.
     pub fn clear_interrupt(&mut self) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.interrupts.clear_requests();
+        self.runtime.bypass().vm.interrupts.clear_requests();
     }
 
     /// Sets whether running out of memory ends the call, which no script can
     /// catch, rather than throwing the out-of-memory error.
     pub fn set_out_of_memory_stops(&mut self, stops: bool) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.oom_stops = stops;
+        self.runtime.bypass().vm.oom_stops = stops;
     }
 
     /// Stops calls once `after` has passed on the engine's clock.
     pub fn set_deadline(&mut self, after: std::time::Duration) {
-        let _poisoned = self.work(|engine| engine.runtime.vm.interrupts.set_deadline(after));
+        let _poisoned = self
+            .runtime
+            .work(|runtime| runtime.vm.interrupts.set_deadline(after));
     }
 
     pub fn clear_deadline(&mut self) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.interrupts.clear_deadline();
-    }
-
-    /// Runs engine work for a host call that runs no script, such as a
-    /// setter that reads the clock or the time zone data. A host panic
-    /// resumes in the host, and an engine panic poisons the engine as one in
-    /// a call does, so the next call returns its error. A poisoned engine
-    /// runs nothing and returns that error.
-    fn work<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> Result<R, EngineError> {
-        if let Some(error) = &self.poisoned {
-            let error = error.clone();
-            panics::drop_host(run);
-            return Err(error);
-        }
-        let done = panics::contain(|| run(self));
-        if let Err(error) = &done {
-            self.poisoned = Some(error.clone());
-        }
-        done
+        self.runtime.bypass().vm.interrupts.clear_deadline();
     }
 
     /// The error a poisoned engine returns from every call.
     pub(crate) fn poisoned(&self) -> Option<&EngineError> {
-        self.poisoned.as_ref()
-    }
-
-    /// Runs one call from the host, the only place that settles how it
-    /// ends. A stop left from an earlier call is forgotten. A host panic
-    /// resumes here with its own payload, after the VM has unwound, so the
-    /// engine stays usable. A panic in the engine's own code poisons the
-    /// engine, and this call and every later one return
-    /// [`EngineError::Internal`] (see [`crate::panics`]). Otherwise a stop
-    /// raised during the call, at any poll, makes the call return its
-    /// error, [`EngineError::Interrupted`] or
-    /// [`EngineError::DeadlineExceeded`], even if the code it ran finished.
-    fn entry<T: Outcome>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
-        if let Some(error) = &self.poisoned {
-            let error = error.clone();
-            // The call's closure may own host values, whose drop is host code.
-            panics::drop_host(run);
-            return T::failed(error);
-        }
-        self.runtime.vm.interrupts.begin();
-        let ledger = self.runtime.heap.ledger.clone();
-        // A host closure can unwind through here, and an embedder that
-        // catches it may call again. The engine leaves its run either way.
-        let result = panics::catch(|| {
-            ledger.with_local_counts(|| {
-                #[cfg(any(test, feature = "internal"))]
-                panics::reach(panics::PanicPoint::Call);
-                run(self).end_call(self)
-            })
-        });
-        let interrupts = &mut self.runtime.vm.interrupts;
-        interrupts.end_run();
-        // A panic that host code raised first resumes, whatever followed.
-        let kept = interrupts.take_panic().map(panics::untagged);
-        let result = match result.map_err(Caught::new) {
-            Ok(result) => result,
-            Err(Caught::Host(payload)) => std::panic::resume_unwind(kept.unwrap_or(payload)),
-            Err(Caught::Engine(error)) => {
-                self.poisoned = Some(error.clone());
-                match kept {
-                    Some(payload) => std::panic::resume_unwind(payload),
-                    None => return T::failed(error),
-                }
-            }
-        };
-        if let Some(payload) = kept {
-            std::panic::resume_unwind(payload);
-        }
-        let interrupts = &mut self.runtime.vm.interrupts;
-        let stop = interrupts.stop();
-        let frames = std::mem::take(&mut self.runtime.vm.stop_frames);
-        match stop {
-            Some(stop) => result.stopped(stop.error(frames)),
-            None => result,
-        }
+        self.runtime.poisoned()
     }
 
     pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.vm.module_loader = Some(loader);
+        self.runtime.bypass().vm.module_loader = Some(loader);
     }
 
     pub fn set_can_block(&mut self, can_block: bool) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.set_can_block(can_block);
+        self.runtime.bypass().set_can_block(can_block);
     }
     pub fn can_block(&self) -> bool {
-        self.runtime.can_block()
+        self.runtime.runtime().can_block()
     }
     pub fn heap_bytes(&self) -> u64 {
-        self.runtime.heap().ledger.used_bytes() as u64
+        self.runtime.runtime().heap().ledger.used_bytes() as u64
     }
 
     /// How many allocations or compiles the heap cap or the system allocator
     /// refused, ending in the out-of-memory error, since the engine started.
     pub fn out_of_memory_count(&self) -> u64 {
-        self.runtime.vm.oom_count
+        self.runtime.runtime().vm.oom_count
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -530,7 +463,8 @@ impl JsEngine {
 
     #[cfg(any(test, feature = "internal"))]
     pub fn eval_detailed(&mut self, source: &str, options: EvalOptions) -> Result<(), EvalFailure> {
-        self.entry(|engine| engine.eval_source(source, options, |_, _| Ok(())))
+        self.runtime
+            .enter(|runtime| runtime.eval_source(source, options, |_, _| Ok(())))
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -539,14 +473,15 @@ impl JsEngine {
         source: &str,
         options: EvalOptions,
     ) -> Result<String, EngineError> {
-        self.entry(|engine| {
-            engine.eval_source(source, options, |ctx, value| {
-                jobs::read_settled(ctx, value, |scope, value| {
-                    display_value(&mut scope.0, value).map_err(ScopedError)
+        self.runtime
+            .enter(|runtime| {
+                runtime.eval_source(source, options, |ctx, value| {
+                    jobs::read_settled(ctx, value, |scope, value| {
+                        display_value(&mut scope.0, value).map_err(ScopedError)
+                    })
                 })
             })
-        })
-        .map_err(|e| e.error)
+            .map_err(|e| e.error)
     }
 
     pub(crate) fn eval_public<R>(
@@ -555,98 +490,13 @@ impl JsEngine {
         options: EvalOptions,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
-        self.entry(|engine| {
-            engine.eval_source(source, options, |ctx, value| {
-                jobs::read_settled(ctx, value, read)
+        self.runtime
+            .enter(|runtime| {
+                runtime.eval_source(source, options, |ctx, value| {
+                    jobs::read_settled(ctx, value, read)
+                })
             })
-        })
-        .map_err(|failure| failure.error)
-    }
-
-    fn eval_source<T>(
-        &mut self,
-        source: &str,
-        options: EvalOptions,
-        finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
-    ) -> Result<T, EvalFailure> {
-        self.begin_eval()?;
-        let (image, source) = self.compile_within_cap(source, &options)?;
-        self.run_image(&image, &source, finish)
-    }
-
-    /// Compiles `source` as `options` say, within the room the heap cap
-    /// leaves, after a collection if it needs more.
-    fn compile_within_cap(
-        &mut self,
-        source: &str,
-        options: &EvalOptions,
-    ) -> Result<(ProgramImage, SourceText), EvalFailure> {
-        let mut parse = parse_options(&self.runtime, options);
-        if source.len() > parse.max_bytes {
-            // Collect, as an allocation would, before the source fails to fit.
-            self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, options);
-        }
-        if source.len() > parse.max_bytes {
-            self.runtime.vm.count_oom();
-            return Err(eval_failure(
-                EngineError::out_of_memory(),
-                EvalPhase::Parse,
-                None,
-                None,
-            ));
-        }
-        let source = SourceText::from_utf8(options.filename.clone(), source);
-        let mut compiled = sandbolt_compiler::compile_source(&source, parse);
-        if matches!(compiled, Err(CompileError::OutOfMemory)) {
-            self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, options);
-            compiled = sandbolt_compiler::compile_source(&source, parse);
-            if matches!(compiled, Err(CompileError::OutOfMemory)) {
-                self.runtime.vm.count_oom();
-            }
-        }
-        let image = compiled.map_err(|error| compile_failure(&source, error))?;
-        Ok((image, source))
-    }
-
-    /// Collects to make room for a compile, unless the poll at the
-    /// collection's end says stop.
-    fn collect_before_compile(&mut self) -> Result<(), EvalFailure> {
-        self.runtime.collect();
-        if self.runtime.vm.interrupts.stopping() {
-            return Err(eval_failure(
-                EngineError::interrupted(),
-                EvalPhase::Parse,
-                None,
-                None,
-            ));
-        }
-        Ok(())
-    }
-
-    /// Runs an image this runtime's compiler made, after `begin_eval`.
-    fn run_image<T>(
-        &mut self,
-        image: &ProgramImage,
-        source: &SourceText,
-        finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
-    ) -> Result<T, EvalFailure> {
-        if !image.modules.is_empty() {
-            self.refuse_held_module(&source.filename)?;
-        }
-        let realm = self.default_realm();
-        let result = self.runtime.with_scope(realm, |ctx| {
-            let value = exec::execute_image(ctx, image, Some(source), exec::Origin::Compiler)?;
-            finish(ctx, value)
-        });
-        self.runtime.clear_kept_objects();
-        let phase = if self.runtime.vm.resolution_failed {
-            EvalPhase::Resolution
-        } else {
-            EvalPhase::Runtime
-        };
-        result.map_err(|e| failure(&mut self.runtime, e, phase))
+            .map_err(|failure| failure.error)
     }
 
     /// Runs a script or module that [`compile_script`] compiled and reads
@@ -657,13 +507,14 @@ impl JsEngine {
         source: &SourceText,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
-        self.entry(|engine| {
-            engine.begin_eval()?;
-            engine.run_image(image, source, |ctx, value| {
-                jobs::read_settled(ctx, value, read)
+        self.runtime
+            .enter(|runtime| {
+                runtime.begin_eval()?;
+                runtime.run_image(image, source, |ctx, value| {
+                    jobs::read_settled(ctx, value, read)
+                })
             })
-        })
-        .map_err(|failure| failure.error)
+            .map_err(|failure| failure.error)
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -672,30 +523,17 @@ impl JsEngine {
         image: &ProgramImage,
         source: Option<&SourceText>,
     ) -> Result<(), EngineError> {
-        self.entry(|engine| {
-            engine.begin_eval().map_err(|e| e.error)?;
-            let realm = engine.default_realm();
-            let result = engine.runtime.with_scope(realm, |ctx| {
+        self.runtime.enter(|runtime| {
+            runtime.begin_eval().map_err(|e| e.error)?;
+            let realm = runtime.default_realm();
+            let result = runtime.with_scope(realm, |ctx| {
                 exec::execute_image(ctx, image, source, exec::Origin::Caller)
             });
-            engine.runtime.clear_kept_objects();
+            runtime.clear_kept_objects();
             result
                 .map(|_| ())
-                .map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+                .map_err(|e| failure(runtime, e, EvalPhase::Runtime).error)
         })
-    }
-
-    fn begin_eval(&mut self) -> Result<(), EvalFailure> {
-        self.runtime.vm.interrupts.start_run();
-        self.runtime.vm.stop_frames.clear();
-        self.runtime.vm.exception = None;
-        self.runtime.vm.oom_thrown = false;
-        self.runtime.vm.thrown_frames.clear();
-        self.runtime.vm.resolution_failed = false;
-        let realm = self.default_realm();
-        self.runtime
-            .with_scope(realm, |ctx| ctx.check_interrupt())
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
     }
 
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
@@ -706,6 +544,7 @@ impl JsEngine {
     #[cfg(feature = "internal")]
     pub fn has_pending_async_deadlines(&self) -> bool {
         self.runtime
+            .runtime()
             .async_waits
             .iter()
             .any(|pending| pending.wait.has_deadline())
@@ -714,8 +553,14 @@ impl JsEngine {
     /// Whether a module started by the host is still evaluating.
     #[cfg(feature = "internal")]
     pub fn has_pending_module_evaluations(&self) -> bool {
-        self.runtime.modules.iter().any(|&id| {
-            let record = self.runtime.heap.modules.get(id).expect("rooted module");
+        self.runtime.runtime().modules.iter().any(|&id| {
+            let record = self
+                .runtime
+                .runtime()
+                .heap
+                .modules
+                .get(id)
+                .expect("rooted module");
             record.waiting_host
                 && !matches!(
                     record.status,
@@ -725,9 +570,9 @@ impl JsEngine {
     }
 
     pub fn run_jobs_detailed(&mut self) -> Result<(), EvalFailure> {
-        self.entry(|engine| {
-            engine.begin_eval()?;
-            engine.drive_jobs()
+        self.runtime.enter(|runtime| {
+            runtime.begin_eval()?;
+            runtime.drive_jobs()
         })
     }
 
@@ -741,201 +586,48 @@ impl JsEngine {
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
-        self.entry(|engine| {
-            if let Err(failure) = engine.begin_eval() {
+        self.runtime.enter(|runtime| {
+            if let Err(failure) = runtime.begin_eval() {
                 return Poll::Ready(Err(failure.error));
             }
-            let awaited = match engine.adopt(promise) {
+            let awaited = match runtime.adopt(promise) {
                 Ok(awaited) => awaited,
                 Err(error) => return Poll::Ready(Err(error)),
             };
             // The drains leave the awaited promise's rejection to the read.
-            engine.runtime.awaited = Some(awaited);
-            let polled = engine.poll_adopted(promise, waker, read);
-            engine.runtime.awaited = None;
+            runtime.awaited = Some(awaited);
+            let polled = runtime.poll_adopted(promise, waker, read);
+            runtime.awaited = None;
             polled
         })
-    }
-
-    /// One poll of an adopted promise, which `poll_promise` marks awaited.
-    fn poll_adopted<R, F>(
-        &mut self,
-        promise: &Persistent,
-        waker: &Waker,
-        read: &mut Option<F>,
-    ) -> Poll<Result<HostOwned<R>, EngineError>>
-    where
-        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
-    {
-        enum Next {
-            Again,
-            Yield,
-            Stuck,
-            Wait,
-        }
-        loop {
-            if let Err(failure) = self.drive_jobs() {
-                return Poll::Ready(Err(failure.error));
-            }
-            if let Poll::Ready(result) = self.read_promise(promise, read) {
-                // Jobs the reader queued run as the call ends.
-                return Poll::Ready(result.end_call(self));
-            }
-            let waits = self.runtime.has_pending_async_waits();
-            let settlements = self.runtime.adapters.settlements();
-            // The waker is the host's, and so is its code.
-            let mut stored = Some(panics::host(|| waker.clone()));
-            // The resolvers' lock, held only to look and to swap wakers.
-            let next = {
-                let mut shared = settlements.lock().unwrap();
-                if shared.has_pending() {
-                    Next::Again
-                } else if waits {
-                    Next::Yield
-                } else if shared.live() == 0 {
-                    Next::Stuck
-                } else {
-                    stored = shared.wait(stored.take().unwrap());
-                    Next::Wait
-                }
-            };
-            // An old waker drops here, outside the lock.
-            panics::host(|| drop(stored));
-            match next {
-                Next::Again => continue,
-                // `Atomics.waitAsync` waits settle only when polled.
-                Next::Yield => panics::host(|| waker.wake_by_ref()),
-                Next::Stuck => {
-                    return Poll::Ready(Err(EngineError::Failed(
-                        "the promise can't settle: no job, resolver or wait is left".into(),
-                    )));
-                }
-                // A stop requested before the waker was stored found
-                // nothing to wake, so this looks for one after.
-                Next::Wait if self.runtime.vm.interrupts.requested() => {
-                    panics::host(|| waker.wake_by_ref());
-                }
-                Next::Wait => {}
-            }
-            return Poll::Pending;
-        }
-    }
-
-    /// Replaces a value that isn't a promise with the promise `await` would
-    /// make of it, which adopts a thenable through a job, and returns the
-    /// promise.
-    fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
-        let realm = self.default_realm();
-        let adopted = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
-            let value = scope.load_persistent(promise)?;
-            let id = scope.0.get(value).as_object();
-            if let Some(id) = id
-                && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
-            {
-                return Ok::<_, ScopedError>((id, None));
-            }
-            let ctx = &mut scope.0;
-            let constructor = ctx
-                .intrinsic(crate::builtins::family::PROMISE_CTOR)
-                .map_err(ScopedError)?;
-            let constructor = ctx.root(Value::object(constructor)).map_err(ScopedError)?;
-            let made =
-                crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
-            let made = made.map_err(ScopedError)?;
-            let id = scope.0.object_id(made).map_err(ScopedError)?;
-            Ok((id, Some(scope.persist(made)?)))
-        });
-        match adopted {
-            Ok((id, made)) => {
-                if let Some(made) = made {
-                    *promise = made;
-                }
-                Ok(id)
-            }
-            Err(error) => Err(failure(&mut self.runtime, error.0, EvalPhase::Runtime).error),
-        }
-    }
-
-    /// Reads a settled promise: its value through `read`, or its reason as
-    /// the error a throw of it gives.
-    fn read_promise<R, F>(
-        &mut self,
-        promise: &Persistent,
-        read: &mut Option<F>,
-    ) -> Poll<Result<HostOwned<R>, EngineError>>
-    where
-        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
-    {
-        enum Found<R> {
-            Pending,
-            Fulfilled(R),
-            Rejected(Value),
-        }
-        let realm = self.default_realm();
-        let found = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
-            let value = scope.load_persistent(promise)?;
-            let id = scope.0.get(value).as_object().expect("an adopted promise");
-            let settled = match &scope.0.heap().object(id).data {
-                ObjectData::Promise(data) => data.result.map(|result| (result, data.rejected)),
-                _ => unreachable!("an adopted promise"),
-            };
-            match settled {
-                None => Ok(Found::Pending),
-                // The host takes the rejection, so it's handled. The
-                // promise, rooted by `promise`, keeps the reason alive.
-                Some((reason, true)) => {
-                    crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
-                    Ok(Found::Rejected(reason))
-                }
-                Some((result, false)) => {
-                    let result = scope.0.root(result).map_err(ScopedError)?;
-                    let read = read.take().expect("a promise read once");
-                    let read = panics::host(|| read(scope, result)).map(HostOwned::new);
-                    scope.end(read).map(Found::Fulfilled)
-                }
-            }
-        });
-        self.runtime.clear_kept_objects();
-        match found {
-            Ok(Found::Pending) => Poll::Pending,
-            Ok(Found::Fulfilled(value)) => Poll::Ready(Ok(value)),
-            Ok(Found::Rejected(reason)) => {
-                self.runtime.vm.exception = Some(reason);
-                self.runtime.vm.oom_thrown = false;
-                let error = failure(&mut self.runtime, Abrupt::Thrown, EvalPhase::Runtime);
-                Poll::Ready(Err(error.error))
-            }
-            Err(error) => {
-                let error = failure(&mut self.runtime, error.0, EvalPhase::Runtime);
-                Poll::Ready(Err(error.error))
-            }
-        }
     }
 
     /// Collects garbage and leaves the finalization callbacks it queues for
     /// the next run of the jobs.
     #[cfg(any(test, feature = "internal"))]
     pub fn collect_garbage(&mut self) {
-        self.entry(|engine| engine.runtime.collect());
+        self.runtime.enter(|runtime| runtime.collect());
     }
 
     /// Collects garbage as a call that ends at a checkpoint, so the
     /// finalization callbacks the collection queued run before it returns.
     pub(crate) fn collect_garbage_public(&mut self) -> Result<(), EngineError> {
-        self.entry(|engine| {
-            engine.runtime.collect();
-            engine.begin_eval()
-        })
-        .map_err(|failure| failure.error)
+        self.runtime
+            .enter(|runtime| {
+                runtime.collect();
+                runtime.begin_eval()
+            })
+            .map_err(|failure| failure.error)
     }
 
     /// Keep rejected promises without handlers for the harness to check.
     #[cfg(feature = "internal")]
     pub fn track_promise_rejections(&mut self) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
         self.runtime
+            .bypass()
             .unhandled_rejections
             .get_or_insert_with(Default::default);
     }
@@ -944,6 +636,7 @@ impl JsEngine {
     #[cfg(feature = "internal")]
     pub fn has_unhandled_rejections(&self) -> bool {
         self.runtime
+            .runtime()
             .unhandled_rejections
             .as_ref()
             .is_some_and(|pending| !pending.is_empty())
@@ -974,10 +667,10 @@ impl JsEngine {
     /// The collector traces it at every collection, and it drops with the
     /// engine.
     pub fn set_state<T: HostData>(&mut self, state: T) {
-        if self.poisoned.is_some() {
+        if self.runtime.poisoned().is_some() {
             return;
         }
-        self.runtime.heap.state.set(state);
+        self.runtime.bypass().heap.state.set(state);
     }
 
     /// Runs `run` in the default realm, as the host's own entry into the
@@ -1033,12 +726,12 @@ impl JsEngine {
         &mut self,
         run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.entry(|engine| {
-            engine.begin_eval().map_err(|e| e.error)?;
-            let realm = engine.default_realm();
-            let result = run(&mut engine.runtime, realm);
-            engine.runtime.clear_kept_objects();
-            result.map_err(|e| failure(&mut engine.runtime, e, EvalPhase::Runtime).error)
+        self.runtime.enter(|runtime| {
+            runtime.begin_eval().map_err(|e| e.error)?;
+            let realm = runtime.default_realm();
+            let result = run(runtime, realm);
+            runtime.clear_kept_objects();
+            result.map_err(|e| failure(runtime, e, EvalPhase::Runtime).error)
         })
     }
 
@@ -1049,6 +742,255 @@ impl JsEngine {
             buf.push(std::sync::atomic::AtomicU8::new(0));
         }
         Arc::new(buf)
+    }
+}
+
+/// The engine work behind a call, which runs only through the gate.
+impl Runtime {
+    pub(super) fn eval_source<T>(
+        &mut self,
+        source: &str,
+        options: EvalOptions,
+        finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
+    ) -> Result<T, EvalFailure> {
+        self.begin_eval()?;
+        let (image, source) = self.compile_within_cap(source, &options)?;
+        self.run_image(&image, &source, finish)
+    }
+    /// Compiles `source` as `options` say, within the room the heap cap
+    /// leaves, after a collection if it needs more.
+    pub(super) fn compile_within_cap(
+        &mut self,
+        source: &str,
+        options: &EvalOptions,
+    ) -> Result<(ProgramImage, SourceText), EvalFailure> {
+        let mut parse = parse_options(self, options);
+        if source.len() > parse.max_bytes {
+            // Collect, as an allocation would, before the source fails to fit.
+            self.collect_before_compile()?;
+            parse = parse_options(self, options);
+        }
+        if source.len() > parse.max_bytes {
+            self.vm.count_oom();
+            return Err(eval_failure(
+                EngineError::out_of_memory(),
+                EvalPhase::Parse,
+                None,
+                None,
+            ));
+        }
+        let source = SourceText::from_utf8(options.filename.clone(), source);
+        let mut compiled = sandbolt_compiler::compile_source(&source, parse);
+        if matches!(compiled, Err(CompileError::OutOfMemory)) {
+            self.collect_before_compile()?;
+            parse = parse_options(self, options);
+            compiled = sandbolt_compiler::compile_source(&source, parse);
+            if matches!(compiled, Err(CompileError::OutOfMemory)) {
+                self.vm.count_oom();
+            }
+        }
+        let image = compiled.map_err(|error| compile_failure(&source, error))?;
+        Ok((image, source))
+    }
+    /// Collects to make room for a compile, unless the poll at the
+    /// collection's end says stop.
+    pub(super) fn collect_before_compile(&mut self) -> Result<(), EvalFailure> {
+        self.collect();
+        if self.vm.interrupts.stopping() {
+            return Err(eval_failure(
+                EngineError::interrupted(),
+                EvalPhase::Parse,
+                None,
+                None,
+            ));
+        }
+        Ok(())
+    }
+    /// Runs an image this runtime's compiler made, after `begin_eval`.
+    pub(super) fn run_image<T>(
+        &mut self,
+        image: &ProgramImage,
+        source: &SourceText,
+        finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
+    ) -> Result<T, EvalFailure> {
+        if !image.modules.is_empty() {
+            self.refuse_held_module(&source.filename)?;
+        }
+        let realm = self.default_realm();
+        let result = self.with_scope(realm, |ctx| {
+            let value = exec::execute_image(ctx, image, Some(source), exec::Origin::Compiler)?;
+            finish(ctx, value)
+        });
+        self.clear_kept_objects();
+        let phase = if self.vm.resolution_failed {
+            EvalPhase::Resolution
+        } else {
+            EvalPhase::Runtime
+        };
+        result.map_err(|e| failure(self, e, phase))
+    }
+    pub(super) fn begin_eval(&mut self) -> Result<(), EvalFailure> {
+        self.vm.interrupts.start_run();
+        self.vm.stop_frames.clear();
+        self.vm.exception = None;
+        self.vm.oom_thrown = false;
+        self.vm.thrown_frames.clear();
+        self.vm.resolution_failed = false;
+        let realm = self.default_realm();
+        self.with_scope(realm, |ctx| ctx.check_interrupt())
+            .map_err(|e| failure(self, e, EvalPhase::Runtime))
+    }
+    /// One poll of an adopted promise, which `poll_promise` marks awaited.
+    pub(super) fn poll_adopted<R, F>(
+        &mut self,
+        promise: &Persistent,
+        waker: &Waker,
+        read: &mut Option<F>,
+    ) -> Poll<Result<HostOwned<R>, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        enum Next {
+            Again,
+            Yield,
+            Stuck,
+            Wait,
+        }
+        loop {
+            if let Err(failure) = self.drive_jobs() {
+                return Poll::Ready(Err(failure.error));
+            }
+            if let Poll::Ready(result) = self.read_promise(promise, read) {
+                // Jobs the reader queued run as the call ends.
+                return Poll::Ready(result.end_call(self));
+            }
+            let waits = self.has_pending_async_waits();
+            let settlements = self.adapters.settlements();
+            // The waker is the host's, and so is its code.
+            let mut stored = Some(panics::host(|| waker.clone()));
+            // The resolvers' lock, held only to look and to swap wakers.
+            let next = {
+                let mut shared = settlements.lock().unwrap();
+                if shared.has_pending() {
+                    Next::Again
+                } else if waits {
+                    Next::Yield
+                } else if shared.live() == 0 {
+                    Next::Stuck
+                } else {
+                    stored = shared.wait(stored.take().unwrap());
+                    Next::Wait
+                }
+            };
+            // An old waker drops here, outside the lock.
+            panics::host(|| drop(stored));
+            match next {
+                Next::Again => continue,
+                // `Atomics.waitAsync` waits settle only when polled.
+                Next::Yield => panics::host(|| waker.wake_by_ref()),
+                Next::Stuck => {
+                    return Poll::Ready(Err(EngineError::Failed(
+                        "the promise can't settle: no job, resolver or wait is left".into(),
+                    )));
+                }
+                // A stop requested before the waker was stored found
+                // nothing to wake, so this looks for one after.
+                Next::Wait if self.vm.interrupts.requested() => {
+                    panics::host(|| waker.wake_by_ref());
+                }
+                Next::Wait => {}
+            }
+            return Poll::Pending;
+        }
+    }
+    /// Replaces a value that isn't a promise with the promise `await` would
+    /// make of it, which adopts a thenable through a job, and returns the
+    /// promise.
+    pub(super) fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
+        let realm = self.default_realm();
+        let adopted = RootScope::new(self, realm).run_scope(|scope| {
+            let value = scope.load_persistent(promise)?;
+            let id = scope.0.get(value).as_object();
+            if let Some(id) = id
+                && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
+            {
+                return Ok::<_, ScopedError>((id, None));
+            }
+            let ctx = &mut scope.0;
+            let constructor = ctx
+                .intrinsic(crate::builtins::family::PROMISE_CTOR)
+                .map_err(ScopedError)?;
+            let constructor = ctx.root(Value::object(constructor)).map_err(ScopedError)?;
+            let made =
+                crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
+            let made = made.map_err(ScopedError)?;
+            let id = scope.0.object_id(made).map_err(ScopedError)?;
+            Ok((id, Some(scope.persist(made)?)))
+        });
+        match adopted {
+            Ok((id, made)) => {
+                if let Some(made) = made {
+                    *promise = made;
+                }
+                Ok(id)
+            }
+            Err(error) => Err(failure(self, error.0, EvalPhase::Runtime).error),
+        }
+    }
+    /// Reads a settled promise: its value through `read`, or its reason as
+    /// the error a throw of it gives.
+    pub(super) fn read_promise<R, F>(
+        &mut self,
+        promise: &Persistent,
+        read: &mut Option<F>,
+    ) -> Poll<Result<HostOwned<R>, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        enum Found<R> {
+            Pending,
+            Fulfilled(R),
+            Rejected(Value),
+        }
+        let realm = self.default_realm();
+        let found = RootScope::new(self, realm).run_scope(|scope| {
+            let value = scope.load_persistent(promise)?;
+            let id = scope.0.get(value).as_object().expect("an adopted promise");
+            let settled = match &scope.0.heap().object(id).data {
+                ObjectData::Promise(data) => data.result.map(|result| (result, data.rejected)),
+                _ => unreachable!("an adopted promise"),
+            };
+            match settled {
+                None => Ok(Found::Pending),
+                // The host takes the rejection, so it's handled. The
+                // promise, rooted by `promise`, keeps the reason alive.
+                Some((reason, true)) => {
+                    crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
+                    Ok(Found::Rejected(reason))
+                }
+                Some((result, false)) => {
+                    let result = scope.0.root(result).map_err(ScopedError)?;
+                    let read = read.take().expect("a promise read once");
+                    let read = panics::host(|| read(scope, result)).map(HostOwned::new);
+                    scope.end(read).map(Found::Fulfilled)
+                }
+            }
+        });
+        self.clear_kept_objects();
+        match found {
+            Ok(Found::Pending) => Poll::Pending,
+            Ok(Found::Fulfilled(value)) => Poll::Ready(Ok(value)),
+            Ok(Found::Rejected(reason)) => {
+                self.vm.exception = Some(reason);
+                self.vm.oom_thrown = false;
+                let error = failure(self, Abrupt::Thrown, EvalPhase::Runtime);
+                Poll::Ready(Err(error.error))
+            }
+            Err(error) => {
+                let error = failure(self, error.0, EvalPhase::Runtime);
+                Poll::Ready(Err(error.error))
+            }
+        }
     }
 }
 

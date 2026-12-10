@@ -4,7 +4,7 @@
 //! its own payload. Any other panic during a call is a bug in the engine.
 //! The call returns it as [`EngineError::Internal`] instead of unwinding
 //! into the host, and the engine refuses every later call (see
-//! `JsEngine::entry`).
+//! `Gated::enter`).
 //!
 //! Host code that the engine calls while a script runs, such as a host
 //! function, the clock or a module loader, runs under a catch that keeps

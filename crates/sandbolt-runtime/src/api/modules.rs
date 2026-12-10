@@ -24,14 +24,12 @@ impl ModuleCode<'_> {
     }
 }
 
-impl JsEngine {
+impl Runtime {
     /// Refuses to run a module under a name the engine holds, which would
     /// otherwise hand back the module it holds and run nothing.
     pub(super) fn refuse_held_module(&mut self, name: &str) -> Result<(), EvalFailure> {
         let realm = self.default_realm();
-        let held = self
-            .runtime
-            .with_scope(realm, |ctx| exec::modules::holds(ctx, name));
+        let held = self.with_scope(realm, |ctx| exec::modules::holds(ctx, name));
         match held {
             Ok(false) => Ok(()),
             Ok(true) => Err(eval_failure(
@@ -40,37 +38,40 @@ impl JsEngine {
                 None,
                 None,
             )),
-            Err(error) => Err(failure(&mut self.runtime, error, EvalPhase::Resolution)),
+            Err(error) => Err(failure(self, error, EvalPhase::Resolution)),
         }
     }
+}
 
+impl JsEngine {
     /// Runs a module in one host call. A held name fails first, so it fails
     /// the same way whatever the source holds. Source compiles next, and
     /// then the module runs, and the call ends at one checkpoint however
     /// far it got.
     pub(crate) fn start_module(&mut self, code: ModuleCode<'_>) -> Result<Started, EngineError> {
-        self.entry(|engine| {
-            engine.begin_eval()?;
-            engine.refuse_held_module(code.name())?;
-            let compiled;
-            let (image, source) = match code {
-                ModuleCode::Source { name, source } => {
-                    let options = EvalOptions {
-                        filename: name.to_owned(),
-                        module: true,
-                        ..EvalOptions::default()
-                    };
-                    compiled = engine.compile_within_cap(source, &options)?;
-                    (&compiled.0, &compiled.1)
-                }
-                ModuleCode::Compiled(module) => module.compiled(),
-            };
-            let name = &source.filename;
-            engine.run_image(image, source, |ctx, evaluation| {
-                started(ctx, name, evaluation)
+        self.runtime
+            .enter(|runtime| {
+                runtime.begin_eval()?;
+                runtime.refuse_held_module(code.name())?;
+                let compiled;
+                let (image, source) = match code {
+                    ModuleCode::Source { name, source } => {
+                        let options = EvalOptions {
+                            filename: name.to_owned(),
+                            module: true,
+                            ..EvalOptions::default()
+                        };
+                        compiled = runtime.compile_within_cap(source, &options)?;
+                        (&compiled.0, &compiled.1)
+                    }
+                    ModuleCode::Compiled(module) => module.compiled(),
+                };
+                let name = &source.filename;
+                runtime.run_image(image, source, |ctx, evaluation| {
+                    started(ctx, name, evaluation)
+                })
             })
-        })
-        .map_err(|failure| failure.error)
+            .map_err(|failure| failure.error)
     }
 }
 
