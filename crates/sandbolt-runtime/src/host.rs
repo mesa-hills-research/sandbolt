@@ -279,6 +279,9 @@ pub(crate) trait HostCell: Send {
     fn data(&self) -> &dyn Any;
     fn data_mut(&mut self) -> &mut dyn Any;
     fn trace(&self, tracer: &Tracer<'_>);
+    /// Drops the host's value under a catch of its own, handing back its
+    /// panic, and then the cell's charge, which is the engine's.
+    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>>;
 }
 
 struct HostCellInner<T> {
@@ -291,6 +294,8 @@ struct CellCharge<T>(HeapLedger, PhantomData<fn() -> T>);
 
 impl<T> Drop for CellCharge<T> {
     fn drop(&mut self) {
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::CellCharge);
         self.0.release_bytes(size_of::<[HostCellInner<T>; 1]>());
     }
 }
@@ -308,6 +313,13 @@ impl<T: HostData> HostCell for [HostCellInner<T>; 1] {
         if let Err(payload) = crate::panics::host(|| self[0].value.trace(tracer)) {
             tracer.keep_panic(payload);
         }
+    }
+
+    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>> {
+        let [HostCellInner { value, _charge }] = *self;
+        let dropped = crate::panics::host(move || drop(value));
+        drop(_charge);
+        dropped.err()
     }
 }
 
@@ -328,6 +340,11 @@ impl<T: HostData> HostCell for StateCell<T> {
         if let Err(payload) = crate::panics::host(|| self.0.trace(tracer)) {
             tracer.keep_panic(payload);
         }
+    }
+
+    fn release(self: Box<Self>) -> Option<Box<dyn Any + Send>> {
+        let StateCell(value) = *self;
+        crate::panics::host(move || drop(value)).err()
     }
 }
 
@@ -364,7 +381,7 @@ impl EngineState {
     pub(crate) fn clear(&mut self) -> Option<Box<dyn Any + Send>> {
         let mut first = None;
         for cell in self.0.drain(..) {
-            if let Err(payload) = crate::panics::host(move || drop(cell)) {
+            if let Some(payload) = cell.release() {
                 crate::panics::keep_first(&mut first, payload);
             }
         }
@@ -384,6 +401,12 @@ impl Trace for EngineState {
 pub struct HostBox(Box<dyn HostCell>);
 
 impl HostBox {
+    /// Drops the host's value under a catch of its own, handing back its
+    /// panic, and then the cell's charge, which is the engine's.
+    pub(crate) fn release(self) -> Option<Box<dyn Any + Send>> {
+        self.0.release()
+    }
+
     /// Charges and allocates a cell for `value`. On failure the value comes
     /// back, so an allocation retried after a collection can place it.
     fn new<T: HostData>(ledger: &HeapLedger, value: T) -> Result<Self, (AllocError, T)> {
@@ -478,24 +501,33 @@ pub(crate) trait HostFn: Send + Sync + 'static {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>>;
 }
 
-/// Drops an object that runs host code. A host function's closure and its
-/// data drop each under a catch of its own, so a panic in one leaves the
-/// other to drop outside any unwinding, and the first panic is kept in
-/// `first`. The rest of the object is the engine's.
+/// Drops an object that runs host code. The host's values in it, a host
+/// function's closure and data or an object's data, drop each under a
+/// catch of its own, so a panic in one leaves the others to drop outside
+/// any unwinding, and the first panic is kept in `first`. Everything else,
+/// the object and the cells' charges, is the engine's and drops outside
+/// those catches.
 pub(crate) fn release_host_object(mut object: JsObject, first: &mut Option<Box<dyn Any + Send>>) {
-    let mut release = |part: Box<dyn FnOnce()>| {
-        if let Err(payload) = crate::panics::host(part) {
-            crate::panics::keep_first(first, payload);
+    let empty = ObjectData::Ordinary([Value::UNDEFINED; crate::object::ORDINARY_INLINE_PROPS]);
+    let (callback, data) = match std::mem::replace(&mut object.data, empty) {
+        ObjectData::HostFunction(mut function) => {
+            let callback = std::mem::replace(&mut function.callback, Arc::new(Unset));
+            (Some(callback), function.data.take())
+        }
+        ObjectData::Embedder(special) => (None, Some(special.payload)),
+        other => {
+            object.data = other;
+            (None, None)
         }
     };
-    if let ObjectData::HostFunction(function) = &mut object.data {
-        let callback = std::mem::replace(&mut function.callback, Arc::new(Unset));
-        let data = function.data.take();
-        drop(object);
-        release(Box::new(move || drop(callback)));
-        release(Box::new(move || drop(data)));
-    } else {
-        release(Box::new(move || drop(object)));
+    drop(object);
+    if let Some(callback) = callback
+        && let Err(payload) = crate::panics::host(move || drop(callback))
+    {
+        crate::panics::keep_first(first, payload);
+    }
+    if let Some(payload) = data.and_then(HostBox::release) {
+        crate::panics::keep_first(first, payload);
     }
 }
 

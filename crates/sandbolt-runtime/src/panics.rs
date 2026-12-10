@@ -99,6 +99,8 @@ pub enum PanicPoint {
     /// As `Engine::define_function` registers a function, before the
     /// closure moves in.
     Registration,
+    /// As a host data cell gives back its charge, once the data dropped.
+    CellCharge,
     /// As a dropping engine starts to find the host's values.
     Release,
     /// As an engine drops its own state, once the host's values are gone.

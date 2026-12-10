@@ -1200,3 +1200,19 @@ fn a_constructor_a_proxy_kept_and_declined_keeps_its_closure() {
         "object"
     );
 }
+
+#[test]
+fn giving_back_host_datas_charge_is_engine_code() {
+    let (data, drops, _) = observer();
+    let mut engine = Engine::new().unwrap();
+    engine
+        .scope(|scope| {
+            scope.new_host_object(data)?;
+            Ok(())
+        })
+        .unwrap();
+    panic_at(Some(PanicPoint::CellCharge));
+    let collected = engine.collect_garbage();
+    assert_eq!(collected, Err(internal(PanicPoint::CellCharge)));
+    assert_eq!(drops.load(Relaxed), 1);
+}
