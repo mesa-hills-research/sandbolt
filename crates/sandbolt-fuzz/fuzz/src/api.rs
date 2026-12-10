@@ -18,13 +18,15 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::task::{Context, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arbitrary::{Arbitrary, Unstructured};
 use sandbolt::{
     ClassBuilder, Clock, ConsoleLevel, Engine, EngineError, FixedClock, Handle, HeapCharge,
-    HostData, JsResult, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
+    HostData, InterruptHandle, JsResult, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
     PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script, Source, Stored, Tracer,
     TypedArrayKind,
 };
@@ -35,6 +37,10 @@ pub const SEPARATOR: u8 = 0xFF;
 pub const MAX_CALLS: usize = 48;
 const MAX_ENGINES: usize = 3;
 const MAX_KEPT: usize = 24;
+/// How long a call may block when nothing in the engine bounds it, before
+/// another thread stops it. A call that still doesn't return ignored the
+/// stop, and libFuzzer's `-timeout` reports it.
+const STOP_AFTER: Duration = Duration::from_millis(100);
 /// Host bytes the calls may hold at once. Engines' heaps are capped at
 /// 16 MiB here, apart from one choice of no cap, which the scripts below
 /// never fill.
@@ -278,6 +284,54 @@ struct Kept {
     /// Whether each engine slot's clock stands still, as every custom
     /// clock here does, so that a deadline there never comes.
     still_clocks: [bool; MAX_ENGINES],
+    /// Whether each engine slot has a deadline set.
+    deadlines: [bool; MAX_ENGINES],
+}
+
+impl Kept {
+    /// Whether the engine in `slot` bounds its own calls, with a deadline
+    /// on a clock that moves.
+    fn bounded(&self, slot: usize) -> bool {
+        self.deadlines[slot] && !self.still_clocks[slot]
+    }
+}
+
+/// A thread that stops a call that blocks for longer than [`STOP_AFTER`],
+/// such as a module whose top-level await waits on a promise nothing
+/// settles, or a wait whose timeout reads a clock that stands still.
+struct Stopper {
+    finished: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<bool>>,
+}
+
+impl Stopper {
+    /// Starts a stopper for `engine` unless the engine bounds its calls.
+    fn start(engine: &mut Engine, bounded: bool) -> Self {
+        if bounded {
+            return Self { finished: None, thread: None };
+        }
+        let handle: InterruptHandle = engine.interrupt_handle();
+        let (finished, wait) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || match wait.recv_timeout(STOP_AFTER) {
+            Err(RecvTimeoutError::Timeout) => {
+                handle.interrupt();
+                true
+            }
+            _ => false,
+        });
+        Self { finished: Some(finished), thread: Some(thread) }
+    }
+
+    /// Ends the stopper once the call returned. If it stopped the call,
+    /// the stop is cleared so it doesn't carry over to later calls.
+    fn finish(mut self, engine: &mut Engine) {
+        drop(self.finished.take());
+        if let Some(thread) = self.thread.take()
+            && thread.join().unwrap_or(false)
+        {
+            engine.clear_interrupt();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -398,6 +452,7 @@ impl World {
             slot
         };
         self.kept.still_clocks[slot] = still_clock;
+        self.kept.deadlines[slot] = false;
     }
 
     fn drop_engine(&mut self, u: &mut Unstructured) {
@@ -408,7 +463,8 @@ impl World {
     }
 
     /// Runs `call` on an engine the input picks, making a default one if
-    /// there is none.
+    /// there is none. A [`Stopper`] bounds the call unless the engine has a
+    /// deadline on a clock that moves.
     fn with_engine(&mut self, u: &mut Unstructured, call: impl FnOnce(&mut Engine, &mut Unstructured)) {
         self.with_engine_kept(u, |engine, _, _, u| call(engine, u));
     }
@@ -416,6 +472,20 @@ impl World {
     /// Like [`Self::with_engine`], with the engine's slot and the kept
     /// values. The engine is out of its slot meanwhile.
     fn with_engine_kept(
+        &mut self,
+        u: &mut Unstructured,
+        call: impl FnOnce(&mut Engine, usize, &mut Kept, &mut Unstructured),
+    ) {
+        self.with_engine_unbounded(u, |engine, slot, kept, u| {
+            let stopper = Stopper::start(engine, kept.bounded(slot));
+            call(engine, slot, kept, u);
+            stopper.finish(engine);
+        });
+    }
+
+    /// Like [`Self::with_engine_kept`] with no [`Stopper`], for a call that
+    /// sets its own bound.
+    fn with_engine_unbounded(
         &mut self,
         u: &mut Unstructured,
         call: impl FnOnce(&mut Engine, usize, &mut Kept, &mut Unstructured),
@@ -435,6 +505,7 @@ impl World {
                 slot
             };
             self.kept.still_clocks[slot] = false;
+            self.kept.deadlines[slot] = false;
             slot
         } else {
             live[below(u, live.len())]
@@ -513,12 +584,13 @@ impl World {
     /// thread or by a deadline. An engine that ignores both hangs, which
     /// libFuzzer's `-timeout` reports.
     fn interrupt_during(&mut self, u: &mut Unstructured) {
-        self.with_engine_kept(u, |engine, slot, kept, u| {
+        self.with_engine_unbounded(u, |engine, slot, kept, u| {
             engine.clear_interrupt();
             let delay = Duration::from_micros(u64::from(u8::arbitrary(u).unwrap_or(0)) * 20);
             // Under a clock that stands still a deadline never comes, as
             // `Engine::set_deadline` says, so only a thread can stop it.
             let by_deadline = !kept.still_clocks[slot] && chance(u, 40);
+            kept.deadlines[slot] = by_deadline;
             let stopper = if by_deadline {
                 engine.set_deadline(delay);
                 None
@@ -540,6 +612,7 @@ impl World {
             if chance(u, 70) {
                 engine.clear_interrupt();
                 engine.clear_deadline();
+                kept.deadlines[slot] = false;
             }
         });
     }
@@ -565,23 +638,29 @@ impl World {
     }
 
     fn deadline(&mut self, u: &mut Unstructured) {
-        self.with_engine(u, |engine, u| {
+        self.with_engine_unbounded(u, |engine, slot, kept, u| {
             if chance(u, 30) {
                 engine.clear_deadline();
+                kept.deadlines[slot] = false;
             } else {
                 engine.set_deadline(Duration::from_millis(pick(u, DEADLINES)));
+                kept.deadlines[slot] = true;
             }
             if chance(u, 60) {
+                let stopper = Stopper::start(engine, kept.bounded(slot));
                 let _ = engine.run(pick(u, SCRIPTS));
+                stopper.finish(engine);
             }
         });
     }
 
     fn set_clock(&mut self, u: &mut Unstructured) {
-        self.with_engine_kept(u, |engine, slot, kept, u| {
+        self.with_engine_unbounded(u, |engine, slot, kept, u| {
             engine.set_clock(clock(u));
             kept.still_clocks[slot] = true;
+            let stopper = Stopper::start(engine, kept.bounded(slot));
             let _ = engine.run("[Date.now(), performance.now(), Temporal.Now.instant().epochNanoseconds]");
+            stopper.finish(engine);
         });
     }
 
