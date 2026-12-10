@@ -20,6 +20,24 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Native stack
+
+The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set, and past it a script gets a RangeError. Callbacks nest at most 64 deep whatever the cap.
+
+The default leaves room on a 1 MiB stack, so a host on wasm32's default stack or on a 2 MiB thread can keep it. Lower it on a smaller stack. Raise it on a bigger one for more nesting in an unoptimized build, or on wasm32. Elsewhere, source that nests deeper than the cap allows is parsed on a helper thread with its own stack, up to the depth limit.
+
+```rust
+use sandbolt::{Engine, EngineError, EvalOptions};
+
+fn main() -> Result<(), EngineError> {
+    // On a thread with 512 KiB of stack.
+    let mut engine = Engine::builder().native_stack_limit(256 << 10).build()?;
+    let script = "function f() { return [0].map(f) } try { f() } catch (e) { e.name }";
+    assert_eq!(engine.eval_to_string(script, EvalOptions::default())?, "RangeError");
+    Ok(())
+}
+```
+
 ## Time
 
 The engine reads the time from a `Clock`: wall time for `Date`, `Temporal.Now` and `performance.timeOrigin`, and monotonic time for `performance.now` and the timeouts of `Atomics.wait` and `Atomics.waitAsync`. `SystemClock` is the default. Give `EngineBuilder::clock` your own to make runs repeat, or `FixedClock` to stop time at one instant.
@@ -49,6 +67,7 @@ On wasm32-unknown-unknown the standard library has no clock, so an engine there 
 - `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
 - Date uses UTC unless the builder sets `time_zone`.
 - A panic aborts, so a panic in a host callback traps the instance instead of stopping the script.
+- There are no threads, so source that nests deeper than `native_stack_limit` allows gets a RangeError rather than moving to a helper thread. An unoptimized build defaults to 576 KiB, since its wasm frames also take the JavaScript engine's own stack.
 
 ## Exceptions
 

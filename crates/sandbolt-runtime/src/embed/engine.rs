@@ -277,6 +277,7 @@ impl Engine {
 #[derive(Default)]
 pub struct EngineBuilder {
     limits: EngineLimits,
+    native_stack: Option<usize>,
     clock: Option<Box<dyn Clock>>,
     random: Option<Random>,
     time_zone: Option<String>,
@@ -295,6 +296,7 @@ impl std::fmt::Debug for EngineBuilder {
         f.debug_struct("EngineBuilder")
             .field("heap_limit", &self.limits.heap_bytes)
             .field("stack_limit", &self.limits.stack_bytes)
+            .field("native_stack_limit", &self.native_stack)
             .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
@@ -312,6 +314,22 @@ impl EngineBuilder {
     /// set. A script that runs past it gets a RangeError.
     pub fn stack_limit(mut self, bytes: usize) -> Self {
         self.limits.stack_bytes = bytes;
+        self
+    }
+
+    /// Caps the native stack the engine's own recursion may use below the
+    /// host's call into it: built-ins calling back into script, such as a
+    /// getter or an array callback, and the parsing and compiling of nested
+    /// source. Past it a script gets a RangeError instead of overflowing the
+    /// thread. The default is 768 KiB (576 KiB in an unoptimized wasm32
+    /// build), which suits the host threads it runs on, wasm32's 1 MiB stack
+    /// and 2 MiB threads included. Lower it on a smaller stack. Raise it on
+    /// a bigger one for more nesting in an unoptimized build or on wasm32,
+    /// where deep source has no helper thread to parse on. [`Self::stack_limit`]
+    /// is a different budget, of the engine's own stacks for script calls,
+    /// and doesn't measure the native stack.
+    pub fn native_stack_limit(mut self, bytes: usize) -> Self {
+        self.native_stack = Some(bytes);
         self
     }
 
@@ -368,6 +386,9 @@ impl EngineBuilder {
             ));
         }
         let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
+        if let Some(bytes) = self.native_stack {
+            engine.set_native_stack_limit(bytes);
+        }
         match self.random {
             Some(Random::Seed(seed)) => engine.seed_random(seed),
             Some(Random::Source(source)) => engine.set_random_source(Some(source)),
@@ -426,5 +447,22 @@ mod tests {
             if exception.to_string() == "2" && exception.frames.is_empty()),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn the_native_stack_limit_bounds_callbacks_into_script() {
+        let depth = |engine: &mut Engine| -> usize {
+            let script =
+                "var d = 0; function f() { d++; return [0].map(f) } try { f() } catch (e) {} d";
+            let depth = engine.eval_to_string(script, EvalOptions::default());
+            depth.unwrap().parse().unwrap()
+        };
+        let mut small = Engine::builder()
+            .native_stack_limit(32 * 1024)
+            .build()
+            .unwrap();
+        let shallow = depth(&mut small);
+        assert!(shallow < 32, "{shallow}");
+        assert!(depth(&mut Engine::new().unwrap()) > shallow);
     }
 }
