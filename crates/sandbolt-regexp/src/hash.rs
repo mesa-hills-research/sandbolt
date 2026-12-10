@@ -62,6 +62,23 @@ mod tests {
     }
 
     #[test]
+    fn the_code_is_the_same_whatever_the_seed() {
+        let patterns = [
+            r"[\q{ab|fghi|cd|ef|aa|bb|cc|dd|xy|abc|zzt|p|no|fg|pq|rs|tu|vw|xx|yy|zzz|zz}]",
+            r"(?<first>[\q{aa|bb|cc|dd}--\q{bb}])|(?<first>[\q{xy|yx}&&\q{yx|zz}])(?<last>\k<first>)",
+            r"[[\q{one|two|six|ten}[a-z]]--\q{six}]",
+        ];
+        for pattern in patterns {
+            let code = |seed| {
+                let flags = RegExpFlags(RegExpFlags::UNICODE_SETS);
+                let compiled = compile(pattern.as_bytes(), flags, &mut Seeded(seed)).unwrap();
+                compiled.bytecode().to_vec()
+            };
+            assert_eq!(code(7), code(8), "{pattern}");
+        }
+    }
+
+    #[test]
     fn group_names_picked_against_the_unseeded_hash_stay_fast() {
         // The names' table hashed with FNV-1a and no seed, which sent these
         // names to one slot of every table up to 4,096 slots.
@@ -83,9 +100,10 @@ mod tests {
 
     #[test]
     fn class_strings_picked_against_the_unseeded_hash_stay_fast() {
-        // The table of a class's strings hashed with a polynomial and no
-        // seed, which sent these pairs of letters to one bucket of every
-        // table up to 4,096 buckets.
+        // The table of a class's strings was searched by libregexp's
+        // polynomial hash, which has no seed and sends these pairs of letters
+        // to one bucket of every table up to 4,096 buckets. It still orders
+        // them.
         let polynomial = |points: [u32; 2]| {
             points
                 .iter()
