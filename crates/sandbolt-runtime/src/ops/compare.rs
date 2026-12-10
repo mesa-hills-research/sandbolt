@@ -45,7 +45,7 @@ fn equal(heap: &Heap, x: Value, y: Value, kind: Equality) -> bool {
             } else if let (Some(a), Some(b)) = (a.as_utf16(), b.as_utf16()) {
                 a == b
             } else {
-                a.len() == b.len() && heap.string_units(x).eq(heap.string_units(y))
+                crate::string::strings_equal(&heap.strings, x, y)
             }
         }
         _ => false,
@@ -159,7 +159,7 @@ pub fn abstract_relational<'s>(
         let (a, b) = (ctx.get(left), ctx.get(right));
         let result = match (a.decode(), b.decode()) {
             (ValueKind::String(a), ValueKind::String(b)) => {
-                Some(ctx.heap().string_units(a).cmp(ctx.heap().string_units(b)))
+                Some(crate::string::compare_strings(&ctx.heap().strings, a, b))
             }
             (ValueKind::String(id), ValueKind::BigInt(_) | ValueKind::ShortBigInt(_)) => {
                 compare_big_string(ctx, b, id)?.map(Ordering::reverse)

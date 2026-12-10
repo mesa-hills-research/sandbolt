@@ -9,7 +9,7 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox,
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{
-    Chunk, INLINE_LATIN1_CAPACITY, JsString, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
+    Chunk, INLINE_LATIN1_CAPACITY, JsString, LONG_ROPE, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
     for_each_run, try_for_each_chunk,
 };
 use crate::symbol::SymbolDescription;
@@ -806,6 +806,16 @@ impl<'s> ExecCtx<'_, 's> {
         if left.len() as usize + right.len() as usize > MAX_STRING_LEN {
             return Err(self.throw_string_length());
         }
+        // Without this, ropes that share sides, as `s + s` does, could hold
+        // a piece for every few units, and reading them would cost far more
+        // than reading the units. With it, at each level of a rope one side
+        // is flat or holds at most LONG_ROPE units, and so pieces.
+        if let (JsString::Rope { .. }, JsString::Rope { .. }) = (left, right)
+            && left.len().min(right.len()) as usize > LONG_ROPE
+        {
+            let shorter = if left.len() <= right.len() { a } else { b };
+            self.flatten_string_id(shorter)?;
+        }
         self.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let (left, right) = (heap.string(a), heap.string(b));
@@ -866,6 +876,11 @@ impl<'s> ExecCtx<'_, 's> {
         let ValueKind::String(id) = self.get(value).decode() else {
             return Err(self.throw_type_error("expected a string"));
         };
+        self.flatten_string_id(id)
+    }
+
+    /// Makes string `id`, which is rooted, flat in place.
+    pub(crate) fn flatten_string_id(&mut self, id: StrId) -> JsResult<()> {
         if self.heap().string(id).depth() == 0 {
             return Ok(());
         }

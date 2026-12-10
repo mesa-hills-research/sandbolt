@@ -5,6 +5,13 @@ use crate::value::StrId;
 use crate::vm::Interrupts;
 
 pub const MAX_ROPE_DEPTH: u8 = 32;
+
+/// The two sides of a rope are never both ropes longer than this many
+/// units, since joining two such ropes flattens the shorter one first. So a
+/// rope has at most `MAX_ROPE_DEPTH + 2` times this many pieces, and code
+/// that reads a string a piece at a time costs about what reading a flat
+/// string does.
+pub(crate) const LONG_ROPE: usize = 1 << 16;
 pub(crate) const INLINE_LATIN1_CAPACITY: usize = 30;
 pub(crate) const INLINE_UTF16_CAPACITY: usize = 15;
 
@@ -546,6 +553,124 @@ impl<'a> Iterator for StringChunks<'a> {
             }
         }
     }
+}
+
+/// The units of string `id` when they sit together in memory, as in a flat
+/// string or a slice, and `None` for a rope.
+pub(crate) fn flat_chunk(arena: &Arena<JsString>, id: StrId) -> Option<Chunk<'_>> {
+    match arena.get(id).expect("missing string") {
+        JsString::Rope { .. } => None,
+        JsString::Slice {
+            base, start, len, ..
+        } => {
+            let base = arena.get(*base).expect("missing string slice base");
+            Some(StringChunks::flat(base, *start as usize, *len as usize))
+        }
+        flat => Some(StringChunks::flat(flat, 0, flat.len() as usize)),
+    }
+}
+
+/// How the units of `a` and `b` compare, unit by unit, where they overlap.
+fn compare_runs(a: Chunk<'_>, b: Chunk<'_>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Chunk::Latin1(a), Chunk::Latin1(b)) => a.cmp(b),
+        (Chunk::Utf16(a), Chunk::Utf16(b)) => a.cmp(b),
+        (Chunk::Latin1(a), Chunk::Utf16(b)) => {
+            a.iter().map(|&unit| u16::from(unit)).cmp(b.iter().copied())
+        }
+        (Chunk::Utf16(a), Chunk::Latin1(b)) => {
+            a.iter().copied().cmp(b.iter().map(|&unit| u16::from(unit)))
+        }
+    }
+}
+
+fn split_chunk(chunk: Chunk<'_>, at: usize) -> (Chunk<'_>, Chunk<'_>) {
+    match chunk {
+        Chunk::Latin1(bytes) => {
+            let (head, tail) = bytes.split_at(at);
+            (Chunk::Latin1(head), Chunk::Latin1(tail))
+        }
+        Chunk::Utf16(units) => {
+            let (head, tail) = units.split_at(at);
+            (Chunk::Utf16(head), Chunk::Utf16(tail))
+        }
+    }
+}
+
+fn runs_equal(a: Chunk<'_>, b: Chunk<'_>) -> bool {
+    match (a, b) {
+        (Chunk::Latin1(a), Chunk::Latin1(b)) => a == b,
+        (Chunk::Utf16(a), Chunk::Utf16(b)) => a == b,
+        _ => compare_runs(a, b).is_eq(),
+    }
+}
+
+/// Passes `each` the runs of `a` and `b` side by side, cut where either
+/// string's pieces meet, until `each` says they differ. Then, or when one
+/// string ends, it gives how the strings compare.
+fn zip_runs(
+    arena: &Arena<JsString>,
+    a: StrId,
+    b: StrId,
+    mut each: impl FnMut(Chunk<'_>, Chunk<'_>) -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if let (Some(x), Some(y)) = (flat_chunk(arena, a), flat_chunk(arena, b)) {
+        let shared = x.len().min(y.len());
+        return each(split_chunk(x, shared).0, split_chunk(y, shared).0)
+            .then(x.len().cmp(&y.len()));
+    }
+    let (mut left, mut right) = (StringChunks::new(arena, a), StringChunks::new(arena, b));
+    let (mut x, mut y) = (left.next(), right.next());
+    loop {
+        let (run_x, run_y) = match (x, y) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(run_x), Some(run_y)) => (run_x, run_y),
+        };
+        let shared = run_x.len().min(run_y.len());
+        let (head_x, rest_x) = split_chunk(run_x, shared);
+        let (head_y, rest_y) = split_chunk(run_y, shared);
+        let order = each(head_x, head_y);
+        if order.is_ne() {
+            return order;
+        }
+        x = if rest_x.len() == 0 {
+            left.next()
+        } else {
+            Some(rest_x)
+        };
+        y = if rest_y.len() == 0 {
+            right.next()
+        } else {
+            Some(rest_y)
+        };
+    }
+}
+
+/// How strings `a` and `b` compare in code unit order, a run at a time.
+/// Joining keeps the runs of any string few, so this costs about what
+/// comparing two flat strings does.
+pub(crate) fn compare_strings(arena: &Arena<JsString>, a: StrId, b: StrId) -> std::cmp::Ordering {
+    zip_runs(arena, a, b, compare_runs)
+}
+
+/// Whether strings `a` and `b` hold the same units, compared a run at a
+/// time.
+pub(crate) fn strings_equal(arena: &Arena<JsString>, a: StrId, b: StrId) -> bool {
+    use std::cmp::Ordering;
+    let len = |id| arena.get(id).expect("missing string").len();
+    a == b
+        || (len(a) == len(b)
+            && zip_runs(arena, a, b, |x, y| {
+                if runs_equal(x, y) {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                }
+            })
+            .is_eq())
 }
 
 /// Calls `each` with the chunks of string `id` in order, as
