@@ -1,10 +1,12 @@
+use std::ops::ControlFlow;
+
 use crate::atom::{Atom, AtomTable, KeyKind, PropKey};
 use crate::heap::Heap;
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFn, NativeFnId};
 use crate::root::{Args, ExecCtx, Handle};
-use crate::string::{Chunk, JsString, for_each_run};
+use crate::string::{Chunk, JsString, POLL_UNITS, for_each_run_until};
 use crate::symbol::{SymbolDescription, WellKnown};
 use crate::value::*;
 
@@ -159,6 +161,10 @@ pub(crate) fn space(unit: u16) -> bool {
 #[inline]
 pub(crate) fn string_to_number_inline(heap: &crate::heap::Heap, id: StrId) -> Option<f64> {
     let mut bytes = heap.string(id).as_latin1()?;
+    // A long string takes the path that polls as it reads.
+    if bytes.len() > POLL_UNITS {
+        return None;
+    }
     let is_space = |byte| space(u16::from(byte));
     while let Some((&byte, rest)) = bytes.split_first() {
         if !is_space(byte) {
@@ -187,26 +193,35 @@ pub(crate) fn string_to_number(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult
     if let Some(number) = string_to_number_inline(ctx.heap(), id) {
         return Ok(number);
     }
-    let mut first = None;
-    let mut end = 0;
-    let mut i = 0;
-    let mut wide = false;
-    let mut scan = |unit: u16| {
+    // The first and last units that aren't space. A unit past ASCII outside
+    // the spaces makes the text no number, and the scan stops there.
+    let (mut first, mut end, mut i) = (None, 0, 0);
+    let mut past_ascii = |unit: u16| {
         if !space(unit) {
-            wide |= unit > 127;
+            if unit > 127 {
+                return true;
+            }
             first.get_or_insert(i);
             end = i + 1;
         }
         i += 1;
+        false
     };
     let runtime = &mut *ctx.runtime;
-    for_each_run(
+    let wide = for_each_run_until(
         &runtime.heap.strings,
         &mut runtime.vm.interrupts,
         id,
-        |run| match run {
-            Chunk::Latin1(bytes) => bytes.iter().for_each(|&b| scan(u16::from(b))),
-            Chunk::Utf16(units) => units.iter().for_each(|&u| scan(u)),
+        |run| {
+            let stop = match run {
+                Chunk::Latin1(bytes) => bytes.iter().any(|&b| past_ascii(u16::from(b))),
+                Chunk::Utf16(units) => units.iter().any(|&u| past_ascii(u)),
+            };
+            if stop {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         },
     )
     .map_err(|error| ctx.throw_alloc_error(error))?;
@@ -216,46 +231,59 @@ pub(crate) fn string_to_number(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult
     let Some(first) = first else {
         return Ok(0.0);
     };
+    // Copies the units from `first` to `end`, a run at a time, skipping the
+    // runs before them. A space past ASCII among them makes the text no
+    // number too.
+    let len = end - first;
     let mut short = [0; 128];
-    if end - first <= short.len() {
-        let bytes = &mut short[..end - first];
-        for (byte, unit) in bytes
-            .iter_mut()
-            .zip(ctx.heap().string_units(id).skip(first))
-        {
-            if unit > 127 {
-                return Ok(f64::NAN);
-            }
-            *byte = unit as u8;
-        }
-        return Ok(parse_number(bytes));
-    }
     let mut long = TrackedVec::new();
-    ctx.allocate(|runtime| long.try_reserve_exact(&runtime.heap.ledger, end - first))?;
-    let mut i = 0;
-    let mut wide = false;
-    let mut copy = |unit: u16| {
-        if (first..end).contains(&i) {
-            wide |= unit > 127;
+    if len > short.len() {
+        ctx.allocate(|runtime| long.try_reserve_exact(&runtime.heap.ledger, len))?;
+    }
+    let (mut filled, mut pos, mut wide) = (0, 0, false);
+    let mut put = |unit: u16| {
+        wide |= unit > 127;
+        if len > short.len() {
             long.push_reserved(unit as u8);
+        } else {
+            short[filled] = unit as u8;
+            filled += 1;
         }
-        i += 1;
     };
     let runtime = &mut *ctx.runtime;
-    for_each_run(
+    for_each_run_until(
         &runtime.heap.strings,
         &mut runtime.vm.interrupts,
         id,
-        |run| match run {
-            Chunk::Latin1(bytes) => bytes.iter().for_each(|&b| copy(u16::from(b))),
-            Chunk::Utf16(units) => units.iter().for_each(|&u| copy(u)),
+        |run| {
+            let (from, to) = (first.max(pos), end.min(pos + run.len()));
+            if from < to {
+                match run {
+                    Chunk::Latin1(bytes) => {
+                        bytes[from - pos..to - pos]
+                            .iter()
+                            .for_each(|&b| put(u16::from(b)));
+                    }
+                    Chunk::Utf16(units) => units[from - pos..to - pos].iter().for_each(|&u| put(u)),
+                }
+            }
+            pos += run.len();
+            if pos >= end {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         },
     )
     .map_err(|error| ctx.throw_alloc_error(error))?;
     if wide {
         return Ok(f64::NAN);
     }
-    Ok(parse_number(&long))
+    Ok(if len > short.len() {
+        parse_number(&long)
+    } else {
+        parse_number(&short[..len])
+    })
 }
 
 fn parse_number(bytes: &[u8]) -> f64 {

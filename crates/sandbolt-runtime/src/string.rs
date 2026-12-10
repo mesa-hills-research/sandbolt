@@ -3,6 +3,7 @@ use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::StrId;
 use crate::vm::Interrupts;
+use std::ops::ControlFlow;
 
 pub const MAX_ROPE_DEPTH: u8 = 32;
 
@@ -721,12 +722,33 @@ pub(crate) fn for_each_run(
     id: StrId,
     mut each: impl FnMut(Chunk<'_>),
 ) -> AllocResult<()> {
+    for_each_run_until(strings, interrupts, id, |run| {
+        each(run);
+        ControlFlow::Continue(())
+    })
+    .map(drop)
+}
+
+/// Does as [`for_each_run`] does until `each` breaks, and tells whether it
+/// did.
+pub(crate) fn for_each_run_until(
+    strings: &Arena<JsString>,
+    interrupts: &mut Interrupts,
+    id: StrId,
+    mut each: impl FnMut(Chunk<'_>) -> ControlFlow<()>,
+) -> AllocResult<bool> {
+    enum End {
+        Early,
+        Stopped,
+    }
     let mut since_poll = 0;
-    try_for_each_chunk(strings, id, &mut |chunk| {
+    let walked = try_for_each_chunk(strings, id, &mut |chunk| {
         if since_poll + chunk.len() < POLL_UNITS {
-            each(chunk);
             since_poll += chunk.len();
-            return Ok(());
+            return match each(chunk) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(()) => Err(End::Early),
+            };
         }
         let mut rest = chunk;
         loop {
@@ -742,12 +764,14 @@ pub(crate) fn for_each_run(
                 }
                 whole => (whole, None),
             };
-            each(run);
+            if each(run).is_break() {
+                return Err(End::Early);
+            }
             since_poll += run.len();
             if since_poll == POLL_UNITS {
                 since_poll = 0;
                 if interrupts.poll() {
-                    return Err(AllocError::Interrupted);
+                    return Err(End::Stopped);
                 }
             }
             match more {
@@ -755,7 +779,12 @@ pub(crate) fn for_each_run(
                 None => return Ok(()),
             }
         }
-    })
+    });
+    match walked {
+        Ok(()) => Ok(false),
+        Err(End::Early) => Ok(true),
+        Err(End::Stopped) => Err(AllocError::Interrupted),
+    }
 }
 
 pub struct StringUnits<'a> {

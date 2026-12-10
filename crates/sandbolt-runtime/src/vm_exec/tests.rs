@@ -4079,6 +4079,24 @@ fn parsing_long_strings_as_numbers_polls() {
     }
 }
 
+/// Reading a string as a number trims its spaces and gives NaN for text
+/// past ASCII, however long the string or its spaces.
+#[test]
+fn strings_read_as_numbers_by_their_trimmed_text() {
+    assert_eq!(
+        run(r"[
+            +('\u578b' + 'x'.repeat(2000)),
+            +(' \u3000 42 \u3000'),
+            +('4\u00a02'),
+            +(' '.repeat(70000) + '7'),
+            +('\u2028' + '1' + '0'.repeat(199) + ' '),
+            +('\u3000'.repeat(300) + '0x1f' + '\u3000'.repeat(300)),
+            +('\u3000'.repeat(300)),
+        ].join()"),
+        "NaN,42,NaN,7,1e+199,31,0"
+    );
+}
+
 /// A long property key is hashed with a poll for a stop every 64 K units,
 /// and finds the same property whether it is flat or a rope.
 #[test]
