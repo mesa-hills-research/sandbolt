@@ -61,7 +61,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Deadlines
 
-`set_deadline` stops calls once a time has passed on the engine's clock, so a sandbox needs no watchdog thread, on wasm too. A script past it stops with no `catch` or `finally`, and the call returns `EngineError::DeadlineExceeded`. Later calls return it as well until the host sets another deadline or calls `clear_deadline`.
+`set_deadline` stops calls once a time has passed on the engine's clock, so a sandbox needs no watchdog thread, on wasm too. A script past it stops with no `catch` or `finally`, and the call returns `EngineError::DeadlineExceeded`. Later calls return it as well until the host sets another deadline or calls `clear_deadline`. It also ends a module's top-level await and a `wait()` on a promise that hasn't settled. A future under `.await` sees it only when next polled, so bound that with the executor's timer.
 
 ```rust
 use std::time::Duration;

@@ -507,6 +507,12 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
 /// live resolver or wait left, ends the future with
 /// [`EngineError::Failed`]. Dropping the future leaves the engine usable.
 ///
+/// A poll also judges the deadline and asks the interrupt handler, and
+/// neither wakes a future that waits. `wait()` polls for them every 10 ms.
+/// Under `.await` they end the future at its next poll, so bound the wait
+/// with the executor's timer, or stop it with an
+/// [`InterruptHandle`](super::InterruptHandle), whose request wakes it.
+///
 /// The future holds the engine until it's dropped:
 ///
 /// ```compile_fail
@@ -594,8 +600,10 @@ where
     /// Blocks the thread until the promise settles, and returns its value
     /// or its rejection. While nothing is left to run it parks the thread
     /// until a [`PromiseResolver`] on another thread settles something or
-    /// a stop is requested. It isn't there on WebAssembly without threads,
-    /// where no other thread could settle the promise.
+    /// a stop is requested. While the engine has a deadline or an interrupt
+    /// handler, it also polls every 10 ms, so either ends the wait as it
+    /// ends a script. It isn't there on WebAssembly without threads, where
+    /// no other thread could settle the promise.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -659,12 +667,31 @@ where
                 target_os = "unknown",
                 not(target_feature = "atomics")
             )))]
-            while !signal.woken.swap(false, Ordering::Acquire) {
-                std::thread::park();
+            {
+                // A resolver or a request wakes the thread, while only a
+                // poll sees the deadline pass or the handler ask to stop,
+                // so with either the thread polls again soon, as
+                // `Atomics.wait` does.
+                if self.engine.0.runtime().vm.interrupts.seen_by_polls() {
+                    std::thread::park_timeout(POLL_EVERY);
+                    continue;
+                }
+                while !signal.woken.swap(false, Ordering::Acquire) {
+                    std::thread::park();
+                }
             }
         }
     }
 }
+
+/// How long a blocked wait sleeps between polls while the engine has a
+/// deadline or an interrupt handler.
+#[cfg(not(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    not(target_feature = "atomics")
+)))]
+const POLL_EVERY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Wakes a thread blocked on a [`PromiseFuture`].
 struct Signal {

@@ -1165,6 +1165,73 @@ fn a_stop_ends_a_wait_on_a_resolver() {
     drop(resolver);
 }
 
+/// A deadline or an interrupt handler ends a wait on a promise that a
+/// resolver could still settle, as they end a script that runs, whether
+/// the host waits on the promise or a module's top-level await does.
+#[test]
+fn a_deadline_or_a_handler_ends_a_wait_on_a_resolver() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+    /// Runs `wait` on an engine whose global `pending` is a promise that a
+    /// resolver holds, and returns what it gave. Another thread holds the
+    /// resolver until the wait ends, or for ten seconds at most, so a wait
+    /// that misses its stop fails the test rather than hanging it.
+    fn on_pending(
+        wait: impl FnOnce(&mut Engine, Persistent) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut engine = Engine::new().unwrap();
+        let (promise, resolver) = engine
+            .scope(|scope| {
+                let (promise, resolver) = scope.new_promise()?;
+                scope.define_global("pending", promise)?;
+                Ok((scope.persist(promise)?, resolver))
+            })
+            .unwrap();
+        let (ended, end) = channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let held = end.recv_timeout(Duration::from_secs(10));
+            drop(resolver);
+            matches!(held, Err(RecvTimeoutError::Timeout))
+        });
+        let result = wait(&mut engine, promise);
+        drop(ended);
+        let gave_up = holder.join().unwrap();
+        assert!(
+            !gave_up,
+            "the wait outlived its stop and ended with {result:?}"
+        );
+        result
+    }
+
+    let waited = on_pending(|engine, promise| {
+        engine.set_deadline(Duration::from_millis(20));
+        engine.await_promise::<f64>(promise).wait().map(drop)
+    });
+    assert!(
+        matches!(waited, Err(EngineError::DeadlineExceeded { .. })),
+        "{waited:?}"
+    );
+
+    let module = on_pending(|engine, _| {
+        engine.set_deadline(Duration::from_millis(20));
+        engine.eval_module("main.js", "await pending;")
+    });
+    assert!(
+        matches!(module, Err(EngineError::DeadlineExceeded { .. })),
+        "{module:?}"
+    );
+
+    let module = on_pending(|engine, _| {
+        let until = Instant::now() + Duration::from_millis(20);
+        engine.set_interrupt_handler(move || Instant::now() >= until);
+        engine.eval_module("main.js", "await pending;")
+    });
+    assert!(
+        matches!(module, Err(EngineError::Interrupted { .. })),
+        "{module:?}"
+    );
+}
+
 #[test]
 fn awaiting_polls_pending_async_waits() {
     let mut engine = Engine::new().unwrap();

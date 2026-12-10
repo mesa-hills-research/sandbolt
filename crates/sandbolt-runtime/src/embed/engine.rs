@@ -93,9 +93,11 @@ impl Engine {
     /// [`EngineError::DeadlineExceeded`]. The deadline stands for later calls,
     /// which also return that error, until the host sets another or calls
     /// [`Self::clear_deadline`]. The engine judges it at the polls an
-    /// interrupt uses, so it needs no thread. A zero deadline has passed by
-    /// the next call. Under a clock that stands still, such as
-    /// [`FixedClock`](super::FixedClock), a positive one never comes.
+    /// interrupt uses, so it needs no thread, and a call that blocks on a
+    /// promise, such as a module's top-level await, polls for it as it
+    /// waits. A zero deadline has passed by the next call. Under a clock
+    /// that stands still, such as [`FixedClock`](super::FixedClock), a
+    /// positive one never comes.
     ///
     /// ```
     /// use std::time::Duration;
@@ -120,9 +122,11 @@ impl Engine {
 
     /// Sets the function polled while code runs, in place of any set before.
     /// Returning `true` stops execution. The engine polls it every thousand
-    /// backward jumps or calls, after each garbage collection, and within
-    /// long built-ins. It runs on the thread running JavaScript, and a panic
-    /// in it stops the script and resumes in the host.
+    /// backward jumps or calls, after each garbage collection, within long
+    /// built-ins, and every 10 ms while a call blocks, as on a module's
+    /// top-level await or in `Atomics.wait`. It runs on the thread running
+    /// JavaScript, and a panic in it stops the script and resumes in the
+    /// host.
     ///
     /// ```
     /// use std::time::{Duration, Instant};

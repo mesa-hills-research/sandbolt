@@ -452,8 +452,9 @@ impl Engine {
     ///
     /// While a top-level await waits, the engine runs jobs and applies
     /// settlements, and waits for a [`PromiseResolver`] that another thread
-    /// holds, as [`PromiseFuture`] does. A rejection that ends it is
-    /// [`EngineError::Thrown`].
+    /// holds, as the `wait` of a [`PromiseFuture`] does, so the deadline,
+    /// the interrupt handler and an interrupt request end the wait as they
+    /// end a script. A rejection that ends it is [`EngineError::Thrown`].
     ///
     /// [`PromiseResolver`]: crate::embed::PromiseResolver
     /// [`PromiseFuture`]: crate::embed::PromiseFuture

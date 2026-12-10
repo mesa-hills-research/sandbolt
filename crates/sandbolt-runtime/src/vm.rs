@@ -799,6 +799,18 @@ impl Interrupts {
         self.active
     }
 
+    /// Whether a stop can come that only a poll sees, from the deadline or
+    /// the interrupt handler. A request needs no poll, since it wakes a
+    /// thread that waits for it.
+    #[cfg(not(all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(target_feature = "atomics")
+    )))]
+    pub(crate) fn seen_by_polls(&self) -> bool {
+        self.deadline.is_some() || self.handler.is_some()
+    }
+
     /// Whether a stop was reported since the last entry point.
     #[inline]
     pub(crate) fn raised(&self) -> bool {
