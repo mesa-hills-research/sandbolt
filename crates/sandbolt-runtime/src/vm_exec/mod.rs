@@ -4566,49 +4566,14 @@ fn fast_string_concat(
     }
     // Single-pass stack buffer for Latin-1 concatenations up to 512 bytes.
     {
-        let heap = &ctx.runtime.heap;
         let mut buf = [0u8; STACK_BUF];
-        let mut pos = 0usize;
-        let mut all_ascii = true;
-        let mut single_pass_ok = true;
-        if let Some(bytes) = heap.string(s_id).as_latin1()
-            && bytes.len() <= STACK_BUF
-        {
-            buf[..bytes.len()].copy_from_slice(bytes);
-            pos = bytes.len();
-            all_ascii &= heap.string(s_id).is_ascii();
-        } else {
-            single_pass_ok = false;
-        }
-        if single_pass_ok {
-            for i in 0..argc {
-                let ValueKind::String(id) = stack[base + 2 + i].decode() else {
-                    return Ok(None);
-                };
-                let s = heap.string(id);
-                if let Some(bytes) = s.as_latin1()
-                    && pos + bytes.len() <= STACK_BUF
-                {
-                    if bytes.len() == 1 {
-                        buf[pos] = bytes[0];
-                        pos += 1;
-                    } else {
-                        buf[pos..pos + bytes.len()].copy_from_slice(bytes);
-                        pos += bytes.len();
-                    }
-                    all_ascii &= s.is_ascii();
-                } else {
-                    single_pass_ok = false;
-                    break;
-                }
-            }
-        }
-        if single_pass_ok {
+        let args = &stack[base + 2..base + 2 + argc];
+        if let Some(pos) = gather_latin1(&ctx.runtime.heap.strings, s_id, args, &mut buf) {
             if pos == 0 {
                 let empty = ctx.with_scope(|ctx| ctx.new_latin1(&[]).map(|h| ctx.get(h)))?;
                 return Ok(Some(empty));
             }
-            let is_ascii = all_ascii || buf[..pos].is_ascii();
+            let is_ascii = buf[..pos].is_ascii();
             if pos <= INLINE_LATIN1_CAPACITY {
                 let mut data = [0u8; INLINE_LATIN1_CAPACITY];
                 data[..pos].copy_from_slice(&buf[..pos]);
@@ -4713,6 +4678,40 @@ fn fast_string_concat(
         }))
     })?;
     Ok(Some(Value::string(id)))
+}
+
+/// Copies the bytes of string `first` and the strings in `args` into `buf`
+/// and gives how many there are, or `None` when one isn't a flat Latin-1
+/// string or they don't fit. It stays out of line, so its loop keeps its
+/// state in registers whatever the rest of the caller needs.
+#[inline(never)]
+fn gather_latin1(
+    strings: &crate::arena::Arena<JsString>,
+    first: StrId,
+    args: &[Value],
+    buf: &mut [u8],
+) -> Option<usize> {
+    let string = |id| strings.get(id).expect("missing string");
+    let bytes = string(first).as_latin1()?;
+    buf.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    let mut pos = bytes.len();
+    for arg in args {
+        let ValueKind::String(id) = arg.decode() else {
+            return None;
+        };
+        match string(id) {
+            JsString::InlineLatin1 { len: 1, data, .. } => {
+                *buf.get_mut(pos)? = data[0];
+                pos += 1;
+            }
+            string => {
+                let bytes = string.as_latin1()?;
+                buf.get_mut(pos..pos + bytes.len())?.copy_from_slice(bytes);
+                pos += bytes.len();
+            }
+        }
+    }
+    Some(pos)
 }
 
 #[inline]
