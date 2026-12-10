@@ -375,7 +375,6 @@ test/mjsunit/regress/regress-578481635.js	fail	V8 expects its regexp compiler to
 test/mjsunit/regress/regress-578775.js	skip	exceeds the isolated test timeout
 test/mjsunit/regress/regress-580533679.js	fail	These tests require d8.test.createAccessCheckedObject and Realm.shared. d8-test-access-check also changes policies with d8.test.setAccessPolicy.
 test/mjsunit/regress/regress-581.js	skip	Concatenating sparse arrays with indices near 2^31 crosses the isolated test deadline.
-test/mjsunit/regress/regress-584005343.js	fail	The chain of additions and subtractions in a class field exceeds the syntax tree depth limit.
 test/mjsunit/regress/regress-596718.js	fail	These tests require V8's stack trace API.
 test/mjsunit/regress/regress-599414-array-concat-fast-path.js	skip	exceeds the memory budget for parallel tests
 test/mjsunit/regress/regress-6142.js	skip	compares V8-specific exception message wording
@@ -467,7 +466,6 @@ test/mjsunit/test-builtins-setup.js	fail	These tests require Intl.v8BreakIterato
 test/mjsunit/tools/tickprocessor-test-large.js	skip	fixture excluded by mjsunit.status
 test/mjsunit/typedarray-constructor-mixed-bigint.js	skip	compares V8-specific exception message wording
 test/mjsunit/typedarray-helpers.js	skip	fixture excluded by mjsunit.status
-test/mjsunit/unicode-test.js	fail	The long chain of string concatenations exceeds the syntax tree depth limit.
 test/mjsunit/value-serializer.js	fail	These tests require d8.serializer.serialize and deserialize. The crbug cases modify the serialized bytes and expect the V8 decoder to reject them.
 test/mjsunit/wasm/	skip	Sandbolt has no WebAssembly runtime
 test/mjsunit/weakrefs/basics.js	skip	compares V8-specific exception message wording
@@ -583,7 +581,6 @@ test/mozilla/data/js1_5/Exceptions/regress-123002.js	fail	These remaining legacy
 test/mozilla/data/js1_5/Exceptions/regress-257751.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-315147.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Exceptions/regress-332472.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
-test/mozilla/data/js1_5/Expressions/regress-394673.js	fail	The generated chain of 70,000 logical operators exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Expressions/regress-96526-delelem.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Function/10.1.6-01.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/Function/regress-338001.js	skip	builds strings or function sources hundreds of megabytes long
@@ -695,9 +692,7 @@ test/mozilla/data/js1_5/Regress/regress-475645-02.js	skip	requires browser globa
 test/mozilla/data/js1_5/Regress/regress-476049.js	skip	requires browser globals or DOM objects
 test/mozilla/data/js1_5/Regress/regress-506567.js	fail	These tests expect SpiderMonkey shell functions or object extensions.
 test/mozilla/data/js1_5/Regress/regress-58116.js	skip	assumes the August UTC offsets in 1900, 1965, and 1970 all match the 2005 offset
-test/mozilla/data/js1_5/Regress/regress-89443.js	fail	The fixture’s long chain of logical ORs exceeds the syntax tree depth limit.
 test/mozilla/data/js1_5/Regress/regress-89474.js	skip	requires the SpiderMonkey shell's it object
-test/mozilla/data/js1_5/Regress/regress-96526-003.js	fail	The fixture’s deeply nested else-if chain exceeds the parser’s syntax nesting limit.
 test/mozilla/data/js1_5/Regress/regress-98901.js	either	The fixture’s long form-data concatenation exceeds the syntax tree depth limit. The pinned mozilla.status permits either outcome.
 test/mozilla/data/js1_5/Scope/regress-185485.js	fail	These remaining legacy expectations also fail in V8. The pinned mozilla.status documents the individual FAIL and FAIL_OK entries.
 test/mozilla/data/js1_5/String/regress-157334-01.js	either	The pinned mozilla.status permits either outcome.
