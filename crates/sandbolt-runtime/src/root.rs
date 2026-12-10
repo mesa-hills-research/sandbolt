@@ -969,8 +969,8 @@ impl<'s> ExecCtx<'_, 's> {
     }
 
     /// The units of string `id` that may end a line of source text, at
-    /// most what its line table holds less its first line. Counting polls
-    /// for a stop.
+    /// least as many as its line table holds past its first line, since a
+    /// CR LF pair counts twice. Counting polls for a stop.
     pub(crate) fn line_breaks(&mut self, id: StrId) -> JsResult<usize> {
         let runtime = &mut *self.runtime;
         let mut breaks = 0usize;
@@ -1083,6 +1083,11 @@ impl<'s> ExecCtx<'_, 's> {
         if let Some(hash) = self.heap().long_hashes.borrow().get(id) {
             return Ok(hash);
         }
+        // Room first, so the hash is kept once it is computed.
+        self.allocate(|runtime| {
+            let heap = &runtime.heap;
+            heap.long_hashes.borrow_mut().reserve_one(&heap.ledger)
+        })?;
         let hash = self.atom_hash(id)?;
         #[cfg(test)]
         crate::heap::LONG_HASH_UNITS

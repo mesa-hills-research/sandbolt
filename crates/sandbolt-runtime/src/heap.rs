@@ -493,9 +493,11 @@ impl Heap {
     }
 
     /// Keeps `hash` as long string `id`'s content hash. Where the heap has
-    /// no room for it, it is computed again next time.
+    /// no room for another, it takes the place of one kept already.
     pub(crate) fn remember_long_hash(&self, id: StrId, hash: u64) {
-        let _ = self.long_hashes.borrow_mut().insert(&self.ledger, id, hash);
+        self.long_hashes
+            .borrow_mut()
+            .insert_or_replace(&self.ledger, id, hash);
     }
 
     /// Counts `units` that a comparison or a hash read toward the next poll
@@ -675,13 +677,28 @@ impl LongHashes {
             .map(|row| self.entries[row].1)
     }
 
-    fn insert(&mut self, ledger: &HeapLedger, id: StrId, hash: u64) -> AllocResult<()> {
+    /// Makes room for one more hash, so the next insertion needs none.
+    pub(crate) fn reserve_one(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
         self.entries.try_reserve(ledger, 1)?;
-        self.index.reserve(ledger)?;
-        let row = self.entries.len();
-        self.entries.push_reserved((id, hash));
-        self.index.insert(Self::key(id), row);
-        Ok(())
+        self.index.reserve(ledger)
+    }
+
+    /// Keeps `hash` for `id`. Where the heap has no room for another, it
+    /// takes the place of the hash in the row `id` picks, so a string
+    /// looked up again and again stays kept even then.
+    fn insert_or_replace(&mut self, ledger: &HeapLedger, id: StrId, hash: u64) {
+        let key = Self::key(id);
+        if self.reserve_one(ledger).is_ok() {
+            let row = self.entries.len();
+            self.entries.push_reserved((id, hash));
+            self.index.insert(key, row);
+        } else if !self.entries.is_empty() {
+            let row = key as usize % self.entries.len();
+            let old = self.entries[row].0;
+            self.index.remove(Self::key(old), |found| found == row);
+            self.entries[row] = (id, hash);
+            self.index.insert(key, row);
+        }
     }
 
     /// Drops the entries of the strings the collector didn't mark.
@@ -708,6 +725,31 @@ impl LongHashes {
 mod tests {
     use super::*;
     use crate::{EngineLimits, Runtime};
+
+    /// Where the heap refuses the table more room, a new hash takes the
+    /// place of one kept already, so a string looked up again stays kept.
+    #[test]
+    fn long_hashes_replace_one_when_the_heap_is_full() {
+        let ledger = HeapLedger::new(1 << 20, 0).unwrap();
+        let mut hashes = LongHashes::default();
+        let id = |index| StrId::from_parts(index, 1);
+        hashes.insert_or_replace(&ledger, id(1), 11);
+        hashes.insert_or_replace(&ledger, id(2), 22);
+        assert_eq!((hashes.get(id(1)), hashes.get(id(2))), (Some(11), Some(22)));
+        // Fill the table's room, then refuse it any more.
+        let mut next = 3;
+        while hashes.entries.len() < hashes.entries.capacity() {
+            hashes.insert_or_replace(&ledger, id(next), u64::from(next));
+            next += 1;
+        }
+        ledger.fail_after(Some(0));
+        hashes.insert_or_replace(&ledger, id(100), 100);
+        ledger.fail_after(None);
+        assert_eq!(hashes.get(id(100)), Some(100));
+        assert_eq!(hashes.entries.len(), next as usize - 1);
+        let kept = (1..next).filter(|&i| hashes.get(id(i)).is_some()).count();
+        assert_eq!(kept, next as usize - 2);
+    }
 
     #[test]
     fn dedicated_heaps_start_with_one_mib_before_collection() {

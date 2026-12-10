@@ -26,7 +26,7 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 | Limit | Value | Details |
 |---|---|---|
 | String length | 1,073,741,823 (`2^30 - 1`) code units | Exceeding the limit throws `RangeError`. A string is also no longer than the heap cap could hold flat, at a byte per Latin-1 unit and two per UTF-16 unit, so joining past that throws `InternalError: out of memory` even when the parts share their text, as in `s + s` |
-| `eval` and `Function` source | The free heap | The parsed text, at one to three bytes a code unit, and the UTF-16 copy it is parsed from, at two, must fit. A source that doesn't throws `InternalError: out of memory` before it is copied, as a host's source past `Source::max_bytes` fails before it is copied |
+| `eval` and `Function` source | The free heap | The parsed text, at one to three bytes a code unit, the UTF-16 copy it is parsed from, at two, and its line table, at four a line, must fit. A source that doesn't throws `InternalError: out of memory` before it is copied, as a host's source past `Source::max_bytes` fails before it is copied |
 | BigInt size | 1,073,741,760 bits | Matches V8 (QuickJS-ng caps at 1,048,576). Scratch space counts against the heap cap and long operations poll interrupts |
 | RegExp capture groups | 32,767 | Matches V8 (QuickJS-ng caps at 254) |
 | Default heap cap | 64 MiB | Configurable through `EngineBuilder::heap_limit` |
