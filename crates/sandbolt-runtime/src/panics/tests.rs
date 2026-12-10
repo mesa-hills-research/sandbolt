@@ -1854,11 +1854,11 @@ fn catches(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<(Strin
             }
             continue;
         }
-        let file = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let parts = path.strip_prefix(root).unwrap().components();
+        let parts: Vec<_> = parts
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        let file = parts.join("/");
         if !file.ends_with(".rs") || path.file_name().is_some_and(|name| name == "tests.rs") {
             continue;
         }
@@ -2000,4 +2000,85 @@ fn host_code_after_a_swallowed_fault_never_runs() {
         .unwrap();
     assert_eq!(engine.run("new Built(0)"), Err(internal(PanicPoint::Scope)));
     assert_eq!(BUILT.load(Relaxed), 0);
+}
+
+#[test]
+fn a_receiver_that_throws_does_before_a_hosts_argument_converts() {
+    let mut engine = Engine::new().unwrap();
+    let conversions = Arc::new(AtomicUsize::new(0));
+    engine
+        .scope(|scope| {
+            let global = scope.global()?;
+            let function = scope.get(global, "Object")?;
+            let pack = (Counts(conversions.clone()),);
+            let called = scope.call::<()>(function, u128::MAX, pack);
+            assert!(scope.catch(called)?.is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(conversions.load(Relaxed), 0);
+}
+
+#[test]
+fn sandbolts_trivial_conversions_and_catch_refuse_after_a_fault() {
+    let mut engine = Engine::new().unwrap();
+    let conversions = Arc::new(AtomicUsize::new(0));
+    let mut refused = [false; 6];
+    let ran = engine.scope(|scope| {
+        let value = scope.undefined()?;
+        arm();
+        assert!(scope.undefined().unwrap_err().is_interrupted());
+        refused = [
+            scope.catch(Ok(42)).is_err(),
+            value.into_js(scope).is_err(),
+            <Handle<'_> as FromJs>::from_js(scope, value).is_err(),
+            <() as FromJs>::from_js(scope, value).is_err(),
+            <Option<String> as FromJs>::from_js(scope, value).is_err(),
+            Some(Counts(conversions.clone())).into_js(scope).is_err(),
+        ];
+        Ok(())
+    });
+    assert_eq!(ran, Err(internal(PanicPoint::Scope)));
+    assert_eq!(refused, [true; 6]);
+    assert_eq!(conversions.load(Relaxed), 0);
+}
+
+/// How many times [`Sample`]'s method ran, and how many times its closure
+/// dropped.
+static SAMPLE_RUNS: AtomicUsize = AtomicUsize::new(0);
+static SAMPLE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts its drops in [`SAMPLE_DROPS`].
+struct SampleHeld;
+
+impl Drop for SampleHeld {
+    fn drop(&mut self) {
+        SAMPLE_DROPS.fetch_add(1, Relaxed);
+    }
+}
+
+/// Host data whose class plants a fault for the engine's work on it.
+struct Sample;
+
+impl HostData for Sample {
+    fn class(class: &mut ClassBuilder<Self>) {
+        let held = SampleHeld;
+        class.method("touch", move |_: &mut Sample| {
+            let _held = &held;
+            SAMPLE_RUNS.fetch_add(1, Relaxed);
+        });
+        panic_at(Some(PanicPoint::Registration));
+    }
+}
+
+#[test]
+fn building_a_class_from_its_description_is_engine_code() {
+    let mut engine = Engine::new().unwrap();
+    let made = engine.scope(|scope| scope.class::<Sample>().map(drop));
+    assert_eq!(made, Err(internal(PanicPoint::Registration)));
+    // The closure never ran and dropped once, in the host's frame.
+    assert_eq!(
+        (SAMPLE_RUNS.load(Relaxed), SAMPLE_DROPS.load(Relaxed)),
+        (0, 1)
+    );
 }

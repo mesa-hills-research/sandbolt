@@ -485,6 +485,7 @@ impl<'s> Scope<'s> {
     /// drops without catching ends with it, as one a `catch` block ignores
     /// does, and leaves nothing for a later throw or call.
     pub fn catch<T>(&mut self, result: JsResult<T>) -> JsResult<Result<T, Handle<'s>>> {
+        self.preflight()?;
         let error = match result {
             Ok(value) => return Ok(Ok(value)),
             Err(error) if error.is_thrown() => error,

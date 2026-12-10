@@ -98,8 +98,8 @@ pub enum PanicPoint {
     Start,
     /// As `console.log` and its kin format their arguments, before the sink.
     ConsoleLine,
-    /// As `Engine::define_function` registers a function, before the
-    /// closure moves in.
+    /// As `Engine::define_function` registers a function, or a class wraps
+    /// a member's closure, before the closure moves in.
     Registration,
     /// As a `Scope` method that host code called starts its engine work.
     Scope,

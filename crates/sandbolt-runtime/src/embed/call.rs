@@ -4,6 +4,7 @@ use crate::ops::call;
 use crate::root::{ExecCtx, Handle};
 use crate::value::JsResult as RawResult;
 
+use super::scope::Input;
 use super::value::{FromJs, IntoJs};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
@@ -160,7 +161,12 @@ impl<'s> Scope<'s> {
         this: impl IntoJs<'s>,
         args: impl IntoArgs<'s>,
     ) -> JsResult<R> {
-        let this = self.input(this)?;
+        // The receiver converts before the arguments, so a receiver of
+        // Sandbolt's that throws does before a host's argument converts.
+        let this = match args_own(&args) {
+            true => self.input(this)?,
+            false => Input::Made(self.to_js(this)?),
+        };
         let args = self.pack(args)?;
         self.engine_read(|ctx| {
             let this = this.handle(ctx)?;

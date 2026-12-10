@@ -19,9 +19,10 @@ use super::{JsError, JsResult, PropertyDescriptor, Scope};
 /// the bytes it's charged for.
 type Raw = BoxedFn;
 
-/// A property a class puts on its prototype.
+/// A property a class puts on its prototype. Its closures wait in their
+/// slots until their functions are made.
 enum Member {
-    Method { length: u32, run: Raw },
+    Method { length: u32, run: Option<Raw> },
     Accessor { get: Option<Raw>, set: Option<Raw> },
 }
 
@@ -64,7 +65,9 @@ enum Member {
 /// class fail to build with a TypeError.
 pub struct ClassBuilder<T> {
     name: String,
-    constructor: Option<(u32, Raw)>,
+    /// The constructor's `length`.
+    length: u32,
+    constructor: Option<Raw>,
     members: Vec<(String, Member)>,
     _type: PhantomData<fn() -> T>,
 }
@@ -73,6 +76,7 @@ impl<T: HostData> ClassBuilder<T> {
     fn new() -> Self {
         Self {
             name: short_name(std::any::type_name::<T>()).to_owned(),
+            length: 0,
             constructor: None,
             members: Vec::new(),
             _type: PhantomData,
@@ -109,7 +113,8 @@ impl<T: HostData> ClassBuilder<T> {
                 false,
             )
         };
-        self.constructor = Some((length, run));
+        self.length = length;
+        self.constructor = Some(run);
         self
     }
 
@@ -131,6 +136,7 @@ impl<T: HostData> ClassBuilder<T> {
                 false,
             )
         };
+        let run = Some(run);
         self.put(name, Member::Method { length, run });
         self
     }
@@ -234,36 +240,47 @@ impl<T: HostData> ClassBuilder<T> {
     }
 }
 
-/// `run`, after a check that its receiver holds a `T`, which throws a
-/// TypeError naming the class and the member otherwise.
-fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
+/// Wraps the closure in `slot` with a check that its receiver holds a
+/// `T`, which throws a TypeError naming the class and the member otherwise.
+/// The message is made first, so the closure stays in its slot if that
+/// fails.
+fn on_receiver<T: HostData>(class: &str, member: &str, slot: &mut Option<Raw>) {
+    #[cfg(any(test, feature = "internal"))]
+    crate::panics::reach(crate::panics::PanicPoint::Registration);
     let message = format!("{class}.prototype.{member} called on an object that isn't a {class}");
+    let Some(run) = slot.take() else {
+        return;
+    };
     let held = message.capacity().saturating_add(run.bytes());
     let engine = run.engine();
-    BoxedFn::new(
+    *slot = Some(BoxedFn::new(
         move |scope, call| match scope.try_host_data::<T>(call.this) {
             Some(_) => run.call(scope, call),
             None => Err(scope.throw_type_error(&message)),
         },
         held,
         engine,
-    )
+    ));
 }
 
-/// `run` for calls with `new`. A call without it throws a TypeError naming
-/// the class.
-fn with_new(class: &str, run: Raw) -> Raw {
+/// Wraps the closure in `slot` for calls with `new`. A call without it
+/// throws a TypeError naming the class. The message is made first, so the
+/// closure stays in its slot if that fails.
+fn with_new(class: &str, slot: &mut Option<Raw>) {
     let message = format!("class constructor {class} can't be called without 'new'");
+    let Some(run) = slot.take() else {
+        return;
+    };
     let held = message.capacity().saturating_add(run.bytes());
     let engine = run.engine();
-    BoxedFn::new(
+    *slot = Some(BoxedFn::new(
         move |scope, call| match call.new_target {
             Some(_) => run.call(scope, call),
             None => Err(scope.throw_type_error(&message)),
         },
         held,
         engine,
-    )
+    ));
 }
 
 impl<T> std::fmt::Debug for ClassBuilder<T> {
@@ -357,133 +374,95 @@ impl<'s> Scope<'s> {
     }
 
     /// The realm's class for `T`, built the first time it's asked for. The
-    /// host describes it with [`HostData::class`] before the gate, and its
-    /// closures wait in this frame until they move in, so any that don't
-    /// drop here, the host's frame.
+    /// host describes it with [`HostData::class`] outside the gate. Its
+    /// closures wait in the builder, in this frame, and each moves into the
+    /// engine only as its function is made, so any that don't drop here,
+    /// the host's frame.
     fn host_class<T: HostData>(&mut self) -> JsResult<HostClass> {
         let type_id = TypeId::of::<T>();
         let found = self.engine(|ctx| {
             let classes = &ctx.realm().host_classes;
-            Ok(classes
-                .iter()
-                .find(|class| class.type_id == type_id)
-                .copied())
+            let found = classes.iter().find(|class| class.type_id == type_id);
+            Ok(found.copied().ok_or_else(ClassBuilder::<T>::new))
         })?;
-        if let Some(class) = found {
-            return Ok(class);
-        }
-        let mut builder = ClassBuilder::<T>::new();
+        let mut builder = match found {
+            Ok(class) => return Ok(class),
+            Err(builder) => builder,
+        };
         T::class(&mut builder);
-        let ClassBuilder {
-            name,
-            constructor,
-            members,
-            ..
-        } = builder;
-        let mut members: Vec<_> = members
-            .into_iter()
-            .map(|(key, member)| {
-                let ready = match member {
-                    Member::Method { length, run } => Ready::Method {
-                        length,
-                        run: Some(on_receiver::<T>(&name, &key, run)),
-                    },
-                    Member::Accessor { get, set } => Ready::Accessor {
-                        get: get.map(|get| on_receiver::<T>(&name, &key, get)),
-                        set: set.map(|set| on_receiver::<T>(&name, &key, set)),
-                    },
-                };
-                (key, ready)
-            })
-            .collect();
-        let (length, run) = constructor.unwrap_or_else(|| {
-            let message = format!("{name} has no constructor");
-            let held = message.capacity();
-            let refuse = BoxedFn::new(
-                move |scope, _| Err(scope.throw_type_error(&message)),
-                held,
-                true,
-            );
-            (0, refuse)
-        });
-        let mut constructor = Some(with_new(&name, run));
-        self.engine(|ctx| {
-            let made = Made {
-                type_id,
-                name: &name,
-                length,
-            };
-            made.register(ctx, &mut members, &mut constructor)
-        })
+        self.engine(|ctx| register(ctx, type_id, &mut builder))
     }
 }
 
-/// A member's closures, wrapped for its class, waiting to move in.
-enum Ready {
-    Method { length: u32, run: Option<Raw> },
-    Accessor { get: Option<Raw>, set: Option<Raw> },
-}
-
-/// A class the realm is making.
-struct Made<'a> {
+/// Makes the class `builder` describes, its prototype and its constructor,
+/// with each closure wrapped and then taken from its slot only as its
+/// function is made, and records the class in the realm.
+fn register<'s, T: HostData>(
+    ctx: &mut ExecCtx<'_, 's>,
     type_id: TypeId,
-    name: &'a str,
-    length: u32,
-}
-
-impl Made<'_> {
-    /// Makes the class's prototype and constructor with the closures in
-    /// `members` and `constructor`, each taken from its slot only as its
-    /// function is made, and records the class in the realm.
-    fn register<'s>(
-        &self,
-        ctx: &mut ExecCtx<'_, 's>,
-        members: &mut [(String, Ready)],
-        constructor: &mut Option<Raw>,
-    ) -> RawResult<HostClass> {
-        let name = self.name;
-        if members.iter().any(|(key, _)| key == "constructor") {
-            let message = format!("{name} can't have a member named constructor, the class's own");
-            return Err(type_error(ctx, &message));
-        }
-        let prototype = ctx.new_object()?;
-        for (key, member) in members.iter_mut() {
-            match member {
-                Ready::Method { length, run } => {
-                    let method = ctx.boxed_function(key, *length, None, run)?;
-                    ctx.define(prototype, key, method)?;
+    builder: &mut ClassBuilder<T>,
+) -> RawResult<HostClass> {
+    let ClassBuilder {
+        name,
+        length,
+        constructor,
+        members,
+        ..
+    } = builder;
+    if members.iter().any(|(key, _)| key == "constructor") {
+        let message = format!("{name} can't have a member named constructor, the class's own");
+        return Err(type_error(ctx, &message));
+    }
+    let prototype = ctx.new_object()?;
+    for (key, member) in members.iter_mut() {
+        match member {
+            Member::Method { length, run } => {
+                on_receiver::<T>(name, key, run);
+                let method = ctx.boxed_function(key, *length, None, run)?;
+                ctx.define(prototype, key, method)?;
+            }
+            Member::Accessor { get, set } => {
+                let mut descriptor = PropertyDescriptor::new()
+                    .with_enumerable(false)
+                    .with_configurable(true);
+                if get.is_some() {
+                    on_receiver::<T>(name, key, get);
+                    let get = ctx.boxed_function(&format!("get {key}"), 0, None, get)?;
+                    descriptor = descriptor.with_get(get);
                 }
-                Ready::Accessor { get, set } => {
-                    let mut descriptor = PropertyDescriptor::new()
-                        .with_enumerable(false)
-                        .with_configurable(true);
-                    if get.is_some() {
-                        let get = ctx.boxed_function(&format!("get {key}"), 0, None, get)?;
-                        descriptor = descriptor.with_get(get);
-                    }
-                    if set.is_some() {
-                        let set = ctx.boxed_function(&format!("set {key}"), 1, None, set)?;
-                        descriptor = descriptor.with_set(set);
-                    }
-                    let key = ctx.intern_str(key)?;
-                    define_property(ctx, prototype, key, descriptor)?;
+                if set.is_some() {
+                    on_receiver::<T>(name, key, set);
+                    let set = ctx.boxed_function(&format!("set {key}"), 1, None, set)?;
+                    descriptor = descriptor.with_set(set);
                 }
+                let key = ctx.intern_str(key)?;
+                define_property(ctx, prototype, key, descriptor)?;
             }
         }
-        let constructor = ctx.boxed_function(name, self.length, Some(prototype), constructor)?;
-        let class = HostClass {
-            type_id: self.type_id,
-            prototype: ctx.object_id(prototype)?,
-            constructor: ctx.object_id(constructor)?,
-        };
-        let realm = ctx.realm_id();
-        ctx.allocate(|runtime| {
-            let ledger = runtime.heap.ledger.clone();
-            let record = runtime.heap.realms.write(realm).unwrap();
-            record.host_classes.push(&ledger, class)
-        })?;
-        Ok(class)
     }
+    if constructor.is_none() {
+        let message = format!("{name} has no constructor");
+        let held = message.capacity();
+        *constructor = Some(BoxedFn::new(
+            move |scope, _| Err(scope.throw_type_error(&message)),
+            held,
+            true,
+        ));
+    }
+    with_new(name, constructor);
+    let constructor = ctx.boxed_function(name, *length, Some(prototype), constructor)?;
+    let class = HostClass {
+        type_id,
+        prototype: ctx.object_id(prototype)?,
+        constructor: ctx.object_id(constructor)?,
+    };
+    let realm = ctx.realm_id();
+    ctx.allocate(|runtime| {
+        let ledger = runtime.heap.ledger.clone();
+        let record = runtime.heap.realms.write(realm).unwrap();
+        record.host_classes.push(&ledger, class)
+    })?;
+    Ok(class)
 }
 
 /// A closure that makes a host data type's object for `new`:

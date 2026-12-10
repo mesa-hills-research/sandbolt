@@ -266,7 +266,8 @@ pub(super) fn expected<'s>(ctx: &mut ExecCtx<'_, 's>, what: &str, value: Handle<
 }
 
 impl<'s> IntoJs<'s> for Handle<'s> {
-    fn into_js(self, _: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.preflight()?;
         Ok(self)
     }
 
@@ -280,7 +281,8 @@ impl<'s> IntoJs<'s> for Handle<'s> {
 }
 
 impl<'s> FromJs<'s> for Handle<'s> {
-    fn from_js(_: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+    fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        scope.preflight()?;
         Ok(value)
     }
 
@@ -350,8 +352,8 @@ impl<'s> IntoJs<'s> for () {
 }
 
 impl<'s> FromJs<'s> for () {
-    fn from_js(_: &mut Scope<'s>, _: Handle<'s>) -> JsResult<Self> {
-        Ok(())
+    fn from_js(scope: &mut Scope<'s>, _: Handle<'s>) -> JsResult<Self> {
+        scope.preflight()
     }
 
     fn own(_: Token) -> bool {
@@ -608,6 +610,7 @@ impl<'s> FromJs<'s> for String {
 
 impl<'s, T: IntoJs<'s>> IntoJs<'s> for Option<T> {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.preflight()?;
         match self {
             Some(value) => value.into_js(scope),
             None => scope.undefined(),
@@ -628,6 +631,7 @@ impl<'s, T: IntoJs<'s>> IntoJs<'s> for Option<T> {
 
 impl<'s, T: FromJs<'s>> FromJs<'s> for Option<T> {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        scope.preflight()?;
         if scope.is_undefined(value) || scope.is_null(value) {
             return Ok(None);
         }
