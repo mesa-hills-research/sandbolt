@@ -34,7 +34,7 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 
 ## Intl differences
 
-Sandbolt's Intl tables come from CLDR 49, Unicode 17.0 and 18.0 data, ICU4X 2.4.0 calendars, and ICU4C 79.1 word dictionaries and Greek uppercase mappings. The ICU check runs 549,149 cases against ICU 78.3 and 79.1 fixtures with zero unexpected differences and 165 listed differences in [`expected-differences.tsv`](../crates/sandbolt/tests/icu_conformance/expected-differences.tsv).
+Sandbolt's Intl tables come from CLDR 49, Unicode 17.0 and 18.0 data, ICU4X 2.4.0 calendars, and ICU4C 79.1 word dictionaries, Greek uppercase mappings and Persian leap-year corrections. The ICU check runs 549,149 cases against ICU 78.3 and 79.1 fixtures with zero unexpected differences and 165 listed differences in [`expected-differences.tsv`](../crates/sandbolt/tests/icu_conformance/expected-differences.tsv).
 
 Known differences from Node.js, V8 and ICU fixtures are listed below.
 
