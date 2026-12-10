@@ -1,5 +1,6 @@
 use sandbolt_bytecode::{
-    ConstEntry, FunctionKind, Instruction, Opcode, Operands, ProgramImage, verify_image,
+    ConstEntry, ExportEntry, FunctionKind, Instruction, Opcode, Operands, ProgramImage,
+    verify_image,
 };
 use sandbolt_compiler::{CompileError, compile_source};
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
@@ -906,4 +907,79 @@ fn bigint_literals_keep_their_radix_in_constants() {
         })
         .collect();
     assert_eq!(small, [255, 15, 5, i32::MAX, 0, 0]);
+}
+
+fn module(text: &str) -> ProgramImage {
+    let source = SourceText::from_utf8("example.mjs", text);
+    let options = ParseOptions {
+        goal: ParseGoal::Module,
+        max_bytes: usize::MAX,
+        ..ParseOptions::default()
+    };
+    let image = compile_source(&source, options).unwrap();
+    verify_image(&image).unwrap();
+    image
+}
+
+#[test]
+fn module_requests_are_shared_by_specifier_and_attributes() {
+    let image = module(
+        "import a from 'm'; import b from 'm' with { k: 'v' };
+         import { c } from 'm' with { k: 'v' }; import * as d from 'm' with { k: 'w' };
+         import e from 'n'; export * from 'm'; export { x } from 'n' with { k: 'v' };
+         export { a, c as cc, d }; export * from 'n';",
+    );
+    let module = &image.modules[0];
+    assert_eq!(module.requested_modules.len(), 5);
+    let requests: Vec<u32> = module.imports.iter().map(|i| i.requested_module).collect();
+    assert_eq!(requests, [0, 1, 1, 2, 3]);
+    let exports: Vec<(Option<u32>, bool)> = module
+        .exports
+        .iter()
+        .map(|export| match export {
+            ExportEntry::Indirect {
+                requested_module,
+                import_name,
+                ..
+            } => (Some(*requested_module), import_name.is_some()),
+            ExportEntry::Star { requested_module } => (Some(*requested_module), false),
+            ExportEntry::Local { .. } => (None, false),
+        })
+        .collect();
+    assert_eq!(
+        exports,
+        [
+            (Some(0), false),
+            (Some(4), true),
+            (Some(0), true),
+            (Some(1), true),
+            (None, false),
+            (Some(3), false),
+        ]
+    );
+}
+
+#[test]
+fn module_requests_compile_in_linear_time() {
+    // Each request and each export of an import is found by a lookup, so 16
+    // times the imports take about 16 times as long, where a scan of the
+    // ones before took 256 times as long.
+    let time = |n: usize| {
+        let text: String = (0..n)
+            .map(|i| {
+                format!("import {{ a{i} }} from 'm' with {{ k{i}: 'v' }}; export {{ a{i} }};\n")
+            })
+            .collect();
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                module(&text);
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = time(1000);
+    let large = time(16000);
+    assert!(large < small * 48, "{small:?} then {large:?}");
 }

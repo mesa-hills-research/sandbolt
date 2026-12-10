@@ -204,13 +204,13 @@ pub struct FunctionBytecode {
     pub debug: DebugInfo,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImportAttribute {
     pub key: UnitAtom,
     pub value: UnitAtom,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ImportPhase {
     #[default]
     Evaluation,
@@ -218,7 +218,7 @@ pub enum ImportPhase {
     Defer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestedModule {
     pub phase: ImportPhase,
     pub name: UnitAtom,
