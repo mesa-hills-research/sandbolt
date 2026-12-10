@@ -402,6 +402,28 @@ fn as_plain_opcode(op: MidOp) -> Option<Opcode> {
     }
 }
 
+/// Counts one pass's items toward a poll for a stop, a tick for every 256,
+/// so a pass over a short function's code doesn't tick at all.
+struct Pass(usize);
+
+#[cfg(test)]
+thread_local! {
+    /// The items passes have counted, for tests of how soon a stop is seen.
+    pub(super) static PASS_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Pass {
+    fn step(&mut self, interrupts: &mut Interrupts) -> AllocResult<()> {
+        #[cfg(test)]
+        PASS_STEPS.set(PASS_STEPS.get() + 1);
+        self.0 += 1;
+        if self.0.is_multiple_of(256) && interrupts.tick(1) {
+            return Err(AllocError::Interrupted);
+        }
+        Ok(())
+    }
+}
+
 /// The most words the analysis of lexical bindings keeps, a bit for each
 /// binding at each instruction. Past it the analysis costs more than the
 /// checks it could drop, and they stay.
@@ -466,21 +488,25 @@ fn initialized_checks(
 ) -> AllocResult<Vec<bool>> {
     use Opcode::*;
     let mut unchecked = filled(raw.len(), false)?;
-    let mut lexical: Vec<u16> = raw
-        .iter()
-        .filter_map(|&(_, inst)| match (inst.opcode, inst.operands) {
-            (SetLocUninitialized, Operands::Local(n)) => Some(n),
-            _ => None,
-        })
-        .collect();
+    let mut lexical: Vec<u16> = Vec::new();
+    lexical
+        .try_reserve_exact(raw.len())
+        .map_err(|_| AllocError::Allocator)?;
+    let mut refs = false;
+    let mut pass = Pass(0);
+    for &(_, inst) in raw {
+        pass.step(interrupts)?;
+        match (inst.opcode, inst.operands) {
+            (SetLocUninitialized, Operands::Local(n)) => lexical.push(n),
+            (MakeLocRef, _) => refs = true,
+            _ => {}
+        }
+    }
     lexical.sort_unstable();
     lexical.dedup();
     // A reference to a local, or code evaluated into the function, can
     // reach a slot past this analysis.
-    if lexical.is_empty()
-        || function.eval.is_some()
-        || raw.iter().any(|&(_, inst)| inst.opcode == MakeLocRef)
-    {
+    if lexical.is_empty() || function.eval.is_some() || refs {
         return Ok(unchecked);
     }
     let Some(total) = analysis_words(raw.len(), lexical.len()) else {
@@ -505,7 +531,9 @@ fn initialized_checks(
     };
 
     let mut targets = filled(raw.len(), false)?;
+    let mut pass = Pass(0);
     for &(at, inst) in raw {
+        pass.step(interrupts)?;
         if let Some(i) = inst.branch_target(at).and_then(index_of) {
             targets[i] = true;
         }
@@ -520,7 +548,9 @@ fn initialized_checks(
             entries[i] = true;
         }
     }
+    let mut pass = Pass(0);
     for (i, &(at, inst)) in raw.iter().enumerate() {
+        pass.step(interrupts)?;
         if inst.opcode == Catch
             && let Some(i) = inst.branch_target(at).and_then(index_of)
         {
@@ -626,7 +656,9 @@ fn initialized_checks(
         }
     }
 
+    let mut pass = Pass(0);
     for (i, &(_, inst)) in raw.iter().enumerate() {
+        pass.step(interrupts)?;
         if let (GetLocCheck | PutLocCheck, Operands::Local(n)) = (inst.opcode, inst.operands)
             && let Some((word, mask)) = bit(n)
         {
@@ -800,34 +832,25 @@ impl FastProgram {
         };
         let mut count = 0;
         let mut pc = 0usize;
+        let mut pass = Pass(0);
         while pc < bytes.len() {
+            pass.step(interrupts)?;
             pc += size(pc).1;
             count += 1;
         }
-        // Each pass over the code counts a tick for every 256 instructions
-        // toward the next poll, so a short function's passes don't tick.
-        let weight = u32::try_from(count / 256)
-            .unwrap_or(u32::MAX)
-            .min(crate::vm::INTERRUPT_TICKS);
-        let pass = |interrupts: &mut Interrupts| {
-            if weight != 0 && interrupts.tick(weight) {
-                return Err(AllocError::Interrupted);
-            }
-            Ok(())
-        };
-        pass(interrupts)?;
         let mut charge =
             HeapCharge::new(ledger, work_bytes(count, usize::from(function.var_count))?)?;
         let mut raw: Vec<(u32, Instruction)> = Vec::new();
         raw.try_reserve_exact(count)
             .map_err(|_| AllocError::Allocator)?;
         let mut pc = 0usize;
+        let mut pass = Pass(0);
         while pc < bytes.len() {
+            pass.step(interrupts)?;
             let (inst, len) = size(pc);
             raw.push((pc as u32, inst));
             pc += len;
         }
-        pass(interrupts)?;
         // (`get_loc` and `put_loc` are the size of their checked forms, so
         // the program counters stay as they are.)
         let unchecked = initialized_checks(function, &raw, &mut charge, interrupts)?;
@@ -854,7 +877,9 @@ impl FastProgram {
                 is_target[idx] = true;
             }
         };
+        let mut pass = Pass(0);
         for (i, &(at, inst)) in raw.iter().enumerate() {
+            pass.step(interrupts)?;
             if let Some(target_pc) = inst.branch_target(at) {
                 mark_pc(target_pc as u32, &mut is_target);
             }
@@ -868,11 +893,11 @@ impl FastProgram {
             mark_pc(handler.handler_pc, &mut is_target);
         }
 
-        pass(interrupts)?;
-
         // Count local references to prove temporary slots from `x++`/`x--` are dead.
         let mut local_refs = filled(usize::from(function.var_count), 0u32)?;
+        let mut pass = Pass(0);
         for &(_, inst) in &raw {
+            pass.step(interrupts)?;
             match inst.operands {
                 Operands::Local(n) => {
                     if let Some(c) = local_refs.get_mut(usize::from(n)) {
@@ -913,8 +938,6 @@ impl FastProgram {
                 .is_some_and(|v| v.name == UnitAtom::NONE && !v.captured)
         };
 
-        pass(interrupts)?;
-
         // Pass 2: normalize Set*+Drop -> Put* and dead-temp PostInc/PostDec -> Inc*/Dec*.
         let mut mid: Vec<MidInsn> = Vec::new();
         mid.try_reserve_exact(raw.len())
@@ -923,7 +946,9 @@ impl FastProgram {
         let can_fuse_raw = |start: usize, len: usize| -> bool {
             start + len <= raw.len() && (start + 1..start + len).all(|k| !is_target[k])
         };
+        let mut pass = Pass(0);
         while i < raw.len() {
+            pass.step(interrupts)?;
             let (at, inst) = raw[i];
             let target = is_target[i];
 
@@ -1143,8 +1168,6 @@ impl FastProgram {
             i += 1;
         }
 
-        pass(interrupts)?;
-
         // Pass 3: superinstruction fusion + direct IC slot assignment.
         let mut ops: Vec<FastOp> = Vec::new();
         ops.try_reserve_exact(mid.len())
@@ -1167,7 +1190,9 @@ impl FastProgram {
         };
 
         let mut m = 0;
+        let mut pass = Pass(0);
         while m < mid.len() {
+            pass.step(interrupts)?;
             let cur = mid[m];
             let emit_pc = cur.pc;
 
@@ -1880,10 +1905,11 @@ impl FastProgram {
             m += 1;
         }
         orig_pcs.push(bytes.len() as u32);
-        pass(interrupts)?;
 
         // Pass 4: patch all branch targets from byte PC -> FastOp instruction index.
+        let mut pass = Pass(0);
         for (ip, target_pc) in jump_fixups {
+            pass.step(interrupts)?;
             let target_ip = orig_pcs
                 .binary_search(&target_pc)
                 .expect("jump target must be a FastOp boundary") as u32;
@@ -1918,8 +1944,6 @@ impl FastProgram {
                 _ => unreachable!(),
             }
         }
-
-        pass(interrupts)?;
 
         // Charge and move into TrackedVecs.
         let tracked_ops = TrackedVec::from_slice(ledger, &ops)?;

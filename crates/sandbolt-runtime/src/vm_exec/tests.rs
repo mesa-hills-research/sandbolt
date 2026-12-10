@@ -3354,6 +3354,7 @@ fn compile_unrun(
         }
         bindings.sort_unstable();
         bindings.dedup();
+        super::fast::PASS_STEPS.set(0);
         let program = super::fast::FastProgram::compile(ledger, function, interrupts);
         (program, instructions, bindings.len())
     })
@@ -3408,8 +3409,9 @@ fn the_lexical_binding_analysis_polls_for_a_stop() {
     assert_eq!(ledger.used_bytes(), base);
 }
 
-/// Making a long function's fast program polls for a stop on each pass over
-/// its code, and a short function's doesn't tick at all.
+/// Making a long function's fast program polls for a stop at least every
+/// 256 instructions a pass goes through, and a short function's doesn't
+/// tick at all.
 #[test]
 fn making_a_fast_program_polls_in_proportion_to_the_code() {
     let ledger = crate::ledger::HeapLedger::new(64 << 20, 4096).unwrap();
@@ -3430,6 +3432,8 @@ fn making_a_fast_program_polls_in_proportion_to_the_code() {
     assert!(instructions > 3000, "{instructions}");
     assert_eq!(stopped, Err(crate::ledger::AllocError::Interrupted));
     assert_eq!(polls, 1);
+    // The stop that was asked for before is seen at the first count of 256.
+    assert_eq!(super::fast::PASS_STEPS.get(), 256);
     let (made, _, polls) = compile(&long, false);
     assert_eq!(made, Ok(()));
     assert!(polls >= 1, "{polls}");
