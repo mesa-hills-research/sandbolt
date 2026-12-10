@@ -11,7 +11,7 @@ use super::{days_from_year, leap, month_days, year_from_days};
 
 mod service;
 pub use service::TimeZoneError;
-#[cfg(feature = "_intl")]
+#[cfg(any(test, feature = "_intl"))]
 pub(crate) use service::primary_identifiers;
 #[cfg(feature = "intl-datetime")]
 pub(crate) use service::reference_offset;

@@ -539,7 +539,7 @@ fn tzdb_entry(name: &str) -> Option<tzdb::Entry> {
     Some(tzdb::INDEX[i])
 }
 
-#[cfg(feature = "_intl")]
+#[cfg(any(test, feature = "_intl"))]
 pub(crate) fn primary_identifiers() -> impl Iterator<Item = &'static str> {
     tzdb::INDEX.iter().filter_map(|&(id, primary, ..)| {
         (id == "UTC" || id == primary && !matches!(id, "Etc/UTC" | "Etc/GMT")).then_some(id)

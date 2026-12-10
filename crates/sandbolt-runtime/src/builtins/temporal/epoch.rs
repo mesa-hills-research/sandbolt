@@ -143,10 +143,10 @@ pub(super) fn millis(ns: i128) -> Value {
     Value::number(ns.div_euclid(MILLISECOND) as f64)
 }
 
-pub(super) fn round_as_positive(mode: Mode, ns: i128, increment: i128) -> i128 {
+pub(super) fn round_as_positive(mode: Mode, ns: i128, increment: i128) -> Option<i128> {
     // Instant increments divide a day, so moving the origin leaves every
     // rounding boundary and half-even tie in place.
-    mode.round(ns + EPOCH_LIMIT, increment) - EPOCH_LIMIT
+    Some(mode.round(ns + EPOCH_LIMIT, increment)? - EPOCH_LIMIT)
 }
 
 #[cfg(test)]

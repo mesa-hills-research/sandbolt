@@ -8,6 +8,8 @@ mod now;
 mod parse;
 mod partial_date;
 mod round;
+#[cfg(test)]
+mod tests;
 mod year_month;
 mod zone;
 mod zoned;
