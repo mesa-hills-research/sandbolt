@@ -114,7 +114,7 @@ impl Engine {
     /// let mut engine = Engine::new().unwrap();
     /// let until = Instant::now() + Duration::from_millis(20);
     /// engine.set_interrupt_handler(move || Instant::now() >= until);
-    /// assert_eq!(engine.run("for (;;) {}"), Err(EngineError::Interrupted));
+    /// assert!(matches!(engine.run("for (;;) {}"), Err(EngineError::Interrupted { .. })));
     /// engine.clear_interrupt_handler();
     /// assert_eq!(engine.eval::<f64>("1 + 1"), Ok(2.0));
     /// ```

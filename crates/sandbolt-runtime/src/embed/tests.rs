@@ -1670,7 +1670,10 @@ fn catch_hands_back_a_thrown_value_and_passes_a_stop() {
         assert!(caught.as_ref().is_err_and(JsError::is_interrupted));
         caught.map(drop)
     });
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(
+        matches!(result, Err(EngineError::Interrupted { .. })),
+        "{result:?}"
+    );
     engine.clear_interrupt();
 }
 
