@@ -1,5 +1,6 @@
 use sandbolt_unicode::{
     CaseConv, UnicodeNormalization, case_conv, is_case_ignorable, is_cased, normalize_polled,
+    normalized_len_bound,
 };
 
 #[cfg(feature = "intl-segmenter")]
@@ -1214,24 +1215,12 @@ fn normalized(
     form: UnicodeNormalization,
 ) -> JsResult<(Vec<u32>, Charge)> {
     let points = points(ctx, input)?;
-    // U+FDFA has the longest compatibility decomposition (18 code points).
-    let per_point = match form {
-        UnicodeNormalization::Nfc | UnicodeNormalization::Nfd => 4,
-        _ => 18,
-    };
+    // The result and the sort's scratch take a point each for every point
+    // of the bound at most.
     let mut max = 0usize;
     for part in points.chunks(POLL_UNITS) {
         ctx.check_interrupt()?;
-        max += part
-            .iter()
-            .map(|&c| {
-                if c < 128 || (0xd800..=0xdfff).contains(&c) {
-                    1
-                } else {
-                    per_point
-                }
-            })
-            .sum::<usize>();
+        max = max.saturating_add(normalized_len_bound(part, form));
     }
     let bytes = max
         .checked_mul(2 * size_of::<u32>())

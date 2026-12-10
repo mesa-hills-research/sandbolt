@@ -356,10 +356,10 @@ fn normalization_orders_marks_and_respects_blocking() {
     assert_eq!(normalize(&[0x344], Nfc).unwrap(), [0x308, 0x301]);
 }
 
-/// A run of combining marks sorts by class with one class lookup a mark,
-/// stably, however the classes come.
+/// A run of combining marks sorts by class stably with a few class lookups
+/// a mark, however the classes come.
 #[test]
-fn combining_marks_sort_in_one_lookup_each() {
+fn combining_marks_sort_in_a_few_lookups_each() {
     use UnicodeNormalization::{Nfc, Nfd};
     // Classes 230 and 220 in turn, the worst order for an insertion sort.
     let marks = 5000;
@@ -372,7 +372,7 @@ fn combining_marks_sort_in_one_lookup_each() {
         crate::normalize::CCC_LOOKUPS.with(|lookups| lookups.set(0));
         let normalized = normalize(&src, form).unwrap();
         let lookups = crate::normalize::CCC_LOOKUPS.with(std::cell::Cell::get);
-        assert!(lookups <= 4 * src.len(), "{form:?}: {lookups} lookups");
+        assert!(lookups <= 8 * src.len(), "{form:?}: {lookups} lookups");
         if form == Nfd {
             assert_eq!(normalized, expected);
         } else {
@@ -442,6 +442,37 @@ fn normalization_polls_between_bounded_work() {
             "{form:?}: {most} lookups between polls"
         );
         assert!(polls >= src.len() / interval - 1, "{form:?}: {polls} polls");
+    }
+}
+
+/// The buffers of normalizing hold at most one point each for every point
+/// of the bound, the result's and the sort's, which callers charge for.
+#[test]
+fn normalization_buffers_stay_within_the_bound() {
+    use UnicodeNormalization::{Nfc, Nfd, Nfkc, Nfkd};
+    let mut marks = vec![0x61];
+    marks.extend((0..5000).map(|i| if i % 2 == 0 { 0x301 } else { 0x316 }));
+    let inputs = [
+        vec![0x344; 33],
+        vec![0x1f82; 500],
+        vec![0xfdfa; 40],
+        vec![0xac01; 300],
+        marks,
+        (0..3000).map(|i| 0x300 + i % 0x70).collect(),
+    ];
+    for src in &inputs {
+        for form in [Nfc, Nfd, Nfkc, Nfkd] {
+            crate::normalize::SCRATCH_PEAK.with(|peak| peak.set(0));
+            let bound = normalized_len_bound(src, form);
+            let normalized = normalize(src, form).unwrap();
+            let scratch = crate::normalize::SCRATCH_PEAK.with(std::cell::Cell::get);
+            assert!(
+                normalized.capacity() <= bound,
+                "{form:?}: {}",
+                normalized.capacity()
+            );
+            assert!(scratch <= bound, "{form:?}: {scratch}");
+        }
     }
 }
 

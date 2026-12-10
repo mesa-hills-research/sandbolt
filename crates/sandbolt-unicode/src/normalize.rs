@@ -199,6 +199,8 @@ pub fn canonical_decompose<E>(c: u32, mut emit: impl FnMut(u32) -> Result<(), E>
 thread_local! {
     /// How many times [`ccc`] ran on this thread.
     pub(crate) static CCC_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The largest capacity the sort's scratch took on this thread.
+    pub(crate) static SCRATCH_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Returns the canonical combining class of a code point.
@@ -256,10 +258,13 @@ impl Poll<'_> {
 }
 
 /// Puts each run of combining marks in canonical order: a stable sort by
-/// combining class, reading each mark's class once.
+/// combining class. A run of up to 32 marks sorts on the stack with each
+/// class read once. A longer run is placed by a counting sort that reads
+/// each class twice and uses `scratch`, at most one unit a mark, so the
+/// memory [`normalize_polled`] promises holds.
 fn sort_cc(
     buf: &mut [u32],
-    marks: &mut Vec<(u32, u32)>,
+    scratch: &mut Vec<u32>,
     poll: &mut Poll<'_>,
 ) -> Result<Result<(), UnicodeError>, Stopped> {
     let mut i = 0;
@@ -270,44 +275,62 @@ fn sort_cc(
             i += 1;
             continue;
         }
-        marks.clear();
         let start = i;
+        let mut small = [(0u32, 0u32); 32];
+        let mut marks = 0;
         let mut class = class;
         while class != 0 {
-            if let Err(error) = marks.try_reserve(1) {
-                return Ok(Err(error.into()));
+            if let Some(slot) = small.get_mut(marks) {
+                *slot = (class, buf[i]);
             }
-            marks.push((class, buf[i]));
+            marks += 1;
             i += 1;
             poll.work(1)?;
             class = buf.get(i).map_or(0, |&c| ccc(c));
         }
         let run = &mut buf[start..i];
-        if marks.len() <= 32 {
-            marks.sort_by_key(|&(class, _)| class);
-            for (slot, &(_, c)) in run.iter_mut().zip(marks.iter()) {
+        if marks <= small.len() {
+            let small = &mut small[..marks];
+            for k in 1..small.len() {
+                let mut j = k;
+                while j > 0 && small[j].0 < small[j - 1].0 {
+                    small.swap(j, j - 1);
+                    j -= 1;
+                }
+            }
+            for (slot, &(_, c)) in run.iter_mut().zip(small.iter()) {
                 *slot = c;
             }
-            poll.work(marks.len())?;
-        } else {
-            // A counting sort, stable and linear, polling as it goes.
-            let mut starts = [0usize; 256];
-            for &(class, _) in marks.iter() {
-                starts[class as usize] += 1;
-                poll.work(1)?;
-            }
-            let mut next = 0;
-            for start in &mut starts {
-                let count = *start;
-                *start = next;
-                next += count;
-            }
-            for &(class, c) in marks.iter() {
-                run[starts[class as usize]] = c;
-                starts[class as usize] += 1;
-                poll.work(1)?;
-            }
+            continue;
         }
+        let mut starts = [0usize; 256];
+        for &c in run.iter() {
+            starts[ccc(c) as usize] += 1;
+            poll.work(1)?;
+        }
+        let mut next = 0;
+        for start in &mut starts {
+            let count = *start;
+            *start = next;
+            next += count;
+        }
+        if scratch.capacity() < marks {
+            *scratch = Vec::new();
+            if let Err(error) = scratch.try_reserve_exact(marks) {
+                return Ok(Err(error.into()));
+            }
+            #[cfg(test)]
+            SCRATCH_PEAK.with(|peak| peak.set(peak.get().max(scratch.capacity())));
+        }
+        scratch.clear();
+        scratch.resize(marks, 0);
+        for &c in run.iter() {
+            let class = ccc(c) as usize;
+            scratch[starts[class]] = c;
+            starts[class] += 1;
+            poll.work(1)?;
+        }
+        run.copy_from_slice(scratch);
     }
     Ok(Ok(()))
 }
@@ -399,6 +422,22 @@ fn compose(buf: &mut Vec<u32>, poll: &mut Poll<'_>) -> Result<(), Stopped> {
     Ok(())
 }
 
+/// The most code points that normalizing `src` to `form` gives: one for
+/// an ASCII point or a surrogate, and otherwise the longest decomposition,
+/// four points canonically and 18 for compatibility (U+FDFA).
+pub fn normalized_len_bound(src: &[u32], form: UnicodeNormalization) -> usize {
+    use UnicodeNormalization::{Nfc, Nfd};
+    let longest = if matches!(form, Nfc | Nfd) { 4 } else { 18 };
+    src.iter().fold(0usize, |sum, &c| {
+        let len = if c < 128 || (0xd800..0xe000).contains(&c) {
+            1
+        } else {
+            longest
+        };
+        sum.saturating_add(len)
+    })
+}
+
 /// Normalize code points, preserving values such as unpaired UTF-16 surrogates.
 pub fn normalize(src: &[u32], form: UnicodeNormalization) -> Result<Vec<u32>, UnicodeError> {
     Ok(normalize_polled(src, form, &mut || false)?.expect("a poll that never stops"))
@@ -406,8 +445,8 @@ pub fn normalize(src: &[u32], form: UnicodeNormalization) -> Result<Vec<u32>, Un
 
 /// Normalizes code points as [`normalize`] does, calling `poll` once for
 /// every 64 K or so steps of work, and gives `None` once `poll` returns
-/// true. The work grows as the input does times the log of its longest run
-/// of combining marks.
+/// true. The work grows as the input does. Its buffers take at most two
+/// units of 4 bytes for each unit of [`normalized_len_bound`].
 pub fn normalize_polled(
     src: &[u32],
     form: UnicodeNormalization,
@@ -415,8 +454,13 @@ pub fn normalize_polled(
 ) -> Result<Option<Vec<u32>>, UnicodeError> {
     use UnicodeNormalization::{Nfc, Nfd, Nfkc, Nfkd};
     let mut poll = Poll { poll, work: 0 };
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(src.len())?;
+    let mut bound = 0usize;
+    for part in src.chunks(POLL_WORK) {
+        bound = bound.saturating_add(normalized_len_bound(part, form));
+        if poll.work(part.len()).is_err() {
+            return Ok(None);
+        }
+    }
     if form == Nfc {
         // Latin-1 text is already in NFC. Checking and copying it polls too.
         let mut latin1 = true;
@@ -430,6 +474,8 @@ pub fn normalize_polled(
             }
         }
         if latin1 {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(src.len())?;
             for part in src.chunks(POLL_WORK) {
                 buf.extend_from_slice(part);
                 if poll.work(part.len()).is_err() {
@@ -439,18 +485,21 @@ pub fn normalize_polled(
             return Ok(Some(buf));
         }
     }
+    // Decomposing never grows the buffer past this, so it never moves.
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(bound)?;
     for part in src.chunks(POLL_WORK) {
         decompose(&mut buf, part, matches!(form, Nfkc | Nfkd))?;
         if poll.work(part.len()).is_err() {
             return Ok(None);
         }
     }
-    let mut marks = Vec::new();
-    match sort_cc(&mut buf, &mut marks, &mut poll) {
+    let mut scratch = Vec::new();
+    match sort_cc(&mut buf, &mut scratch, &mut poll) {
         Ok(result) => result?,
         Err(Stopped) => return Ok(None),
     }
-    drop(marks);
+    drop(scratch);
     if buf.len() > 1 && !matches!(form, Nfd | Nfkd) && compose(&mut buf, &mut poll).is_err() {
         return Ok(None);
     }
