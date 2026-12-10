@@ -188,8 +188,15 @@ fn build_stack_inner(
         }
     } as usize;
     let limit = limit.min(MAX_FRAMES);
+    // An overflow saves as many frames as the engine reports for the limit,
+    // whatever the script set, and its `stack` still shows `limit`.
+    let keep = if overflow {
+        limit.max(crate::LIMIT_FRAMES)
+    } else {
+        limit
+    };
     let mut frames = active_frames(ctx, skip)
-        .take(limit.saturating_sub(usize::from(parse.is_some())))
+        .take(keep.saturating_sub(usize::from(parse.is_some())))
         .collect::<Vec<_>>();
     if let Some(id) = save_frames {
         let first = ctx.allocate(|runtime| {
@@ -228,10 +235,12 @@ fn build_stack_inner(
             data.frames = saved;
             Ok(first)
         })?;
+        frames.truncate(limit.saturating_sub(usize::from(parse.is_some())));
         if let Some(first) = first {
             frames.insert(0, first);
         }
     }
+    frames.truncate(limit);
     let prepare = ctx.realm().error_prepare_stack;
     if !overflow
         && prepare
@@ -515,6 +524,19 @@ pub(crate) fn capture_frames(ctx: &ExecCtx<'_, '_>) -> Vec<crate::Frame> {
     active_frames(ctx, 0)
         .filter_map(|frame| host_frame(ctx.heap(), &frame))
         .collect()
+}
+
+/// Keeps where the script was when a stop first reached the frames that
+/// run it, at most [`crate::LIMIT_FRAMES`] of them, for the host's error.
+pub(crate) fn capture_stop(ctx: &mut ExecCtx<'_, '_>) {
+    if !ctx.runtime.vm.interrupts.raised() || !ctx.runtime.vm.stop_frames.is_empty() {
+        return;
+    }
+    let frames = active_frames(ctx, 0)
+        .filter_map(|frame| host_frame(ctx.heap(), &frame))
+        .take(crate::LIMIT_FRAMES)
+        .collect();
+    ctx.runtime.vm.stop_frames = frames;
 }
 
 pub(crate) fn capture_throw(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {

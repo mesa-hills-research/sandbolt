@@ -52,6 +52,7 @@ impl Config {
             deadline: Duration::from_millis(number("SANDBOLT_REPRL_DEADLINE_MS", 500) as u64),
             grace: Duration::from_millis(number("SANDBOLT_REPRL_GRACE_MS", 2000) as u64),
             module: false,
+            catchable_out_of_memory: number("SANDBOLT_REPRL_CATCHABLE_OOM", 0) != 0,
         };
         Self {
             limits,
@@ -213,7 +214,14 @@ impl Runner {
             .stack_size(config.thread_stack)
             .spawn(move || {
                 for source in inbox {
-                    let outcome = run_with(&source, config.limits, |engine| setup(engine, config));
+                    let outcome = run_with(
+                        &source,
+                        config.limits,
+                        |text| {
+                            let _ = writeln!(io::stdout().lock(), "{text}");
+                        },
+                        |engine| setup(engine, config),
+                    );
                     if outbox.send(outcome).is_err() {
                         break;
                     }
@@ -262,15 +270,17 @@ impl Runner {
         let status = match &outcome {
             Outcome::Completed => 0,
             Outcome::Stopped(EngineError::Thrown(_)) => 1,
-            Outcome::Stopped(EngineError::OutOfMemory) => 2,
+            Outcome::Stopped(EngineError::OutOfMemory { .. }) => 2,
             Outcome::Stopped(EngineError::StackOverflow { .. }) => 3,
-            Outcome::Stopped(EngineError::DeadlineExceeded | EngineError::Interrupted) => 4,
+            Outcome::Stopped(
+                EngineError::DeadlineExceeded { .. } | EngineError::Interrupted { .. },
+            ) => 4,
             Outcome::Stopped(_) => 5,
             Outcome::Panicked(message) => die("PANIC", message),
             Outcome::Late(by) => die(
                 "LATE",
                 format_args!(
-                    "the engine returned {} ms after the stop request (grace {} ms)",
+                    "the engine returned {} ms after its deadline (grace {} ms)",
                     by.as_millis(),
                     self.config.limits.grace.as_millis()
                 ),
@@ -281,14 +291,11 @@ impl Runner {
     }
 }
 
-/// Prepares each new engine: `print` writes to stdout, and the script gets
-/// the `fuzzilli` builtin.
+/// Prepares each new engine with the `fuzzilli` builtin. The script's
+/// `print` and `console` lines go to stdout.
 fn setup(engine: &mut Engine, config: Config) -> Result<(), EngineError> {
-    engine.set_print_callback(Box::new(|text| {
-        let _ = writeln!(io::stdout().lock(), "{text}");
-    }));
     engine.scope(|scope| {
-        let fuzzilli = scope.new_function("fuzzilli", 2, move |scope, call| {
+        let fuzzilli = scope.new_raw_function("fuzzilli", 2, move |scope, call| {
             let op = match call.args.get(0) {
                 Some(op) => scope.to_string(op)?,
                 None => String::new(),

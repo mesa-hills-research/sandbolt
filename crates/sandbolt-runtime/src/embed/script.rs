@@ -1,4 +1,4 @@
-//! Scripts and modules compiled once and run in any number of engines.
+//! Running scripts, from source or compiled once for any number of engines.
 
 use std::sync::Arc;
 
@@ -8,31 +8,119 @@ use sandbolt_syntax::SourceText;
 use crate::api;
 use crate::root::Handle;
 
-use super::{Engine, EngineError, EvalOptions, JsResult, Scope};
+use super::value::FromJs;
+use super::{Engine, EngineError, JsResult, Scope};
 
-/// A script or module compiled once, for any number of engines on any
-/// threads to run. Cloning it is cheap, and it can't change once made.
+/// A script's text with the name stack traces give it, and how to parse it.
+///
+/// A plain `&str` runs as a sloppy script named `<eval>` with Annex B
+/// syntax accepted. A `Source` changes any of those.
+///
+/// ```
+/// use sandbolt_runtime::embed::{Engine, EngineError, Source};
+///
+/// let mut engine = Engine::new().unwrap();
+/// let source = Source::new("undeclared = 1").name("rules.js").strict(true);
+/// let Err(EngineError::Thrown(exception)) = engine.run(source) else { unreachable!() };
+/// assert_eq!(exception.name, "ReferenceError");
+/// assert_eq!(exception.frames[0].file, "rules.js");
+/// ```
+#[derive(Clone, Debug)]
+pub struct Source {
+    text: String,
+    options: api::EvalOptions,
+    max_bytes: usize,
+}
+
+impl Source {
+    /// The script `text`, named `<eval>`. The source keeps its own copy of
+    /// the text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            options: api::EvalOptions::default(),
+            max_bytes: api::COMPILE_BYTES,
+        }
+    }
+
+    /// Names the script for stack traces and as the referrer of its imports.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.options.filename = name.into();
+        self
+    }
+
+    /// Runs the script in strict mode when `strict` is true.
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.options.strict = strict;
+        self
+    }
+
+    /// Accepts Annex B's web-compatibility syntax, such as HTML comments,
+    /// when `annex_b` is true, as it is unless set.
+    pub fn annex_b(mut self, annex_b: bool) -> Self {
+        self.options.annex_b = annex_b;
+        self
+    }
+
+    /// Sets the budget of [`Script::compile`], the bytes that the parser
+    /// and compiler count for the text and what they make of it, 64 MiB
+    /// unless set, a default engine's heap. Text longer than the budget
+    /// fails before the parser copies it, and a compile that runs past it fails, both
+    /// with [`EngineError::OutOfMemory`]. It budgets the compiler's work,
+    /// not the memory of the whole process. An engine that runs the text
+    /// budgets it by its free heap instead.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineError, Script, Source};
+    ///
+    /// let untrusted = "x".repeat(4096);
+    /// let error = Script::compile(Source::new(untrusted).max_bytes(1024)).unwrap_err();
+    /// assert!(matches!(error, EngineError::OutOfMemory { .. }));
+    /// ```
+    pub fn max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = bytes;
+        self
+    }
+}
+
+impl From<&str> for Source {
+    fn from(text: &str) -> Self {
+        Self::new(text)
+    }
+}
+
+impl From<&String> for Source {
+    fn from(text: &String) -> Self {
+        Self::new(text.as_str())
+    }
+}
+
+impl From<String> for Source {
+    fn from(text: String) -> Self {
+        Self::new(text)
+    }
+}
+
+/// A script compiled once, for any number of engines on any threads to run.
+/// Cloning it is cheap, and it can't change once made.
 ///
 /// Compiling needs no engine. Each engine that runs the script loads it into
 /// its own heap, which counts toward that engine's cap, so the source is
 /// parsed and checked only once. The compiled form stays private, so there's
-/// no way to save it or to make one other than [`CompiledScript::compile`].
+/// no way to save it or to make one other than [`Script::compile`].
 ///
 /// ```
 /// use std::thread;
 ///
-/// use sandbolt_runtime::embed::{CompiledScript, Engine, EvalOptions};
+/// use sandbolt_runtime::embed::{Engine, Script, Source};
 ///
-/// let options = EvalOptions::default().with_filename("rules.js");
-/// let rules = CompiledScript::compile("function fee(n) { return n * 0.02; } fee(500)", options).unwrap();
+/// let source = Source::new("function fee(n) { return n * 0.02; } fee(500)").name("rules.js");
+/// let rules = Script::compile(source).unwrap();
 ///
 /// let workers: Vec<_> = (0..2)
 ///     .map(|_| {
 ///         let rules = rules.clone();
-///         thread::spawn(move || {
-///             let mut engine = Engine::new().unwrap();
-///             engine.execute_with(&rules, |scope, fee| scope.from_js::<f64>(fee))
-///         })
+///         thread::spawn(move || Engine::new().unwrap().eval::<f64>(&rules))
 ///     })
 ///     .collect();
 /// for worker in workers {
@@ -40,91 +128,211 @@ use super::{Engine, EngineError, EvalOptions, JsResult, Scope};
 /// }
 /// ```
 #[derive(Clone)]
-pub struct CompiledScript(Arc<Compiled>);
+pub struct Script(Arc<Compiled>);
 
 struct Compiled {
     image: ProgramImage,
     source: SourceText,
-    module: bool,
 }
 
 const _: () = {
     const fn shared<T: Send + Sync>() {}
-    shared::<CompiledScript>();
+    shared::<Script>();
+    shared::<Source>();
 };
 
-impl CompiledScript {
-    /// Compiles `source` as `options` say: its name, strict mode, Annex B,
-    /// and whether it's a module. A syntax error is the
-    /// [`EngineError::Thrown`] that [`Engine::eval`] would give for it.
+impl Script {
+    /// Compiles a script from a [`Source`] or a `&str`. A syntax error is
+    /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it.
+    ///
+    /// Compiling needs no engine, so no deadline or interrupt can stop it,
+    /// and only [`Source::max_bytes`] budgets its work. A host that compiles
+    /// untrusted source bounds the text's size and sets that budget to what
+    /// it will spend.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{CompiledScript, EngineError, EvalOptions};
+    /// use sandbolt_runtime::embed::{EngineError, Script, Source};
     ///
-    /// let options = EvalOptions::default().with_filename("broken.js");
-    /// let error = CompiledScript::compile("let = ;", options).unwrap_err();
+    /// let error = Script::compile(Source::new("let = ;").name("broken.js")).unwrap_err();
     /// let EngineError::Thrown(exception) = error else { unreachable!() };
     /// assert_eq!(exception.name, "SyntaxError");
     /// assert_eq!(exception.frames[0].file, "broken.js");
     /// ```
-    pub fn compile(source: &str, options: EvalOptions) -> Result<Self, EngineError> {
-        let (image, source) = api::compile_script(source, &options.0)?;
-        Ok(Self(Arc::new(Compiled {
-            image,
-            source,
-            module: options.0.module,
-        })))
+    pub fn compile(source: impl Into<Source>) -> Result<Self, EngineError> {
+        let source = source.into();
+        let (image, source) = api::compile_script(&source.text, &source.options, source.max_bytes)?;
+        Ok(Self(Arc::new(Compiled { image, source })))
     }
 
     /// The name it was compiled with.
     pub fn name(&self) -> &str {
         &self.0.source.filename
     }
-
-    /// Whether it was compiled as a module.
-    pub fn is_module(&self) -> bool {
-        self.0.module
-    }
 }
 
-impl std::fmt::Debug for CompiledScript {
+impl std::fmt::Debug for Script {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompiledScript")
+        f.debug_struct("Script")
             .field("name", &self.name())
-            .field("module", &self.is_module())
             .finish_non_exhaustive()
     }
 }
 
-impl Engine {
-    /// Runs a compiled script or module, discarding its result, as
-    /// [`Self::eval`] runs source. Call [`Self::run_jobs`] separately to run
-    /// pending jobs. A script declaring top-level `let`, `const` or `class`
-    /// throws a SyntaxError when run a second time in the same engine, as
-    /// evaluating its source again would.
-    ///
-    /// ```
-    /// use sandbolt_runtime::embed::{CompiledScript, Engine, EvalOptions};
-    ///
-    /// let setup = CompiledScript::compile("var calls = (globalThis.calls ?? 0) + 1;", EvalOptions::default()).unwrap();
-    /// let mut engine = Engine::new().unwrap();
-    /// engine.execute(&setup).unwrap();
-    /// engine.execute(&setup).unwrap();
-    /// assert_eq!(engine.eval_to_string("calls", EvalOptions::default()).unwrap(), "2");
-    /// ```
-    pub fn execute(&mut self, script: &CompiledScript) -> Result<(), EngineError> {
-        self.execute_with(script, |_, _| Ok(()))
+mod sealed {
+    use super::{Script, Source};
+
+    /// What a piece of code is, in the engine's terms.
+    pub enum Code<'a> {
+        Text(&'a str, Option<&'a crate::api::EvalOptions>),
+        Compiled(&'a Script),
+        Module(&'a crate::embed::Module),
     }
 
-    /// Runs a compiled script or module and passes its result to `read` in a
-    /// scope, as [`Self::eval_with`] does.
-    pub fn execute_with<R>(
+    pub trait Sealed {
+        fn code(&self) -> Code<'_>;
+    }
+
+    impl Sealed for &str {
+        fn code(&self) -> Code<'_> {
+            Code::Text(self, None)
+        }
+    }
+
+    impl Sealed for String {
+        fn code(&self) -> Code<'_> {
+            Code::Text(self, None)
+        }
+    }
+
+    impl Sealed for &String {
+        fn code(&self) -> Code<'_> {
+            Code::Text(self, None)
+        }
+    }
+
+    impl Sealed for Source {
+        fn code(&self) -> Code<'_> {
+            Code::Text(&self.text, Some(&self.options))
+        }
+    }
+
+    impl Sealed for &Source {
+        fn code(&self) -> Code<'_> {
+            Code::Text(&self.text, Some(&self.options))
+        }
+    }
+
+    impl Sealed for &Script {
+        fn code(&self) -> Code<'_> {
+            Code::Compiled(self)
+        }
+    }
+
+    impl Sealed for Script {
+        fn code(&self) -> Code<'_> {
+            Code::Compiled(self)
+        }
+    }
+
+    impl Sealed for &crate::embed::Module {
+        fn code(&self) -> Code<'_> {
+            Code::Module(self)
+        }
+    }
+
+    impl Sealed for crate::embed::Module {
+        fn code(&self) -> Code<'_> {
+            Code::Module(self)
+        }
+    }
+}
+
+/// What [`Engine::run`], [`Engine::eval`] and [`Engine::eval_with`] take:
+/// source text as a `&str` or a `String`, a [`Source`], a compiled
+/// [`Script`], or a compiled [`Module`](crate::embed::Module). A module runs
+/// as [`Engine::eval_module_with`] runs one, and its result is the namespace
+/// object that holds its exports. The trait is sealed.
+pub trait Code: sealed::Sealed {}
+
+impl<T: sealed::Sealed> Code for T {}
+
+impl Engine {
+    /// Runs a script or a compiled module and discards its result.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.run("function area(w, h) { return w * h }").unwrap();
+    /// assert_eq!(engine.eval::<f64>("area(3, 4.5)"), Ok(13.5));
+    /// ```
+    ///
+    /// A script that declares a top-level `let`, `const` or `class` throws
+    /// a SyntaxError when it runs a second time in the same engine, as
+    /// evaluating its source again would.
+    pub fn run(&mut self, code: impl Code) -> Result<(), EngineError> {
+        self.eval_with(code, |_, _| Ok(()))
+    }
+
+    /// Runs a script or a compiled module and reads its result as a Rust
+    /// type, as [`Scope::from_js`] does.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let names: Vec<String> = engine.eval("['ada', 'grace'].map(n => n.toUpperCase())").unwrap();
+    /// assert_eq!(names, ["ADA", "GRACE"]);
+    /// ```
+    pub fn eval<T: for<'s> FromJs<'s>>(&mut self, code: impl Code) -> Result<T, EngineError> {
+        self.eval_with(code, |scope, value| scope.from_js(value))
+    }
+
+    /// Runs a script or a compiled module and passes its result to `read`
+    /// in a scope.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let size = engine.eval_with("({ w: 3, h: 4 })", |scope, rect| {
+    ///     let w: f64 = scope.get(rect, "w")?;
+    ///     let h: f64 = scope.get(rect, "h")?;
+    ///     Ok(w * h)
+    /// });
+    /// assert_eq!(size, Ok(12.0));
+    /// ```
+    pub fn eval_with<R>(
         &mut self,
-        script: &CompiledScript,
+        code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let compiled = &script.0;
-        self.0
-            .execute_compiled(&compiled.image, &compiled.source, read)
+        match code.code() {
+            sealed::Code::Text(text, Some(options)) => {
+                self.0.eval_public(text, options.clone(), read)
+            }
+            sealed::Code::Text(text, None) => {
+                self.0.eval_public(text, api::EvalOptions::default(), read)
+            }
+            sealed::Code::Compiled(script) => {
+                let compiled = &script.0;
+                self.0
+                    .execute_compiled(&compiled.image, &compiled.source, read)
+            }
+            sealed::Code::Module(module) => self.eval_compiled_module_with(module, read),
+        }
+    }
+
+    /// Runs a script or a compiled module and converts its result to text
+    /// as a template literal does, so a symbol throws a TypeError.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// assert_eq!(engine.eval_to_string("[1, 2, 3]").unwrap(), "1,2,3");
+    /// ```
+    pub fn eval_to_string(&mut self, code: impl Code) -> Result<String, EngineError> {
+        self.eval_with(code, |scope, value| scope.to_string(value))
     }
 }

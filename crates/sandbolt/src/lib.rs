@@ -7,10 +7,17 @@
 //! network or OS globals by default.
 //!
 //! ```
-//! use sandbolt::{Engine, EngineError, EvalOptions, HostData};
+//! use sandbolt::{ClassBuilder, Engine, EngineError, HostData, Source};
 //!
 //! struct Counter(i32);
-//! impl HostData for Counter {}
+//! impl HostData for Counter {
+//!     fn class(class: &mut ClassBuilder<Self>) {
+//!         class.method("increment", |this: &mut Counter| {
+//!             this.0 += 1;
+//!             this.0
+//!         });
+//!     }
+//! }
 //!
 //! fn main() -> Result<(), EngineError> {
 //!     let mut engine = Engine::builder()
@@ -18,45 +25,35 @@
 //!         .stack_limit(256 * 1024)
 //!         .build()?;
 //!
+//!     engine.define_function("twice", |n: f64| 2.0 * n)?;
 //!     engine.scope(|scope| {
-//!         let twice = scope.new_function("twice", 1, |scope, call| {
-//!             let value = call.args.get(0).and_then(|v| scope.as_f64(v));
-//!             let value = value.ok_or_else(|| scope.throw_type_error("expected a number"))?;
-//!             scope.number(2.0 * value)
-//!         })?;
-//!         scope.define_global("twice", twice)?;
-//!
-//!         let counter = scope.new_host_object(None, Counter(0))?;
-//!         let increment = scope.new_function("increment", 0, |scope, call| {
-//!             let counter = scope.host_data_mut::<Counter>(call.this)?;
-//!             counter.0 += 1;
-//!             let count = counter.0;
-//!             scope.number(f64::from(count))
-//!         })?;
-//!         scope.define_method(counter, "increment", increment)?;
+//!         let counter = scope.new_host_object(Counter(0))?;
 //!         scope.define_global("counter", counter)
 //!     })?;
 //!
-//!     let options = EvalOptions::default().with_filename("example.js");
-//!     assert_eq!(engine.eval_to_string("twice(counter.increment())", options)?, "2");
+//!     let source = Source::new("twice(counter.increment())").name("example.js");
+//!     assert_eq!(engine.eval::<f64>(source)?, 2.0);
 //!
 //!     let stop = engine.interrupt_handle();
 //!     let watchdog = std::thread::spawn(move || {
 //!         std::thread::sleep(std::time::Duration::from_millis(20));
 //!         stop.interrupt();
 //!     });
-//!     let result = engine.eval("for (;;) {}", EvalOptions::default());
+//!     let result = engine.run("for (;;) {}");
 //!     watchdog.join().unwrap();
-//!     assert_eq!(result, Err(EngineError::Interrupted));
+//!     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //!     engine.clear_interrupt();
 //!     Ok(())
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Call [`Engine::run_jobs`] when you
-//! are ready to run pending jobs. An engine can move between threads between
-//! calls, but cannot be used by two threads at once. Share its
-//! [`InterruptHandle`] to stop a script from another thread.
+//! A stop cannot be caught in JavaScript. Each call into the engine ends by
+//! running the jobs it left, such as promise reactions, and a rejected
+//! promise that nothing handled becomes the call's error.
+//! [`Engine::run_jobs`] delivers work that finished between calls. An engine
+//! can move between threads between calls, but cannot be used by two threads
+//! at once. Share its [`InterruptHandle`] to stop a script from another
+//! thread.
 //!
 //! # Values and scopes
 //!
@@ -69,10 +66,10 @@
 //! [`Scope::define_property`] take a string, an index or a handle as the key:
 //!
 //! ```
-//! use sandbolt::{Engine, EvalOptions};
+//! use sandbolt::{Engine};
 //!
 //! let mut engine = Engine::new().unwrap();
-//! let total = engine.eval_with("({ prices: [3, 4.5] })", EvalOptions::default(), |scope, cart| {
+//! let total = engine.eval_with("({ prices: [3, 4.5] })", |scope, cart| {
 //!     let prices = scope.get(cart, "prices")?;
 //!     let count: u32 = scope.get(prices, "length")?;
 //!     let mut total = 0.0;
@@ -128,8 +125,8 @@
 //! impl HostData for Counter {}
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
-//!     let object = scope.new_host_object(None, Counter(0))?;
-//!     let function = scope.new_function("f", 0, |scope, _| scope.undefined())?;
+//!     let object = scope.new_host_object(Counter(0))?;
+//!     let function = scope.new_raw_function("f", 0, |scope, _| scope.undefined())?;
 //!     let counter = scope.host_data_mut::<Counter>(object)?;
 //!     scope.call(function, object, &[])?;
 //!     counter.0 += 1;
@@ -154,27 +151,29 @@
 //! | To | Use |
 //! |---|---|
 //! | Convert between Rust and JavaScript values | [`Scope::to_js`], [`Scope::from_js`], [`Scope::arg`], and [`IntoJs`] and [`FromJs`] for your own types |
+//! | Expose a Rust function to scripts | [`Engine::define_function`], [`Scope::new_function`], or [`Scope::new_raw_function`] for handles and `this` |
+//! | Expose a Rust type with methods | [`HostData::class`] with a [`ClassBuilder`], [`Scope::new_host_object`], [`Scope::class`] |
+//! | Handle a script's throw in Rust | [`Scope::catch`], [`Scope::throw_error`] |
+//! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`] and [`IntoArgs`] |
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
-//! | Await a script's promise in Rust | [`Engine::await_promise`], a future for any executor |
-//! | Offer modules made from Rust values | [`ResolvedModule::Synthetic`] with a [`SyntheticModule`], and [`ModuleLoader::import_meta`] |
-//! | Compile once and run in many engines | [`CompiledScript`] and [`Engine::execute`] |
+//! | Await a script's promise in Rust | [`Engine::await_promise`], then `wait()` or `.await` on the [`PromiseFuture`] |
+//! | Run a module and read its exports | [`Engine::eval_module`], [`Engine::eval_module_with`] |
+//! | Supply imported modules, from source or from Rust values | [`EngineBuilder::module_loader`] with a [`ModuleLoader`] returning a [`ModuleSource`] |
+//! | Compile once and run in many engines | [`Script::compile`] or [`Module::compile`], then [`Engine::run`] or [`Engine::eval`] |
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
+//! | Show what scripts log | [`EngineBuilder::console`] and [`ConsoleLevel`] |
 //!
 //! This host function returns a promise that a worker thread settles, and the
-//! host awaits the script's result:
+//! host waits for the script's result:
 //!
 //! ```
-//! use std::future::Future;
-//! use std::sync::Arc;
-//! use std::task::{Context, Poll, Wake, Waker};
-//!
-//! use sandbolt::{Engine, EvalOptions};
+//! use sandbolt::Engine;
 //!
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
-//!     let lookup = scope.new_function("lookup", 1, |scope, call| {
+//!     let lookup = scope.new_raw_function("lookup", 1, |scope, call| {
 //!         let key: String = scope.arg(call.args, 0)?;
 //!         let (promise, resolver) = scope.new_promise()?;
 //!         std::thread::spawn(move || resolver.resolve(vec![key.len() as u32, 7]));
@@ -184,25 +183,9 @@
 //! }).unwrap();
 //!
 //! let source = "(async () => (await lookup('abc')).reduce((a, b) => a + b))()";
-//! let result = engine.eval_with(source, EvalOptions::default(), |scope, p| scope.persist(p)).unwrap();
-//! let future = engine.await_promise(result, |scope, sum| scope.from_js::<u32>(sum));
-//!
-//! // Any executor drives the future. This one parks the thread between polls.
-//! struct Unpark(std::thread::Thread);
-//! impl Wake for Unpark {
-//!     fn wake(self: Arc<Self>) {
-//!         self.0.unpark();
-//!     }
-//! }
-//! let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-//! let mut future = std::pin::pin!(future);
-//! let sum = loop {
-//!     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-//!         Poll::Ready(sum) => break sum,
-//!         Poll::Pending => std::thread::park(),
-//!     }
-//! };
-//! assert_eq!(sum, Ok(10));
+//! let result = engine.eval_with(source, |scope, p| scope.persist(p)).unwrap();
+//! let sum: u32 = engine.await_promise(result).wait().unwrap();
+//! assert_eq!(sum, 10);
 //! ```
 //!
 //! # Intl features
@@ -250,10 +233,10 @@ pub use sandbolt_runtime::embed::LocaleError;
 pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception,
-    FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback,
-    HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
-    ModuleLoader, ModuleRequest, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
-    PromiseState, PropertyDescriptor, ResolvedModule, Scope, Stored, SyntheticModule,
-    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    Args, ClassBuilder, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception,
+    FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostConstructor,
+    HostData, HostFunction, HostMethod, HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey,
+    JsError, JsResult, Kept, Module, ModuleExports, ModuleLoader, ModuleSource, Persistent,
+    PromiseFuture, PromiseResolver, PromiseState, PropertyDescriptor, Scope, Script, Source,
+    Stored, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

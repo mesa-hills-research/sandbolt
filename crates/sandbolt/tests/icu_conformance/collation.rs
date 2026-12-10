@@ -81,7 +81,7 @@ impl Collator {
     fn order(&mut self, a: &[u16], b: &[u16]) -> Ordering {
         self.engine
             .scope(|scope| {
-                let compare = scope.load_persistent(&self.compare)?;
+                let compare = scope.load(&self.compare)?;
                 let this = scope.undefined()?;
                 let a = scope.new_utf16(a)?;
                 let b = scope.new_utf16(b)?;

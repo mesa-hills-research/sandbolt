@@ -1624,10 +1624,10 @@ mod tests {
             }
             false
         })));
-        assert_eq!(
+        assert!(matches!(
             engine.eval("loopRead(bottom, 1000000);", EvalOptions::default()),
-            Err(EngineError::Interrupted)
-        );
+            Err(EngineError::Interrupted { .. })
+        ));
         engine.clear_interrupt();
         engine.set_interrupt_handler(None);
         assert_eq!(
@@ -1842,10 +1842,10 @@ mod tests {
             }
             false
         })));
-        assert_eq!(
+        assert!(matches!(
             engine.eval("workCached(1000000);", EvalOptions::default()),
-            Err(EngineError::Interrupted)
-        );
+            Err(EngineError::Interrupted { .. })
+        ));
         engine.clear_interrupt();
         engine.set_interrupt_handler(None);
         let count: u32 = engine
