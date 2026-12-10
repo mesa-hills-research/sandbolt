@@ -673,6 +673,24 @@ mod tests {
         assert_eq!(run(&mut engine, check), "1,2,freshName,Symbol(fresh)");
     }
 
+    #[test]
+    fn names_and_symbols_at_the_number_limits_take_the_numbers_of_dead_ones() {
+        use crate::atom::{FIRST_DYNAMIC_ATOM, test_limits::NumberLimits};
+
+        // The batch never fills, so only running out of numbers brings dead ones back.
+        let _limits = NumberLimits::set(FIRST_DYNAMIC_ATOM + 5_000, 5_000, usize::MAX);
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(1000);
+        run(
+            &mut engine,
+            "for (var i = 0; i < 50000; i++) { var o = {}; o['name' + i] = i; Symbol(); }
+            0;",
+        );
+        let check = "var o = {}, s = Symbol('fresh'); o.freshName = 1; o[s] = 2; [o.freshName, o[s]].join()";
+        assert_eq!(run(&mut engine, check), "1,2");
+    }
+
     /// The caches of every compiled function that still name a cell, and the template sites
     /// that hold a template.
     fn caches_in_use(engine: &JsEngine) -> (usize, usize) {

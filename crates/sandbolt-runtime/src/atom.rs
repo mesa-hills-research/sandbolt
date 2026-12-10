@@ -388,9 +388,11 @@ impl AtomTable {
     }
 
     /// Whether enough numbers died that the collector should empty the caches that may name them
-    /// and call [`AtomTable::release_dead`].
+    /// and call [`AtomTable::release_dead`], or a new atom needs one because no other is left.
     pub(crate) fn has_dead_to_release(&self) -> bool {
-        self.dead_count > dead_numbers_to_release(self.live)
+        let full = self.free == END
+            && FIRST_DYNAMIC_ATOM as usize + self.dynamic.len() >= atom_limit() as usize;
+        self.dead_count > dead_numbers_to_release(self.live) || (full && self.dead_count != 0)
     }
 
     /// Lets new atoms take the numbers whose strings died, once no cache names them.
@@ -876,6 +878,31 @@ mod tests {
         assert_eq!(atoms.dynamic_string(old_atom), None);
         assert_eq!(atoms.dynamic_string(kept_atom), Some(live));
         assert_ne!(atoms.insert(&ledger, &strings, dead).unwrap(), old);
+    }
+
+    #[test]
+    fn a_dead_atom_number_comes_back_at_the_limit_however_few_died() {
+        let _limits = test_limits::NumberLimits::set(FIRST_DYNAMIC_ATOM + 3, INLINE_INDEX_LIMIT, 1);
+        let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
+        let mut atoms = AtomTable::default();
+        let mut strings = Arena::new();
+        let [a, b, c, d] = ["a_", "b_", "c_", "d_"].map(|name| {
+            strings
+                .insert(&ledger, JsString::from_str(&ledger, name).unwrap())
+                .unwrap()
+        });
+        for id in [a, b, c] {
+            atoms.insert(&ledger, &strings, id).unwrap();
+        }
+        assert_eq!(atoms.insert(&ledger, &strings, d), Err(AllocError::Limit));
+        strings.mark(a);
+        strings.mark(c);
+        strings.mark(d);
+        atoms.prune(&strings);
+        // One dead number against two live ones is under the batch, but the table is full.
+        assert!(atoms.has_dead_to_release());
+        atoms.release_dead();
+        assert!(atoms.insert(&ledger, &strings, d).is_ok());
     }
 
     #[test]

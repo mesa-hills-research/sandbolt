@@ -235,9 +235,11 @@ impl SymbolRegistry {
     }
 
     /// Whether enough tokens died that the collector should empty the caches that may name them
-    /// and call [`SymbolRegistry::release_dead`].
+    /// and call [`SymbolRegistry::release_dead`], or a new symbol needs one because no other is
+    /// left.
     pub(crate) fn has_dead_to_release(&self) -> bool {
-        self.dead_count > dead_numbers_to_release(self.live)
+        let full = self.free == END && self.tokens.len() >= token_limit() as usize;
+        self.dead_count > dead_numbers_to_release(self.live) || (full && self.dead_count != 0)
     }
 
     /// Lets new symbols take the tokens whose symbols died, once no cache names them.
@@ -280,6 +282,41 @@ mod tests {
         engine
             .eval_to_string(script, EvalOptions::default())
             .unwrap()
+    }
+
+    #[test]
+    fn a_dead_token_comes_back_at_the_limit_however_few_died() {
+        use super::{SymbolDescription, SymbolRegistry};
+        use crate::arena::Arena;
+        use crate::atom::{INLINE_INDEX_LIMIT, test_limits::NumberLimits};
+        use crate::heap::HeapBudget;
+        use crate::ledger::{AllocError, HeapLedger};
+
+        let _limits = NumberLimits::set(INLINE_INDEX_LIMIT, 3, 1);
+        let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
+        let (mut symbols, strings) = (Arena::new(), Arena::new());
+        let mut registry = SymbolRegistry::default();
+        let insert = |registry: &mut SymbolRegistry, symbols: &mut Arena<_>| {
+            registry.insert(
+                symbols,
+                &strings,
+                &ledger,
+                SymbolDescription::None,
+                false,
+                false,
+            )
+        };
+        let [a, _, c] = [0; 3].map(|_| insert(&mut registry, &mut symbols).unwrap());
+        assert_eq!(
+            insert(&mut registry, &mut symbols).err(),
+            Some(AllocError::Limit)
+        );
+        symbols.mark(a);
+        symbols.mark(c);
+        registry.prune(&symbols);
+        assert!(registry.has_dead_to_release());
+        registry.release_dead();
+        assert!(insert(&mut registry, &mut symbols).is_ok());
     }
 
     #[test]
