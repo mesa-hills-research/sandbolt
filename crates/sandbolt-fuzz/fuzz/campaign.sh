@@ -116,9 +116,9 @@ stop)
     for target in "${targets[@]}"; do
         run=$dir/$target
         if running "$run"; then
-            # Fork mode's workers are the children of the process in pid.
-            pkill -TERM -P "$(cat "$run/pid")" || true
-            kill -TERM "$(cat "$run/pid")" || true
+            # Fork mode starts its workers through a shell, so they aren't
+            # the target's children, but they share its process group.
+            kill -TERM -- "-$(cat "$run/pid")" || true
             echo "campaign.sh: stopped $target"
         fi
     done
