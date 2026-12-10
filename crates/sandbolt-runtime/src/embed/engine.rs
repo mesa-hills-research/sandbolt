@@ -647,6 +647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     fn only_hash_seed_seeds_hashing_where_the_system_has_randomness() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 

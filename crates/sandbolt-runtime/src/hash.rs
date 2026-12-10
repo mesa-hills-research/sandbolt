@@ -29,17 +29,22 @@ pub(crate) struct UnitHash {
     state: u64,
     packed: u64,
     shift: u32,
+    /// The length in the top 16 bits, which the last word's units never
+    /// reach, so no difference in the units can cancel a difference in
+    /// length whatever the seed. Lengths that differ by 65,536 or more
+    /// differ in how many words they mix.
+    length: u64,
 }
 
 impl UnitHash {
-    /// Starts the hash of a string of `len` units. The length is mixed in
-    /// before any unit, so no difference in the first units can cancel a
-    /// difference in length whatever the seed.
+    /// Starts the hash of a string of `len` units.
+    #[inline]
     pub(crate) fn new(seed: u64, len: u32) -> Self {
         Self {
-            state: mix64(seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(len)),
+            state: seed ^ 0x9e37_79b9_7f4a_7c15,
             packed: 0,
             shift: 0,
+            length: u64::from(len) << 48,
         }
     }
 
@@ -73,6 +78,7 @@ impl UnitHash {
         }
     }
 
+    #[inline]
     fn push(&mut self, unit: u64) {
         self.packed |= unit << self.shift;
         self.shift += 16;
@@ -83,8 +89,9 @@ impl UnitHash {
         }
     }
 
+    #[inline]
     pub(crate) fn finish(self) -> u64 {
-        mix64(self.state ^ self.packed)
+        mix64(self.state ^ self.packed ^ self.length)
     }
 }
 
@@ -145,6 +152,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     fn engines_without_a_hash_seed_draw_their_own() {
         let (a, first) = run(None);
         let (b, second) = run(None);
