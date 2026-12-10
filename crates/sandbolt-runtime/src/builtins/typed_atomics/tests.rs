@@ -685,6 +685,42 @@ fn decoding_base64_and_hex_polls_as_it_reads() {
     }
 }
 
+/// A stop while decoding base64 or hex text ends the call, wherever the
+/// text runs out of units to read.
+#[test]
+fn a_stop_while_decoding_ends_the_call() {
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::tests::Shared;
+
+    for code in [
+        "Uint8Array.fromBase64(base64)",
+        "Uint8Array.fromHex(hex)",
+        "new Uint8Array(4 << 20).setFromBase64(base64)",
+        "new Uint8Array(4 << 20).setFromHex(hex)",
+    ] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                "var base64 = 'AAAA'.repeat(1 << 20), hex = 'aa'.repeat(1 << 21);",
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                polls.get() >= 10
+            }
+        })));
+        let result = engine.eval(code, EvalOptions::default());
+        assert!(
+            matches!(result, Err(crate::EngineError::Interrupted { .. })),
+            "{code}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn base64_and_hex_enforce_alphabet_chunk_and_target_bounds() {
     let mut rt = runtime();

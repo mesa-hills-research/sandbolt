@@ -256,8 +256,8 @@ fn decode(
         }
         let n = (len / 2).min(cap);
         for i in 0..n {
-            let hi = nibble(units.next().unwrap())?;
-            let lo = nibble(units.next().unwrap())?;
+            let hi = nibble(units.next()?)?;
+            let lo = nibble(units.next()?)?;
             emit(i, &[(hi << 4) | lo]);
         }
         return Some((n * 2, n));
