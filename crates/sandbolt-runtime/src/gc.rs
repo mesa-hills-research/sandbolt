@@ -364,7 +364,9 @@ impl Runtime {
     }
 
     pub fn clear_kept_objects(&mut self) {
-        self.heap.kept_objects.clear();
+        if !self.heap.kept_objects.is_empty() {
+            self.heap.kept_objects.clear();
+        }
     }
 }
 

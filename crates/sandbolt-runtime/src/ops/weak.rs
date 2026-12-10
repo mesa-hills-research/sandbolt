@@ -224,10 +224,10 @@ pub fn weak_ref_deref<'s>(ctx: &mut ExecCtx<'_, 's>, reference: Handle<'s>) -> J
 }
 
 fn keep_during_job(ctx: &mut ExecCtx<'_, '_>, key: WeakKey) -> JsResult<()> {
-    if ctx.heap().kept_objects.contains(&key) {
+    if ctx.heap().kept_objects.get(key).is_some() {
         return Ok(());
     }
-    ctx.allocate(|runtime| runtime.heap.kept_objects.push(&runtime.heap.ledger, key))
+    ctx.allocate(|runtime| runtime.heap.kept_objects.insert(&runtime.heap.ledger, key))
 }
 
 pub(crate) fn require_weak_key<'s>(

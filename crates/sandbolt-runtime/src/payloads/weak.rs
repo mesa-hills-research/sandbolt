@@ -90,6 +90,16 @@ impl<T: WeakEntry> WeakEntries<T> {
         Ok(())
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Forgets every entry and gives back their storage.
+    pub(crate) fn clear(&mut self) {
+        self.rows = TrackedVec::new();
+        self.index = HashIndex::default();
+    }
+
     pub(crate) fn remove(&mut self, key: WeakKey) -> bool {
         let hash = mix64(key.value().bits() ^ self.seed);
         let Some(row) = self.index.remove(hash, |row| self.rows[row].key() == key) else {

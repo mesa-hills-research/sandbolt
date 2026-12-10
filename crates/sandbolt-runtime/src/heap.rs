@@ -240,7 +240,8 @@ pub struct Heap {
     pub symbol_registry: SymbolRegistry,
     pub(crate) persistent_roots: Arena<PersistentRoot>,
     persistent_releases: Option<Arc<Mutex<PersistentReleases>>>,
-    pub(crate) kept_objects: TrackedVec<WeakKey>,
+    /// The targets of `WeakRef`s made or read during the running job.
+    pub(crate) kept_objects: crate::payloads::WeakEntries<WeakKey>,
     /// The entries of every FinalizationRegistry not yet swept, each of
     /// which a collection may turn into a cleanup job.
     pub(crate) registrations: usize,
@@ -304,7 +305,7 @@ impl Heap {
             symbol_registry: SymbolRegistry::default(),
             persistent_roots: Arena::new(),
             persistent_releases: None,
-            kept_objects: TrackedVec::new(),
+            kept_objects: Default::default(),
             registrations: 0,
             collections: 0,
             trace_epoch: 0,

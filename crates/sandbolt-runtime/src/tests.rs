@@ -510,6 +510,26 @@ fn symbols_are_weak_keys_and_deref_keeps_the_target_for_the_job() {
     });
 }
 
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn many_weak_refs_in_one_job_take_time_linear_in_their_number() {
+    use std::time::{Duration, Instant};
+
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let started = Instant::now();
+    let result = engine.eval_to_string(
+        "var refs = 0;\n\
+         for (let i = 0; i < 80000; i++) if (new WeakRef({}).deref()) refs++;\n\
+         refs",
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok("80000".into()));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    // The job's end let the targets go.
+    assert!(engine.runtime().heap().kept_objects.is_empty());
+}
+
 #[test]
 fn finalization_queues_cleanup_without_allocating_or_calling_javascript() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
