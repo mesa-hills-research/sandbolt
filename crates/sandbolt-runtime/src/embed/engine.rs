@@ -139,8 +139,9 @@ impl Engine {
     /// [`EngineError::DeadlineExceeded`]. The deadline stands for later calls,
     /// which also return that error, until the host sets another or calls
     /// [`Self::clear_deadline`]. The engine judges it at the polls an
-    /// interrupt uses, so it needs no thread. Under a clock that stands
-    /// still, such as [`FixedClock`](super::FixedClock), it never comes.
+    /// interrupt uses, so it needs no thread. A zero deadline has passed by
+    /// the next call. Under a clock that stands still, such as
+    /// [`FixedClock`](super::FixedClock), a positive one never comes.
     ///
     /// ```
     /// use std::time::Duration;
