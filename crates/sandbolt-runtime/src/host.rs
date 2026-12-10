@@ -95,21 +95,25 @@ pub(crate) struct Adapters {
 /// Text for a host callback, charged to the heap while it lives. It grows
 /// as a heap buffer does, so many short pieces copy it a few times only.
 #[derive(Default)]
-struct ChargedText(TrackedVec<u8>);
+pub(crate) struct ChargedText(TrackedVec<u8>);
 
 impl ChargedText {
-    /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate.
-    fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
+    /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate,
+    /// and polls for a stop as it copies.
+    pub(crate) fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
         let bytes = ctx.utf8_len_bound(id)?;
         ctx.allocate(|runtime| self.0.try_reserve(&runtime.heap.ledger, bytes))?;
         ctx.push_utf8_lossy(id, &mut self.0)
     }
 
-    fn push_space(&mut self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-        ctx.allocate(|runtime| self.0.push(&runtime.heap.ledger, b' '))
+    pub(crate) fn push_str(&mut self, ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<()> {
+        ctx.allocate(|runtime| {
+            self.0
+                .extend_from_slice(&runtime.heap.ledger, text.as_bytes())
+        })
     }
 
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         std::str::from_utf8(&self.0).expect("text written as UTF-8")
     }
 }
