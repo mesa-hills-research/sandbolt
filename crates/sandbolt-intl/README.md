@@ -41,6 +41,8 @@ The calendar generator reads [ICU4X 2.4.0](https://github.com/unicode-org/icu4x/
 
 Umm al-Qura uses the KACST month starts supplied by ICU4C for 1300–1600 AH (2,107 bytes). Outside those years it uses the civil Hijri calendar.
 
+Persian uses the 33-year leap rule. For 78 years from 1502 to 2987 AP, the list in ICU4C 79.1's `icu4c/source/i18n/persncal.cpp` moves the leap day to the year after.
+
 Chinese and Dangi use the ICU4X lunisolar tables for 1900–2102 (1,421 bytes each). They cover Qing rules through 1911 and the modern Chinese and Korean rules from 1912. Outside the tables, mean solar terms and new moons approximate the calendar, with the calculated years anchored to the recorded dates at both ends.
 
 ### Locale subsets
