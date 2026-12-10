@@ -203,8 +203,10 @@ impl Engine {
             function.call(scope, call, Token(()))
         }));
         self.0.scope_engine(|scope| {
-            let function = scope.new_callback_function(name, length, &mut callback, false)?;
-            scope.define_global(name, function)
+            let function = scope.new_unset_function(name, length, &callback, false)?;
+            scope.define_global(name, function)?;
+            scope.install_callback(function, &mut callback);
+            Ok(())
         })
     }
 }

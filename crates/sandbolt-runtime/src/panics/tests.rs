@@ -1030,3 +1030,41 @@ fn an_engine_dropped_while_its_thread_unwinds_resumes_nothing() {
     assert_eq!(drops.load(Relaxed), 1);
     assert_eq!(suppressed.load(Relaxed), 0);
 }
+
+#[test]
+fn a_function_that_isnt_published_leaves_its_closure_with_the_host() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run("Object.defineProperty(globalThis, 'locked', { value: 1, configurable: false })")
+        .unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let held = Dropped(drops.clone());
+    let defined = engine.define_function("locked", move || {
+        let _held = &held;
+    });
+    assert!(defined.is_err());
+    assert_eq!(drops.load(Relaxed), 1);
+}
+
+#[test]
+fn a_raw_function_that_cant_be_rooted_leaves_its_closure_with_the_host() {
+    let mut engine = Engine::builder().stack_limit(4 << 10).build().unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let made = engine.scope(|scope| {
+        // Fill the scope's root slots, so the function can't be rooted.
+        while scope.undefined().is_ok() {}
+        let held = Dropped(drops.clone());
+        let made = scope.new_raw_function("f", 0, move |scope, _| {
+            let _held = &held;
+            scope.undefined()
+        });
+        Ok((made.is_err(), drops.load(Relaxed)))
+    });
+    // A failed root may stop the scope too, and either way the closure is
+    // gone by the time the function returns.
+    if let Ok((failed, dropped)) = made {
+        assert!(failed);
+        assert_eq!(dropped, 1);
+    }
+    assert_eq!(drops.load(Relaxed), 1);
+}

@@ -753,10 +753,35 @@ impl<'s> Scope<'s> {
         callback: &mut Option<impl HostFn>,
         engine: bool,
     ) -> ScopedResult<Handle<'s>> {
+        let function = self.new_unset_function(name, length, callback, engine)?;
+        self.install_callback(function, callback);
+        Ok(function)
+    }
+
+    /// A function for the callback in `callback` with no callback in it yet,
+    /// which [`Self::install_callback`] moves in once the caller's own steps
+    /// can't fail.
+    pub(crate) fn new_unset_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        callback: &Option<impl HostFn>,
+        engine: bool,
+    ) -> ScopedResult<Handle<'s>> {
         let none = &mut None::<NoData>;
         self.0
             .host_function(name, length, None, none, callback, 0, engine)
             .map_err(ScopedError)
+    }
+
+    /// Moves the callback from `callback` into `function`, which
+    /// [`Self::new_unset_function`] made. Nothing here can fail.
+    pub(crate) fn install_callback(
+        &mut self,
+        function: Handle<'s>,
+        callback: &mut Option<impl HostFn>,
+    ) {
+        self.0.install_callback(function, callback);
     }
 
     /// Makes a function as [`Scope::new_raw_function`] does, with Rust data
@@ -772,9 +797,12 @@ impl<'s> Scope<'s> {
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
         let callback = &mut Some(ScopedFn(f));
-        self.0
-            .host_function(name, length, None, &mut Some(data), callback, 0, false)
-            .map_err(ScopedError)
+        let made = self
+            .0
+            .host_function(name, length, None, &mut Some(data), callback, 0, false);
+        let function = made.map_err(ScopedError)?;
+        self.install_callback(function, callback);
+        Ok(function)
     }
 
     /// A function as [`Scope::new_raw_function`] makes, or with a
@@ -795,8 +823,10 @@ impl<'s> Scope<'s> {
                 .host_constructor(name, length, prototype, callback, owned),
             None => {
                 let none = &mut None::<NoData>;
-                self.0
-                    .host_function(name, length, None, none, callback, owned, false)
+                let made = self
+                    .0
+                    .host_function(name, length, None, none, callback, owned, false);
+                made.inspect(|&function| self.0.install_callback(function, callback))
             }
         };
         made.map_err(ScopedError)
@@ -837,7 +867,10 @@ impl<'s> ExecCtx<'_, 's> {
         + 'static,
     ) -> JsResult<Handle<'s>> {
         let none = &mut None::<NoData>;
-        self.host_function(name, length, None, none, &mut Some(InternalFn(f)), 0, false)
+        let callback = &mut Some(InternalFn(f));
+        let function = self.host_function(name, length, None, none, callback, 0, false)?;
+        self.install_callback(function, callback);
+        Ok(function)
     }
 
     /// A function as [`ExecCtx::new_function`] makes, with `data` on it.
@@ -854,7 +887,10 @@ impl<'s> ExecCtx<'_, 's> {
         + 'static,
     ) -> JsResult<Handle<'s>> {
         let callback = &mut Some(InternalFn(f));
-        self.host_function(name, length, None, &mut Some(data), callback, 0, false)
+        let function =
+            self.host_function(name, length, None, &mut Some(data), callback, 0, false)?;
+        self.install_callback(function, callback);
+        Ok(function)
     }
 
     /// A function that runs `f` when called, with or without `new`, and
@@ -890,15 +926,17 @@ impl<'s> ExecCtx<'_, 's> {
             self.host_function(name, length, Some(prototype), none, callback, owned, false)?;
         let key = Atom::get("constructor");
         self.define_with(prototype, key, constructor)?;
+        self.install_callback(constructor, callback);
         Ok(constructor)
     }
 
-    /// A function object that runs the callback in `callback`, with the
-    /// data in `data`. Everything that can fail comes first, and the
-    /// callback and the data move in from their slots last, so a function
-    /// that can't be made leaves both with whoever passed them, which drops
-    /// them as its own. `owned` is the heap the callback owns beyond its own
-    /// size, and `engine` makes the function the engine's own.
+    /// A rooted function object with no callback yet, which carries the
+    /// data in `data`. Everything that can fail comes first, and the data
+    /// moves in from its slot last, so a function that can't be made leaves
+    /// it with whoever passed it. The caller moves the callback in with
+    /// [`Self::install_callback`] once its own steps can't fail. A callback
+    /// of type `C` owns `owned` heap bytes beyond its own size, and `engine`
+    /// makes the function the engine's own.
     #[allow(clippy::too_many_arguments)]
     fn host_function<T: HostData, C: HostFn>(
         &mut self,
@@ -906,7 +944,7 @@ impl<'s> ExecCtx<'_, 's> {
         length: u32,
         prototype: Option<Handle<'s>>,
         data: &mut Option<T>,
-        callback: &mut Option<C>,
+        _: &Option<C>,
         owned: usize,
         engine: bool,
     ) -> JsResult<Handle<'s>> {
@@ -938,7 +976,7 @@ impl<'s> ExecCtx<'_, 's> {
                 }
             };
             heap.objects.try_reserve_slot(&heap.ledger)?;
-            let mut function = TrackedBox::new(
+            let function = TrackedBox::new(
                 &heap.ledger,
                 HostFunctionData {
                     callback: Arc::new(Unset),
@@ -949,22 +987,46 @@ impl<'s> ExecCtx<'_, 's> {
                     _closure: HeapCharge::new(&heap.ledger, closure_bytes)?,
                 },
             )?;
-            // The data goes in last, so nothing after it can fail and drop it.
-            if data.is_some() {
-                function.data = Some(HostBox::place(&heap.ledger, data)?);
-            }
-            #[cfg(any(test, feature = "internal"))]
-            crate::panics::reach(crate::panics::PanicPoint::Registration);
-            // Nothing below can fail, so the callback moves in.
-            if let Some(callback) = callback.take() {
-                function.callback = Arc::new(callback);
-            }
             let data = ObjectKind::HostFunction(function);
             Ok(heap
                 .objects
                 .insert_reserved(JsObject::new(shape, props, flags, data)))
         })?;
-        self.root(Value::object(id))
+        let function = self.root(Value::object(id))?;
+        if data.is_some() {
+            // The data goes in last, so nothing after it can fail and drop it.
+            self.allocate(|runtime| {
+                let object = runtime
+                    .heap
+                    .objects
+                    .write(id)
+                    .expect("a function just made");
+                let ObjectData::HostFunction(function) = &mut object.data else {
+                    unreachable!("a function just made")
+                };
+                function.data = Some(HostBox::place(&runtime.heap.ledger, data)?);
+                Ok(())
+            })?;
+        }
+        Ok(function)
+    }
+
+    /// Moves the callback from `callback` into `function`, which
+    /// [`Self::host_function`] made and nothing has called yet. Nothing here
+    /// can fail, so the caller takes this step after every step of its own
+    /// that can.
+    fn install_callback(&mut self, function: Handle<'s>, callback: &mut Option<impl HostFn>) {
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::Registration);
+        let Some(id) = self.get(function).as_object() else {
+            return;
+        };
+        if let Some(object) = self.runtime.heap.objects.write(id)
+            && let ObjectData::HostFunction(data) = &mut object.data
+            && let Some(callback) = callback.take()
+        {
+            data.callback = Arc::new(callback);
+        }
     }
 
     /// An object with `proto` as its prototype, or none, that carries `data`.
