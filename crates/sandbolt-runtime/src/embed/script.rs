@@ -29,6 +29,7 @@ use super::{Engine, EngineError, JsResult, Scope};
 pub struct Source {
     text: String,
     options: api::EvalOptions,
+    max_bytes: usize,
 }
 
 impl Source {
@@ -37,6 +38,7 @@ impl Source {
         Self {
             text: text.into(),
             options: api::EvalOptions::default(),
+            max_bytes: api::COMPILE_BYTES,
         }
     }
 
@@ -56,6 +58,23 @@ impl Source {
     /// when `annex_b` is true, as it is unless set.
     pub fn annex_b(mut self, annex_b: bool) -> Self {
         self.options.annex_b = annex_b;
+        self
+    }
+
+    /// Caps the bytes that [`Script::compile`] may use for the text and
+    /// what the compiler makes of it, 64 MiB unless set, a default engine's
+    /// heap. Past it, the compile fails with [`EngineError::OutOfMemory`].
+    /// An engine that runs the text bounds it by its free heap instead.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{EngineError, Script, Source};
+    ///
+    /// let untrusted = "x".repeat(4096);
+    /// let error = Script::compile(Source::new(untrusted).max_bytes(1024)).unwrap_err();
+    /// assert!(matches!(error, EngineError::OutOfMemory { .. }));
+    /// ```
+    pub fn max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = bytes;
         self
     }
 }
@@ -122,6 +141,10 @@ impl Script {
     /// Compiles a script from a [`Source`] or a `&str`. A syntax error is
     /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it.
     ///
+    /// Compiling needs no engine, so no deadline or interrupt can stop it,
+    /// and only [`Source::max_bytes`] bounds the memory it uses. A host that
+    /// compiles untrusted source sets that bound to what it will spend.
+    ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
     ///
@@ -132,7 +155,7 @@ impl Script {
     /// ```
     pub fn compile(source: impl Into<Source>) -> Result<Self, EngineError> {
         let source = source.into();
-        let (image, source) = api::compile_script(&source.text, &source.options)?;
+        let (image, source) = api::compile_script(&source.text, &source.options, source.max_bytes)?;
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 

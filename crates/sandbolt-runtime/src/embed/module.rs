@@ -358,14 +358,18 @@ const _: () = {
 impl Module {
     /// Compiles `source` as the module `name`. A syntax error is the
     /// [`EngineError::Thrown`] that [`Engine::eval_module`] would give for
-    /// it.
+    /// it. The source and what the compiler makes of it may use 64 MiB, a
+    /// default engine's heap, and past that the compile fails with
+    /// [`EngineError::OutOfMemory`]. Compiling needs no engine, so no
+    /// deadline or interrupt can stop it, and a host that compiles
+    /// untrusted source should bound its size first.
     pub fn compile(name: &str, source: &str) -> Result<Self, EngineError> {
         let options = api::EvalOptions {
             filename: name.to_owned(),
             module: true,
             ..api::EvalOptions::default()
         };
-        let (image, source) = api::compile_script(source, &options)?;
+        let (image, source) = api::compile_script(source, &options, api::COMPILE_BYTES)?;
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 

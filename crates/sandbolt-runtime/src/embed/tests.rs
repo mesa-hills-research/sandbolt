@@ -2176,6 +2176,30 @@ fn call_reads_its_result_after_the_jobs_it_left() {
 }
 
 #[test]
+fn compiling_without_an_engine_is_bounded() {
+    let source = format!("var list = [{}];", "1,".repeat(2048));
+    let bounded = Script::compile(Source::new(source.as_str()).max_bytes(1024));
+    assert!(
+        matches!(bounded, Err(EngineError::OutOfMemory { .. })),
+        "{bounded:?}"
+    );
+    // What the compiler makes of the text counts too, not the text alone.
+    let tight = Script::compile(Source::new(source.as_str()).max_bytes(source.len() + 16));
+    assert!(
+        matches!(tight, Err(EngineError::OutOfMemory { .. })),
+        "{tight:?}"
+    );
+    let script = Script::compile(source.as_str()).unwrap();
+    let mut engine = Engine::new().unwrap();
+    engine.run(&script).unwrap();
+    // An engine bounds what it compiles by its own heap.
+    engine
+        .run(Source::new("var again = 1;").max_bytes(4))
+        .unwrap();
+    assert_eq!(engine.eval::<u32>("list.length + again"), Ok(2049));
+}
+
+#[test]
 fn a_source_sets_the_name_and_how_to_parse() {
     let mut engine = Engine::new().unwrap();
     let named = Source::new("\nnull.x").name("named.js");

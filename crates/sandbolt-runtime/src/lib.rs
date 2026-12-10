@@ -62,10 +62,15 @@ pub struct EngineLimits {
     pub stack_bytes: usize,
 }
 
+impl EngineLimits {
+    /// The heap cap of an engine whose host doesn't set one.
+    pub(crate) const DEFAULT_HEAP_BYTES: usize = 64 * 1024 * 1024;
+}
+
 impl Default for EngineLimits {
     fn default() -> Self {
         Self {
-            heap_bytes: 64 * 1024 * 1024,
+            heap_bytes: Self::DEFAULT_HEAP_BYTES,
             stack_bytes: 1024 * 1024,
         }
     }
