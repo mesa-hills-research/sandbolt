@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
@@ -192,6 +193,61 @@ pub(super) fn mix64(word: u64) -> u64 {
     let word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     word ^ (word >> 31)
+}
+
+/// A set of property keys that builtins use while they work, charged to the heap's ledger. It
+/// keeps the keys in the order they were added. Its keys stay alive only if the caller roots
+/// them.
+#[derive(Debug)]
+pub(crate) struct KeySet {
+    keys: TrackedVec<PropKey>,
+    index: HashIndex,
+    seed: u64,
+}
+
+impl KeySet {
+    pub(crate) fn new() -> Self {
+        Self {
+            keys: TrackedVec::new(),
+            index: HashIndex::default(),
+            seed: collection_seed(),
+        }
+    }
+
+    fn hash(&self, key: PropKey) -> u64 {
+        mix64(self.seed ^ u64::from(key.bits()))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(crate) fn contains(&self, key: PropKey) -> bool {
+        let hash = self.hash(key);
+        self.index.find(hash, |row| self.keys[row] == key).is_some()
+    }
+
+    /// Makes room for `additional` more keys in the list, before any is added.
+    pub(crate) fn reserve(&mut self, ledger: &HeapLedger, additional: usize) -> AllocResult<()> {
+        self.keys.try_reserve_exact(ledger, additional)
+    }
+
+    /// Adds `key` unless the set holds it, and says whether it was added.
+    pub(crate) fn insert(&mut self, ledger: &HeapLedger, key: PropKey) -> AllocResult<bool> {
+        let hash = self.hash(key);
+        if self.index.find(hash, |row| self.keys[row] == key).is_some() {
+            return Ok(false);
+        }
+        self.keys.try_reserve(ledger, 1)?;
+        self.index.reserve(ledger)?;
+        self.index.insert(hash, self.keys.len());
+        self.keys.push_reserved(key);
+        Ok(true)
+    }
+
+    pub(crate) fn into_keys(self) -> TrackedVec<PropKey> {
+        self.keys
+    }
 }
 
 impl Trace for OrderedCollection {

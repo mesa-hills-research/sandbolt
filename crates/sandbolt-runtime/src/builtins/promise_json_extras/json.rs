@@ -8,6 +8,7 @@ use crate::object::ErrorKind;
 use crate::ops::compare::same_value_raw;
 use crate::ops::convert::{key_value, to_length, to_number, to_string};
 use crate::ops::property::{delete_property, get_own_property_attributes, own_property_keys};
+use crate::payloads::KeySet;
 use crate::string::{JsString, UnitBuffer};
 use crate::value::{Abrupt, ObjId, RealmId, ShapeId, StrId};
 
@@ -1723,7 +1724,7 @@ fn replacer_keys<'s>(
 ) -> JsResult<TrackedVec<PropKey>> {
     let length = get(ctx, replacer, LENGTH)?;
     let length = to_length(ctx, length)?;
-    let mut keys = TrackedVec::new();
+    let mut keys = KeySet::new();
     for index in 0..length {
         ctx.check_interrupt()?;
         let replacer = ctx.get(replacer);
@@ -1746,15 +1747,15 @@ fn replacer_keys<'s>(
             }
         })?;
         if let Some(key) = key
-            && !keys.contains(&key)
+            && !keys.contains(key)
         {
             if let Some(root) = ctx.heap().dynamic_key_value(key) {
                 ctx.root(root)?;
             }
-            push(ctx, &mut keys, key)?;
+            ctx.allocate(|rt| keys.insert(&rt.heap.ledger, key))?;
         }
     }
-    Ok(keys)
+    Ok(keys.into_keys())
 }
 
 fn gap<'s>(ctx: &mut ExecCtx<'_, 's>, space: Handle<'s>) -> JsResult<([u16; 10], usize)> {

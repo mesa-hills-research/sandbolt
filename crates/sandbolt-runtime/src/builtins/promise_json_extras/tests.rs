@@ -678,6 +678,35 @@ fn stringify_replacer_gap_to_json_raw_json_and_surrogates() {
 }
 
 #[test]
+fn a_long_replacer_list_drops_repeats_in_one_pass() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let script = "JSON.stringify({ b: 1, a: 2, c: 3, 1: 4 },
+        ['a', 'b', 'a', 1, new String('c'), new Number(1), {}, 'b'])";
+    assert_eq!(
+        engine
+            .eval_to_string(script, EvalOptions::default())
+            .unwrap(),
+        r#"{"a":2,"b":1,"1":4,"c":3}"#
+    );
+    let build = "var list = []; for (var i = 0; i < 60000; i++) list.push('k' + i, 'k' + i);";
+    engine
+        .eval_to_string(build, EvalOptions::default())
+        .unwrap();
+    let start = std::time::Instant::now();
+    let result = engine
+        .eval_to_string(
+            "JSON.stringify({ k59999: 1, k0: 2 }, list)",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(result, r#"{"k0":2,"k59999":1}"#);
+    // Searching the names kept so far for each entry took seconds here.
+    assert!(elapsed.as_secs() < 2, "{elapsed:?}");
+}
+
+#[test]
 fn json_traversals_check_stack_heap_and_interrupt_limits() {
     let mut runtime = runtime();
     runtime.with_scope(runtime.default_realm(), |ctx| {

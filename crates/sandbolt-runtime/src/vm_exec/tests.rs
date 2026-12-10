@@ -1526,6 +1526,47 @@ fn proxy_key_lists_keep_their_keys_through_a_collection() {
 }
 
 #[test]
+fn proxy_own_keys_checks_each_invariant() {
+    assert_eq!(
+        run(r#"
+        const fixed = Object.defineProperty({ a: 1 }, 'fixed', { value: 1 });
+        const closed = Object.preventExtensions({ x: 1, y: 2 });
+        const s = Symbol('s');
+        const keys = (target, list) => Reflect.ownKeys(new Proxy(target, { ownKeys: () => list }));
+        [() => keys({}, ['a', 'b', 'a']), () => keys({}, [s, 'a', s]), () => keys({}, ['a', 1]),
+         () => keys(fixed, ['a']), () => keys(closed, ['x']), () => keys(closed, ['y', 'x', 'z']),
+         () => keys(closed, ['y', 'x']), () => keys(fixed, [s, 'fixed', 'extra']),
+        ].map(f => { try { return f().map(String).join(' '); } catch (e) { return e.name; } })
+            .join('|')
+    "#),
+        "TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|y x|Symbol(s) fixed extra"
+    );
+}
+
+#[test]
+fn proxy_own_keys_checks_a_long_list_in_one_pass() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let build = "
+        var target = {};
+        for (var i = 0; i < 100000; i++) target['k' + i] = 1;
+        Object.preventExtensions(target);
+        var list = Reflect.ownKeys(target).reverse();
+        var proxy = new Proxy(target, { ownKeys: () => list });
+    ";
+    engine
+        .eval_to_string(build, EvalOptions::default())
+        .unwrap();
+    let start = std::time::Instant::now();
+    let result = engine
+        .eval_to_string("Reflect.ownKeys(proxy)[0]", EvalOptions::default())
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(result, "k99999");
+    // Searching the trap's list for each key took seconds here.
+    assert!(elapsed.as_secs() < 2, "{elapsed:?}");
+}
+
+#[test]
 fn string_typed_array_and_arguments_exotic_properties() {
     assert_eq!(
         run(r#"
