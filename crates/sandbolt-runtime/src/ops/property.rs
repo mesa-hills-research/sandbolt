@@ -793,12 +793,18 @@ pub(crate) fn get_computed_property<'s>(
     get_property(ctx, object, key)
 }
 
+/// The most code units of a key or a symbol's description that an error
+/// message quotes. A longer one is cut there and ends in [`QUOTE_CUT`].
+const QUOTED_UNITS: usize = 64;
+const QUOTE_CUT: &str = "...";
+
+/// A key as error messages quote it, cut to [`QUOTED_UNITS`] units.
 pub(crate) fn key_text(heap: &Heap, key: PropKey) -> String {
     match key.decode() {
         KeyKind::Index(index) => index.to_string(),
         KeyKind::String(atom) => AtomTable::builtin(atom)
             .map(str::to_owned)
-            .unwrap_or_else(|| utf16_lossy(heap, heap.atoms.dynamic_string(atom).unwrap())),
+            .unwrap_or_else(|| quoted_text(heap, heap.atoms.dynamic_string(atom).unwrap())),
         KeyKind::Symbol(token) => {
             symbol_text(heap, heap.symbol_registry.lookup_token(token).unwrap())
         }
@@ -808,9 +814,26 @@ pub(crate) fn key_text(heap: &Heap, key: PropKey) -> String {
 fn symbol_text(heap: &Heap, id: SymId) -> String {
     match heap.symbols.get(id).unwrap().description {
         SymbolDescription::None => String::new(),
-        SymbolDescription::String(id) => utf16_lossy(heap, id),
+        SymbolDescription::String(id) => quoted_text(heap, id),
         SymbolDescription::WellKnown(symbol) => symbol.description().into(),
     }
+}
+
+/// String `id` as UTF-8, cut to [`QUOTED_UNITS`] units.
+fn quoted_text(heap: &Heap, id: StrId) -> String {
+    if heap.string(id).len() as usize <= QUOTED_UNITS {
+        return utf16_lossy(heap, id);
+    }
+    let mut units: Vec<u16> = heap.string_units(id).take(QUOTED_UNITS).collect();
+    if units
+        .last()
+        .is_some_and(|unit| (0xd800..0xdc00).contains(unit))
+    {
+        units.pop();
+    }
+    let mut text = String::from_utf16_lossy(&units);
+    text.push_str(QUOTE_CUT);
+    text
 }
 
 fn throw_nullish_read<'s>(
@@ -883,14 +906,25 @@ fn throw_nullish_access<'s>(
         "' of undefined"
     };
     ctx.throw_error_with(ErrorKind::Type, |heap| {
-        let key = || heap.string_units(id).take_while(|&unit| unit != 0);
+        let key = || {
+            heap.string_units(id)
+                .take(QUOTED_UNITS)
+                .take_while(|&unit| unit != 0)
+        };
+        let count = key().count();
+        let cut = if count == QUOTED_UNITS && heap.string(id).len() as usize > QUOTED_UNITS {
+            QUOTE_CUT
+        } else {
+            ""
+        };
         JsString::from_units(
             &heap.ledger,
-            prefix.len() + key().count() + suffix.len(),
+            prefix.len() + count + cut.len() + suffix.len(),
             key().any(|unit| unit > 255),
             prefix
                 .encode_utf16()
                 .chain(key())
+                .chain(cut.encode_utf16())
                 .chain(suffix.encode_utf16()),
         )
     })
