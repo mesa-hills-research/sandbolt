@@ -262,6 +262,9 @@ pub struct Heap {
     // Weak IDs, newest first. The collector does not trace these.
     rope_joins: [Option<RopeJoin>; 2],
     pub(crate) building_shapes: bool,
+    /// Code units that comparisons and hashes read since the last tick
+    /// toward a poll for a stop, which counts them as work.
+    read_units: Cell<usize>,
     /// The host's state, set through `JsEngine::set_state`.
     pub(crate) state: crate::host::EngineState,
 }
@@ -323,6 +326,7 @@ impl Heap {
             empty_shapes: EmptyShapeCache::default(),
             rope_joins: [None; 2],
             building_shapes: false,
+            read_units: Cell::new(0),
             state: Default::default(),
         };
         for symbol in WellKnown::ALL {
@@ -468,6 +472,25 @@ impl Heap {
     pub fn realm(&self, id: RealmId) -> &Realm {
         self.realms.get(id).expect("missing realm")
     }
+    /// Counts `units` that a comparison or a hash read toward the next poll
+    /// for a stop.
+    pub(crate) fn note_reads(&self, units: usize) {
+        self.read_units
+            .set(self.read_units.get().saturating_add(units));
+    }
+
+    /// Whether enough units were read since the last tick to count.
+    #[inline]
+    pub(crate) fn reads_due(&self) -> bool {
+        self.read_units.get() >= 64
+    }
+
+    /// The units read since the last call, as ticks toward a poll: one for
+    /// each 64, so a poll comes about every 64 K units.
+    pub(crate) fn take_read_ticks(&self) -> u32 {
+        u32::try_from(self.read_units.take() / 64).unwrap_or(u32::MAX)
+    }
+
     pub fn string_units(&self, id: StrId) -> StringUnits<'_> {
         StringUnits::new(&self.strings, id)
     }

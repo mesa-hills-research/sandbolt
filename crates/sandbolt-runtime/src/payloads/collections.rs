@@ -9,6 +9,7 @@ use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
+use crate::string::{Chunk, StringChunks, flat_chunk};
 use crate::value::{ModId, ObjId, Value, ValueKind};
 
 payloads!(
@@ -319,14 +320,23 @@ impl OrderedCollection {
             ValueKind::Float64(n) => mix64(self.seed ^ if n == 0.0 { 0 } else { n.to_bits() }),
             ValueKind::String(id) => {
                 let string = heap.string(id);
+                heap.note_reads(string.len() as usize);
                 let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
+                let mut hash = UnitHash::new(state);
+                let mut add = |chunk| match chunk {
+                    Chunk::Latin1(bytes) => hash.run(bytes, u64::from),
+                    Chunk::Utf16(units) => hash.run(units, u64::from),
+                };
                 if let Some(bytes) = string.as_latin1() {
-                    hash_units(state, bytes, u64::from)
+                    add(Chunk::Latin1(bytes));
                 } else if let Some(units) = string.as_utf16() {
-                    hash_units(state, units, u64::from)
+                    add(Chunk::Utf16(units));
+                } else if let Some(chunk) = flat_chunk(&heap.strings, id) {
+                    add(chunk);
                 } else {
-                    hash_iter(state, heap.string_units(id).map(u64::from))
+                    StringChunks::new(&heap.strings, id).for_each(add);
                 }
+                hash.finish()
             }
             ValueKind::ShortBigInt(n) => {
                 let magnitude = n.unsigned_abs();
@@ -458,30 +468,54 @@ pub(crate) fn canonical_key(key: Value) -> Value {
     }
 }
 
-// Pack four code units into one word regardless of the backing representation.
-#[inline]
-fn hash_units<T: Copy>(mut state: u64, units: &[T], word: impl Fn(T) -> u64) -> u64 {
-    let (chunks, tail) = units.as_chunks::<4>();
-    for &[a, b, c, d] in chunks {
-        let packed = word(a) | (word(b) << 16) | (word(c) << 32) | (word(d) << 48);
-        state = mix64(state ^ packed);
-    }
-    hash_iter(state, tail.iter().copied().map(word))
+/// A string's hash, packing four units into each word it mixes in, fed a
+/// run of units at a time. Where the runs break doesn't change it.
+struct UnitHash {
+    state: u64,
+    packed: u64,
+    shift: u32,
 }
 
-fn hash_iter(mut state: u64, units: impl Iterator<Item = u64>) -> u64 {
-    let mut packed = 0;
-    let mut shift = 0;
-    for unit in units {
-        packed |= unit << shift;
-        shift += 16;
-        if shift == 64 {
-            state = mix64(state ^ packed);
-            packed = 0;
-            shift = 0;
+impl UnitHash {
+    fn new(state: u64) -> Self {
+        Self {
+            state,
+            packed: 0,
+            shift: 0,
         }
     }
-    mix64(state ^ packed)
+
+    #[inline]
+    fn run<T: Copy>(&mut self, mut units: &[T], word: impl Fn(T) -> u64) {
+        while self.shift != 0
+            && let [first, rest @ ..] = units
+        {
+            self.push(word(*first));
+            units = rest;
+        }
+        let (chunks, tail) = units.as_chunks::<4>();
+        for &[a, b, c, d] in chunks {
+            let packed = word(a) | (word(b) << 16) | (word(c) << 32) | (word(d) << 48);
+            self.state = mix64(self.state ^ packed);
+        }
+        for &unit in tail {
+            self.push(word(unit));
+        }
+    }
+
+    fn push(&mut self, unit: u64) {
+        self.packed |= unit << self.shift;
+        self.shift += 16;
+        if self.shift == 64 {
+            self.state = mix64(self.state ^ self.packed);
+            self.packed = 0;
+            self.shift = 0;
+        }
+    }
+
+    fn finish(self) -> u64 {
+        mix64(self.state ^ self.packed)
+    }
 }
 
 fn hash_bigint(seed: u64, negative: bool, limbs: &[u32]) -> u64 {

@@ -356,6 +356,56 @@ fn normalization_orders_marks_and_respects_blocking() {
     assert_eq!(normalize(&[0x344], Nfc).unwrap(), [0x308, 0x301]);
 }
 
+/// A run of combining marks sorts by class with one class lookup a mark,
+/// stably, however the classes come.
+#[test]
+fn combining_marks_sort_in_one_lookup_each() {
+    use UnicodeNormalization::{Nfc, Nfd};
+    // Classes 230 and 220 in turn, the worst order for an insertion sort.
+    let marks = 5000;
+    let mut src = vec![0x61];
+    src.extend((0..marks).map(|i| if i % 2 == 0 { 0x301 } else { 0x316 }));
+    let mut expected = vec![0x61];
+    expected.extend(std::iter::repeat_n(0x316, marks / 2));
+    expected.extend(std::iter::repeat_n(0x301, marks / 2));
+    for form in [Nfd, Nfc] {
+        crate::normalize::CCC_LOOKUPS.with(|lookups| lookups.set(0));
+        let normalized = normalize(&src, form).unwrap();
+        let lookups = crate::normalize::CCC_LOOKUPS.with(std::cell::Cell::get);
+        assert!(lookups <= 4 * src.len(), "{form:?}: {lookups} lookups");
+        if form == Nfd {
+            assert_eq!(normalized, expected);
+        } else {
+            // The first 230 mark composes with the letter, past the 220s.
+            assert_eq!(normalized[..2], [0xe1, 0x316]);
+            assert_eq!(normalized.len(), src.len() - 1);
+        }
+    }
+}
+
+/// The poll runs in proportion to the work and stops it once it says so.
+#[test]
+fn normalization_polls_and_stops() {
+    use UnicodeNormalization::Nfd;
+    let mut src = vec![0x61];
+    src.extend(std::iter::repeat_n(0x301, 1 << 20));
+    let mut polls = 0;
+    let normalized = normalize_polled(&src, Nfd, &mut || {
+        polls += 1;
+        false
+    });
+    assert_eq!(normalized.unwrap().unwrap().len(), src.len());
+    // Decomposing reads each point, and sorting reads each mark twice.
+    assert!(polls >= 3 * src.len() / (1 << 16) - 1, "{polls} polls");
+    let mut polls = 0;
+    let stopped = normalize_polled(&src, Nfd, &mut || {
+        polls += 1;
+        polls == 3
+    });
+    assert_eq!(stopped, Ok(None));
+    assert_eq!(polls, 3);
+}
+
 #[test]
 fn normalization_round_trips_modern_hangul() {
     use UnicodeNormalization::{Nfc, Nfd, Nfkc, Nfkd};

@@ -375,3 +375,43 @@ fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
         "RangeError: Maximum call stack size exceeded"
     );
 }
+
+/// Messages quote at most 64 code units of a key or a symbol's description,
+/// and end a longer one in "...", so a long key costs a message nothing.
+#[test]
+fn messages_quote_the_start_of_a_long_key() {
+    let exact = "k".repeat(64);
+    let long = "k".repeat(65);
+    let cut = format!("{exact}...");
+    for (source, expected) in [
+        (
+            format!("null['{exact}']"),
+            format!("TypeError: cannot read property '{exact}' of null"),
+        ),
+        (
+            format!("null['{long}']"),
+            format!("TypeError: cannot read property '{cut}' of null"),
+        ),
+        (
+            format!("undefined['{long}'] = 1"),
+            format!("TypeError: cannot set property '{cut}' of undefined"),
+        ),
+        (
+            format!("null[Symbol('{long}')]"),
+            format!("TypeError: cannot read property '{cut}' of null"),
+        ),
+        (
+            format!("'use strict'; var o = Object.freeze({{ '{long}': 1 }}); o['{long}'] = 2"),
+            format!("TypeError: '{cut}' is read-only"),
+        ),
+        (
+            "var key = 'k'.repeat(1 << 24); null[key]".to_owned(),
+            format!(
+                "TypeError: cannot read property '{}...' of null",
+                "k".repeat(64)
+            ),
+        ),
+    ] {
+        assert_eq!(eval_error(&source), expected, "{source}");
+    }
+}

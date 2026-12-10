@@ -25,7 +25,8 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 
 | Limit | Value | Details |
 |---|---|---|
-| String length | 1,073,741,823 (`2^30 - 1`) code units | Exceeding the limit throws `RangeError` |
+| String length | 1,073,741,823 (`2^30 - 1`) code units | Exceeding the limit throws `RangeError`. A string is also no longer than the heap cap could hold flat, at a byte per Latin-1 unit and two per UTF-16 unit, so joining past that throws `InternalError: out of memory` even when the parts share their text, as in `s + s` |
+| `eval` and `Function` source | The free heap | The parsed text, at one to three bytes a code unit, and the UTF-16 copy it is parsed from, at two, must fit. A source that doesn't throws `InternalError: out of memory` before it is copied, as a host's source past `Source::max_bytes` fails before it is copied |
 | BigInt size | 1,073,741,760 bits | Matches V8 (QuickJS-ng caps at 1,048,576). Scratch space counts against the heap cap and long operations poll interrupts |
 | RegExp capture groups | 32,767 | Matches V8 (QuickJS-ng caps at 254) |
 | Default heap cap | 64 MiB | Configurable through `EngineBuilder::heap_limit` |
@@ -50,7 +51,6 @@ Known differences from Node.js, V8 and ICU fixtures are listed below.
 
 - Functions with more than 65,535 parameters, or 65,534 or more `var` declarations, fail during compilation with `InternalError: out of memory` instead of `SyntaxError`, because the compiler's `u16` slot limit currently maps to an out-of-memory error.
 - String operations very near the `2^30 - 1` length limit can run out of heap before the length check runs. Built-ins such as `padStart`, `replace` with a string template, `toUpperCase` and `Array.prototype.join` convert Latin-1 inputs into UTF-16 buffers first, doubling temporary memory before validating the final length.
-- Near the heap cap, building a very large string in chunks can spend a long time copying before throwing out of memory. Once 1.5× buffer growth no longer fits the remaining budget, `UnitBuffer` falls back to exact-chunk growth on each write.
 - Rounding to days relative to a `ZonedDateTime` (in `until`, `since`, `Duration.prototype.round` and `total`) throws `RangeError` when one of the two whole-day results it rounds between falls in a calendar day the time zone skipped, such as 2011-12-30 in `Pacific/Apia`, and resolves onto the other, which isn't the end. The specification asserts that the two can't meet ([tc39/proposal-temporal#3310](https://github.com/tc39/proposal-temporal/issues/3310)). V8 throws an internal error there, and Firefox returns a number of days.
 - An object (including the global object) with more than 128 properties, or rebuilt four times by deletes or attribute changes, stays in dictionary mode. While a prototype or the global object is in dictionary mode, construction templates and global-path caches stay disabled for lookups through it. A single delete from a prototype or global object with up to 128 properties keeps an immutable shape.
 

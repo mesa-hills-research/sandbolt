@@ -1,10 +1,10 @@
 use sandbolt_bytecode::{BuiltinAtom, Opcode, ProgramImage, ScopeLink, UnitAtom, VarDef, VarKind};
-use sandbolt_syntax::{ParseGoal, PrivateNameKind, SourceText};
+use sandbolt_syntax::{ParseGoal, ParseOptions, PrivateNameKind, SourceText};
 
 use crate::api::{EvalOptions, parse_options};
 use crate::atom::{AtomTable, KeyKind, PropKey};
 use crate::builtins::vm_internal::EVAL;
-use crate::ledger::TrackedVec;
+use crate::ledger::{HeapCharge, TrackedVec};
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{call, convert, property};
 use crate::root::{Args, ExecCtx, Handle};
@@ -29,14 +29,16 @@ pub(crate) fn execute_indirect<'s>(
     let ValueKind::String(string) = value.decode() else {
         return Ok(value);
     };
-    let (source, image) = compile_indirect(ctx, string)?;
+    let (source, image, _charge) = compile_indirect(ctx, string)?;
     execute_indirect_image(ctx, &source, &image)
 }
 
+/// Compiles string `string` as an indirect eval does. The source's units
+/// stay charged to the heap until the returned charge drops.
 pub(crate) fn compile_indirect(
     ctx: &mut ExecCtx<'_, '_>,
     string: StrId,
-) -> JsResult<(SourceText, ProgramImage)> {
+) -> JsResult<(SourceText, ProgramImage, HeapCharge)> {
     let mut parse =
         parse_options(ctx.runtime, &EvalOptions::default()).with_goal(ParseGoal::DirectEval {
             allow_new_target: false,
@@ -45,13 +47,52 @@ pub(crate) fn compile_indirect(
             in_class_field_init: false,
             in_with: false,
         });
-    let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
-    crate::api::within_budget(ctx, &mut parse, |_, parse| {
-        Ok((bytes <= parse.max_bytes).then_some(()))
-    })?;
-    let source = SourceText::from_utf16("<input>", ctx.heap().string_units(string).collect());
+    check_source_size(ctx, &[string], 0, 0, &mut parse)?;
+    let (source, charge) = source_text(ctx, string)?;
+    parse.max_bytes = ctx.heap_room();
     let image = crate::api::compile_text(ctx, &source, parse)?;
-    Ok((source, image))
+    Ok((source, image, charge))
+}
+
+/// Fails with the out-of-memory error, before any of it is copied, a source
+/// made of the strings `parts` and `ascii` more ASCII units that doesn't fit
+/// the parse budget, as a host's source text past its budget fails. Its
+/// parsed text takes 1 to 3 bytes a unit, its UTF-16 copy 2 more, and
+/// `other` bytes go beside them. Most sources too long fail on their length
+/// alone, unread. A collection runs before either check fails.
+pub(crate) fn check_source_size(
+    ctx: &mut ExecCtx<'_, '_>,
+    parts: &[StrId],
+    ascii: usize,
+    other: usize,
+    parse: &mut ParseOptions<'_>,
+) -> JsResult<()> {
+    let units = parts.iter().fold(ascii, |sum, &id| {
+        sum.saturating_add(ctx.heap().string(id).len() as usize)
+    });
+    let least = units.saturating_mul(3).saturating_add(other);
+    crate::api::within_budget(ctx, parse, |_, parse| {
+        Ok((least <= parse.max_bytes).then_some(()))
+    })?;
+    let mut bytes = units
+        .saturating_mul(2)
+        .saturating_add(ascii)
+        .saturating_add(other);
+    for &id in parts {
+        bytes = bytes.saturating_add(ctx.utf8_len_bound(id)?);
+    }
+    crate::api::within_budget(ctx, parse, |_, parse| {
+        Ok((bytes <= parse.max_bytes).then_some(()))
+    })
+}
+
+/// The units of string `string` as source text, in a copy charged to the
+/// heap until the returned charge drops. Copying polls for a stop.
+fn source_text(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<(SourceText, HeapCharge)> {
+    let (mut units, charge) = ctx.charged_units(ctx.heap().string(string).len() as usize)?;
+    ctx.copy_string_units(string, &mut units)?;
+    let source = SourceText::from_utf16("<input>", units).map_err(|_| ctx.throw_oom())?;
+    Ok((source, charge))
 }
 
 pub(crate) fn execute_indirect_image(
@@ -112,15 +153,11 @@ pub(super) fn execute(
     };
     let mut parse = parse_options(ctx.runtime, &options).with_goal(goal);
     let names_bytes = private_names_bytes(ctx.heap(), &environment);
-    let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
-    crate::api::within_budget(ctx, &mut parse, |_, parse| {
-        Ok((names_bytes.saturating_add(bytes) <= parse.max_bytes).then_some(()))
-    })?;
-    parse.max_bytes -= names_bytes;
+    check_source_size(ctx, &[string], 0, names_bytes, &mut parse)?;
     let private_names = private_names(ctx, &environment)?;
     parse.enclosing_private_names = &private_names;
-    let units = ctx.heap().string_units(string).collect();
-    let source = SourceText::from_utf16("<input>", units);
+    let (source, _charge) = source_text(ctx, string)?;
+    parse.max_bytes = ctx.heap_room().saturating_sub(names_bytes);
     let image = crate::api::compile_text(ctx, &source, parse)?;
     let this_key = ctx.intern_str("<this>")?;
     let this = find_cell(ctx, &environment, this_key)

@@ -2,8 +2,16 @@ use crate::arena::{Arena, ArenaItem};
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::value::StrId;
+use crate::vm::Interrupts;
 
 pub const MAX_ROPE_DEPTH: u8 = 32;
+
+/// The two sides of a rope are never both ropes longer than this many
+/// units, since joining two such ropes flattens the shorter one first. So a
+/// rope has at most `MAX_ROPE_DEPTH + 2` times this many pieces, and code
+/// that reads a string a piece at a time costs about what reading a flat
+/// string does.
+pub(crate) const LONG_ROPE: usize = 1 << 16;
 pub(crate) const INLINE_LATIN1_CAPACITY: usize = 30;
 pub(crate) const INLINE_UTF16_CAPACITY: usize = 15;
 
@@ -351,7 +359,20 @@ impl UnitBuffer {
             required.max(capacity.saturating_add(capacity / 2).min(MAX_STRING_LEN))
         };
         match self.grow(ledger, target, wide) {
-            Err(AllocError::Limit) if target > required => self.grow(ledger, required, wide),
+            Err(AllocError::Limit) if target > required => {
+                // The old buffer stays charged until the copy finishes. Take
+                // the room that fits beside it, as other heap buffers do,
+                // rather than copy the whole buffer again for each write.
+                let ceiling = ledger.limit_bytes() - ledger.reserve_bytes();
+                let available = ceiling.saturating_sub(ledger.used_bytes());
+                let unit = if wide || matches!(self, Self::Utf16(_)) {
+                    size_of::<u16>()
+                } else {
+                    1
+                };
+                let room = (available / unit).min(MAX_STRING_LEN).min(target);
+                self.grow(ledger, room.max(required), wide)
+            }
             result => result,
         }
     }
@@ -470,10 +491,275 @@ fn fit<T>(buffer: &mut TrackedVec<T>, ledger: &HeapLedger) {
     }
 }
 
-pub struct StringUnits<'a> {
+/// The units copied or compared between two polls for a stop by code that
+/// walks a whole string.
+pub(crate) const POLL_UNITS: usize = 1 << 16;
+
+/// A run of a string's units that sit together in memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Chunk<'a> {
+    Latin1(&'a [u8]),
+    Utf16(&'a [u16]),
+}
+
+impl Chunk<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Latin1(bytes) => bytes.len(),
+            Self::Utf16(units) => units.len(),
+        }
+    }
+}
+
+/// A string's units in order, one [`Chunk`] for each flat string or slice
+/// that a rope joins.
+pub(crate) struct StringChunks<'a> {
     arena: &'a Arena<JsString>,
     pending: [Option<StrId>; MAX_ROPE_DEPTH as usize + 1],
     count: usize,
+}
+
+impl<'a> StringChunks<'a> {
+    pub(crate) fn new(arena: &'a Arena<JsString>, id: StrId) -> Self {
+        let mut result = Self {
+            arena,
+            pending: [None; MAX_ROPE_DEPTH as usize + 1],
+            count: 0,
+        };
+        result.push(id);
+        result
+    }
+
+    fn push(&mut self, id: StrId) {
+        self.pending[self.count] = Some(id);
+        self.count += 1;
+    }
+
+    fn flat(s: &'a JsString, start: usize, len: usize) -> Chunk<'a> {
+        let range = start..start + len;
+        if let Some(bytes) = s.as_latin1() {
+            Chunk::Latin1(&bytes[range])
+        } else {
+            Chunk::Utf16(&s.as_utf16().unwrap()[range])
+        }
+    }
+}
+
+impl<'a> Iterator for StringChunks<'a> {
+    type Item = Chunk<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            self.count = self.count.checked_sub(1)?;
+            let id = self.pending[self.count].take().unwrap();
+            match self.arena.get(id).expect("missing string") {
+                JsString::Slice {
+                    base, start, len, ..
+                } => {
+                    let base = self.arena.get(*base).expect("missing string slice base");
+                    return Some(Self::flat(base, *start as usize, *len as usize));
+                }
+                JsString::Rope { left, right, .. } => {
+                    self.push(*right);
+                    self.push(*left);
+                }
+                flat => return Some(Self::flat(flat, 0, flat.len() as usize)),
+            }
+        }
+    }
+}
+
+/// The units of string `id` when they sit together in memory, as in a flat
+/// string or a slice, and `None` for a rope.
+pub(crate) fn flat_chunk(arena: &Arena<JsString>, id: StrId) -> Option<Chunk<'_>> {
+    match arena.get(id).expect("missing string") {
+        JsString::Rope { .. } => None,
+        JsString::Slice {
+            base, start, len, ..
+        } => {
+            let base = arena.get(*base).expect("missing string slice base");
+            Some(StringChunks::flat(base, *start as usize, *len as usize))
+        }
+        flat => Some(StringChunks::flat(flat, 0, flat.len() as usize)),
+    }
+}
+
+/// How the units of `a` and `b` compare, unit by unit, where they overlap.
+fn compare_runs(a: Chunk<'_>, b: Chunk<'_>) -> std::cmp::Ordering {
+    match (a, b) {
+        (Chunk::Latin1(a), Chunk::Latin1(b)) => a.cmp(b),
+        (Chunk::Utf16(a), Chunk::Utf16(b)) => a.cmp(b),
+        (Chunk::Latin1(a), Chunk::Utf16(b)) => {
+            a.iter().map(|&unit| u16::from(unit)).cmp(b.iter().copied())
+        }
+        (Chunk::Utf16(a), Chunk::Latin1(b)) => {
+            a.iter().copied().cmp(b.iter().map(|&unit| u16::from(unit)))
+        }
+    }
+}
+
+fn split_chunk(chunk: Chunk<'_>, at: usize) -> (Chunk<'_>, Chunk<'_>) {
+    match chunk {
+        Chunk::Latin1(bytes) => {
+            let (head, tail) = bytes.split_at(at);
+            (Chunk::Latin1(head), Chunk::Latin1(tail))
+        }
+        Chunk::Utf16(units) => {
+            let (head, tail) = units.split_at(at);
+            (Chunk::Utf16(head), Chunk::Utf16(tail))
+        }
+    }
+}
+
+fn runs_equal(a: Chunk<'_>, b: Chunk<'_>) -> bool {
+    match (a, b) {
+        (Chunk::Latin1(a), Chunk::Latin1(b)) => a == b,
+        (Chunk::Utf16(a), Chunk::Utf16(b)) => a == b,
+        _ => compare_runs(a, b).is_eq(),
+    }
+}
+
+/// Passes `each` the runs of `a` and `b` side by side, cut where either
+/// string's pieces meet, until `each` says they differ. Then, or when one
+/// string ends, it gives how the strings compare.
+fn zip_runs(
+    arena: &Arena<JsString>,
+    a: StrId,
+    b: StrId,
+    mut each: impl FnMut(Chunk<'_>, Chunk<'_>) -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if let (Some(x), Some(y)) = (flat_chunk(arena, a), flat_chunk(arena, b)) {
+        let shared = x.len().min(y.len());
+        return each(split_chunk(x, shared).0, split_chunk(y, shared).0)
+            .then(x.len().cmp(&y.len()));
+    }
+    let (mut left, mut right) = (StringChunks::new(arena, a), StringChunks::new(arena, b));
+    let (mut x, mut y) = (left.next(), right.next());
+    loop {
+        let (run_x, run_y) = match (x, y) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(run_x), Some(run_y)) => (run_x, run_y),
+        };
+        let shared = run_x.len().min(run_y.len());
+        let (head_x, rest_x) = split_chunk(run_x, shared);
+        let (head_y, rest_y) = split_chunk(run_y, shared);
+        let order = each(head_x, head_y);
+        if order.is_ne() {
+            return order;
+        }
+        x = if rest_x.len() == 0 {
+            left.next()
+        } else {
+            Some(rest_x)
+        };
+        y = if rest_y.len() == 0 {
+            right.next()
+        } else {
+            Some(rest_y)
+        };
+    }
+}
+
+/// How strings `a` and `b` compare in code unit order, a run at a time.
+/// Joining keeps the runs of any string few, so this costs about what
+/// comparing two flat strings does.
+pub(crate) fn compare_strings(arena: &Arena<JsString>, a: StrId, b: StrId) -> std::cmp::Ordering {
+    zip_runs(arena, a, b, compare_runs)
+}
+
+/// Whether strings `a` and `b` hold the same units, compared a run at a
+/// time.
+pub(crate) fn strings_equal(arena: &Arena<JsString>, a: StrId, b: StrId) -> bool {
+    use std::cmp::Ordering;
+    let len = |id| arena.get(id).expect("missing string").len();
+    a == b
+        || (len(a) == len(b)
+            && zip_runs(arena, a, b, |x, y| {
+                if runs_equal(x, y) {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                }
+            })
+            .is_eq())
+}
+
+/// Calls `each` with the chunks of string `id` in order, as
+/// [`StringChunks`] yields them, until `each` fails. It recurses into left
+/// sides only, so no deeper than [`MAX_ROPE_DEPTH`].
+pub(crate) fn try_for_each_chunk<'a, E>(
+    arena: &'a Arena<JsString>,
+    mut id: StrId,
+    each: &mut impl FnMut(Chunk<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    loop {
+        match arena.get(id).expect("missing string") {
+            JsString::Rope { left, right, .. } => {
+                try_for_each_chunk(arena, *left, each)?;
+                id = *right;
+            }
+            JsString::Slice {
+                base, start, len, ..
+            } => {
+                let base = arena.get(*base).expect("missing string slice base");
+                return each(StringChunks::flat(base, *start as usize, *len as usize));
+            }
+            flat => return each(StringChunks::flat(flat, 0, flat.len() as usize)),
+        }
+    }
+}
+
+/// Passes the units of string `id` to `each` in order, in runs of at most
+/// [`POLL_UNITS`], and polls `interrupts` for a stop after every
+/// [`POLL_UNITS`] units. Fails with [`AllocError::Interrupted`] once a poll
+/// says stop.
+pub(crate) fn for_each_run(
+    strings: &Arena<JsString>,
+    interrupts: &mut Interrupts,
+    id: StrId,
+    mut each: impl FnMut(Chunk<'_>),
+) -> AllocResult<()> {
+    let mut since_poll = 0;
+    try_for_each_chunk(strings, id, &mut |chunk| {
+        if since_poll + chunk.len() < POLL_UNITS {
+            each(chunk);
+            since_poll += chunk.len();
+            return Ok(());
+        }
+        let mut rest = chunk;
+        loop {
+            let room = POLL_UNITS - since_poll;
+            let (run, more) = match rest {
+                Chunk::Latin1(bytes) if bytes.len() > room => {
+                    let (run, more) = bytes.split_at(room);
+                    (Chunk::Latin1(run), Some(Chunk::Latin1(more)))
+                }
+                Chunk::Utf16(units) if units.len() > room => {
+                    let (run, more) = units.split_at(room);
+                    (Chunk::Utf16(run), Some(Chunk::Utf16(more)))
+                }
+                whole => (whole, None),
+            };
+            each(run);
+            since_poll += run.len();
+            if since_poll == POLL_UNITS {
+                since_poll = 0;
+                if interrupts.poll() {
+                    return Err(AllocError::Interrupted);
+                }
+            }
+            match more {
+                Some(more) => rest = more,
+                None => return Ok(()),
+            }
+        }
+    })
+}
+
+pub struct StringUnits<'a> {
+    chunks: StringChunks<'a>,
     leaf: Leaf<'a>,
 }
 
@@ -483,32 +769,12 @@ enum Leaf<'a> {
     Utf16(std::slice::Iter<'a, u16>),
 }
 
-impl<'a> Leaf<'a> {
-    fn flat(s: &'a JsString, start: usize, len: usize) -> Self {
-        let range = start..start + len;
-        if let Some(bytes) = s.as_latin1() {
-            Self::Latin1(bytes[range].iter())
-        } else {
-            Self::Utf16(s.as_utf16().unwrap()[range].iter())
-        }
-    }
-}
-
 impl<'a> StringUnits<'a> {
     pub fn new(arena: &'a Arena<JsString>, id: StrId) -> Self {
-        let mut result = Self {
-            arena,
-            pending: [None; MAX_ROPE_DEPTH as usize + 1],
-            count: 0,
+        Self {
+            chunks: StringChunks::new(arena, id),
             leaf: Leaf::Empty,
-        };
-        result.push(id);
-        result
-    }
-
-    fn push(&mut self, id: StrId) {
-        self.pending[self.count] = Some(id);
-        self.count += 1;
+        }
     }
 }
 
@@ -524,21 +790,10 @@ impl Iterator for StringUnits<'_> {
             if next.is_some() {
                 return next;
             }
-            self.count = self.count.checked_sub(1)?;
-            let id = self.pending[self.count].take().unwrap();
-            match self.arena.get(id).expect("missing string") {
-                JsString::Slice {
-                    base, start, len, ..
-                } => {
-                    let base = self.arena.get(*base).expect("missing string slice base");
-                    self.leaf = Leaf::flat(base, *start as usize, *len as usize);
-                }
-                JsString::Rope { left, right, .. } => {
-                    self.push(*right);
-                    self.push(*left);
-                }
-                flat => self.leaf = Leaf::flat(flat, 0, flat.len() as usize),
-            }
+            self.leaf = match self.chunks.next()? {
+                Chunk::Latin1(bytes) => Leaf::Latin1(bytes.iter()),
+                Chunk::Utf16(units) => Leaf::Utf16(units.iter()),
+            };
         }
     }
 }
@@ -597,6 +852,30 @@ mod tests {
         }
         assert_eq!(ledger.used_bytes(), used);
         assert!(used - baseline < 64);
+    }
+
+    /// Near the cap, a buffer that can't grow by half again takes the room
+    /// left beside it, so writing a unit at a time copies it a few times
+    /// only, as far from the cap.
+    #[test]
+    fn unit_buffers_take_the_room_left_near_the_cap() {
+        for wide in [false, true] {
+            let ledger = HeapLedger::new(1 << 20, 0).unwrap();
+            let mut buffer = UnitBuffer::default();
+            let mut grows = 0;
+            let mut capacity = 0;
+            while buffer.reserve(&ledger, 1, wide).is_ok() {
+                buffer.push_reserved(if wide { 0x100 } else { 0x78 });
+                if buffer.capacity() != capacity {
+                    grows += 1;
+                    capacity = buffer.capacity();
+                }
+            }
+            assert!(grows < 64, "{grows} grows");
+            // The last growth held both buffers, so about half the cap.
+            let bytes = buffer.len() * if wide { 2 } else { 1 };
+            assert!(bytes > (1 << 20) / 2 - 4096, "{bytes} bytes");
+        }
     }
 
     /// A buffer never has room past the limit, so the writes that check

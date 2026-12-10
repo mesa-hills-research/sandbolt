@@ -696,19 +696,37 @@ fn ropes_flatten_in_place_without_losing_surrogates() {
     });
 }
 
+/// No string is longer than the heap cap could hold flat, so these tests of
+/// the longest strings take a cap that could hold the longest wide one.
+/// Ropes allocate no buffers of that size.
+const ROOM_FOR_THE_LONGEST_STRINGS: usize = 2 * crate::string::MAX_STRING_LEN;
+
 #[test]
 fn ropes_stop_at_the_string_length_limit() {
     let max = crate::string::MAX_STRING_LEN;
-    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    let mut runtime = Runtime::new(EngineLimits {
+        heap_bytes: ROOM_FOR_THE_LONGEST_STRINGS,
+        ..EngineLimits::default()
+    })
+    .unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {
-        // Ropes of 2^0 + 2^1 + ... + 2^29 units hold the most units a string
-        // holds, and doubling makes each piece without a buffer of its size.
+        // Ropes of up to 32 flat pieces of 2^25 units, one of them a slice
+        // a unit short, hold the most units a string holds without a
+        // buffer that long.
         let x = ctx.new_string("x").unwrap();
-        let (mut half, mut longest) = (x, x);
-        for _ in 1..30 {
-            half = ctx.concat_strings(half, half).unwrap();
-            longest = ctx.concat_strings(half, longest).unwrap();
+        let piece = ctx.new_latin1(&vec![b'x'; 1 << 25]).unwrap();
+        let mut longest = ctx.string_slice(piece, 1, 1 << 25).unwrap();
+        let mut half = piece;
+        for i in 0..31 {
+            longest = ctx.concat_strings(piece, longest).unwrap();
+            if i < 15 {
+                half = ctx.concat_strings(piece, half).unwrap();
+            }
         }
+        assert_eq!(
+            ctx.heap().string(string_id(ctx.get(half))).len() as usize,
+            1 << 29
+        );
         assert_eq!(
             ctx.heap().string(string_id(ctx.get(longest))).len() as usize,
             max
@@ -734,15 +752,20 @@ fn ropes_stop_at_the_string_length_limit() {
 /// limit, and a string at the limit reads its length right.
 #[test]
 fn scripts_get_a_range_error_past_the_string_length_limit() {
-    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = crate::api::JsEngine::new(EngineLimits {
+        heap_bytes: ROOM_FOR_THE_LONGEST_STRINGS,
+        ..EngineLimits::default()
+    })
+    .unwrap();
     let script = r#"
-        // Ropes of 2^0 + 2^1 + ... + 2^29 units, without buffers that long.
-        let half = 'x', longest = half, wide = '\u0100', longestWide = wide;
-        for (let i = 1; i < 30; i++) {
-            half += half;
-            longest = half + longest;
-            wide = wide + wide;
-            longestWide = wide + longestWide;
+        // Ropes of up to 32 flat pieces of 2^25 units, one of them a slice
+        // a unit short, without buffers that long.
+        const piece = 'x'.repeat(2 ** 25), widePiece = '\u0100'.repeat(2 ** 25);
+        let half = piece, longest = piece.slice(1), longestWide = widePiece.slice(1);
+        for (let i = 0; i < 31; i++) {
+            if (i < 15) half = piece + half;
+            longest = piece + longest;
+            longestWide = widePiece + longestWide;
         }
         const named = function () {};
         Object.defineProperty(named, 'name', { value: longest });
@@ -793,6 +816,204 @@ fn scripts_get_a_range_error_past_the_string_length_limit() {
             .unwrap(),
         "1073741823|1073741823|"
     );
+}
+
+/// However ropes share their sides, no string is longer than the heap cap
+/// could hold flat, so reading every unit of a string costs work bounded by
+/// the cap. Each way of growing one string runs out of memory first.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn rope_lengths_are_bounded_by_the_heap_cap() {
+    let heap_bytes = 8 << 20;
+    let mut engine = crate::api::JsEngine::new(EngineLimits {
+        heap_bytes,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    // Each way catches its out-of-memory error and the next goes on.
+    engine.set_out_of_memory_stops(false);
+    let script = r#"
+        const side = 65536;
+        const long = 'p'.repeat(side), under = 'q'.repeat(side - 1);
+        const wide = '\u0100'.repeat(side), slicing = 'y'.repeat(2 * side + 2);
+        let longest;
+        const see = s => { if (s.length > longest) longest = s.length; return s; };
+        const ways = {
+            doubling() { let t = long; for (;;) t = see(t + t); },
+            doublingSmall() { let t = 'x'; for (;;) t = see(t + t); },
+            fibonacci() { let a = long, b = long + 'x'; for (;;) [a, b] = [b, see(a + b)]; },
+            append() { let t = long; for (;;) t = see(t + long); },
+            prepend() { let t = long; for (;;) t = see(long + t); },
+            alternate() { let t = long; for (let i = 0; ; i++) t = see(i & 1 ? t + long : long + t); },
+            appendUnder() { let t = under; for (;;) t = see(t + under); },
+            appendWide() { let t = long; for (;;) t = see(t + wide); },
+            mixedDoubling() { let t = wide; for (let i = 0; ; i++) t = see(i % 3 ? t + t : long + t); },
+            sharedSide() {
+                let base = long;
+                for (;;) { const a = see(base + under), b = see(under + base); base = see(a + b); }
+            },
+            slices() { let t = slicing.slice(1); for (;;) t = see(t + slicing.slice(2)); },
+            shortSlices() { let t = slicing.slice(1, side); for (;;) t = see(t + slicing.slice(2, side + 1)); },
+        };
+        const results = [];
+        for (const [name, grow] of Object.entries(ways)) {
+            longest = 0;
+            try {
+                grow();
+            } catch (e) {
+                results.push(name + ' ' + e + ' ' + longest);
+            }
+        }
+        results.join('\n');
+    "#;
+    let results = engine
+        .eval_to_string(script, crate::api::EvalOptions::default())
+        .unwrap();
+    let lines: Vec<_> = results.lines().collect();
+    assert_eq!(lines.len(), 12, "{results}");
+    for line in lines {
+        let (way, longest) = line.rsplit_once(' ').unwrap();
+        assert!(way.ends_with("InternalError: out of memory"), "{line}");
+        let bound = if way.contains("Wide") || way.starts_with("mixed") {
+            heap_bytes / 2
+        } else {
+            heap_bytes
+        };
+        assert!(longest.parse::<usize>().unwrap() <= bound, "{line}");
+    }
+    assert_eq!(engine.out_of_memory_count(), 12);
+}
+
+/// Strings compare and hash by their units, however ropes split them into
+/// pieces and whatever width each piece is stored in.
+#[test]
+fn strings_compare_and_hash_by_units_across_pieces() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let script = r#"
+        const parts = ['ab', 'c\u0100d', 'efgh'.repeat(40), '\u00e9xyz', 'q'.repeat(70000), 'w\u0101'];
+        const flat = parts.join('');
+        let left = '';
+        for (const part of parts) left = left + part;
+        let right = '';
+        for (let i = parts.length - 1; i >= 0; i--) right = parts[i] + right;
+        const sliced = ('#' + flat + '#').slice(1, -1);
+        const ways = [flat, left, right, sliced];
+        const pairs = [];
+        for (const a of ways) {
+            for (const b of ways) {
+                pairs.push([a === b, a < b, a + '\u00ff' < b + '\u0100', a + 'b' > b + 'a',
+                            new Set([a]).has(b), new Map([[a, 1]]).get(b) === 1,
+                            ({ [a]: 1 })[b] === 1].join());
+            }
+        }
+        const wrong = pairs.filter(pair => pair !== 'true,false,true,true,true,true,true');
+        const shorter = flat.slice(0, -1);
+        [wrong.length, shorter < left, left > shorter, shorter !== left,
+         new Set([shorter]).has(left)].join();
+    "#;
+    assert_eq!(
+        engine
+            .eval_to_string(script, crate::api::EvalOptions::default())
+            .unwrap(),
+        "0,true,true,true,false"
+    );
+}
+
+/// However ropes share their sides, a string has at most
+/// `(MAX_ROPE_DEPTH + 2) * LONG_ROPE` pieces, so code that reads it a piece
+/// at a time costs about what reading its units does.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn ropes_hold_few_pieces() {
+    use crate::string::{LONG_ROPE, MAX_ROPE_DEPTH, StringChunks};
+
+    let mut engine = crate::api::JsEngine::new(EngineLimits {
+        heap_bytes: 256 << 20,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    let script = r#"
+        var built = [];
+        // Joined wide strings stay ropes, so these pieces hold a unit each.
+        let wide = '\u0100';
+        for (let i = 0; i < 22; i++) wide = wide + wide;
+        built.push(wide);
+        let narrow = 'x';
+        for (let i = 0; i < 24; i++) narrow = narrow + narrow;
+        built.push(narrow);
+        // A long piece and 31 one-unit pieces, doubled.
+        let chain = 'y'.repeat(70000);
+        for (let i = 0; i < 31; i++) chain += '\u0101';
+        for (let i = 0; i < 6; i++) chain = chain + chain;
+        built.push(chain);
+        let [a, b] = ['\u0102', '\u0103' + '\u0104'];
+        for (let i = 0; i < 30; i++) [a, b] = [b, a + b];
+        built.push(b);
+        let mixed = '\u0105';
+        for (let i = 0; i < 20; i++) mixed = i % 2 ? mixed + mixed : 'z' + mixed + mixed;
+        built.push(mixed);
+    "#;
+    engine
+        .eval(script, crate::api::EvalOptions::default())
+        .unwrap();
+    let runtime = engine.runtime_mut();
+    runtime.with_scope(runtime.default_realm(), |ctx| {
+        let global = ctx.root(Value::object(ctx.realm().global_object)).unwrap();
+        let key = ctx.intern_str("built").unwrap();
+        let built = get_property(ctx, global, key).unwrap();
+        let built = ctx.root(built).unwrap();
+        for index in 0..5 {
+            let value = get_property(ctx, built, PropKey::index(index).unwrap()).unwrap();
+            let id = string_id(value);
+            let pieces = StringChunks::new(&ctx.heap().strings, id).count();
+            let len = ctx.heap().string(id).len();
+            assert!(len > 1 << 20, "string {index} has {len} units");
+            assert!(
+                pieces <= (usize::from(MAX_ROPE_DEPTH) + 2) * LONG_ROPE,
+                "string {index} of {len} units has {pieces} pieces"
+            );
+        }
+    });
+}
+
+/// Flattening a long rope copies it a run at a time and polls for a stop
+/// as it goes, Latin-1 or wide.
+#[test]
+fn flattening_a_long_rope_polls() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let options = crate::api::EvalOptions::default();
+    let units = 32 << 16;
+    for piece in ["'a'", "'\\u0100'"] {
+        engine
+            .eval(
+                &format!(
+                    "var piece = {piece}.repeat(1 << 16), s = piece;
+                     for (var i = 1; i < 32; i++) s += piece;"
+                ),
+                options.clone(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        assert_eq!(
+            engine
+                .eval_to_string("s.slice(1, 3000).length + s.length", options.clone())
+                .unwrap(),
+            (2999 + units).to_string()
+        );
+        assert!(
+            polls.get() >= units / crate::string::POLL_UNITS,
+            "{piece}: {} polls",
+            polls.get()
+        );
+        engine.set_interrupt_handler(None);
+    }
 }
 
 #[test]

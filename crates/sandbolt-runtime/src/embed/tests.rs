@@ -2122,6 +2122,105 @@ fn a_panic_in_the_console_sink_resumes_in_the_host() {
     );
 }
 
+/// A console line counts toward the heap cap until the sink returns, so a
+/// string logged many times runs out of memory instead of growing the
+/// process past the cap. The call ends there, unless the host lets scripts
+/// catch the error.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn a_console_line_counts_toward_the_heap_cap() {
+    use std::sync::{Arc, Mutex};
+
+    // 600 MB and 20 GB of text from one string of 100 KB and one of 1 MB.
+    for (piece, count) in [(100_000, 6_000), (1_000_000, 20_000)] {
+        let script = format!(
+            "var piece = 'a'.repeat({piece});
+             console.log.apply(null, new Array({count}).fill(piece));"
+        );
+        for catchable in [false, true] {
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let mut engine = Engine::builder()
+                .heap_limit(32 << 20)
+                .catchable_out_of_memory(catchable)
+                .console({
+                    let lines = lines.clone();
+                    move |_, line: &str| lines.lock().unwrap().push(line.len())
+                })
+                .build()
+                .unwrap();
+            if catchable {
+                let caught = format!("try {{ {script} 'logged' }} catch (e) {{ String(e) }}");
+                assert_eq!(
+                    engine.eval::<String>(&caught),
+                    Ok("InternalError: out of memory".into())
+                );
+            } else {
+                let result = engine.run(&script);
+                assert!(
+                    matches!(result, Err(EngineError::OutOfMemory { .. })),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(engine.out_of_memory_count(), 1);
+            assert!(lines.lock().unwrap().is_empty());
+            // The charge goes when the call does, and a line that fits logs.
+            let used = engine.heap_used();
+            engine.run("console.log(piece, piece)").unwrap();
+            assert_eq!(*lines.lock().unwrap(), [2 * piece + 1]);
+            assert!(engine.heap_used() <= used + 4096);
+        }
+    }
+}
+
+/// Copying a long console line polls for a stop as it goes.
+#[test]
+fn copying_a_console_line_polls() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut engine, lines) = console_engine();
+    engine
+        .run("var long = '\\u00e9' + 'x'.repeat(4e6)")
+        .unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    engine.set_interrupt_handler({
+        let polls = polls.clone();
+        move || {
+            polls.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    });
+    engine.run("console.log(long, long)").unwrap();
+    assert_eq!(
+        lines.lock().unwrap()[0].len(),
+        "log: ".len() + 2 * 4_000_002 + 1
+    );
+    // Measuring and copying each of two strings reads 4 million units.
+    let polls = polls.load(Ordering::Relaxed);
+    assert!(
+        polls >= 4 * 4_000_000 / crate::string::POLL_UNITS,
+        "{polls} polls"
+    );
+}
+
+/// The console turns lone surrogates into U+FFFD and joins pairs, also
+/// where a pair spans two pieces of a rope.
+#[test]
+fn the_console_writes_lone_surrogates_as_replacement_characters() {
+    let (mut engine, lines) = console_engine();
+    engine
+        .run(
+            r"var high = '\uD83D', low = '\uDE00';
+              console.log('a\uD800b', high + low, 'é\uDC00', 'x' + high, high + 'y', 1,
+                          Symbol(high + low))",
+        )
+        .unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["log: a\u{FFFD}b \u{1F600} \u{e9}\u{FFFD} x\u{FFFD} \u{FFFD}y 1 Symbol(\u{1F600})"]
+    );
+}
+
 #[test]
 fn call_passes_rust_arguments_and_reads_the_result() {
     let mut engine = Engine::new().unwrap();

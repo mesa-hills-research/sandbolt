@@ -76,11 +76,11 @@ use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
-use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value};
+use crate::value::{Abrupt, JsResult, ObjId, RealmId, StrId, Value};
 use crate::vm::CallFrame;
 
 #[derive(Default)]
@@ -89,6 +89,32 @@ pub(crate) struct Adapters {
     pub(crate) console: Option<crate::embed::ConsoleSink>,
     /// Promise settlements made away from the engine, made on first use.
     pub(crate) settlements: Option<crate::embed::SharedSettlements>,
+}
+
+/// Text for a host callback, charged to the heap while it lives. It grows
+/// as a heap buffer does, so many short pieces copy it a few times only.
+#[derive(Default)]
+pub(crate) struct ChargedText(TrackedVec<u8>);
+
+impl ChargedText {
+    /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate,
+    /// and polls for a stop as it copies.
+    pub(crate) fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
+        let bytes = ctx.utf8_len_bound(id)?;
+        ctx.allocate(|runtime| self.0.try_reserve(&runtime.heap.ledger, bytes))?;
+        ctx.push_utf8_lossy(id, &mut self.0)
+    }
+
+    pub(crate) fn push_str(&mut self, ctx: &mut ExecCtx<'_, '_>, text: &str) -> JsResult<()> {
+        ctx.allocate(|runtime| {
+            self.0
+                .extend_from_slice(&runtime.heap.ledger, text.as_bytes())
+        })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("text written as UTF-8")
+    }
 }
 
 /// The current time in nanoseconds since the Unix epoch, from the host's

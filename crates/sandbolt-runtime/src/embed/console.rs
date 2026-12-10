@@ -3,11 +3,12 @@
 //! [`EngineBuilder::console`]: super::EngineBuilder::console
 
 use crate::api;
+use crate::host::ChargedText;
 use crate::root::{Args, Handle};
 use crate::symbol::SymbolDescription;
 use crate::value::ValueKind;
 
-use super::{EngineError, JsResult, Scope};
+use super::{EngineError, JsError, JsResult, Scope};
 
 /// Which `console` method a script called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,7 +61,7 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
                 // script's toString, which may log too.
                 let line = line(scope, call.args)?;
                 if let Some(sink) = scope.0.runtime.adapters.console.as_mut() {
-                    sink(level, &line);
+                    sink(level, line.text());
                 }
                 scope.undefined()
             })?;
@@ -70,28 +71,38 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
     })
 }
 
-/// The arguments as text, joined by spaces. Each converts as `String(value)`
-/// does, so a symbol shows its description.
-fn line<'s>(scope: &mut Scope<'s>, args: Args<'s>) -> JsResult<String> {
-    let mut line = String::new();
+/// The arguments as text, joined by spaces, in a buffer the heap is charged
+/// for until it drops. Each converts as `String(value)` does, so a symbol
+/// shows its description.
+fn line<'s>(scope: &mut Scope<'s>, args: Args<'s>) -> JsResult<ChargedText> {
+    let mut line = ChargedText::default();
     for (index, arg) in args.iter().enumerate() {
         if index != 0 {
-            line.push(' ');
+            line.push_str(&mut scope.0, " ").map_err(JsError)?;
         }
-        line.push_str(&text(scope, arg)?);
+        text(scope, arg, &mut line).map_err(JsError)?;
     }
     Ok(line)
 }
 
-fn text<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<String> {
-    let ValueKind::Symbol(id) = scope.0.get(value).decode() else {
-        return scope.to_string(value);
+fn text<'s>(
+    scope: &mut Scope<'s>,
+    value: Handle<'s>,
+    line: &mut ChargedText,
+) -> crate::value::JsResult<()> {
+    let ctx = &mut scope.0;
+    let ValueKind::Symbol(id) = ctx.get(value).decode() else {
+        let string = crate::ops::convert::to_string(ctx, value)?;
+        let ValueKind::String(id) = ctx.get(string).decode() else {
+            unreachable!("ToString returns a string")
+        };
+        return line.push(ctx, id);
     };
-    let heap = scope.0.heap();
-    let description = match heap.symbols.get(id).map(|symbol| symbol.description) {
-        Some(SymbolDescription::String(text)) => crate::vm::exec::utf16_lossy(heap, text),
-        Some(SymbolDescription::WellKnown(known)) => known.description().to_owned(),
-        Some(SymbolDescription::None) | None => String::new(),
-    };
-    Ok(format!("Symbol({description})"))
+    line.push_str(ctx, "Symbol(")?;
+    match ctx.heap().symbols.get(id).map(|symbol| symbol.description) {
+        Some(SymbolDescription::String(text)) => line.push(ctx, text)?,
+        Some(SymbolDescription::WellKnown(known)) => line.push_str(ctx, known.description())?,
+        Some(SymbolDescription::None) | None => {}
+    }
+    line.push_str(ctx, ")")
 }

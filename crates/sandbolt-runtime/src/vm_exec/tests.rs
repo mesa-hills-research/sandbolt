@@ -1487,6 +1487,127 @@ fn compiling_collects_before_it_runs_out_of_room() {
     assert_eq!(engine.eval_to_string(&script, options).unwrap(), "20000");
 }
 
+/// The Function constructor measures its source from the strings its
+/// arguments become before it copies them, so one string passed as many
+/// parameters costs nothing past the parse byte limit. It counts a unit as
+/// three bytes, as eval does.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn function_sources_are_measured_before_they_are_copied() {
+    let mut engine = JsEngine::new(EngineLimits {
+        heap_bytes: 32 << 20,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    // 150 parameters of 100,000 units each make 15 million units, 45 MB of
+    // source as eval counts it.
+    let script = "var s = 'a'.repeat(1e5);
+        var args = new Array(150).fill(s);
+        args.push('return 1');
+        Function.apply(null, args)";
+    let result = engine.eval(script, EvalOptions::default());
+    assert!(
+        matches!(result, Err(EngineError::OutOfMemory { .. })),
+        "{result:?}"
+    );
+    assert_eq!(engine.out_of_memory_count(), 1);
+    // A source that fits still compiles.
+    assert_eq!(
+        engine
+            .eval_to_string(
+                "Function.apply(null, new Array(20).fill(s).concat('return 1'))()",
+                EvalOptions::default()
+            )
+            .unwrap(),
+        "1"
+    );
+}
+
+/// eval and the Function constructor measure a source's parsed text exactly
+/// before they charge or copy anything, so a wide source that fits on its
+/// length alone, but not with its parsed text and its copy, fails first.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn dynamic_sources_too_wide_to_fit_fail_before_they_are_copied() {
+    use crate::ledger::HeapLedger;
+
+    // Five million units of three bytes each, ten million bytes of string,
+    // leave about 22 MB free under a 32 MiB cap: room for three bytes a unit
+    // but not for the five that parsing them from a copy takes.
+    let units = 5_000_000;
+    for code in ["Function(source)", "eval(source)", "(0, eval)(source)"] {
+        let limits = EngineLimits {
+            heap_bytes: 32 << 20,
+            ..EngineLimits::default()
+        };
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        engine
+            .eval(
+                &format!("var source = '/*' + '\\u0800'.repeat({units}) + '*/';"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let used = ledger.used_bytes();
+        assert!(3 * units < limits.heap_bytes - used, "{code}");
+        let result = engine.eval(code, EvalOptions::default());
+        assert!(
+            matches!(result, Err(EngineError::OutOfMemory { .. })),
+            "{code}: {result:?}"
+        );
+        assert!(ledger.peak_bytes() < used + 2 * units, "{code}");
+    }
+}
+
+/// The copy of the source that the Function constructor or eval parses
+/// counts toward the heap cap while it lasts, and copying a long source polls
+/// for a stop.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn dynamic_sources_are_charged_and_polled_as_they_are_copied() {
+    use crate::ledger::HeapLedger;
+    use crate::tests::Shared;
+
+    let units = 4_000_000;
+    for code in [
+        "Function(comment + 'return 7')()",
+        "eval(comment + '7')",
+        "(0, eval)(comment + '7')",
+    ] {
+        let limits = EngineLimits::default();
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        engine
+            .eval(
+                &format!("var comment = '/*' + 'x'.repeat({units}) + '*/';"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let used = ledger.used_bytes();
+        assert!(ledger.peak_bytes() < used + 2 * units, "{code}");
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        assert_eq!(
+            engine.eval_to_string(code, EvalOptions::default()).unwrap(),
+            "7"
+        );
+        assert!(ledger.peak_bytes() >= used + 2 * units, "{code}");
+        assert!(
+            polls.get() >= units / crate::string::POLL_UNITS,
+            "{code}: {} polls",
+            polls.get()
+        );
+    }
+}
+
 /// Key lists of large objects fit a stack budget too small to hold a slot
 /// per key, since that budget bounds calls rather than the heap. (Stress
 /// builds collect too often to build the object in reasonable time.)
@@ -3864,6 +3985,136 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
             polls.get()
         );
     }
+}
+
+/// Comparing and hashing strings count the units they read toward a poll
+/// for a stop, so a short loop of them on long strings polls as a long loop
+/// does, at the first tick after each 64 K units.
+#[test]
+fn string_comparisons_and_hashes_count_toward_polls() {
+    use crate::tests::Shared;
+
+    let units = 1 << 20;
+    for (setup, code) in [
+        (
+            "var t = s.slice(1) + 'x'; var u = s.slice(1) + 'y';",
+            "for (let i = 0; i < 100; i++) t === u;",
+        ),
+        (
+            "var t = s.slice(1) + 'x'; var u = s.slice(1) + 'y';",
+            "for (let i = 0; i < 100; i++) t < u;",
+        ),
+        (
+            "var set = new Set([1]), has = Set.prototype.has;",
+            "for (let i = 0; i < 100; i++) has.call(set, s);",
+        ),
+        (
+            "var map = new Map([[s, 1]]), get = Map.prototype.get;",
+            "for (let i = 0; i < 100; i++) get.call(map, s);",
+        ),
+    ] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                &format!("var s = 'x'.repeat({units}); {setup}"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        engine.eval(code, EvalOptions::default()).unwrap();
+        // Each pass reads more than 64 K units, so each polls.
+        assert!(polls.get() >= 100, "{code}: {} polls", polls.get());
+    }
+}
+
+/// Reading a long string as a number or a date polls for a stop every
+/// 64 K units.
+#[test]
+fn parsing_long_strings_as_numbers_polls() {
+    use crate::tests::Shared;
+
+    let units = 4_000_000;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            &format!("var text = ' '.repeat({units}) + '12';"),
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = Shared::new(0usize);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    for (code, result) in [
+        ("Number(text)", "12"),
+        ("+text", "12"),
+        ("parseFloat(text)", "12"),
+        ("parseInt(text)", "12"),
+        ("BigInt(text)", "12"),
+        ("typeof Date.parse(text)", "number"),
+    ] {
+        polls.set(0);
+        assert_eq!(
+            engine
+                .eval_to_string(&format!("String({code})"), EvalOptions::default())
+                .unwrap(),
+            result
+        );
+        assert!(
+            polls.get() >= units / crate::string::POLL_UNITS,
+            "{code}: {} polls",
+            polls.get()
+        );
+    }
+}
+
+/// A long property key is hashed with a poll for a stop every 64 K units,
+/// and finds the same property whether it is flat or a rope.
+#[test]
+fn long_property_keys_poll_as_they_are_hashed() {
+    use crate::tests::Shared;
+
+    let units = 4_000_000;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            &format!("var key = 'k'.repeat({units}); var rope = 'k' + key.slice(1); var o = {{}};"),
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = Shared::new(0usize);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    assert_eq!(
+        engine
+            .eval_to_string(
+                "o[key] = 1; [o[rope], rope in o].join()",
+                EvalOptions::default()
+            )
+            .unwrap(),
+        "1,true"
+    );
+    assert!(
+        polls.get() >= 3 * units / crate::string::POLL_UNITS,
+        "{} polls",
+        polls.get()
+    );
 }
 
 /// A stop set from another thread ends a running loop within a bound,

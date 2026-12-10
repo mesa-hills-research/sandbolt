@@ -5249,6 +5249,10 @@ fn slow_op(
                 })?
             };
             replace(ctx, 2, &[Value::bool(result)]);
+            // Comparing long strings counts as the work it was.
+            if ctx.heap().reads_due() {
+                ctx.tick_interrupt(0)?;
+            }
         }
         Typeof | TypeofIsFunction | TypeofIsUndefined | IsUndefinedOrNull | IsUndefined
         | IsNull => {

@@ -50,7 +50,7 @@ fn source_spans_and_lone_surrogates() {
     assert_eq!(utf8.line_col(16), (3, 1));
     assert_eq!(utf8.slice(Span::new(1, 5)), "😀".as_bytes());
     let original = vec![39, 0xd800, 39, 59, 13, 10, 39, 0xd83d, 0xde00, 39];
-    let utf16 = SourceText::from_utf16("<eval>", original.clone());
+    let utf16 = SourceText::from_utf16("<eval>", original.clone()).unwrap();
     let parsed = parse(&utf16, ParseOptions::default()).unwrap();
     assert_eq!(utf16.line_starts, [0, 8]);
     assert_eq!(utf16.slice_utf16(parsed.span), original);
@@ -158,7 +158,7 @@ fn unicode_identifiers_and_keywords() {
         "let \u{200d}a;",
         r"let x\u{20};",
     ]);
-    let source = SourceText::from_utf16("<eval>", "var 𐐀 = 1;".encode_utf16().collect());
+    let source = SourceText::from_utf16("<eval>", "var 𐐀 = 1;".encode_utf16().collect()).unwrap();
     assert!(parse(&source, ParseOptions::default()).is_ok());
 }
 

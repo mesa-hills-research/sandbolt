@@ -163,20 +163,49 @@ struct DynamicFunction {
     is_generator: bool,
 }
 
-/// Parses a Function constructor's parameter text and body as separate inputs.
-pub fn parse_dynamic_function(
-    parameters: &[u16],
-    body: &[u16],
-    is_async: bool,
-    is_generator: bool,
-    opts: ParseOptions,
-) -> Result<(SourceText, ParsedProgram), ParseError> {
+/// The text a Function constructor's source puts before its parameter text,
+/// between the parameters and the body, and after the body.
+pub fn dynamic_function_frame(is_async: bool, is_generator: bool) -> [&'static str; 3] {
     let prefix = match (is_async, is_generator) {
         (true, true) => "(async function* anonymous(",
         (true, false) => "(async function anonymous(",
         (false, true) => "(function* anonymous(",
         (false, false) => "(function anonymous(",
     };
+    [prefix, "\n) {\n", "\n})"]
+}
+
+/// Parses a Function constructor's `source`, which holds the frame from
+/// [`dynamic_function_frame`] around the parameter text, `parameters_len`
+/// units long, and the body. The parameters and the body parse as separate
+/// inputs.
+///
+/// # Panics
+///
+/// When `source` doesn't hold that frame.
+pub fn parse_dynamic_function(
+    source: &SourceText,
+    parameters_len: usize,
+    is_async: bool,
+    is_generator: bool,
+    opts: ParseOptions,
+) -> Result<ParsedProgram, ParseError> {
+    let [prefix, separator, suffix] = dynamic_function_frame(is_async, is_generator);
+    let units = &source.units;
+    let parameters = prefix.len()..prefix.len().saturating_add(parameters_len);
+    let framed = |at: usize, text: &str| {
+        units
+            .get(at..)
+            .and_then(|rest| rest.get(..text.len()))
+            .is_some_and(|found| found.iter().copied().eq(text.encode_utf16()))
+    };
+    assert!(
+        framed(0, prefix)
+            && framed(parameters.end, separator)
+            && units.len() >= parameters.end + separator.len() + suffix.len()
+            && framed(units.len() - suffix.len(), suffix),
+        "a dynamic function's source without its frame"
+    );
     let encoded_len = |text: &[u16]| -> usize {
         text.iter()
             .map(|unit| match unit {
@@ -186,12 +215,11 @@ pub fn parse_dynamic_function(
             })
             .sum()
     };
-    let separator = "\n) {\n";
-    let suffix = "\n})";
-    let parameter_end = prefix.len() + encoded_len(parameters);
+    let parameter_end = prefix.len() + encoded_len(&units[parameters]);
     let body_start = parameter_end + separator.len();
-    let body_end = body_start + encoded_len(body);
-    if body_end + suffix.len() > opts.max_bytes || u32::try_from(body_end + suffix.len()).is_err() {
+    let len = source.as_bytes().len();
+    let body_end = len - suffix.len();
+    if len > opts.max_bytes || u32::try_from(len).is_err() {
         return Err(ParseError::new(
             &SourceText::from_utf8("<Function>", ""),
             ParseErrorKind::OutOfMemory,
@@ -199,20 +227,13 @@ pub fn parse_dynamic_function(
             "Source exceeds the parse byte limit",
         ));
     }
-    let mut text: Vec<u16> = prefix.encode_utf16().collect();
-    text.extend_from_slice(parameters);
-    text.extend(separator.encode_utf16());
-    text.extend_from_slice(body);
-    text.extend(suffix.encode_utf16());
-    let source = SourceText::from_utf16("<Function>", text);
     let parts = DynamicFunction {
         parameters: Span::new(prefix.len() as u32, parameter_end as u32),
         body: Span::new(body_start as u32, body_end as u32),
         is_async,
         is_generator,
     };
-    let program = parse_with(&source, opts, Some(parts))?;
-    Ok((source, program))
+    parse_with(source, opts, Some(parts))
 }
 
 fn parse_with(

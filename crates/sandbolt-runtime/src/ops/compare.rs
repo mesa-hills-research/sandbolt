@@ -40,12 +40,16 @@ fn equal(heap: &Heap, x: Value, y: Value, kind: Equality) -> bool {
     match (x.decode(), y.decode()) {
         (ValueKind::String(x), ValueKind::String(y)) => {
             let (a, b) = (heap.string(x), heap.string(y));
+            if a.len() != b.len() {
+                return false;
+            }
+            heap.note_reads(a.len() as usize);
             if let (Some(a), Some(b)) = (a.as_latin1(), b.as_latin1()) {
                 a == b
             } else if let (Some(a), Some(b)) = (a.as_utf16(), b.as_utf16()) {
                 a == b
             } else {
-                a.len() == b.len() && heap.string_units(x).eq(heap.string_units(y))
+                crate::string::strings_equal(&heap.strings, x, y)
             }
         }
         _ => false,
@@ -159,7 +163,9 @@ pub fn abstract_relational<'s>(
         let (a, b) = (ctx.get(left), ctx.get(right));
         let result = match (a.decode(), b.decode()) {
             (ValueKind::String(a), ValueKind::String(b)) => {
-                Some(ctx.heap().string_units(a).cmp(ctx.heap().string_units(b)))
+                let heap = ctx.heap();
+                heap.note_reads(heap.string(a).len().min(heap.string(b).len()) as usize);
+                Some(crate::string::compare_strings(&heap.strings, a, b))
             }
             (ValueKind::String(id), ValueKind::BigInt(_) | ValueKind::ShortBigInt(_)) => {
                 compare_big_string(ctx, b, id)?.map(Ordering::reverse)

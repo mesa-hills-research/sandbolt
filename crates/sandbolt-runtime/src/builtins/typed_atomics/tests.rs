@@ -953,6 +953,92 @@ fn same_type_copies_preserve_nan_payloads_but_loads_canonicalize() {
     });
 }
 
+/// Decoding base64 or hex text polls for a stop as it reads, in the pass
+/// that sizes the result and in the one that fills it.
+#[test]
+fn decoding_base64_and_hex_polls_as_it_reads() {
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::tests::Shared;
+
+    let units = 1 << 22;
+    for (text, code) in [
+        ("'AAAA'", "Uint8Array.fromBase64(text).length"),
+        ("'aa'", "Uint8Array.fromHex(text).length"),
+        (
+            "'AAAA'",
+            "new Uint8Array(4 << 20).setFromBase64(text).written",
+        ),
+        ("'aa'", "new Uint8Array(4 << 20).setFromHex(text).written"),
+    ] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let repeat = units / (text.len() - 2);
+        engine
+            .eval(
+                &format!("var text = {text}.repeat({repeat});"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        let decoded = engine.eval_to_string(code, EvalOptions::default()).unwrap();
+        assert_eq!(
+            decoded.parse::<usize>().unwrap(),
+            if text.len() == 6 {
+                units / 4 * 3
+            } else {
+                units / 2
+            }
+        );
+        assert!(
+            polls.get() >= units / crate::string::POLL_UNITS,
+            "{code}: {} polls",
+            polls.get()
+        );
+    }
+}
+
+/// A stop while decoding base64 or hex text ends the call, wherever the
+/// text runs out of units to read.
+#[test]
+fn a_stop_while_decoding_ends_the_call() {
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::tests::Shared;
+
+    for code in [
+        "Uint8Array.fromBase64(base64)",
+        "Uint8Array.fromHex(hex)",
+        "new Uint8Array(4 << 20).setFromBase64(base64)",
+        "new Uint8Array(4 << 20).setFromHex(hex)",
+    ] {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        engine
+            .eval(
+                "var base64 = 'AAAA'.repeat(1 << 20), hex = 'aa'.repeat(1 << 21);",
+                EvalOptions::default(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                polls.get() >= 10
+            }
+        })));
+        let result = engine.eval(code, EvalOptions::default());
+        assert!(
+            matches!(result, Err(crate::EngineError::Interrupted { .. })),
+            "{code}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn base64_and_hex_enforce_alphabet_chunk_and_target_bounds() {
     let mut rt = runtime();
