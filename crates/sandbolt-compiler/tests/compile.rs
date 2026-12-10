@@ -879,3 +879,34 @@ fn a_compile_too_deep_for_the_callers_stack_runs_on_a_thread() {
         );
     }
 }
+
+#[test]
+fn chains_to_the_left_and_else_ifs_compile_at_any_length() {
+    let options = ParseOptions::default().with_max_depth(16);
+    for text in [
+        format!("x=1{}", "+1".repeat(5000)),
+        format!("x=a{}", "&&a||a".repeat(5000)),
+        format!("x=a{}", "??a".repeat(5000)),
+        format!("x='a'{}", "+x".repeat(5000)),
+        format!("if(a){{}}{}else{{}}", "else if(a){}".repeat(5000)),
+        format!(
+            "if(a)var v0;{}",
+            (1..5000)
+                .map(|i| format!("else if(a)var v{i};"))
+                .collect::<String>()
+        ),
+        format!(
+            "'use strict'; function f(a) {{ return a{} }}",
+            "&&a(a)||a(a)".repeat(5000)
+        ),
+        format!(
+            "class C {{ #x; m(o) {{ return #x in o{} }} }}",
+            "&&#x in o".repeat(5000)
+        ),
+    ] {
+        let source = SourceText::from_utf8("example.js", &text);
+        let image =
+            compile_source(&source, options).unwrap_or_else(|e| panic!("{}: {e}", &text[..20]));
+        verify_image(&image).unwrap();
+    }
+}

@@ -551,26 +551,58 @@ impl Emitter<'_> {
             self.plain(PrivateIn);
             return Ok(());
         }
-        self.expression(left)?;
-        match op {
-            BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish => {
-                let done = self.label();
-                self.plain(Dup);
-                match op {
-                    BinaryOp::And => self.if_false(done),
-                    BinaryOp::Or => self.if_true(done),
-                    _ => {
-                        self.plain(IsUndefinedOrNull);
-                        self.if_false(done);
-                    }
-                }
-                self.plain(Drop);
-                self.operand(right, tail)?;
-                self.mark(done);
+        // Operators chained to the left, such as `a + b + c`, compile in a
+        // loop, so that a long chain doesn't nest.
+        let mut chain = Vec::new();
+        chain
+            .try_reserve(1)
+            .map_err(|_| CompileError::OutOfMemory)?;
+        chain.push((op, right, tail));
+        let mut left = left;
+        loop {
+            let node = self.ast().expr(left);
+            let Expr::Binary {
+                op,
+                left: inner,
+                right,
+            } = &node.kind
+            else {
+                break;
+            };
+            if *op == BinaryOp::In
+                && matches!(self.ast().expr(*inner).kind, Expr::PrivateIdentifier(_))
+            {
+                break;
             }
-            _ => {
-                self.expression(right)?;
-                self.plain(binary(op));
+            self.source_loc(node.span);
+            chain
+                .try_reserve(1)
+                .map_err(|_| CompileError::OutOfMemory)?;
+            chain.push((*op, *right, false));
+            left = *inner;
+        }
+        self.expression(left)?;
+        for (op, right, tail) in chain.into_iter().rev() {
+            match op {
+                BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish => {
+                    let done = self.label();
+                    self.plain(Dup);
+                    match op {
+                        BinaryOp::And => self.if_false(done),
+                        BinaryOp::Or => self.if_true(done),
+                        _ => {
+                            self.plain(IsUndefinedOrNull);
+                            self.if_false(done);
+                        }
+                    }
+                    self.plain(Drop);
+                    self.operand(right, tail)?;
+                    self.mark(done);
+                }
+                _ => {
+                    self.expression(right)?;
+                    self.plain(binary(op));
+                }
             }
         }
         Ok(())

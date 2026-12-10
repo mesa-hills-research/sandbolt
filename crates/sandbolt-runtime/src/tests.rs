@@ -1405,3 +1405,41 @@ fn a_panic_in_host_code_leaves_no_native_stack_base() {
     assert!(result.is_err());
     assert_eq!(runtime.vm.native_base, None);
 }
+
+#[test]
+fn chains_to_the_left_and_else_ifs_run_at_any_length() {
+    let branches: String = (0..5000)
+        .map(|i| format!(" else if (n == {i}) r = {i};"))
+        .collect();
+    let cases = [
+        (format!("1{}", "+1".repeat(5000)), "5001".to_owned()),
+        (
+            format!("var b = 'b'; ('a'{}).length", "+b".repeat(5000)),
+            "5001".to_owned(),
+        ),
+        (
+            format!("var u; u{} ?? 7", " ?? u".repeat(5000)),
+            "7".to_owned(),
+        ),
+        (
+            format!("var t = 1, f = 0; t{} && f || 'last'", " && t".repeat(5000)),
+            "last".to_owned(),
+        ),
+        (
+            format!("var n = 4321, r; if (n < 0) r = -1;{branches} else r = 'none'; r"),
+            "4321".to_owned(),
+        ),
+    ];
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+            for (script, expected) in cases {
+                let result = engine.eval_to_string(&script, crate::api::EvalOptions::default());
+                assert_eq!(result.unwrap(), expected, "{}", &script[..30]);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
