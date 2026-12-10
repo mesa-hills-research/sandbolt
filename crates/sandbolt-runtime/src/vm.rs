@@ -9,6 +9,7 @@ use crate::EngineLimits;
 use crate::arena::ArenaItem;
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{HeapCharge, TrackedBox, TrackedVec};
+use crate::payloads::KeyIndex;
 use crate::value::*;
 
 #[path = "vm_exec/mod.rs"]
@@ -451,7 +452,11 @@ pub struct ModuleRecord {
     pub(crate) requests: TrackedVec<ModuleRequest>,
     pub(crate) imports: TrackedVec<ModuleImport>,
     pub(crate) export_bindings: TrackedVec<ModuleExport>,
+    /// Built from `export_bindings` the first time an export is resolved.
+    pub(crate) export_index: Option<ExportIndex>,
     pub(crate) namespace_bindings: TrackedVec<(PropKey, VarRefId)>,
+    /// Finds a row of `namespace_bindings` by its key.
+    pub(crate) namespace_index: KeyIndex,
     pub(crate) namespace_ref: Option<VarRefId>,
     pub(crate) deferred_namespace: Option<(ObjId, VarRefId)>,
     pub(crate) source_ref: Option<VarRefId>,
@@ -504,6 +509,14 @@ impl Trace for ModuleImport {
     }
 }
 
+/// Where a module's `export_bindings` hold each name and each `export *`.
+#[derive(Debug)]
+pub(crate) struct ExportIndex {
+    /// Finds the row of the local or indirect export with a name, the first if two share it.
+    pub(crate) names: KeyIndex,
+    pub(crate) stars: TrackedVec<usize>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ModuleExport {
     Local {
@@ -516,6 +529,14 @@ pub(crate) enum ModuleExport {
         import_name: Option<PropKey>,
     },
     Star(usize),
+}
+impl ModuleExport {
+    pub(crate) fn name(self) -> Option<PropKey> {
+        match self {
+            Self::Local { name, .. } | Self::Indirect { name, .. } => Some(name),
+            Self::Star(_) => None,
+        }
+    }
 }
 impl Trace for ModuleExport {
     fn trace(&self, tracer: &Tracer<'_>) {

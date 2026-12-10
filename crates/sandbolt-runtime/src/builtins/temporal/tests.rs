@@ -78,6 +78,9 @@ fn zone_sweep(day_jumps_only: bool) -> (usize, String) {
         .console(|_, line| println!("{line}"))
         .build()
         .unwrap();
+    // Collecting at each allocation would make a sweep this long take hours.
+    #[cfg(feature = "gc_stress")]
+    engine.0.runtime_mut().set_gc_stress_interval(usize::MAX);
     let summary = engine
         .eval_to_string(source)
         .unwrap_or_else(|error| panic!("{error:?}"));

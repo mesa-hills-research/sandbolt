@@ -22,13 +22,15 @@ use crate::object::{
     ObjectKind, TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
+use crate::payloads::{KeyIndex, KeySet};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
 use crate::shape::PropFlags;
 use crate::symbol::WellKnown;
 use crate::value::*;
 use crate::vm::{
-    ModuleExport, ModuleImport, ModuleRecord, ModuleRequest, ModuleStatus, VarRef, VarRefState,
+    ExportIndex, ModuleExport, ModuleImport, ModuleRecord, ModuleRequest, ModuleStatus, VarRef,
+    VarRefState,
 };
 
 use super::{compiled, define_flags, load, utf16_lossy, well_known};
@@ -635,6 +637,7 @@ fn link(ctx: &mut ExecCtx<'_, '_>, root: ModId) -> JsResult<()> {
         if result.is_err() {
             module.dependencies.clear();
             module.namespace_bindings.clear();
+            module.namespace_index = KeyIndex::default();
             let code = module.code;
             for index in 0..module.imports.len() {
                 let slot = module.imports[index].slot;
@@ -799,17 +802,20 @@ fn resolve_export(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
     name: PropKey,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
-    if visited.contains(&(id, name)) {
+    if !ctx.allocate(|rt| visited.insert(&rt.heap.ledger, (id, name)))? {
         return Ok(Resolution::Missing);
     }
-    ctx.allocate(|rt| visited.push(&rt.heap.ledger, (id, name)))?;
-    let len = record(ctx, id).export_bindings.len();
-    for index in 0..len {
-        let module = record(ctx, id);
-        match module.export_bindings[index] {
-            ModuleExport::Local { name: key, slot } if key == name => {
+    index_exports(ctx, id)?;
+    let module = record(ctx, id);
+    let index = module.export_index.as_ref().unwrap();
+    let row = index
+        .names
+        .find(name, |row| module.export_bindings[row].name() == Some(name));
+    if let Some(row) = row {
+        match module.export_bindings[row] {
+            ModuleExport::Local { slot, .. } => {
                 if let ValueKind::VarRef(cell) = module.exports[slot].decode() {
                     return Ok(Resolution::Binding(cell));
                 }
@@ -826,24 +832,26 @@ fn resolve_export(
                 return Ok(Resolution::Missing);
             }
             ModuleExport::Indirect {
-                name: key,
                 dependency,
                 import_name,
-            } if key == name => {
+                ..
+            } => {
                 let target = module.dependencies[dependency];
                 return resolve_from(ctx, target, import_name, visited);
             }
-            _ => {}
+            ModuleExport::Star(_) => unreachable!(),
         }
     }
     if name == Atom::get("default") {
         return Ok(Resolution::Missing);
     }
     let mut found = Resolution::Missing;
-    for index in 0..len {
+    let stars = module.export_index.as_ref().unwrap().stars.len();
+    for star in 0..stars {
         let module = record(ctx, id);
-        let ModuleExport::Star(dependency) = module.export_bindings[index] else {
-            continue;
+        let row = module.export_index.as_ref().unwrap().stars[star];
+        let ModuleExport::Star(dependency) = module.export_bindings[row] else {
+            unreachable!()
         };
         let target = module.dependencies[dependency];
         let other = resolve_from(ctx, target, Some(name), visited)?;
@@ -859,11 +867,41 @@ fn resolve_export(
     Ok(found)
 }
 
+/// Indexes the names and `export *` rows of a module's exports, once, so resolving a name
+/// doesn't search them.
+fn index_exports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
+    if record(ctx, id).export_index.is_some() {
+        return Ok(());
+    }
+    let mut index = ExportIndex {
+        names: KeyIndex::default(),
+        stars: TrackedVec::new(),
+    };
+    for row in 0..record(ctx, id).export_bindings.len() {
+        ctx.tick_interrupt(1)?;
+        let bindings = &record(ctx, id).export_bindings;
+        if let Some(name) = bindings[row].name() {
+            if index
+                .names
+                .find(name, |row| bindings[row].name() == Some(name))
+                .is_none()
+            {
+                ctx.allocate(|rt| index.names.insert(&rt.heap.ledger, name, row))?;
+            }
+        } else {
+            ctx.allocate(|rt| index.stars.push(&rt.heap.ledger, row))?;
+        }
+    }
+    // Only a whole index is kept, so a stop or a failed allocation leaves none.
+    record_mut(ctx, id).export_index = Some(index);
+    Ok(())
+}
+
 fn resolve_from(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
     name: Option<PropKey>,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
     if let Some(name) = name {
         with_graph_depth(ctx, |ctx| resolve_export(ctx, id, name, visited))
@@ -877,7 +915,7 @@ fn resolve_import(
     id: ModId,
     name: Option<PropKey>,
     phase: ImportPhase,
-    visited: &mut TrackedVec<(ModId, PropKey)>,
+    visited: &mut KeySet<(ModId, PropKey)>,
 ) -> JsResult<Resolution> {
     match phase {
         ImportPhase::Evaluation => resolve_from(ctx, id, name, visited),
@@ -897,7 +935,7 @@ fn require_export(
     name: Option<PropKey>,
     phase: ImportPhase,
 ) -> JsResult<VarRefId> {
-    match resolve_import(ctx, id, name, phase, &mut TrackedVec::new())? {
+    match resolve_import(ctx, id, name, phase, &mut KeySet::new())? {
         Resolution::Binding(id) => Ok(id),
         error => {
             let name = atom_text(ctx, name.unwrap())?;
@@ -942,7 +980,7 @@ fn link_imports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
 fn export_names(
     ctx: &mut ExecCtx<'_, '_>,
     id: ModId,
-    names: &mut TrackedVec<PropKey>,
+    names: &mut KeySet,
     seen: &mut TrackedVec<ModId>,
     star: bool,
 ) -> JsResult<()> {
@@ -951,11 +989,12 @@ fn export_names(
     }
     ctx.allocate(|rt| seen.push(&rt.heap.ledger, id))?;
     for index in 0..record(ctx, id).export_bindings.len() {
+        ctx.tick_interrupt(1)?;
         let module = record(ctx, id);
         match module.export_bindings[index] {
             ModuleExport::Local { name, .. } | ModuleExport::Indirect { name, .. } => {
-                if (!star || name != Atom::get("default")) && !names.contains(&name) {
-                    ctx.allocate(|rt| names.push(&rt.heap.ledger, name))?;
+                if !star || name != Atom::get("default") {
+                    ctx.allocate(|rt| names.insert(&rt.heap.ledger, name))?;
                 }
             }
             ModuleExport::Star(dependency) => {
@@ -968,13 +1007,14 @@ fn export_names(
 }
 
 fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
-    let mut names = TrackedVec::new();
+    let mut names = KeySet::new();
     export_names(ctx, id, &mut names, &mut TrackedVec::new(), false)?;
+    let names = names.into_keys();
     let mut sorted = TrackedVec::new();
     ctx.allocate(|rt| sorted.try_reserve_exact(&rt.heap.ledger, names.len()))?;
     for &name in names.iter() {
-        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut TrackedVec::new())?
-        {
+        ctx.tick_interrupt(1)?;
+        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut KeySet::new())? {
             let key = convert::key_value(ctx, name)?;
             let ValueKind::String(key) = ctx.get(key).decode() else {
                 unreachable!()
@@ -985,6 +1025,11 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
     sorted.sort_unstable_by(|&(a, _, _), &(b, _, _)| {
         ctx.heap().string_units(a).cmp(ctx.heap().string_units(b))
     });
+    let mut index = KeyIndex::default();
+    for (row, &(_, key, _)) in sorted.iter().enumerate() {
+        ctx.tick_interrupt(1)?;
+        ctx.allocate(|rt| index.insert(&rt.heap.ledger, key, row))?;
+    }
     ctx.allocate(|rt| {
         let names = &mut rt.heap.modules.write(id).unwrap().namespace_bindings;
         names.try_reserve_exact(&rt.heap.ledger, sorted.len())?;
@@ -992,7 +1037,9 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
             names.push_reserved((key, binding));
         }
         Ok(())
-    })
+    })?;
+    record_mut(ctx, id).namespace_index = index;
+    Ok(())
 }
 
 pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Value> {
@@ -1674,4 +1721,82 @@ pub(crate) fn finish_import<'s>(
     let args = ctx.args(&[args.get(0).unwrap()])?;
     let undefined = ctx.root(Value::UNDEFINED)?;
     call::call(ctx, this, undefined, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EngineLimits;
+    use crate::api::JsEngine;
+    use crate::tests::Shared;
+
+    // Registers a module with `count` local exports named by their index, then a repeat of the
+    // first name and an `export *`, and indexes its exports under an interrupt handler that
+    // answers `stop`. Returns how many times the handler was asked, whether indexing ended in a
+    // stop, and the rows the index gives for names 0, 1 and `count - 1` and for each star.
+    fn index_with(count: u32, stop: bool) -> (u32, bool, Option<[Option<usize>; 3]>, Vec<usize>) {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let polls = Shared::new(0u32);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                stop
+            }
+        })));
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let id = register(ctx, Atom::get("default"), NO_ATTRIBUTES, None, false).unwrap();
+            let name = |i| PropKey::index(i).unwrap();
+            let mut entries: Vec<ModuleExport> = (0..count)
+                .map(|i| ModuleExport::Local {
+                    name: name(i),
+                    slot: i as usize,
+                })
+                .collect();
+            entries.push(ModuleExport::Local {
+                name: name(0),
+                slot: 0,
+            });
+            entries.push(ModuleExport::Star(0));
+            for entry in entries {
+                ctx.allocate(|rt| {
+                    let bindings = &mut rt.heap.modules.write(id).unwrap().export_bindings;
+                    bindings.push(&rt.heap.ledger, entry)
+                })
+                .unwrap();
+            }
+            let stopped = matches!(index_exports(ctx, id), Err(Abrupt::Interrupted));
+            let module = record(ctx, id);
+            let rows = module.export_index.as_ref().map(|index| {
+                [0, 1, count - 1].map(|i| {
+                    let key = name(i);
+                    index
+                        .names
+                        .find(key, |row| module.export_bindings[row].name() == Some(key))
+                })
+            });
+            let stars = module
+                .export_index
+                .as_ref()
+                .map_or(Vec::new(), |index| index.stars.to_vec());
+            (polls.get(), stopped, rows, stars)
+        })
+    }
+
+    #[test]
+    fn indexing_exports_polls_and_keeps_the_first_of_a_repeated_name() {
+        let (polls, stopped, rows, stars) = index_with(5000, false);
+        assert!(!stopped);
+        assert!(polls >= 4, "indexing polled {polls} times");
+        assert_eq!(rows, Some([Some(0), Some(1), Some(4999)]));
+        assert_eq!(stars, [5001]);
+    }
+
+    #[test]
+    fn a_stop_while_indexing_exports_leaves_no_index() {
+        let (_, stopped, rows, _) = index_with(5000, true);
+        assert!(stopped);
+        assert_eq!(rows, None);
+    }
 }

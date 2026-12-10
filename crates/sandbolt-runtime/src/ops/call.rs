@@ -400,26 +400,59 @@ fn enter_call(
         }
         let object = ctx.heap().object(callee);
         match &object.data {
-            ObjectData::BoundFunction(bound) => {
-                let (target, this, extra) = (bound.target, bound.this_value, bound.args.len());
+            ObjectData::BoundFunction(_) => {
+                // The whole chain of bound functions is unwrapped here, so each argument moves
+                // once however many layers add arguments. The first walk settles the receiver
+                // or new.target and counts the bound arguments.
+                let mut extra = 0;
+                let mut layer = callee;
+                while let ObjectData::BoundFunction(bound) = &ctx.heap().object(layer).data {
+                    let (target, this) = (bound.target, bound.this_value);
+                    extra += bound.args.len();
+                    if layer != callee
+                        && let Some(new_target) = new_target
+                    {
+                        for id in [layer, new_target] {
+                            if !ctx
+                                .heap()
+                                .object(id)
+                                .flags
+                                .contains(ObjectFlags::IS_CONSTRUCTOR)
+                            {
+                                return Err(not_a_constructor(ctx, id));
+                            }
+                        }
+                    }
+                    let stack = &mut ctx.runtime.vm.stack;
+                    if new_target.is_none() {
+                        stack[base + 1] = this;
+                    }
+                    if new_target == Some(layer) {
+                        new_target = Some(target);
+                        stack[base + 1] = Value::object(target);
+                    }
+                    layer = target;
+                    ctx.tick_interrupt(1)?;
+                }
+                // The second walk puts the innermost layer's arguments first, ahead of the
+                // arguments of the call.
                 ctx.reserve_stack(extra)?;
-                let ObjectData::BoundFunction(bound) = &ctx.runtime.heap.object(callee).data else {
-                    unreachable!()
-                };
                 let stack = &mut ctx.runtime.vm.stack;
-                for &arg in bound.args.iter() {
-                    stack.push_reserved(arg);
+                let args = base + 2;
+                let len = stack.len();
+                for _ in 0..extra {
+                    stack.push_reserved(Value::UNDEFINED);
                 }
-                stack[base + 2..].rotate_right(extra);
-                if new_target.is_none() {
-                    stack[base + 1] = this;
+                stack.copy_within(args..len, args + extra);
+                let mut end = args + extra;
+                let mut outer = callee;
+                while let ObjectData::BoundFunction(bound) = &ctx.runtime.heap.object(outer).data {
+                    stack[end - bound.args.len()..end].copy_from_slice(&bound.args);
+                    end -= bound.args.len();
+                    outer = bound.target;
                 }
-                if new_target == Some(callee) {
-                    new_target = Some(target);
-                    stack[base + 1] = Value::object(target);
-                }
-                callee = target;
-                stack[base] = Value::object(target);
+                callee = layer;
+                stack[base] = Value::object(layer);
                 count += extra;
             }
             ObjectData::Proxy(proxy) => {
@@ -953,6 +986,8 @@ pub(crate) fn unwind(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<bool> 
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
 
@@ -973,5 +1008,90 @@ mod tests {
             engine.eval_to_string(js, EvalOptions::default()).unwrap(),
             "coercion:4"
         );
+    }
+
+    #[test]
+    fn bound_chains_keep_receivers_arguments_and_new_target() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let js = r#"
+            function F(...args) {
+                const target = new.target === undefined ? 'call'
+                    : new.target === F ? 'F' : new.target.name;
+                return { text: [this?.tag ?? 'new', target, ...args].join(' ') };
+            }
+            const inner = F.bind({ tag: 'inner' }, 1, 2);
+            const middle = inner.bind({ tag: 'middle' });
+            const outer = middle.bind({ tag: 'outer' }, 3);
+            const plain = F.bind({ tag: 'plain' });
+            function Other() {}
+            [outer(4, 5), middle(), plain(6), new outer(4), new middle(),
+             Reflect.construct(outer, [4], middle), Reflect.construct(outer, [4], Other),
+             Reflect.construct(F, [7], outer), Reflect.apply(outer, { tag: 'ignored' }, [8]),
+            ].map(result => result.text).join('|');
+        "#;
+        assert_eq!(
+            engine.eval_to_string(js, EvalOptions::default()).unwrap(),
+            "inner call 1 2 3 4 5|inner call 1 2|plain call 6|new F 1 2 3 4|new F 1 2|\
+             new F 1 2 3 4|new Other 1 2 3 4|new bound bound bound F 7|inner call 1 2 3 8"
+        );
+    }
+
+    // Runs `build`, then returns what `call` gives, how many times the interrupt handler was asked
+    // while it ran and how long it took.
+    fn polls_during(limits: EngineLimits, build: &str, call: &str) -> (String, u32, Duration) {
+        let mut engine = JsEngine::new(limits).unwrap();
+        // Collecting at each allocation would make these long builds and timings measure the
+        // collector.
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        let polls = crate::tests::Shared::new(0u32);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        engine
+            .eval_to_string(build, EvalOptions::default())
+            .unwrap();
+        let before = polls.get();
+        let start = Instant::now();
+        let result = engine.eval_to_string(call, EvalOptions::default()).unwrap();
+        (result, polls.get() - before, start.elapsed())
+    }
+
+    #[test]
+    fn calling_a_long_bound_chain_polls_for_a_stop() {
+        // Deleting each layer's name keeps the next one's name short.
+        let build = "
+            var f = function () { return arguments.length; };
+            for (var i = 0; i < 30000; i++) {
+                f = f.bind(null);
+                delete f.name;
+            }
+        ";
+        let (result, polls, _) = polls_during(EngineLimits::default(), build, "f(1, 2)");
+        assert_eq!(result, "2");
+        assert!(polls >= 25, "the call polled {polls} times");
+    }
+
+    #[test]
+    fn each_argument_of_a_bound_chain_moves_once() {
+        let limits = EngineLimits {
+            heap_bytes: 256 << 20,
+            stack_bytes: 64 << 20,
+        };
+        let build = "
+            var f = function (first) { return first; };
+            for (var i = 0; i < 100000; i++) {
+                f = f.bind(null, i, i, i, i, i, i, i, i, i, i);
+                delete f.name;
+            }
+        ";
+        let (result, _, elapsed) = polls_during(limits, build, "f()");
+        assert_eq!(result, "0");
+        // Moving the whole list once per layer took seconds here.
+        assert!(elapsed.as_secs() < 1, "{elapsed:?}");
     }
 }

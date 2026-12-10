@@ -5,6 +5,7 @@ use crate::object::{
     Accessor, ErrorKind, JsObject, NativeFunctionData, ObjectData, ObjectFlags, ObjectKind,
     PropSlots, ProxyData,
 };
+use crate::payloads::KeySet;
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::{MAX_SHARED_SHAPE_PROPS, PropFlags, Shape, ShapeProp};
@@ -471,11 +472,12 @@ fn module_namespace(heap: &Heap, id: ObjId) -> Option<&crate::vm::ModuleRecord> 
 }
 
 fn namespace_binding(heap: &Heap, module: ModId, key: PropKey) -> Option<VarRefId> {
-    heap.modules
-        .get(module)?
-        .namespace_bindings
-        .iter()
-        .find_map(|&(name, cell)| (name == key).then_some(cell))
+    let module = heap.modules.get(module)?;
+    let bindings = &module.namespace_bindings;
+    let row = module
+        .namespace_index
+        .find(key, |row| bindings[row].0 == key)?;
+    Some(bindings[row].1)
 }
 
 fn deferred_export_key(key: PropKey) -> bool {
@@ -1587,8 +1589,8 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
             let length = ctx.root(length)?;
             let length = super::convert::to_length(ctx, length)?;
             let size = usize::try_from(length).map_err(|_| ctx.throw_oom())?;
-            let mut keys = TrackedVec::new();
-            ctx.allocate(|rt| keys.try_reserve_exact(&rt.heap.ledger, size))?;
+            let mut keys = KeySet::new();
+            ctx.allocate(|rt| keys.reserve(&rt.heap.ledger, size))?;
             // Room to keep each key's value, outside the stack's budget.
             ctx.allocate(|rt| rt.vm.key_roots.try_reserve(&rt.heap.ledger, size))?;
             let list = ctx.get(result);
@@ -1613,17 +1615,18 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
                 })?;
                 // Nothing allocates between the scope's end and this push.
                 ctx.push_key_roots(&[key]);
-                if keys.contains(&key) {
+                if !ctx.allocate(|rt| keys.insert(&rt.heap.ledger, key))? {
                     return Err(ctx.throw_type_error("proxy ownKeys trap returned duplicate keys"));
                 }
-                keys.push_reserved(key);
             }
             let extensible = is_extensible(ctx, target)?;
             let actual = own_property_keys(ctx, target)?;
             for &key in actual.iter() {
+                // An ordinary target answers without running script, so a long list polls here.
+                ctx.tick_interrupt(1)?;
                 let attributes = get_own_property_attributes(ctx, target, key)?;
                 if (!extensible || attributes.is_some_and(|a| !a.configurable))
-                    && !keys.contains(&key)
+                    && !keys.contains(key)
                 {
                     return Err(ctx.throw_type_error("proxy ownKeys trap omitted a protected key"));
                 }
@@ -1633,7 +1636,7 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
                     "proxy ownKeys trap added a key to a non-extensible target",
                 ));
             }
-            keys
+            keys.into_keys()
         } else {
             own_property_keys(ctx, target)?
         };

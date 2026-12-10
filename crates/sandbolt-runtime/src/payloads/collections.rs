@@ -4,11 +4,12 @@ use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
-use crate::value::{ObjId, Value, ValueKind};
+use crate::value::{ModId, ObjId, Value, ValueKind};
 
 payloads!(
     MapData {
@@ -192,6 +193,111 @@ pub(super) fn mix64(word: u64) -> u64 {
     let word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     word ^ (word >> 31)
+}
+
+/// A key that [`KeyIndex`] and [`KeySet`] can hash.
+pub(crate) trait IndexKey: Copy + Eq {
+    fn bits(self) -> u64;
+}
+
+impl IndexKey for PropKey {
+    fn bits(self) -> u64 {
+        u64::from(PropKey::bits(self))
+    }
+}
+
+impl IndexKey for (ModId, PropKey) {
+    fn bits(self) -> u64 {
+        (u64::from(self.0.index()) << 32) | u64::from(self.1.bits())
+    }
+}
+
+/// Finds the rows of a list by each row's key, for a list that is searched often. It holds hashes
+/// and row numbers charged to the heap's ledger, and the list holds the keys.
+#[derive(Debug)]
+pub(crate) struct KeyIndex {
+    index: HashIndex,
+    seed: u64,
+}
+
+impl Default for KeyIndex {
+    fn default() -> Self {
+        Self {
+            index: HashIndex::default(),
+            seed: collection_seed(),
+        }
+    }
+}
+
+impl KeyIndex {
+    fn hash(&self, key: impl IndexKey) -> u64 {
+        mix64(self.seed ^ key.bits())
+    }
+
+    /// The row holding `key`, where `holds` says whether a row holds it.
+    pub(crate) fn find(
+        &self,
+        key: impl IndexKey,
+        holds: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        self.index.find(self.hash(key), holds)
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        ledger: &HeapLedger,
+        key: impl IndexKey,
+        row: usize,
+    ) -> AllocResult<()> {
+        self.index.reserve(ledger)?;
+        self.index.insert(self.hash(key), row);
+        Ok(())
+    }
+}
+
+/// A set that builtins and modules use while they work, charged to the heap's ledger. It keeps
+/// the keys in the order they were added. Its keys stay alive only if the caller roots them.
+#[derive(Debug)]
+pub(crate) struct KeySet<K = PropKey> {
+    keys: TrackedVec<K>,
+    index: KeyIndex,
+}
+
+impl<K: IndexKey> KeySet<K> {
+    pub(crate) fn new() -> Self {
+        Self {
+            keys: TrackedVec::new(),
+            index: KeyIndex::default(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(crate) fn contains(&self, key: K) -> bool {
+        self.index.find(key, |row| self.keys[row] == key).is_some()
+    }
+
+    /// Makes room for `additional` more keys in the list, before any is added.
+    pub(crate) fn reserve(&mut self, ledger: &HeapLedger, additional: usize) -> AllocResult<()> {
+        self.keys.try_reserve_exact(ledger, additional)
+    }
+
+    /// Adds `key` unless the set holds it, and says whether it was added.
+    pub(crate) fn insert(&mut self, ledger: &HeapLedger, key: K) -> AllocResult<bool> {
+        if self.contains(key) {
+            return Ok(false);
+        }
+        self.keys.try_reserve(ledger, 1)?;
+        self.index.insert(ledger, key, self.keys.len())?;
+        self.keys.push_reserved(key);
+        Ok(true)
+    }
+
+    pub(crate) fn into_keys(self) -> TrackedVec<K> {
+        self.keys
+    }
 }
 
 impl Trace for OrderedCollection {
