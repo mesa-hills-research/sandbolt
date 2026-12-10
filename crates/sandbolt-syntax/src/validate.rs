@@ -70,9 +70,15 @@ struct Validator<'a> {
     private: Vec<HashMap<&'a str, (bool, u8)>>,
     exports: HashSet<Vec<u16>>,
     local_exports: Vec<(&'a str, Span)>,
+    stack: &'a StackLimit,
 }
 
-pub(crate) fn validate(source: &SourceText, opts: ParseOptions, program: &ParsedProgram) -> Result {
+pub(crate) fn validate(
+    source: &SourceText,
+    opts: ParseOptions,
+    program: &ParsedProgram,
+    stack: &StackLimit,
+) -> Result {
     let module = opts.goal == ParseGoal::Module;
     let function = matches!(opts.goal, ParseGoal::FunctionBody { .. });
     let is_async = matches!(opts.goal, ParseGoal::FunctionBody { is_async: true, .. });
@@ -126,6 +132,7 @@ pub(crate) fn validate(source: &SourceText, opts: ParseOptions, program: &Parsed
         private: Vec::new(),
         exports: HashSet::new(),
         local_exports: Vec::new(),
+        stack,
     };
     v.list(&program.body)?;
     let root = &v.scopes[0];
@@ -142,7 +149,7 @@ impl<'a> Validator<'a> {
         ParseError::new(self.source, ParseErrorKind::Syntax, span, message)
     }
     fn nest<T>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.depth >= self.opts.max_depth {
+        if self.depth >= self.opts.max_depth || !self.stack.has_room() {
             return Err(ParseError::new(
                 self.source,
                 ParseErrorKind::StackOverflow,

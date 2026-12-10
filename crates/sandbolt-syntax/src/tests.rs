@@ -822,7 +822,8 @@ fn parse_only(text: &str, goal: ParseGoal, max_depth: usize) -> Result<ParsedPro
         max_depth,
         ..ParseOptions::default()
     };
-    parser::Parser::new(&source, opts)?.program()
+    let stack = StackLimit::below_here(usize::MAX);
+    parser::Parser::new(&source, opts, &stack)?.program()
 }
 
 #[test]
@@ -1062,5 +1063,56 @@ fn every_recursive_call_passes_a_depth_count() {
             Vec::<Vec<String>>::new(),
             "{paths:?}"
         );
+    }
+}
+
+#[test]
+fn a_walk_stops_where_its_stack_budget_ends() {
+    let roomy = StackLimit::below_here(usize::MAX);
+    let opts = ParseOptions::default();
+    let parse_on = |text: &str, stack| {
+        let source = SourceText::from_utf8("sample.js", text);
+        parser::Parser::new(&source, opts, stack).and_then(|p| p.program())
+    };
+    let stack = StackLimit::below_here(16 * 1024);
+    let error = parse_on(&wrap("x=", "(", "1", ")", 400), &stack).map(|_| ());
+    assert_eq!(error.unwrap_err().kind, ParseErrorKind::StackOverflow);
+    assert!(stack.reached());
+    assert!(parse_on(&wrap("x=", "(", "1", ")", 20), &roomy).is_ok());
+
+    let validate_on = |terms: usize, stack| {
+        let text = format!("x=1{}", "+1".repeat(terms));
+        let source = SourceText::from_utf8("sample.js", &text);
+        let program = parse_on(&text, &roomy).unwrap();
+        validate::validate(&source, opts, &program, stack)
+    };
+    let stack = StackLimit::below_here(16 * 1024);
+    let error = validate_on(400, &stack).unwrap_err();
+    assert_eq!(error.kind, ParseErrorKind::StackOverflow);
+    assert!(stack.reached());
+    assert!(validate_on(20, &roomy).is_ok());
+}
+
+#[test]
+fn a_source_too_deep_for_the_callers_stack_parses_on_a_thread() {
+    let small = ParseOptions::default().with_native_stack(16 * 1024);
+    for text in [
+        wrap("x=", "(", "1", ")", 400),
+        format!("x=1{}", "+1".repeat(400)),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &text);
+        assert!(parse(&source, small).is_ok());
+    }
+    // The thread has room for each level of the costliest forms, optimized
+    // or not, up to the depth limit.
+    let opts = ParseOptions::default().with_max_depth(256);
+    for (open, close) in [("class{[", "]=1}"), ("class{f=", "}"), ("{[", "]:1}")] {
+        let fits = wrap("x=", open, "1", close, 250);
+        let source = SourceText::from_utf8("sample.js", &fits);
+        assert!(parse(&source, opts).is_ok(), "{open}");
+        let deeper = wrap("x=", open, "1", close, 300);
+        let source = SourceText::from_utf8("sample.js", &deeper);
+        let error = parse(&source, opts).unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::StackOverflow, "{open}");
     }
 }
