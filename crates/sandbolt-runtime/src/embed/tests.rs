@@ -1796,6 +1796,36 @@ fn a_type_without_a_class_gets_a_bare_prototype() {
 }
 
 #[test]
+fn a_class_is_charged_for_what_its_closures_hold() {
+    struct Small;
+    impl HostData for Small {
+        fn class(class: &mut ClassBuilder<Self>) {
+            let held = [1u8; 16];
+            class.method("sum", move |_: &Small| {
+                held.iter().map(|&n| u32::from(n)).sum::<u32>()
+            });
+        }
+    }
+    struct Large;
+    impl HostData for Large {
+        fn class(class: &mut ClassBuilder<Self>) {
+            let held = [1u8; 4096];
+            class.method("sum", move |_: &Large| {
+                held.iter().map(|&n| u32::from(n)).sum::<u32>()
+            });
+        }
+    }
+    fn charged<T: HostData>() -> usize {
+        let mut engine = Engine::new().unwrap();
+        let before = engine.heap_used();
+        engine.scope(|scope| scope.class::<T>().map(drop)).unwrap();
+        engine.heap_used() - before
+    }
+    let (small, large) = (charged::<Small>(), charged::<Large>());
+    assert!(large >= small + 4096 - 16, "{small} then {large}");
+}
+
+#[test]
 fn a_member_named_constructor_fails_the_class() {
     struct Clash;
     impl HostData for Clash {

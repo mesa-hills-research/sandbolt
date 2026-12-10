@@ -4,7 +4,7 @@ use std::any::TypeId;
 use std::fmt::Display;
 use std::marker::PhantomData;
 
-use crate::host::{HostCall, HostClass, HostData};
+use crate::host::{BoxedFn, HostCall, HostClass, HostData};
 use crate::root::Handle;
 use crate::value::Value;
 
@@ -13,8 +13,9 @@ use super::sealed::Token;
 use super::value::FromJs;
 use super::{JsError, JsResult, PropertyDescriptor, Scope};
 
-/// A raw host function, as the realm makes it once per class.
-type Raw = Box<dyn for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> JsResult<Handle<'a>> + Send + Sync>;
+/// A raw host function, as the realm makes it once per class, which owns
+/// the bytes it's charged for.
+type Raw = BoxedFn;
 
 /// A property a class puts on its prototype.
 enum Member {
@@ -90,10 +91,13 @@ impl<T: HostData> ClassBuilder<T> {
     /// constructor, `new` throws a TypeError.
     pub fn constructor<Args>(&mut self, constructor: impl HostConstructor<T, Args>) -> &mut Self {
         let length = constructor_length(&constructor);
-        let run: Raw = Box::new(move |scope, call| {
-            let data = constructor.construct(scope, call, Token(()))?;
-            scope.new_instance(&call, data)
-        });
+        let run = BoxedFn::new(
+            move |scope, call| {
+                let data = constructor.construct(scope, call, Token(()))?;
+                scope.new_instance(&call, data)
+            },
+            0,
+        );
         self.constructor = Some((length, run));
         self
     }
@@ -103,7 +107,7 @@ impl<T: HostData> ClassBuilder<T> {
     /// returns as a host function does.
     pub fn method<Args>(&mut self, name: &str, method: impl HostMethod<T, Args>) -> &mut Self {
         let length = method_length(&method);
-        let run: Raw = Box::new(move |scope, call| method.call(scope, call, Token(())));
+        let run = BoxedFn::new(move |scope, call| method.call(scope, call, Token(())), 0);
         self.put(name, Member::Method { length, run });
         self
     }
@@ -115,10 +119,13 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         getter: impl Fn(&T) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let get: Raw = Box::new(move |scope, call| {
-            let this = scope.host_data::<T>(call.this)?;
-            getter(this).into_handle(scope, Token(()))
-        });
+        let get = BoxedFn::new(
+            move |scope, call| {
+                let this = scope.host_data::<T>(call.this)?;
+                getter(this).into_handle(scope, Token(()))
+            },
+            0,
+        );
         self.accessor(name, Some(get), None);
         self
     }
@@ -130,13 +137,16 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         setter: impl Fn(&mut T, A) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let set: Raw = Box::new(move |scope, call| {
-            let value: A = scope.arg(call.args, 0)?;
-            let this = scope.host_data_mut::<T>(call.this)?;
-            let result = setter(this, value);
-            result.into_handle(scope, Token(()))?;
-            scope.undefined()
-        });
+        let set = BoxedFn::new(
+            move |scope, call| {
+                let value: A = scope.arg(call.args, 0)?;
+                let this = scope.host_data_mut::<T>(call.this)?;
+                let result = setter(this, value);
+                result.into_handle(scope, Token(()))?;
+                scope.undefined()
+            },
+            0,
+        );
         self.accessor(name, None, Some(set));
         self
     }
@@ -174,11 +184,13 @@ impl<T: HostData> ClassBuilder<T> {
 /// TypeError naming the class and the member otherwise.
 fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
     let message = format!("{class}.prototype.{member} called on an object that isn't a {class}");
-    Box::new(
+    let held = message.capacity().saturating_add(run.bytes());
+    BoxedFn::new(
         move |scope, call| match scope.try_host_data::<T>(call.this) {
-            Some(_) => run(scope, call),
+            Some(_) => run.call(scope, call),
             None => Err(scope.throw_type_error(&message)),
         },
+        held,
     )
 }
 
@@ -186,10 +198,14 @@ fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
 /// the class.
 fn with_new(class: &str, run: Raw) -> Raw {
     let message = format!("class constructor {class} can't be called without 'new'");
-    Box::new(move |scope, call| match call.new_target {
-        Some(_) => run(scope, call),
-        None => Err(scope.throw_type_error(&message)),
-    })
+    let held = message.capacity().saturating_add(run.bytes());
+    BoxedFn::new(
+        move |scope, call| match call.new_target {
+            Some(_) => run.call(scope, call),
+            None => Err(scope.throw_type_error(&message)),
+        },
+        held,
+    )
 }
 
 impl<T> std::fmt::Debug for ClassBuilder<T> {
@@ -297,7 +313,7 @@ impl<'s> Scope<'s> {
             match member {
                 Member::Method { length, run } => {
                     let run = on_receiver::<T>(&name, &key, run);
-                    let method = self.new_raw_function(&key, length, run)?;
+                    let method = self.new_boxed_function(&key, length, None, run)?;
                     self.define_method(prototype, &key, method)?;
                 }
                 Member::Accessor { get, set } => {
@@ -306,12 +322,12 @@ impl<'s> Scope<'s> {
                         .with_configurable(true);
                     if let Some(get) = get {
                         let get = on_receiver::<T>(&name, &key, get);
-                        let get = self.new_raw_function(&format!("get {key}"), 0, get)?;
+                        let get = self.new_boxed_function(&format!("get {key}"), 0, None, get)?;
                         descriptor = descriptor.with_get(get);
                     }
                     if let Some(set) = set {
                         let set = on_receiver::<T>(&name, &key, set);
-                        let set = self.new_raw_function(&format!("set {key}"), 1, set)?;
+                        let set = self.new_boxed_function(&format!("set {key}"), 1, None, set)?;
                         descriptor = descriptor.with_set(set);
                     }
                     self.define_property(prototype, key.as_str(), descriptor)?;
@@ -320,11 +336,12 @@ impl<'s> Scope<'s> {
         }
         let (length, run) = constructor.unwrap_or_else(|| {
             let message = format!("{name} has no constructor");
-            let refuse: Raw = Box::new(move |scope, _| Err(scope.throw_type_error(&message)));
+            let held = message.capacity();
+            let refuse = BoxedFn::new(move |scope, _| Err(scope.throw_type_error(&message)), held);
             (0, refuse)
         });
         let run = with_new(&name, run);
-        let constructor = self.new_constructor(&name, length, prototype, run)?;
+        let constructor = self.new_boxed_function(&name, length, Some(prototype), run)?;
         let class = HostClass {
             type_id,
             prototype: self.0.object_id(prototype).map_err(JsError)?,

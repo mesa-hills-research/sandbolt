@@ -403,6 +403,63 @@ pub struct HostCall<'s> {
 
 trait HostFn: Send + Sync + 'static {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>>;
+
+    /// The heap bytes the callback owns apart from its own size, which the
+    /// function's charge covers too.
+    fn owned_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// A host function's closure in a box, with the heap bytes the box owns:
+/// the closure, and what it holds that its maker counted. A function made
+/// from it is charged for them.
+pub(crate) struct BoxedFn {
+    run: BoxedRun,
+    bytes: usize,
+}
+
+type BoxedRun =
+    Box<dyn for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>> + Send + Sync>;
+
+impl BoxedFn {
+    /// `run` in a box, owning its size and `held` more bytes it holds.
+    pub(crate) fn new(
+        run: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>
+        + Send
+        + Sync
+        + 'static,
+        held: usize,
+    ) -> Self {
+        let bytes = size_of_val(&run).saturating_add(held);
+        Self {
+            run: Box::new(run),
+            bytes,
+        }
+    }
+
+    /// The heap bytes the box owns.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn call<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        call: HostCall<'s>,
+    ) -> ScopedResult<Handle<'s>> {
+        (self.run)(scope, call)
+    }
+}
+
+impl HostFn for BoxedFn {
+    fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>> {
+        (self.run)(scope, call).map_err(|error| error.0)
+    }
+
+    fn owned_bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 #[cfg(any(test, feature = "internal"))]
@@ -565,6 +622,23 @@ impl<'s> Scope<'s> {
             .map_err(ScopedError)
     }
 
+    /// A function as [`Scope::new_raw_function`] makes, or with a
+    /// `prototype` a constructor as [`Scope::new_constructor`] makes, from
+    /// a boxed closure whose bytes it's charged for.
+    pub(crate) fn new_boxed_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        prototype: Option<Handle<'s>>,
+        f: BoxedFn,
+    ) -> ScopedResult<Handle<'s>> {
+        let made = match prototype {
+            Some(prototype) => self.0.host_constructor(name, length, prototype, f),
+            None => self.0.host_function::<NoData>(name, length, None, None, f),
+        };
+        made.map_err(ScopedError)
+    }
+
     /// Makes a function with the given prototype that can be called with `new`.
     /// In a constructor call `this` is `undefined` and the closure must return an object.
     pub fn new_constructor(
@@ -664,6 +738,7 @@ impl<'s> ExecCtx<'_, 's> {
         let prototype = prototype.map(|proto| self.object_id(proto)).transpose()?;
         // The closure sits in an `Arc` with two counts beside it.
         let closure_bytes = size_of_val(&callback) + 2 * size_of::<usize>();
+        let closure_bytes = closure_bytes.saturating_add(callback.owned_bytes());
         let callback: Arc<dyn HostFn> = Arc::new(callback);
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
