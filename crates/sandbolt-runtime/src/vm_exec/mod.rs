@@ -4653,7 +4653,7 @@ fn fast_string_concat(
         let Some(next) = total_len.checked_add(s.len() as usize) else {
             return Ok(None);
         };
-        if next > crate::string::MAX_STRING_LEN {
+        if next > crate::string::max_string_len(&heap.ledger, false) {
             return Ok(None);
         }
         total_len = next;

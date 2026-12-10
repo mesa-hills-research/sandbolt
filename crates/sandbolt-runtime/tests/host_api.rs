@@ -1371,7 +1371,7 @@ fn a_host_panic_in_a_collection_an_allocation_needed_stops_the_script_uncatchabl
         trace.store(panic_in_trace, Ordering::Relaxed);
         let payload = catch_unwind(AssertUnwindSafe(|| {
             engine.eval(
-                "try { 'a'.repeat(8 * 1024 * 1024); after = 'allocated'; }
+                "try { 'a'.repeat(4 * 1024 * 1024); after = 'allocated'; }
                  catch (e) { after = 'caught'; } finally { after += ':finally'; }",
                 EvalOptions::default(),
             )

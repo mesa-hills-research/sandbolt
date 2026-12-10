@@ -32,6 +32,29 @@ pub(crate) fn string_len(len: usize) -> AllocResult<u32> {
     Ok(len as u32)
 }
 
+/// The most code units a string holds under `ledger`'s cap: as many as the
+/// cap could hold flat, at a byte a unit or two bytes when `wide`, and at
+/// most [`MAX_STRING_LEN`]. It follows from the cap, whatever room is left,
+/// so a longer string fails as [`MAX_STRING_LEN`] does, with
+/// [`AllocError::StringLength`]. No string is longer, so code that reads
+/// every unit of one does work bounded by the cap, though ropes that share
+/// sides, as `s + s` does, stand for far more units than the heap holds.
+pub(crate) fn max_string_len(ledger: &HeapLedger, wide: bool) -> usize {
+    let unit = if wide { size_of::<u16>() } else { 1 };
+    (ledger.limit_bytes() / unit).min(MAX_STRING_LEN)
+}
+
+/// `len` as the length of a string held at a byte a unit, or two bytes when
+/// `wide`, or [`AllocError::StringLength`] if `ledger`'s cap doesn't allow
+/// a string that long, as [`max_string_len`] says.
+#[inline]
+pub(crate) fn string_len_in(ledger: &HeapLedger, len: usize, wide: bool) -> AllocResult<u32> {
+    if len > max_string_len(ledger, wide) {
+        return Err(AllocError::StringLength);
+    }
+    Ok(len as u32)
+}
+
 #[derive(Debug)]
 pub enum JsString {
     Latin1 {
@@ -114,7 +137,7 @@ impl JsString {
     }
 
     pub fn from_latin1(ledger: &HeapLedger, bytes: &[u8]) -> AllocResult<Self> {
-        string_len(bytes.len())?;
+        string_len_in(ledger, bytes.len(), false)?;
         let is_ascii = bytes.is_ascii();
         if bytes.len() <= INLINE_LATIN1_CAPACITY {
             let mut data = [0; INLINE_LATIN1_CAPACITY];
@@ -147,7 +170,7 @@ impl JsString {
         wide: bool,
         units: impl Iterator<Item = u16>,
     ) -> AllocResult<Self> {
-        string_len(len)?;
+        string_len_in(ledger, len, wide)?;
         if wide && len <= INLINE_UTF16_CAPACITY {
             let mut data = [0; INLINE_UTF16_CAPACITY];
             for (i, unit) in units.enumerate() {
@@ -178,7 +201,7 @@ impl JsString {
         len: usize,
         bytes: impl Iterator<Item = u8>,
     ) -> AllocResult<Self> {
-        string_len(len)?;
+        string_len_in(ledger, len, false)?;
         if len <= INLINE_LATIN1_CAPACITY {
             let mut data = [0; INLINE_LATIN1_CAPACITY];
             for (i, byte) in bytes.enumerate() {
@@ -352,7 +375,7 @@ impl UnitBuffer {
             .len()
             .checked_add(additional)
             .ok_or(AllocError::StringLength)?;
-        string_len(required)?;
+        string_len_in(ledger, required, wide || matches!(self, Self::Utf16(_)))?;
         let capacity = self.capacity();
         let target = if required <= capacity {
             capacity

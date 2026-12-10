@@ -418,7 +418,7 @@ fn join<'s>(
             if let Some(id) = separator {
                 append_units(ctx, &mut units, id)?;
             } else {
-                reserve_units(ctx, &mut units, 1)?;
+                reserve_units(ctx, &mut units, 1, false)?;
                 units.extend_from_slice_reserved(&default());
             }
         }
@@ -457,7 +457,8 @@ fn append_units(
     str: crate::value::StrId,
 ) -> JsResult<()> {
     let len = ctx.heap().string(str).len() as usize;
-    reserve_units(ctx, to, len)?;
+    let wide = ctx.heap().string(str).is_wide();
+    reserve_units(ctx, to, len, wide)?;
     // A separator can be as long as the heap allows, so the copy ticks as it
     // goes, once per 32 units as raw bytes do per 64.
     let mut stopped = false;
@@ -472,16 +473,24 @@ fn append_units(
     Ok(())
 }
 
-/// Makes room for `additional` more units of a string that can't pass
-/// [`MAX_STRING_LEN`].
+/// Makes room for `additional` more units, among them one above 0xFF when
+/// `wide` says, of a string that can't pass
+/// [`crate::string::max_string_len`]. The string
+/// becomes Latin-1 when none of its units is above 0xFF.
 fn reserve_units(
     ctx: &mut ExecCtx<'_, '_>,
     to: &mut TrackedVec<u16>,
     additional: usize,
+    wide: bool,
 ) -> JsResult<()> {
     if additional > MAX_STRING_LEN - to.len() {
         return Err(ctx.throw_string_length());
     }
+    if to.capacity() - to.len() >= additional {
+        return Ok(());
+    }
+    // What fits the charged buffer already fits the cap either way.
+    ctx.check_gathered_len(to.len() + additional, wide, to)?;
     ctx.allocate(|rt| to.try_reserve(&rt.heap.ledger, additional))
 }
 

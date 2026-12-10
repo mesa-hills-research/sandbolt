@@ -119,6 +119,10 @@ fn append_string(
         return Err(ctx.throw_string_length());
     }
     if text.capacity() - text.len() < len {
+        // The text becomes Latin-1 when none of its units is above 0xFF.
+        // What fits the charged buffer already fits the cap either way.
+        let wide = ctx.heap().string(id).is_wide();
+        ctx.check_gathered_len(text.len() + len, wide, text)?;
         ctx.allocate(|runtime| text.try_reserve(&runtime.heap.ledger, len))?;
     }
     for unit in ctx.heap().string_units(id) {

@@ -1398,7 +1398,9 @@ impl ModuleLoader for HostModules {
             }),
             "host:panics" => ModuleSource::host(|_, _| panic!("build bug")),
             "host:huge" => ModuleSource::host(|scope, exports| {
-                let name = "x".repeat(4 * 1024 * 1024);
+                // Within the string length limit of a 2 MiB cap, but not
+                // beside what the engine already holds.
+                let name = "x".repeat(2 * 1024 * 1024 - 1024);
                 exports.export(scope, &name, 1)
             }),
             "./meta.js" => ModuleSource::js("export const meta = import.meta;"),
@@ -2734,6 +2736,33 @@ fn a_builder_reports_a_bad_setting() {
     assert!(engine.heap_used() > 0 && engine.heap_used() < 8 << 20);
 }
 
+/// A script that doubles a string until the engine refuses catches the
+/// RangeError for its length and goes on, as with any engine's length
+/// limit. Under the default heap cap the limit is what the cap could hold
+/// flat.
+#[test]
+fn doubling_a_string_ends_in_a_range_error_the_script_catches() {
+    let mut engine = Engine::new().unwrap();
+    let text = engine
+        .eval_to_string(
+            r"function grow(s) {
+                  try {
+                      for (;;) s += s;
+                  } catch (e) {
+                      return [e instanceof RangeError, e.message, s.length].join();
+                  }
+              }
+              [grow('x'), grow('\u0100'), grow('ab'.repeat(40000))].join(' ')",
+        )
+        .unwrap();
+    assert_eq!(
+        text,
+        "true,invalid string length,67108864 true,invalid string length,33554432 \
+         true,invalid string length,40960000"
+    );
+    assert_eq!(engine.out_of_memory_count(), 0);
+}
+
 /// Each refusal by the heap cap that ends in the out-of-memory error counts
 /// once, whether a script catches it or not. Throwing the caught error again,
 /// by a script or through promises, doesn't count again.
@@ -2766,9 +2795,14 @@ fn the_out_of_memory_count_counts_each_refusal_once() {
         (Ok("caught".into()), 1)
     );
     assert!(matches!(
-        run("try { 'x'.repeat(1e9); } catch (e) { throw e; }"),
+        run("try { new ArrayBuffer(1e9); } catch (e) { throw e; }"),
         (Err(EngineError::OutOfMemory { .. }), 1)
     ));
+    // A string longer than the cap could hold is past the length limit.
+    assert_eq!(
+        run("try { 'x'.repeat(1e9); } catch (e) { String(e) }"),
+        (Ok("RangeError: invalid string length".into()), 0)
+    );
     assert_eq!(
         run("Promise.resolve()
                 .then(() => new ArrayBuffer(1e9))

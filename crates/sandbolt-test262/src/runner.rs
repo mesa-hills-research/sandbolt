@@ -857,7 +857,7 @@ mod tests {
         );
         tree.write(
             "cases/heap.js",
-            "/*---\nflags: [qjs:no-detect-module]\n---*/\nvar big = 'x'.repeat(100 * 1024 * 1024);",
+            "/*---\nflags: [qjs:no-detect-module]\n---*/\nvar big = new ArrayBuffer(100 * 1024 * 1024);",
         );
         let config = Config::load(&path, None).unwrap();
         let options = Options::parse(["--timeout-ms".into(), "150".into()])
@@ -897,7 +897,7 @@ mod tests {
             "[config]\nlocal=yes\ntest262dir=unused\ntestdir=cases\n[heap-mib]\ncases/large.js=256\n",
         );
         let source = "/*---\nflags: [qjs:no-detect-module]\n---*/\n\
-                      if ('x'.repeat(80 * 1024 * 1024).length !== 83886080) throw 1;";
+                      if (new ArrayBuffer(80 * 1024 * 1024).byteLength !== 83886080) throw 1;";
         tree.write("checkout/cases/default.js", source);
         let large = tree.write("checkout/cases/large.js", source);
         let checkout = large.parent().unwrap().parent().unwrap();

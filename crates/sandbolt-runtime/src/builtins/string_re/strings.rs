@@ -12,7 +12,9 @@ use crate::ledger::TrackedBox;
 use crate::object::{ObjectData, ObjectFlags, ObjectKind, StringIteratorData, StringObjectData};
 use crate::ops::convert::{space, to_integer_or_infinity, to_length, to_number, to_uint32};
 use crate::root::append_latin1_bytes;
-use crate::string::{INLINE_LATIN1_CAPACITY, INLINE_UTF16_CAPACITY, JsString, POLL_UNITS};
+use crate::string::{
+    INLINE_LATIN1_CAPACITY, INLINE_UTF16_CAPACITY, JsString, POLL_UNITS, UnitBuffer, max_string_len,
+};
 use crate::symbol::SymbolDescription;
 use crate::value::ValueKind;
 
@@ -249,6 +251,11 @@ pub(super) fn dispatch<'s>(
             );
         }
         34..=36 => return trim(op, ctx, s),
+        18 | 19 => {
+            let a = arg(ctx, args, 0)?;
+            let b = arg(ctx, args, 1)?;
+            return pad(ctx, s, a, b, op == 19);
+        }
         _ => (),
     }
     let input = units(ctx, ctx.get(s))?;
@@ -262,11 +269,6 @@ pub(super) fn dispatch<'s>(
                 17 => normalize_string(ctx, s, &input, a),
                 _ => html(op, ctx, &input, a),
             }
-        }
-        18 | 19 => {
-            let a = arg(ctx, args, 0)?;
-            let b = arg(ctx, args, 1)?;
-            pad(ctx, s, &input, a, b, op == 19)
         }
         _ => Err(ctx.throw_type_error("unknown String builtin")),
     }
@@ -460,7 +462,7 @@ fn concat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, args: Args<'s>) -> JsRes
         }
     }
     if all_strings {
-        if total_len > MAX_STRING_LEN {
+        if total_len > max_string_len(&ctx.heap().ledger, any_wide) {
             return Err(ctx.throw_string_length());
         }
         if total_len == 0 {
@@ -878,7 +880,9 @@ fn repeat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, n: Handle<'s>) -> JsResu
         return ctx.new_latin1(&[]).map(|s| ctx.get(s));
     }
     let len = n * f64::from(input_len);
-    if len > MAX_STRING_LEN as f64 {
+    // Checked before the string is copied or flattened.
+    let wide = ctx.heap().string(id).is_wide();
+    if len > max_string_len(&ctx.heap().ledger, wide) as f64 {
         return Err(ctx.throw_string_length());
     }
     let len = len as usize;
@@ -899,63 +903,108 @@ fn repeat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, n: Handle<'s>) -> JsResu
         return Ok(ctx.get(result));
     }
     let input = units(ctx, ctx.get(s))?;
-    let mut out = Builder::new();
-    out.reserve(ctx, len, true)?;
+    let mut out = units_for(ctx, len, wide)?;
     append_repeated(ctx, &mut out, &input, len)?;
-    out.value(ctx)
+    let result = ctx.new_string_from_units(out)?;
+    Ok(ctx.get(result))
 }
 
+/// A buffer with room for a string of `len` units, a byte each unless
+/// `wide` says some are above 0xFF. A string longer than the heap cap could
+/// hold that way throws the RangeError for its length, see
+/// [`max_string_len`].
+fn units_for(ctx: &mut ExecCtx<'_, '_>, len: usize, wide: bool) -> JsResult<UnitBuffer> {
+    let mut out = UnitBuffer::default();
+    ctx.allocate(|runtime| out.reserve(&runtime.heap.ledger, len, wide))?;
+    Ok(out)
+}
+
+/// Appends `len` units of `input` repeated, polling for a stop every 4096
+/// units. `out` has room for them.
 fn append_repeated(
     ctx: &mut ExecCtx<'_, '_>,
-    out: &mut Builder,
+    out: &mut UnitBuffer,
     input: &[u16],
     len: usize,
 ) -> JsResult<()> {
-    for i in 0..len {
-        if i & 4095 == 0 {
+    let (mut at, mut left, mut since_poll) = (0, len, 0);
+    while left > 0 {
+        if since_poll >= 4096 {
             ctx.check_interrupt()?;
+            since_poll = 0;
         }
-        out.0.push_reserved(input[i % input.len()]);
+        let run = left.min(input.len() - at).min(4096);
+        out.push_utf16_reserved(&input[at..at + run]);
+        at += run;
+        if at == input.len() {
+            at = 0;
+        }
+        left -= run;
+        since_poll += run;
     }
     Ok(())
 }
 
+/// Pads string `s` to `n` units with `fill`. The length is checked before
+/// either string is copied.
 fn pad<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     s: Handle<'s>,
-    input: &[u16],
     n: Handle<'s>,
     fill: Handle<'s>,
     start: bool,
 ) -> JsResult<Value> {
     let n = to_length(ctx, n)?;
-    if n <= input.len() as u64 {
+    let input_len = ctx.heap().string(string_id(ctx.get(s))).len() as usize;
+    if n <= input_len as u64 {
         return Ok(ctx.get(s));
     }
-    let filler;
     let fill = if ctx.get(fill) == Value::UNDEFINED {
-        &[32][..]
+        None
     } else {
-        filler = text(ctx, fill)?;
-        &filler
+        Some(to_string(ctx, fill)?)
     };
-    if fill.is_empty() {
+    let fill_len = fill.map_or(1, |fill| {
+        ctx.heap().string(string_id(ctx.get(fill))).len() as usize
+    });
+    if fill_len == 0 {
         return Ok(ctx.get(s));
     }
-    if n > MAX_STRING_LEN as u64 {
+    let receiver_wide = ctx.heap().string(string_id(ctx.get(s))).is_wide();
+    if n > max_string_len(&ctx.heap().ledger, receiver_wide) as u64 {
         return Err(ctx.throw_string_length());
     }
     let n = n as usize;
-    let mut out = Builder::new();
-    out.reserve(ctx, n, true)?;
+    // Only as much of the filler as fits counts toward the width, read in
+    // place, and is copied once the length is known to fit.
+    let used_len = fill_len.min(n - input_len);
+    let wide = receiver_wide
+        || match fill {
+            None => false,
+            Some(fill) => ctx.has_wide_prefix(string_id(ctx.get(fill)), used_len)?,
+        };
+    if n > max_string_len(&ctx.heap().ledger, wide) {
+        return Err(ctx.throw_string_length());
+    }
+    let used = match fill {
+        None => None,
+        Some(fill) => {
+            let used = ctx.string_slice(fill, 0, used_len)?;
+            Some(units(ctx, ctx.get(used))?)
+        }
+    };
+    let used = used.as_deref().unwrap_or(&[32]);
+    let input = units(ctx, ctx.get(s))?;
+    let mut out = units_for(ctx, n, wide)?;
     if !start {
-        out.extend(ctx, input)?;
+        append_repeated(ctx, &mut out, &input, input_len)?;
     }
-    append_repeated(ctx, &mut out, fill, n - input.len())?;
+    append_repeated(ctx, &mut out, used, n - input_len)?;
     if start {
-        out.extend(ctx, input)?;
+        append_repeated(ctx, &mut out, &input, input_len)?;
     }
-    out.value(ctx)
+    let result = ctx.new_string_from_units(out)?;
+    Ok(ctx.get(result))
 }
 
 fn trim<'s>(op: u16, ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>) -> JsResult<Value> {

@@ -9,8 +9,8 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox,
 use crate::object::*;
 use crate::realm::{NativeFnId, Realm, Runtime, bootstrap_error_message};
 use crate::string::{
-    Chunk, INLINE_LATIN1_CAPACITY, JsString, LONG_ROPE, MAX_ROPE_DEPTH, MAX_STRING_LEN, UnitBuffer,
-    for_each_run, for_each_run_counted, try_for_each_chunk,
+    Chunk, INLINE_LATIN1_CAPACITY, JsString, LONG_ROPE, MAX_ROPE_DEPTH, UnitBuffer, for_each_run,
+    for_each_run_counted, for_each_run_until, max_string_len, try_for_each_chunk,
 };
 use crate::symbol::SymbolDescription;
 use crate::value::*;
@@ -587,8 +587,8 @@ impl<'s> ExecCtx<'_, 's> {
     }
 
     /// Throws what a failed allocation means to scripts: a RangeError for a
-    /// string past [`crate::string::MAX_STRING_LEN`], and the realm's
-    /// out-of-memory error for the rest. It stays out of line, so every
+    /// string longer than [`crate::string::max_string_len`] allows, and the
+    /// realm's out-of-memory error for the rest. It stays out of line, so every
     /// inlined [`Self::allocate`] keeps a single call on its error path.
     #[cold]
     #[inline(never)]
@@ -603,8 +603,8 @@ impl<'s> ExecCtx<'_, 's> {
         }
     }
 
-    /// Throws the RangeError for a string past
-    /// [`crate::string::MAX_STRING_LEN`].
+    /// Throws the RangeError for a string longer than
+    /// [`crate::string::max_string_len`] allows.
     #[cold]
     #[inline(never)]
     pub(crate) fn throw_string_length(&mut self) -> Abrupt {
@@ -818,7 +818,12 @@ impl<'s> ExecCtx<'_, 's> {
         if right.is_empty() {
             return Ok(a);
         }
-        if left.len() as usize + right.len() as usize > MAX_STRING_LEN {
+        // No string is longer than the heap cap could hold flat, as
+        // `max_string_len` says, and this is the only place a rope is made.
+        // It's checked before the shorter side is flattened below, so a join
+        // past the limit throws the RangeError, not out of memory.
+        let wide = left.is_wide() || right.is_wide();
+        if left.len() as usize + right.len() as usize > max_string_len(&self.heap().ledger, wide) {
             return Err(self.throw_string_length());
         }
         // Without this, ropes that share sides, as `s + s` does, could hold
@@ -860,16 +865,6 @@ impl<'s> ExecCtx<'_, 's> {
             let string = if depth > MAX_ROPE_DEPTH {
                 flat_string(runtime, &[a, b], len as usize, is_wide)?
             } else {
-                // A rope's sides can share their units, as in `s + s`, so a
-                // few ropes can stand for far more units than the heap holds.
-                // No string is longer than the heap cap could hold flat, so
-                // code that reads every unit of one does work bounded by the
-                // cap. A flat string is charged for its units, and this is
-                // the only place a rope is made.
-                let unit = if is_wide { size_of::<u16>() } else { 1 };
-                if len as usize * unit > heap.ledger.limit_bytes() {
-                    return Err(AllocError::Limit);
-                }
                 JsString::Rope {
                     left: a,
                     right: b,
@@ -906,6 +901,69 @@ impl<'s> ExecCtx<'_, 's> {
             *runtime.heap.strings.write(id).unwrap() = flat;
             Ok(())
         })
+    }
+
+    /// Whether a unit of `units` is above 0xFF, polling for a stop between
+    /// runs of [`crate::string::POLL_UNITS`].
+    pub(crate) fn has_wide_unit(&mut self, units: &[u16]) -> JsResult<bool> {
+        for (index, run) in units.chunks(crate::string::POLL_UNITS).enumerate() {
+            if index != 0 {
+                self.check_interrupt()?;
+            }
+            if run.iter().any(|&unit| unit > 0xff) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether one of the first `len` units of string `id` is above 0xFF,
+    /// read in place with polls for a stop.
+    pub(crate) fn has_wide_prefix(&mut self, id: StrId, len: usize) -> JsResult<bool> {
+        if !self.heap().string(id).is_wide() {
+            return Ok(false);
+        }
+        let runtime = &mut *self.runtime;
+        let (mut left, mut wide) = (len, false);
+        for_each_run_until(
+            &runtime.heap.strings,
+            &mut runtime.vm.interrupts,
+            id,
+            |run| {
+                let take = run.len().min(left);
+                if let Chunk::Utf16(units) = run {
+                    wide = units[..take].iter().any(|&unit| unit > 0xff);
+                }
+                left -= take;
+                if wide || left == 0 {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            },
+        )
+        .map_err(|error| self.throw_alloc_error(error))?;
+        Ok(wide)
+    }
+
+    /// Throws the RangeError for a string's length if `len` units are more
+    /// than [`max_string_len`] allows a string that is made Latin-1 when
+    /// none of its units is above 0xFF. `wide` says one is known to be, and
+    /// otherwise `gathered`, the units so far, are looked through, but only
+    /// when the length is past what the cap could hold as UTF-16.
+    pub(crate) fn check_gathered_len(
+        &mut self,
+        len: usize,
+        wide: bool,
+        gathered: &[u16],
+    ) -> JsResult<()> {
+        let ledger = &self.heap().ledger;
+        let (narrow_most, wide_most) =
+            (max_string_len(ledger, false), max_string_len(ledger, true));
+        if len > narrow_most || (len > wide_most && (wide || self.has_wide_unit(gathered)?)) {
+            return Err(self.throw_string_length());
+        }
+        Ok(())
     }
 
     /// The bytes the heap cap leaves free, the budget a parse starts from.

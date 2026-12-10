@@ -18,7 +18,7 @@ use crate::ops::property::get_property;
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
-use crate::string::{JsString, MAX_STRING_LEN};
+use crate::string::{JsString, MAX_STRING_LEN, max_string_len};
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
@@ -284,6 +284,11 @@ impl Builder {
             return Err(ctx.throw_string_length());
         }
         if n > self.0.capacity() - self.0.len() {
+            // The string keeps the units as UTF-16, two bytes each. What
+            // fits the charged buffer already fits the cap that way.
+            if n > max_string_len(&ctx.heap().ledger, true).saturating_sub(self.0.len()) {
+                return Err(ctx.throw_string_length());
+            }
             ctx.allocate(|rt| {
                 if exact {
                     self.0.try_reserve_exact(&rt.heap.ledger, n)

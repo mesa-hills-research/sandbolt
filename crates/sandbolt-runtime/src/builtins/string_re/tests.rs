@@ -283,16 +283,19 @@ fn string_iterator_preserves_code_points_and_releases_input() {
     });
 }
 
+/// A result longer than the heap cap could hold throws the RangeError for
+/// its length before anything is allocated.
 #[test]
-fn repeat_and_pad_charge_before_large_allocation() {
+fn repeat_and_pad_refuse_before_large_allocation() {
     let mut rt = engine();
     rt.with_scope(rt.default_realm(), |ctx| {
         let s = ctx.new_string("x").unwrap();
         let n = num(ctx, 128.0 * 1024.0 * 1024.0);
         let baseline = ctx.heap().ledger.used_bytes();
         for name in ["repeat", "padStart", "padEnd"] {
-            assert_eq!(method(ctx, s, name, &[n]), Err(Abrupt::Thrown));
-            assert!(ctx.take_exception().unwrap().1);
+            let result = method(ctx, s, name, &[n]);
+            assert!(!ctx.is_oom());
+            exception_kind(ctx, result, ErrorKind::Range);
         }
         assert!(ctx.heap().ledger.used_bytes() < baseline * 2);
         let empty = ctx.new_string("").unwrap();

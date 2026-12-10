@@ -125,7 +125,7 @@ fn native_bytecode_native_reentry_keeps_arguments_and_mutated_receiver() {
 
 static TOO_LARGE: [u16; 256 * 1024] = [0xe000; 256 * 1024];
 fn too_large(ctx: &mut ExecCtx<'_, '_>, _: Handle<'_>, _: Args<'_>) -> JsResult<Value> {
-    ctx.new_utf16(&TOO_LARGE)?;
+    ctx.charge_bytes(size_of_val(&TOO_LARGE))?;
     Ok(Value::UNDEFINED)
 }
 static OOM_NATIVE: [NativeFn; 1] = [too_large];
@@ -820,7 +820,7 @@ fn scripts_get_a_range_error_past_the_string_length_limit() {
 
 /// However ropes share their sides, no string is longer than the heap cap
 /// could hold flat, so reading every unit of a string costs work bounded by
-/// the cap. Each way of growing one string runs out of memory first.
+/// the cap. A join past that throws the RangeError for a string's length.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn rope_lengths_are_bounded_by_the_heap_cap() {
@@ -830,7 +830,7 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
         ..EngineLimits::default()
     })
     .unwrap();
-    // Each way catches its out-of-memory error and the next goes on.
+    // Each way catches its error and the next goes on.
     engine.set_out_of_memory_stops(false);
     let script = r#"
         const side = 65536;
@@ -871,9 +871,23 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
         .unwrap();
     let lines: Vec<_> = results.lines().collect();
     assert_eq!(lines.len(), 12, "{results}");
+    // Appending short pieces flattens the whole string every 33 joins, with
+    // the copy before it still held, so memory runs out before the limit.
+    let runs_out = [
+        "append",
+        "prepend",
+        "alternate",
+        "appendUnder",
+        "shortSlices",
+    ];
     for line in lines {
         let (way, longest) = line.rsplit_once(' ').unwrap();
-        assert!(way.ends_with("InternalError: out of memory"), "{line}");
+        let error = if runs_out.contains(&way.split_once(' ').unwrap().0) {
+            "InternalError: out of memory"
+        } else {
+            "RangeError: invalid string length"
+        };
+        assert!(way.ends_with(error), "{line}");
         let bound = if way.contains("Wide") || way.starts_with("mixed") {
             heap_bytes / 2
         } else {
@@ -881,7 +895,58 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
         };
         assert!(longest.parse::<usize>().unwrap() <= bound, "{line}");
     }
-    assert_eq!(engine.out_of_memory_count(), 12);
+    assert_eq!(engine.out_of_memory_count(), runs_out.len() as u64);
+}
+
+/// Repeating, padding and joining throw the RangeError for a string longer
+/// than the heap cap could hold flat, at a byte a unit, or two when a unit
+/// is above 0xFF, wherever in the string it is, before they copy their
+/// inputs. A Latin-1 string past half the cap still fits, also while they
+/// poll for a stop.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn string_builders_throw_a_range_error_past_the_cap() {
+    let heap_bytes = 8 << 20;
+    let mut engine = crate::api::JsEngine::new(EngineLimits {
+        heap_bytes,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+    // An out-of-memory error would be caught and shown too.
+    engine.set_out_of_memory_stops(false);
+    engine.set_interrupt_handler(Some(Box::new(|| false)));
+    let script = format!(
+        r#"
+        const cap = {heap_bytes}, mib = 'x'.repeat(1 << 20), wide = '\u0100'.repeat(1 << 19);
+        const tries = [
+            () => 'x'.repeat(cap + 1),
+            () => '\u0100'.repeat(cap / 2 + 1),
+            () => 'x'.padEnd(cap + 1),
+            () => 'x'.padStart(cap / 2 + 1, '\u0100'),
+            () => '\u0100'.padEnd(cap / 2 + 1),
+            () => mib.concat(mib, mib, mib, mib, mib, mib, mib, mib),
+            () => wide.concat(wide, wide, wide, wide, wide, wide, wide, wide),
+            () => mib + mib + mib + mib + mib + mib + mib + mib + mib,
+            () => {{ const half = 'x'.repeat(cap / 2); return ['x', half + half].join(''); }},
+            () => ['\u0100', 'x'.repeat(cap / 2)].join(''),
+            () => {{ const column = 'x'.repeat(cap / 2); return column.repeat(3); }},
+            () => {{ const column = 'x'.repeat(cap / 2); return column.padEnd(cap + 1); }},
+            () => {{ const column = 'x'.repeat(cap / 2); return '\u0100'.padEnd(cap / 2 + 1, column); }},
+            () => 'x'.repeat(cap * 5 / 8).length,
+            () => 'x'.padStart(cap * 5 / 8).length,
+        ];
+        tries.map(f => {{ try {{ return String(f()); }} catch (e) {{ return String(e); }} }}).join('\n');
+    "#
+    );
+    let results = engine
+        .eval_to_string(&script, crate::api::EvalOptions::default())
+        .unwrap();
+    let too_long = "RangeError: invalid string length";
+    let fits = (heap_bytes * 5 / 8).to_string();
+    let mut expected = vec![too_long; 13];
+    expected.extend([fits.as_str(), fits.as_str()]);
+    assert_eq!(results.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(engine.out_of_memory_count(), 0);
 }
 
 /// Strings compare and hash by their units, however ropes split them into
