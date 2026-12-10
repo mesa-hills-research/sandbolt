@@ -7,10 +7,17 @@
 //! network or OS globals by default.
 //!
 //! ```
-//! use sandbolt::{Engine, EngineError, HostData, Source};
+//! use sandbolt::{ClassBuilder, Engine, EngineError, HostData, Source};
 //!
 //! struct Counter(i32);
-//! impl HostData for Counter {}
+//! impl HostData for Counter {
+//!     fn class(class: &mut ClassBuilder<Self>) {
+//!         class.method("increment", |this: &mut Counter| {
+//!             this.0 += 1;
+//!             this.0
+//!         });
+//!     }
+//! }
 //!
 //! fn main() -> Result<(), EngineError> {
 //!     let mut engine = Engine::builder()
@@ -20,14 +27,7 @@
 //!
 //!     engine.define_function("twice", |n: f64| 2.0 * n)?;
 //!     engine.scope(|scope| {
-//!         let counter = scope.new_host_object(None, Counter(0))?;
-//!         let increment = scope.new_raw_function("increment", 0, |scope, call| {
-//!             let counter = scope.host_data_mut::<Counter>(call.this)?;
-//!             counter.0 += 1;
-//!             let count = counter.0;
-//!             scope.number(f64::from(count))
-//!         })?;
-//!         scope.define_method(counter, "increment", increment)?;
+//!         let counter = scope.new_host_object(Counter(0))?;
 //!         scope.define_global("counter", counter)
 //!     })?;
 //!
@@ -122,7 +122,7 @@
 //! impl HostData for Counter {}
 //! let mut engine = Engine::new().unwrap();
 //! engine.scope(|scope| {
-//!     let object = scope.new_host_object(None, Counter(0))?;
+//!     let object = scope.new_host_object(Counter(0))?;
 //!     let function = scope.new_raw_function("f", 0, |scope, _| scope.undefined())?;
 //!     let counter = scope.host_data_mut::<Counter>(object)?;
 //!     scope.call(function, object, &[])?;
@@ -149,6 +149,7 @@
 //! |---|---|
 //! | Convert between Rust and JavaScript values | [`Scope::to_js`], [`Scope::from_js`], [`Scope::arg`], and [`IntoJs`] and [`FromJs`] for your own types |
 //! | Expose a Rust function to scripts | [`Engine::define_function`], [`Scope::new_function`], or [`Scope::new_raw_function`] for handles and `this` |
+//! | Expose a Rust type with methods | [`HostData::class`] with a [`ClassBuilder`], [`Scope::new_host_object`], [`Scope::class`] |
 //! | Handle a script's throw in Rust | [`Scope::catch`], [`Scope::throw_error`] |
 //! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`] and [`IntoArgs`] |
 //! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
@@ -248,10 +249,10 @@ pub use sandbolt_runtime::embed::LocaleError;
 pub use sandbolt_runtime::embed::SystemClock;
 #[doc(inline)]
 pub use sandbolt_runtime::embed::{
-    Args, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception, FixedClock,
-    Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostData, HostFunction,
-    HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey, JsError, JsResult, Kept, ModuleExports,
-    ModuleLoader, ModuleRequest, Persistent, PromiseFuture, PromiseResolver, PromiseState,
-    PropertyDescriptor, ResolvedModule, Scope, Script, Source, Stored, SyntheticModule,
-    TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
+    Args, ClassBuilder, Clock, Code, ConsoleLevel, Engine, EngineBuilder, EngineError, Exception,
+    FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostConstructor,
+    HostData, HostFunction, HostMethod, HostReturn, InterruptHandle, IntoArgs, IntoJs, IntoKey,
+    JsError, JsResult, Kept, ModuleExports, ModuleLoader, ModuleRequest, Persistent, PromiseFuture,
+    PromiseResolver, PromiseState, PropertyDescriptor, ResolvedModule, Scope, Script, Source,
+    Stored, SyntheticModule, TimeZoneError, Tracer, TypedArrayElement, TypedArrayKind, ValueType,
 };

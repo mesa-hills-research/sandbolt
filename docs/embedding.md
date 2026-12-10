@@ -153,6 +153,40 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Host objects
+
+A Rust type becomes a JavaScript class through `HostData::class`. Its methods take the object's data as `&mut T` or `&T`, then plain Rust values, and every object of the type shares them.
+
+```rust
+use sandbolt::{ClassBuilder, Engine, EngineError, HostData};
+
+struct Counter(i32);
+
+impl HostData for Counter {
+    fn class(class: &mut ClassBuilder<Self>) {
+        class.constructor(|start: i32| Counter(start));
+        class.method("add", |this: &mut Counter, by: i32| {
+            this.0 += by;
+            this.0
+        });
+        class.getter("value", |this: &Counter| this.0);
+    }
+}
+
+fn main() -> Result<(), EngineError> {
+    let mut engine = Engine::new()?;
+    engine.scope(|scope| {
+        let counter = scope.new_host_object(Counter(0))?;
+        scope.define_global("counter", counter)?;
+        let class = scope.class::<Counter>()?;
+        scope.define_global("Counter", class)
+    })?;
+    let value: i32 = engine.eval("counter.add(2); new Counter(40).add(counter.value)")?;
+    assert_eq!(value, 42);
+    Ok(())
+}
+```
+
 ## Calling JavaScript from Rust
 
 `Engine::call` calls a global function with a tuple of Rust arguments and reads the result as a Rust type.

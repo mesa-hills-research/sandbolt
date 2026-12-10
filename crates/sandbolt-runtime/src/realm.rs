@@ -156,6 +156,9 @@ macro_rules! intrinsics {
             /// [`crate::builtins::family::Intrinsic`]. It stays empty until the
             /// first family is created and grows to cover the families created since.
             pub(crate) lazy: TrackedVec<Value>,
+            /// The prototype and constructor of each host data type that
+            /// has made an object or class here.
+            pub(crate) host_classes: TrackedVec<crate::host::HostClass>,
         }
 
         impl Trace for Realm {
@@ -196,6 +199,9 @@ macro_rules! intrinsics {
                 }
                 for value in self.lazy.iter() {
                     value.trace(tracer);
+                }
+                for class in self.host_classes.iter() {
+                    class.trace(tracer);
                 }
             }
         }
@@ -296,6 +302,7 @@ macro_rules! intrinsics {
                 intl_legacy: None,
                 uri_error: None,
                 lazy: TrackedVec::new(),
+                host_classes: TrackedVec::new(),
             });
             let prev_building = heap.building_shapes;
             heap.building_shapes = true;

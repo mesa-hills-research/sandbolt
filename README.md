@@ -11,7 +11,7 @@ Sandbolt is an embeddable JavaScript engine in pure Rust from Mesa Hills Researc
 - Passes 53,792 of 53,795 [Test262](https://github.com/tc39/test262/tree/2e58f87) files with Intl. [V8's four suites](crates/sandbolt/tests/v8_conformance/README.md) have zero unexpected results, and 549,149 [ICU cases](crates/sandbolt-intl/README.md#icu-conformance) have zero unexpected differences.
 - Intl (ECMA-402) and Temporal are on by default across six `intl-*` feature flags, with build-time [locale subsetting](crates/sandbolt-intl/README.md#locale-subsets).
 - Scripts run in a sandbox with no OS globals, an exact heap cap charged before allocation, a stack budget, and cross-thread interrupts JavaScript cannot catch.
-- The typed [host API](https://docs.rs/sandbolt) provides scoped handles, `IntoJs` and `FromJs` conversions, traced `HostData`, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
+- The typed [host API](https://docs.rs/sandbolt) turns Rust closures into JavaScript functions and Rust types into classes, and provides scoped handles, `IntoJs` and `FromJs` conversions, borrowed `ArrayBuffer` bytes, and Rust futures for promises.
 
 ## Add to a project
 

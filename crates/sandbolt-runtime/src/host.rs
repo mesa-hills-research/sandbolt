@@ -123,6 +123,36 @@ pub trait HostData: Send + 'static {
     fn trace(&self, tracer: &Tracer<'_>) {
         let _ = tracer;
     }
+
+    /// Describes the type to scripts: its name, the methods and accessors
+    /// its objects share, and how `new` makes one. A realm asks once, the
+    /// first time it makes an object of the type with
+    /// [`Scope::new_host_object`] or its class with [`Scope::class`]. The
+    /// default describes a class with no members and no constructor.
+    ///
+    /// [`Scope::new_host_object`]: crate::embed::Scope::new_host_object
+    /// [`Scope::class`]: crate::embed::Scope::class
+    fn class(class: &mut crate::embed::ClassBuilder<Self>)
+    where
+        Self: Sized,
+    {
+        let _ = class;
+    }
+}
+
+/// A host data type's class in one realm.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostClass {
+    pub(crate) type_id: std::any::TypeId,
+    pub(crate) prototype: ObjId,
+    pub(crate) constructor: ObjId,
+}
+
+impl Trace for HostClass {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.prototype.trace(tracer);
+        self.constructor.trace(tracer);
+    }
 }
 
 /// A JavaScript value kept in host data. Make it with [`Scope::store`] and

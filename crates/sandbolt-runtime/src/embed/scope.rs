@@ -386,15 +386,6 @@ impl<'s> Scope<'s> {
             .map_err(JsError)
     }
 
-    /// Makes an object with the given prototype and Rust data.
-    pub fn new_host_object<T: HostData>(
-        &mut self,
-        prototype: Option<Handle<'s>>,
-        data: T,
-    ) -> JsResult<Handle<'s>> {
-        self.0.new_host_object(prototype, data).map_err(JsError)
-    }
-
     /// Makes an instance in a host constructor. It uses `new.target.prototype`
     /// when that is an object, or the constructor's original prototype.
     pub fn new_instance<T: HostData>(

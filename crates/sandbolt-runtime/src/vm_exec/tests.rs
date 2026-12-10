@@ -3489,7 +3489,7 @@ fn collections_after_arming(
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
             let arm = scope.new_raw_function("arm", 0, {
                 let (traced, at, armed) = (traced.clone(), at.clone(), armed.clone());
@@ -3607,7 +3607,7 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
             // Asks for a stop during the collection at the next allocation.
             let arm = scope.new_raw_function("arm", 0, move |scope, _| {

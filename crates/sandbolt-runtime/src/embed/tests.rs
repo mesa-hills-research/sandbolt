@@ -1645,6 +1645,155 @@ fn a_panic_in_a_typed_function_resumes_in_the_host() {
     );
 }
 
+static ACCOUNT_CLASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Account {
+    balance: i64,
+    owner: String,
+}
+
+impl HostData for Account {
+    fn class(class: &mut ClassBuilder<Self>) {
+        ACCOUNT_CLASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        class.name("Ledger");
+        class.constructor(|owner: String, opening: Option<i64>| {
+            if owner.is_empty() {
+                return Err("an account needs an owner");
+            }
+            Ok(Account {
+                balance: opening.unwrap_or(0),
+                owner,
+            })
+        });
+        class.method("deposit", |this: &mut Account, amount: i64| {
+            this.balance += amount;
+            this.balance
+        });
+        class.method("describe", |this: &Account| {
+            format!("{}: {}", this.owner, this.balance)
+        });
+        class.getter("balance", |this: &Account| this.balance);
+        class.getter("owner", |this: &Account| this.owner.clone());
+        class.setter("owner", |this: &mut Account, owner: String| {
+            if owner.is_empty() {
+                return Err("an account needs an owner");
+            }
+            this.owner = owner;
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn a_host_class_shares_its_methods_and_makes_objects_with_new() {
+    let mut engine = Engine::new().unwrap();
+    let before = ACCOUNT_CLASSES.load(std::sync::atomic::Ordering::Relaxed);
+    engine
+        .scope(|scope| {
+            let first = scope.new_host_object(Account {
+                balance: 5,
+                owner: "ada".into(),
+            })?;
+            scope.define_global("first", first)?;
+            let class = scope.class::<Account>()?;
+            scope.define_global("Ledger", class)
+        })
+        .unwrap();
+    engine.collect_garbage();
+    let read = |engine: &mut Engine, source: &str| engine.eval_to_string(source).unwrap();
+    assert_eq!(read(&mut engine, "first.deposit(10)"), "15");
+    assert_eq!(read(&mut engine, "first.describe()"), "ada: 15");
+    let made = "const made = new Ledger('grace', 7); made.deposit(1); made.describe()";
+    assert_eq!(read(&mut engine, made), "grace: 8");
+    assert_eq!(read(&mut engine, "new Ledger('lin').balance"), "0");
+    let shared = "Object.getPrototypeOf(first) === Ledger.prototype && \
+                  first.deposit === made.deposit && first.constructor === Ledger && \
+                  made instanceof Ledger";
+    assert_eq!(read(&mut engine, shared), "true");
+    let shape = "[Ledger.name, Ledger.length, Ledger.prototype.deposit.length, \
+                  Ledger.prototype.describe.length, \
+                  Object.keys(Ledger.prototype).length].join()";
+    assert_eq!(read(&mut engine, shape), "Ledger,2,1,0,0");
+    assert_eq!(
+        read(&mut engine, "first.owner = 'bo'; first.describe()"),
+        "bo: 15"
+    );
+    let refused = "try { first.owner = '' } catch (e) { e.message }";
+    assert_eq!(read(&mut engine, refused), "an account needs an owner");
+    let refused = "try { new Ledger('') } catch (e) { `${e.name}: ${e.message}` }";
+    assert_eq!(
+        read(&mut engine, refused),
+        "Error: an account needs an owner"
+    );
+    let plain = "try { Ledger('x') } catch (e) { `${e.name}: ${e.message}` }";
+    assert_eq!(
+        read(&mut engine, plain),
+        "TypeError: class constructor Ledger can't be called without 'new'"
+    );
+    let stranger = "try { Ledger.prototype.deposit.call({}, 1) } catch (e) { e.message }";
+    assert_eq!(
+        read(&mut engine, stranger),
+        "Ledger.prototype.deposit called on an object that isn't a Ledger"
+    );
+    let getter = "try { Object.getOwnPropertyDescriptor(Ledger.prototype, 'balance').get.call(1) } \
+                  catch (e) { e.message }";
+    assert_eq!(
+        read(&mut engine, getter),
+        "Ledger.prototype.balance called on an object that isn't a Ledger"
+    );
+    let subclass = "class Savings extends Ledger { interest() { return this.deposit(1) } } \
+                    const saved = new Savings('kim', 9); \
+                    [saved.interest(), saved instanceof Savings, saved instanceof Ledger].join()";
+    assert_eq!(read(&mut engine, subclass), "10,true,true");
+    assert_eq!(
+        ACCOUNT_CLASSES.load(std::sync::atomic::Ordering::Relaxed),
+        before + 1,
+        "the realm builds the class once"
+    );
+}
+
+#[test]
+fn a_type_without_a_class_gets_a_bare_prototype() {
+    struct Plain;
+    impl HostData for Plain {}
+    struct Generic<T>(T);
+    impl<T: Send + 'static> HostData for Generic<T> {}
+
+    let mut engine = Engine::new().unwrap();
+    engine
+        .scope(|scope| {
+            let plain = scope.new_host_object(Plain)?;
+            scope.define_global("plain", plain)?;
+            let class = scope.class::<Plain>()?;
+            scope.define_global("Plain", class)?;
+            let generic = scope.class::<Generic<u8>>()?;
+            scope.define_global("Generic", generic)?;
+            let null = scope.null()?;
+            let bare = scope.new_host_object_with_prototype(null, Plain)?;
+            scope.define_global("bare", bare)?;
+            let proto = scope.new_object()?;
+            scope.set(proto, "tag", "custom")?;
+            let custom = scope.new_host_object_with_prototype(proto, Plain)?;
+            scope.define_global("custom", custom)?;
+            let number = scope.to_js(1)?;
+            let refused = scope.new_host_object_with_prototype(number, Plain);
+            assert!(scope.catch(refused)?.is_err());
+            Ok(())
+        })
+        .unwrap();
+    let read = |engine: &mut Engine, source: &str| engine.eval_to_string(source).unwrap();
+    assert_eq!(read(&mut engine, "plain instanceof Plain"), "true");
+    assert_eq!(read(&mut engine, "String(plain)"), "[object Object]");
+    assert_eq!(read(&mut engine, "Generic.name"), "Generic");
+    let construct = "try { new Plain() } catch (e) { `${e.name}: ${e.message}` }";
+    assert_eq!(
+        read(&mut engine, construct),
+        "TypeError: Plain has no constructor"
+    );
+    assert_eq!(read(&mut engine, "Object.getPrototypeOf(bare)"), "null");
+    assert_eq!(read(&mut engine, "custom.tag"), "custom");
+}
+
 #[test]
 fn catch_hands_back_a_thrown_value_and_passes_a_stop() {
     let mut engine = Engine::new().unwrap();

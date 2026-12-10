@@ -2,6 +2,7 @@
 
 mod buffers;
 mod call;
+mod class;
 mod clock;
 mod console;
 mod engine;
@@ -18,6 +19,7 @@ mod value;
 
 pub use buffers::{TypedArrayElement, TypedArrayKind};
 pub use call::IntoArgs;
+pub use class::{ClassBuilder, HostConstructor, HostMethod};
 pub(crate) use clock::StdClock;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use clock::SystemClock;
