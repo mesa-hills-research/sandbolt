@@ -12,6 +12,23 @@ mod sealed {
 
     pub trait Args<'s> {
         fn handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>>;
+
+        /// Whether every argument converts with one of Sandbolt's own
+        /// conversions, which the engine runs as its own code.
+        fn own(_: Token) -> bool
+        where
+            Self: Sized,
+        {
+            true
+        }
+
+        /// The handles, converted as the engine's own code.
+        fn raw_handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>>
+        where
+            Self: Sized,
+        {
+            self.handles(scope, token)
+        }
     }
 
     impl<'s> Args<'s> for () {
@@ -51,6 +68,16 @@ mod sealed {
                 fn handles(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
                     let ($($arg,)+) = self;
                     Ok(vec![$($arg.into_js(scope)?),+])
+                }
+
+                fn own(token: Token) -> bool {
+                    true $(&& <$arg as IntoJs<'s>>::own(token))+
+                }
+
+                #[allow(non_snake_case)]
+                fn raw_handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>> {
+                    let ($($arg,)+) = self;
+                    Ok(vec![$(IntoJs::raw($arg, scope, token)?),+])
                 }
             }
         )+};
@@ -153,10 +180,22 @@ impl Engine {
                 }
                 // A host type's conversions are host code.
                 let args = args.take().expect("arguments convert once");
-                let args = scope.host_call(|scope| scope.args(args))??;
+                // Sandbolt's own conversions are engine code, and a host's
+                // convert the whole pack in one host call.
+                let args = if args_own(&args) {
+                    sealed::Args::raw_handles(args, scope, sealed::Token(()))?
+                } else {
+                    scope.host_call(|scope| scope.args(args))??
+                };
                 scope.call(function, (), args)
             },
-            |scope, value| scope.from_js(value),
+            |scope, value| scope.dispatch_from_js(value),
         )
     }
+}
+
+/// Whether every argument in `args` converts with Sandbolt's own
+/// conversions.
+fn args_own<'s, A: IntoArgs<'s>>(_: &A) -> bool {
+    A::own(sealed::Token(()))
 }

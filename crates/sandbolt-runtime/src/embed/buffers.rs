@@ -632,19 +632,38 @@ impl<'s> Scope<'s> {
 /// handles. [`Scope::new_array_from`] makes an array of handles.
 impl<'s, T: for<'a> IntoJs<'a>> IntoJs<'s> for Vec<T> {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        let array = scope.new_array()?;
-        for (index, element) in self.into_iter().enumerate() {
-            let index = array_index(scope, index)?;
-            if index % POLL_EVERY as u32 == POLL_EVERY as u32 - 1 {
-                scope.check_interrupt()?;
-            }
-            scope.with_scope([array], |scope, [array]| {
-                let element = element.into_js(scope)?;
-                scope.define_property(array, index, element_descriptor(element))
-            })?;
-        }
-        Ok(array)
+        vec_into_js(self, scope, |element, scope| element.into_js(scope))
     }
+
+    fn own(token: Token) -> bool {
+        <T as IntoJs<'s>>::own(token)
+    }
+
+    fn raw(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>> {
+        vec_into_js(self, scope, |element, scope| {
+            IntoJs::raw(element, scope, token)
+        })
+    }
+}
+
+/// A new array of `elements`, each converted with `convert`.
+fn vec_into_js<'s, T>(
+    elements: Vec<T>,
+    scope: &mut Scope<'s>,
+    convert: impl for<'a> Fn(T, &mut Scope<'a>) -> JsResult<Handle<'a>>,
+) -> JsResult<Handle<'s>> {
+    let array = scope.new_array()?;
+    for (index, element) in elements.into_iter().enumerate() {
+        let index = array_index(scope, index)?;
+        if index % POLL_EVERY as u32 == POLL_EVERY as u32 - 1 {
+            scope.check_interrupt()?;
+        }
+        scope.with_scope([array], |scope, [array]| {
+            let element = convert(element, scope)?;
+            scope.define_property(array, index, element_descriptor(element))
+        })?;
+    }
+    Ok(array)
 }
 
 /// `index` as an array index, or a RangeError past the last one.
@@ -675,6 +694,27 @@ fn element_descriptor(value: Handle<'_>) -> PropertyDescriptor<'_> {
 /// [`Scope::get`].
 impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        vec_from_js(scope, value, |scope, element| T::from_js(scope, element))
+    }
+
+    fn own(token: Token) -> bool {
+        <T as FromJs<'s>>::own(token)
+    }
+
+    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, token: Token) -> JsResult<Self> {
+        vec_from_js(scope, value, |scope, element| {
+            <T as FromJs<'_>>::raw(scope, element, token)
+        })
+    }
+}
+
+/// The elements of the array `value`, each read with `convert`.
+fn vec_from_js<'s, T>(
+    scope: &mut Scope<'s>,
+    value: Handle<'s>,
+    convert: impl for<'a> Fn(&mut Scope<'a>, Handle<'a>) -> JsResult<T>,
+) -> JsResult<Vec<T>> {
+    {
         if !scope.is_array(value)? {
             return Err(scope.expected("an array", value));
         }
@@ -696,7 +736,7 @@ impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
                     Ok(index) => scope.get(array, index)?,
                     Err(_) => scope.get(array, index.to_string())?,
                 };
-                T::from_js(scope, element)
+                convert(scope, element)
             });
             elements.push(element?);
         }

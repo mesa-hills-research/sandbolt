@@ -2,10 +2,10 @@ use crate::host::{HostCall, HostData, Stored};
 use crate::ledger::HeapCharge as Charge;
 use crate::object::ErrorKind;
 use crate::ops::convert;
-use crate::root::{ExecCtx, Handle, Persistent, RootScope};
+use crate::root::{Args, ExecCtx, Handle, Persistent, RootScope};
 use crate::value::{Abrupt, Value, ValueKind};
 
-use super::value::IntoJs;
+use super::value::{FromJs, IntoJs};
 
 /// An error while working with values in a [`Scope`]. A throw leaves a
 /// JavaScript value that the host can take with [`Scope::catch`].
@@ -447,7 +447,33 @@ impl<'s> Scope<'s> {
     /// gate to resume, and the call stops.
     pub(crate) fn host_call<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> JsResult<R> {
         let ran = crate::panics::host(|| run(self));
+        self.keep(ran)
+    }
+
+    /// What host code that ran under [`crate::panics::host`] returned: its
+    /// value, or the interrupted error with its panic kept for the gate.
+    pub(crate) fn keep<R>(&mut self, ran: std::thread::Result<R>) -> JsResult<R> {
         self.0.runtime.vm.interrupts.keep(ran).map_err(JsError)
+    }
+
+    /// Reads `value` as `T` for engine code: with one of Sandbolt's own
+    /// conversions as engine code, and with a host's in one host call.
+    pub(crate) fn dispatch_from_js<T: FromJs<'s>>(&mut self, value: Handle<'s>) -> JsResult<T> {
+        if T::own(Token(())) {
+            T::raw(self, value, Token(()))
+        } else {
+            self.host_call(|scope| T::from_js(scope, value))?
+        }
+    }
+
+    /// Argument `index` of a host call, read with one of Sandbolt's own
+    /// conversions as engine code.
+    pub(crate) fn arg_raw<T: FromJs<'s>>(&mut self, args: Args<'s>, index: usize) -> JsResult<T> {
+        let value = match args.get(index) {
+            Some(value) => value,
+            None => self.undefined()?,
+        };
+        T::raw(self, value, Token(()))
     }
 
     /// Counts bytes that the host owns toward the engine's heap cap.

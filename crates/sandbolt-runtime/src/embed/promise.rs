@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 
+use crate::api::ReadBy;
 use crate::builtins::family;
 use crate::builtins::promise_json_extras::new_promise_capability;
 use crate::object::ObjectData;
@@ -513,6 +514,8 @@ pub struct PromiseFuture<'e, T, F = for<'s> fn(&mut Scope<'s>, Handle<'s>) -> Js
     engine: &'e mut Engine,
     promise: Persistent,
     read: Option<F>,
+    /// Whether the reader is the host's or the engine's.
+    by: ReadBy,
     value: PhantomData<fn() -> T>,
 }
 
@@ -563,10 +566,11 @@ where
         // The value stays in this frame if the poll fails after reading it,
         // so the engine never drops a host value.
         let mut out = None;
-        let polled =
-            this.engine
-                .0
-                .poll_promise(&mut this.promise, cx.waker(), &mut this.read, &mut out);
+        let (read, by) = (&mut this.read, this.by);
+        let polled = this
+            .engine
+            .0
+            .poll_promise(&mut this.promise, cx.waker(), read, &mut out, by);
         polled.map(|done| done.map(|()| out.take().expect("the reader's result")))
     }
 }
@@ -698,7 +702,13 @@ impl Engine {
         &mut self,
         promise: Persistent,
     ) -> PromiseFuture<'_, T> {
-        self.await_promise_with(promise, read_as::<T>)
+        PromiseFuture {
+            engine: self,
+            promise,
+            read: Some(read_as::<T>),
+            by: ReadBy::Engine,
+            value: PhantomData,
+        }
     }
 
     /// Returns a future that drives the engine until `promise` settles and
@@ -728,12 +738,14 @@ impl Engine {
             engine: self,
             promise,
             read: Some(read),
+            by: ReadBy::Host,
             value: PhantomData,
         }
     }
 }
 
-/// Reads a value as `T`, the reader of [`Engine::await_promise`].
+/// Reads a value as `T`, the reader of [`Engine::await_promise`], with
+/// Sandbolt's own conversion as engine code and a host's as a host call.
 fn read_as<'s, T: for<'a> FromJs<'a>>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<T> {
-    scope.from_js(value)
+    scope.dispatch_from_js(value)
 }

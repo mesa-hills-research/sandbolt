@@ -559,30 +559,42 @@ impl HostFn for Unset {
 pub(crate) struct BoxedFn {
     run: BoxedRun,
     bytes: usize,
+    /// Whether the engine runs it as its own code, which makes its own host
+    /// calls, rather than as one host call.
+    engine: bool,
 }
 
 type BoxedRun =
     Box<dyn for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>> + Send + Sync>;
 
 impl BoxedFn {
-    /// `run` in a box, owning its size and `held` more bytes it holds.
+    /// `run` in a box, owning its size and `held` more bytes it holds. The
+    /// engine runs it as its own code with `engine`, and as one host call
+    /// without.
     pub(crate) fn new(
         run: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>
         + Send
         + Sync
         + 'static,
         held: usize,
+        engine: bool,
     ) -> Self {
         let bytes = size_of_val(&run).saturating_add(held);
         Self {
             run: Box::new(run),
             bytes,
+            engine,
         }
     }
 
     /// The heap bytes the box owns.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Whether the engine runs it as its own code.
+    pub(crate) fn engine(&self) -> bool {
+        self.engine
     }
 
     pub(crate) fn call<'s>(
@@ -869,20 +881,37 @@ impl<'s> Scope<'s> {
         prototype: Option<Handle<'s>>,
         f: BoxedFn,
     ) -> ScopedResult<Handle<'s>> {
-        let owned = f.bytes();
+        let (owned, engine) = (f.bytes(), f.engine());
         let callback = &mut Some(f);
         let made = match prototype {
             Some(prototype) => self
                 .0
-                .host_constructor(name, length, prototype, callback, owned),
+                .host_constructor(name, length, prototype, callback, owned, engine),
             None => {
                 let none = &mut None::<NoData>;
                 let made = self
                     .0
-                    .host_function(name, length, None, none, callback, owned, false);
+                    .host_function(name, length, None, none, callback, owned, engine);
                 made.inspect(|&function| self.0.install_callback(function, callback))
             }
         };
+        made.map_err(ScopedError)
+    }
+
+    /// The instance a host constructor makes, with `data` going in last. If
+    /// the instance can't be made, the data, the host's, drops as a host
+    /// call.
+    pub(crate) fn new_instance_last<T: HostData>(
+        &mut self,
+        call: &HostCall<'s>,
+        data: T,
+    ) -> ScopedResult<Handle<'s>> {
+        let mut data = Some(data);
+        let made = self.0.new_instance_from(call, &mut data);
+        if let Some(data) = data.take() {
+            let dropped = crate::panics::host(move || drop(data));
+            self.keep(dropped)?;
+        }
         made.map_err(ScopedError)
     }
 
@@ -899,7 +928,7 @@ impl<'s> Scope<'s> {
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
         self.0
-            .host_constructor(name, length, prototype, &mut Some(ScopedFn(f)), 0)
+            .host_constructor(name, length, prototype, &mut Some(ScopedFn(f)), 0, false)
             .map_err(ScopedError)
     }
 }
@@ -964,7 +993,7 @@ impl<'s> ExecCtx<'_, 's> {
         + Sync
         + 'static,
     ) -> JsResult<Handle<'s>> {
-        self.host_constructor(name, length, prototype, &mut Some(InternalFn(f)), 0)
+        self.host_constructor(name, length, prototype, &mut Some(InternalFn(f)), 0, false)
     }
 
     fn host_constructor(
@@ -974,10 +1003,11 @@ impl<'s> ExecCtx<'_, 's> {
         prototype: Handle<'s>,
         callback: &mut Option<impl HostFn>,
         owned: usize,
+        engine: bool,
     ) -> JsResult<Handle<'s>> {
         let none = &mut None::<NoData>;
         let constructor =
-            self.host_function(name, length, Some(prototype), none, callback, owned, false)?;
+            self.host_function(name, length, Some(prototype), none, callback, owned, engine)?;
         // The prototype may be a proxy whose trap sees the constructor, so
         // the callback is in place before anything outside can reach it.
         self.install_callback(constructor, callback);
@@ -1092,7 +1122,7 @@ impl<'s> ExecCtx<'_, 's> {
         data: T,
     ) -> JsResult<Handle<'s>> {
         let proto = proto.map(|proto| self.object_id(proto)).transpose()?;
-        self.host_object(proto, data)
+        self.host_object(proto, &mut Some(data))
     }
 
     /// The instance a host constructor makes, carrying `data`. Its prototype
@@ -1104,6 +1134,17 @@ impl<'s> ExecCtx<'_, 's> {
         &mut self,
         call: &HostCall<'s>,
         data: T,
+    ) -> JsResult<Handle<'s>> {
+        self.new_instance_from(call, &mut Some(data))
+    }
+
+    /// The instance [`Self::new_instance`] makes, with the data taken from
+    /// `data` as the last step, so an instance that can't be made leaves it
+    /// with whoever passed it.
+    pub(crate) fn new_instance_from<T: HostData>(
+        &mut self,
+        call: &HostCall<'s>,
+        data: &mut Option<T>,
     ) -> JsResult<Handle<'s>> {
         let from_target = match call.new_target {
             Some(new_target) => {
@@ -1124,15 +1165,21 @@ impl<'s> ExecCtx<'_, 's> {
         self.host_object(Some(proto), data)
     }
 
-    /// `proto` must be rooted.
-    fn host_object<T: HostData>(&mut self, proto: Option<ObjId>, data: T) -> JsResult<Handle<'s>> {
-        let mut pending = Some(data);
+    /// An object with the data taken from `data` as the last step, so an
+    /// object that can't be made leaves it with whoever passed it. `proto`
+    /// must be rooted.
+    fn host_object<T: HostData>(
+        &mut self,
+        proto: Option<ObjId>,
+        data: &mut Option<T>,
+    ) -> JsResult<Handle<'s>> {
+        // The root comes first, so nothing after the data moves in can fail.
+        let root = self.mut_root(Value::UNDEFINED)?;
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
             let shape = heap.empty_shape(proto)?;
             heap.objects.try_reserve_slot(&heap.ledger)?;
-            // The data goes in last, so nothing after it can fail and drop it.
-            let data = HostBox::place(&heap.ledger, &mut pending)?;
+            let data = HostBox::place(&heap.ledger, data)?;
             Ok(heap.objects.insert_reserved(JsObject::new(
                 shape,
                 PropSlots::new(),
@@ -1140,7 +1187,8 @@ impl<'s> ExecCtx<'_, 's> {
                 ObjectKind::Embedder(data),
             )))
         })?;
-        self.root(Value::object(id))
+        self.set(&root, Value::object(id));
+        Ok(root.handle())
     }
 
     pub(crate) fn try_host_data<T: HostData>(&self, object: Handle<'s>) -> Option<&T> {

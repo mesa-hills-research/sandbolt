@@ -1239,3 +1239,75 @@ fn a_host_drop_panic_resumes_first_when_the_engine_faults_right_after() {
     assert_eq!(drops.load(Relaxed), 1);
     assert_eq!(engine.run("1"), Err(internal(PanicPoint::CellCharge)));
 }
+
+#[test]
+fn sandbolts_own_conversions_are_engine_code() {
+    // A typed read.
+    let mut engine = Engine::new().unwrap();
+    panic_at(Some(PanicPoint::Conversion));
+    let read = engine.eval::<String>("'x'");
+    assert_eq!(read, Err(internal(PanicPoint::Conversion)));
+
+    // A typed host function's argument.
+    let mut engine = Engine::new().unwrap();
+    engine
+        .define_function("length", |text: String| text.len() as f64)
+        .unwrap();
+    panic_at(Some(PanicPoint::Conversion));
+    let called = engine.eval::<f64>("length('abc')");
+    assert_eq!(called, Err(internal(PanicPoint::Conversion)));
+
+    // Engine::call's argument pack.
+    let mut engine = Engine::new().unwrap();
+    engine.run("function id(x) { return x }").unwrap();
+    panic_at(Some(PanicPoint::Conversion));
+    let called = engine.call::<String>("id", ("abc",));
+    assert_eq!(called, Err(internal(PanicPoint::Conversion)));
+}
+
+/// A host's type whose conversion throws.
+struct Refused;
+
+impl<'s> IntoJs<'s> for Refused {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        Err(scope.throw_error("refused"))
+    }
+}
+
+/// A host's type that converts to `undefined` and whose drop panics.
+struct LastBomb(Arc<AtomicUsize>);
+
+impl<'s> IntoJs<'s> for LastBomb {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.undefined()
+    }
+}
+
+impl Drop for LastBomb {
+    fn drop(&mut self) {
+        std::panic::panic_any(Token(self.0.clone()))
+    }
+}
+
+#[test]
+fn a_partly_converted_argument_pack_drops_as_host_code() {
+    let mut engine = Engine::new().unwrap();
+    engine.run("function f() {}").unwrap();
+    let thrown = Arc::new(AtomicUsize::new(0));
+    let pack = (1.0, Refused, LastBomb(thrown.clone()));
+    let called = catch_unwind(AssertUnwindSafe(|| engine.call::<()>("f", pack)));
+    assert!(Arc::ptr_eq(&token(called.unwrap_err()), &thrown));
+    assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let pack = (Refused, Dropped(drops.clone()));
+    let called = engine.call::<()>("f", pack);
+    assert!(matches!(called, Err(EngineError::Thrown(_))));
+    assert_eq!(drops.load(Relaxed), 1);
+}
+
+impl<'s> IntoJs<'s> for Dropped {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.undefined()
+    }
+}

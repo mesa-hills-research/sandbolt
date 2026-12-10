@@ -99,6 +99,8 @@ pub enum PanicPoint {
     /// As `Engine::define_function` registers a function, before the
     /// closure moves in.
     Registration,
+    /// As Sandbolt's own conversion reads a string.
+    Conversion,
     /// As a host data cell gives back its charge, once the data dropped.
     CellCharge,
     /// As a dropping engine starts to find the host's values.

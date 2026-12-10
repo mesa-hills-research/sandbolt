@@ -653,6 +653,7 @@ impl JsEngine {
         waker: &Waker,
         read: &mut Option<F>,
         out: &mut Option<R>,
+        by: ReadBy,
     ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
@@ -667,7 +668,7 @@ impl JsEngine {
             };
             // The drains leave the awaited promise's rejection to the read.
             runtime.awaited = Some(awaited);
-            let polled = runtime.poll_adopted(promise, waker, read, out);
+            let polled = runtime.poll_adopted(promise, waker, read, out, by);
             runtime.awaited = None;
             polled
         })
@@ -828,7 +829,7 @@ impl JsEngine {
                     // The result stays rooted here while the jobs run.
                     let result = scope.end(called)?;
                     let result = scope.0.get(result);
-                    let by = ReadBy::Host;
+                    let by = ReadBy::Engine;
                     jobs::read_settled(&mut scope.0, result, &mut read, &mut out, by)
                         .map_err(ScopedError)
                 })
@@ -962,6 +963,7 @@ impl Runtime {
         waker: &Waker,
         read: &mut Option<F>,
         out: &mut Option<R>,
+        by: ReadBy,
     ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
@@ -976,7 +978,7 @@ impl Runtime {
             if let Err(failure) = self.drive_jobs() {
                 return Poll::Ready(Err(failure.error));
             }
-            if let Poll::Ready(result) = self.read_promise(promise, read, out) {
+            if let Poll::Ready(result) = self.read_promise(promise, read, out, by) {
                 // Jobs the reader queued run as the call ends.
                 return Poll::Ready(result.end_call(self));
             }
@@ -1070,6 +1072,7 @@ impl Runtime {
         promise: &Persistent,
         read: &mut Option<F>,
         out: &mut Option<R>,
+        by: ReadBy,
     ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
@@ -1098,14 +1101,20 @@ impl Runtime {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    let read = panics::host(|| read(scope, result).map(|value| *out = Some(value)));
-                    let read = scope
-                        .0
-                        .runtime
-                        .vm
-                        .interrupts
-                        .keep(read)
-                        .map_err(ScopedError)?;
+                    let run = || read(scope, result).map(|value| *out = Some(value));
+                    let read = match by {
+                        ReadBy::Host => {
+                            let read = panics::host(run);
+                            scope
+                                .0
+                                .runtime
+                                .vm
+                                .interrupts
+                                .keep(read)
+                                .map_err(ScopedError)?
+                        }
+                        ReadBy::Engine => run(),
+                    };
                     scope.end(read).map(|()| Found::Fulfilled)
                 }
             }

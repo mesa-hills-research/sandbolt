@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use crate::host::HostCall;
+use crate::host::{HostCall, HostFn};
 use crate::root::Handle;
 
 use super::sealed::Token;
@@ -29,14 +29,52 @@ use super::{Engine, EngineError, JsResult, Scope};
     label = "this return type",
     note = "a host function returns a type that implements `IntoJs`, such as `()`, `bool`, `f64`, `i32`, `String` or `Vec<T>`, or a `Result` of one whose error implements `Display`"
 )]
-pub trait HostReturn {
+pub trait HostReturn: returned::Parts {
     #[doc(hidden)]
     fn into_handle<'s>(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>>;
+
+    /// Whether the value converts with one of Sandbolt's own conversions.
+    #[doc(hidden)]
+    fn own(_: Token) -> bool
+    where
+        Self: Sized;
+}
+
+pub(crate) mod returned {
+    use super::*;
+
+    /// What a closure returned, as the value to convert or the text of the
+    /// error to throw. Making the text runs the host's `Display`.
+    pub trait Parts {
+        type Value: for<'s> IntoJs<'s>;
+
+        fn parts(self) -> Result<Self::Value, String>;
+    }
+
+    impl<T: for<'s> IntoJs<'s>> Parts for T {
+        type Value = T;
+
+        fn parts(self) -> Result<T, String> {
+            Ok(self)
+        }
+    }
+
+    impl<T: for<'s> IntoJs<'s>, E: Display> Parts for Result<T, E> {
+        type Value = T;
+
+        fn parts(self) -> Result<T, String> {
+            self.map_err(|error| error.to_string())
+        }
+    }
 }
 
 impl<T: for<'s> IntoJs<'s>> HostReturn for T {
     fn into_handle<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
         self.into_js(scope)
+    }
+
+    fn own(token: Token) -> bool {
+        <T as IntoJs<'static>>::own(token)
     }
 }
 
@@ -46,6 +84,24 @@ impl<T: for<'s> IntoJs<'s>, E: Display> HostReturn for Result<T, E> {
             Ok(value) => value.into_js(scope),
             Err(error) => Err(scope.throw_error(&error.to_string())),
         }
+    }
+
+    fn own(token: Token) -> bool {
+        <T as IntoJs<'static>>::own(token)
+    }
+}
+
+/// Converts what a host's closure returned, which `ran` holds once the host
+/// call that ran it and made any error's text returns: the value with one
+/// of Sandbolt's own conversions, as engine code, or the error thrown.
+pub(crate) fn returned<'s, R: HostReturn>(
+    scope: &mut Scope<'s>,
+    ran: std::thread::Result<Result<R::Value, String>>,
+    token: Token,
+) -> JsResult<Handle<'s>> {
+    match scope.keep(ran)? {
+        Ok(value) => IntoJs::raw(value, scope, token),
+        Err(message) => Err(scope.throw_error(&message)),
     }
 }
 
@@ -105,6 +161,25 @@ pub trait HostFunction<Args>: Send + Sync + 'static {
         call: HostCall<'s>,
         token: Token,
     ) -> JsResult<Handle<'s>>;
+
+    /// Whether every argument and the result convert with Sandbolt's own
+    /// conversions, so the function is the engine's with one host call, the
+    /// closure.
+    #[doc(hidden)]
+    fn own(_: Token) -> bool
+    where
+        Self: Sized;
+
+    /// The call as the engine's own function: the arguments and the result
+    /// convert as engine code, and only the closure, with any error's text,
+    /// runs as a host call.
+    #[doc(hidden)]
+    fn call_engine<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        call: HostCall<'s>,
+        token: Token,
+    ) -> JsResult<Handle<'s>>;
 }
 
 macro_rules! arities {
@@ -126,6 +201,23 @@ macro_rules! arities {
             ) -> JsResult<Handle<'s>> {
                 $(let $arg: $arg = scope.arg(call.args, $index)?;)*
                 self($($arg),*).into_handle(scope, token)
+            }
+
+            #[allow(unused_variables)]
+            fn own(token: Token) -> bool {
+                true $(&& <$arg as FromJs<'static>>::own(token))* && R::own(token)
+            }
+
+            #[allow(non_snake_case, unused_variables)]
+            fn call_engine<'s>(
+                &self,
+                scope: &mut Scope<'s>,
+                call: HostCall<'s>,
+                token: Token,
+            ) -> JsResult<Handle<'s>> {
+                $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
+                let ran = crate::panics::host(|| returned::Parts::parts(self($($arg),*)));
+                returned::<R>(scope, ran, token)
             }
         }
     )+};
@@ -165,10 +257,22 @@ impl<'s> Scope<'s> {
         function: impl HostFunction<Args>,
     ) -> JsResult<Handle<'s>> {
         let length = length_of(&function);
-        let callback =
-            crate::host::callback(move |scope, call| function.call(scope, call, Token(())));
-        self.new_callback_function(name, length, &mut Some(callback), false)
+        if own_of(&function) {
+            let callback = crate::host::callback(move |scope, call| {
+                function.call_engine(scope, call, Token(()))
+            });
+            self.new_callback_function(name, length, &mut Some(callback), true)
+        } else {
+            let callback =
+                crate::host::callback(move |scope, call| function.call(scope, call, Token(())));
+            self.new_callback_function(name, length, &mut Some(callback), false)
+        }
     }
+}
+
+/// Whether a host function is the engine's with one host call, the closure.
+fn own_of<Args, F: HostFunction<Args>>(_: &F) -> bool {
+    F::own(Token(()))
 }
 
 /// The `length` of a host function.
@@ -199,14 +303,34 @@ impl Engine {
         // Registering is engine work. The closure stays in this frame until
         // nothing can fail, so a failed registration leaves it with the host.
         let length = length_of(&function);
-        let mut callback = Some(crate::host::callback(move |scope, call| {
-            function.call(scope, call, Token(()))
-        }));
-        self.0.scope_engine(|scope| {
-            let function = scope.new_unset_function(name, length, &callback, false)?;
-            scope.define_global(name, function)?;
-            scope.install_callback(function, &mut callback);
-            Ok(())
-        })
+        if own_of(&function) {
+            let callback = crate::host::callback(move |scope, call| {
+                function.call_engine(scope, call, Token(()))
+            });
+            define_callback(self, name, length, callback, true)
+        } else {
+            let callback =
+                crate::host::callback(move |scope, call| function.call(scope, call, Token(())));
+            define_callback(self, name, length, callback, false)
+        }
     }
+}
+
+/// Defines a global function `name` that runs `callback`, the engine's own
+/// with `engine`. The callback stays in this frame until nothing can fail,
+/// so a failed registration leaves it with the host.
+fn define_callback(
+    engine: &mut Engine,
+    name: &str,
+    length: u32,
+    callback: impl HostFn,
+    own: bool,
+) -> Result<(), EngineError> {
+    let mut callback = Some(callback);
+    engine.0.scope_engine(|scope| {
+        let function = scope.new_unset_function(name, length, &callback, own)?;
+        scope.define_global(name, function)?;
+        scope.install_callback(function, &mut callback);
+        Ok(())
+    })
 }

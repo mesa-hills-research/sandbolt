@@ -309,7 +309,7 @@ impl Engine {
     /// assert_eq!(names, ["ADA", "GRACE"]);
     /// ```
     pub fn eval<T: for<'s> FromJs<'s>>(&mut self, code: impl Code) -> Result<T, EngineError> {
-        self.eval_with(code, |scope, value| scope.from_js(value))
+        self.read_result(code, read_dispatch::<T>, ReadBy::Engine)
     }
 
     /// Runs a script or a compiled module and passes its result to `read`
@@ -371,4 +371,13 @@ impl Engine {
     pub fn eval_to_string(&mut self, code: impl Code) -> Result<String, EngineError> {
         self.read_result(code, |scope, value| scope.to_string(value), ReadBy::Engine)
     }
+}
+
+/// Reads a script's result as `T`, with Sandbolt's own conversion as engine
+/// code and a host's as a host call.
+fn read_dispatch<'s, T: for<'a> FromJs<'a>>(
+    scope: &mut Scope<'s>,
+    value: Handle<'s>,
+) -> JsResult<T> {
+    scope.dispatch_from_js(value)
 }

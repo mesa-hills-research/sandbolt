@@ -8,7 +8,7 @@ use crate::host::{BoxedFn, HostCall, HostClass, HostData};
 use crate::root::Handle;
 use crate::value::Value;
 
-use super::function::HostReturn;
+use super::function::{HostReturn, returned};
 use super::sealed::Token;
 use super::value::FromJs;
 use super::{JsError, JsResult, PropertyDescriptor, Scope};
@@ -91,13 +91,22 @@ impl<T: HostData> ClassBuilder<T> {
     /// constructor, `new` throws a TypeError.
     pub fn constructor<Args>(&mut self, constructor: impl HostConstructor<T, Args>) -> &mut Self {
         let length = constructor_length(&constructor);
-        let run = BoxedFn::new(
-            move |scope, call| {
-                let data = constructor.construct(scope, call, Token(()))?;
-                scope.new_instance(&call, data)
-            },
-            0,
-        );
+        let run = if constructor_own(&constructor) {
+            BoxedFn::new(
+                move |scope, call| constructor.construct_engine(scope, call, Token(())),
+                0,
+                true,
+            )
+        } else {
+            BoxedFn::new(
+                move |scope, call| {
+                    let data = constructor.construct(scope, call, Token(()))?;
+                    scope.new_instance(&call, data)
+                },
+                0,
+                false,
+            )
+        };
         self.constructor = Some((length, run));
         self
     }
@@ -107,7 +116,19 @@ impl<T: HostData> ClassBuilder<T> {
     /// returns as a host function does.
     pub fn method<Args>(&mut self, name: &str, method: impl HostMethod<T, Args>) -> &mut Self {
         let length = method_length(&method);
-        let run = BoxedFn::new(move |scope, call| method.call(scope, call, Token(())), 0);
+        let run = if method_own(&method) {
+            BoxedFn::new(
+                move |scope, call| method.call_engine(scope, call, Token(())),
+                0,
+                true,
+            )
+        } else {
+            BoxedFn::new(
+                move |scope, call| method.call(scope, call, Token(())),
+                0,
+                false,
+            )
+        };
         self.put(name, Member::Method { length, run });
         self
     }
@@ -119,13 +140,26 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         getter: impl Fn(&T) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let get = BoxedFn::new(
-            move |scope, call| {
-                let this = scope.host_data::<T>(call.this)?;
-                getter(this).into_handle(scope, Token(()))
-            },
-            0,
-        );
+        let get = if R::own(Token(())) {
+            BoxedFn::new(
+                move |scope, call| {
+                    let this = scope.host_data::<T>(call.this)?;
+                    let ran = crate::panics::host(|| returned::Parts::parts(getter(this)));
+                    returned::<R>(scope, ran, Token(()))
+                },
+                0,
+                true,
+            )
+        } else {
+            BoxedFn::new(
+                move |scope, call| {
+                    let this = scope.host_data::<T>(call.this)?;
+                    getter(this).into_handle(scope, Token(()))
+                },
+                0,
+                false,
+            )
+        };
         self.accessor(name, Some(get), None);
         self
     }
@@ -137,16 +171,31 @@ impl<T: HostData> ClassBuilder<T> {
         name: &str,
         setter: impl Fn(&mut T, A) -> R + Send + Sync + 'static,
     ) -> &mut Self {
-        let set = BoxedFn::new(
-            move |scope, call| {
-                let value: A = scope.arg(call.args, 0)?;
-                let this = scope.host_data_mut::<T>(call.this)?;
-                let result = setter(this, value);
-                result.into_handle(scope, Token(()))?;
-                scope.undefined()
-            },
-            0,
-        );
+        let set = if <A as FromJs<'static>>::own(Token(())) && R::own(Token(())) {
+            BoxedFn::new(
+                move |scope, call| {
+                    let value: A = scope.arg_raw(call.args, 0)?;
+                    let this = scope.host_data_mut::<T>(call.this)?;
+                    let ran = crate::panics::host(|| returned::Parts::parts(setter(this, value)));
+                    returned::<R>(scope, ran, Token(()))?;
+                    scope.undefined()
+                },
+                0,
+                true,
+            )
+        } else {
+            BoxedFn::new(
+                move |scope, call| {
+                    let value: A = scope.arg(call.args, 0)?;
+                    let this = scope.host_data_mut::<T>(call.this)?;
+                    let result = setter(this, value);
+                    result.into_handle(scope, Token(()))?;
+                    scope.undefined()
+                },
+                0,
+                false,
+            )
+        };
         self.accessor(name, None, Some(set));
         self
     }
@@ -185,12 +234,14 @@ impl<T: HostData> ClassBuilder<T> {
 fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
     let message = format!("{class}.prototype.{member} called on an object that isn't a {class}");
     let held = message.capacity().saturating_add(run.bytes());
+    let engine = run.engine();
     BoxedFn::new(
         move |scope, call| match scope.try_host_data::<T>(call.this) {
             Some(_) => run.call(scope, call),
             None => Err(scope.throw_type_error(&message)),
         },
         held,
+        engine,
     )
 }
 
@@ -199,12 +250,14 @@ fn on_receiver<T: HostData>(class: &str, member: &str, run: Raw) -> Raw {
 fn with_new(class: &str, run: Raw) -> Raw {
     let message = format!("class constructor {class} can't be called without 'new'");
     let held = message.capacity().saturating_add(run.bytes());
+    let engine = run.engine();
     BoxedFn::new(
         move |scope, call| match call.new_target {
             Some(_) => run.call(scope, call),
             None => Err(scope.throw_type_error(&message)),
         },
         held,
+        engine,
     )
 }
 
@@ -229,6 +282,14 @@ fn constructor_length<T, Args, C: HostConstructor<T, Args>>(_: &C) -> u32 {
 
 fn method_length<T, Args, M: HostMethod<T, Args>>(_: &M) -> u32 {
     M::LENGTH
+}
+
+fn constructor_own<T, Args, C: HostConstructor<T, Args>>(_: &C) -> bool {
+    C::own(Token(()))
+}
+
+fn method_own<T, Args, M: HostMethod<T, Args>>(_: &M) -> bool {
+    M::own(Token(()))
 }
 
 impl<'s> Scope<'s> {
@@ -337,7 +398,11 @@ impl<'s> Scope<'s> {
         let (length, run) = constructor.unwrap_or_else(|| {
             let message = format!("{name} has no constructor");
             let held = message.capacity();
-            let refuse = BoxedFn::new(move |scope, _| Err(scope.throw_type_error(&message)), held);
+            let refuse = BoxedFn::new(
+                move |scope, _| Err(scope.throw_type_error(&message)),
+                held,
+                true,
+            );
             (0, refuse)
         });
         let run = with_new(&name, run);
@@ -376,16 +441,43 @@ pub trait HostConstructor<T, Args>: Send + Sync + 'static {
     #[doc(hidden)]
     fn construct<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>, token: Token)
     -> JsResult<T>;
+
+    /// Whether every argument converts with Sandbolt's own conversions, so
+    /// the constructor is the engine's with one host call, the closure.
+    #[doc(hidden)]
+    fn own(_: Token) -> bool
+    where
+        Self: Sized;
+
+    /// The constructor as the engine's own function: the arguments convert
+    /// as engine code, only the closure and any error's text run as a host
+    /// call, and the data goes into the instance last.
+    #[doc(hidden)]
+    fn construct_engine<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        call: HostCall<'s>,
+        token: Token,
+    ) -> JsResult<Handle<'s>>;
 }
 
 /// What a constructor may return: the data, or a `Result` of it.
 pub trait Constructed<T> {
     #[doc(hidden)]
     fn data(self, scope: &mut Scope<'_>, token: Token) -> JsResult<T>;
+
+    /// The data, or the text of the error to throw. Making the text runs
+    /// the host's `Display`.
+    #[doc(hidden)]
+    fn split(self, token: Token) -> Result<T, String>;
 }
 
 impl<T: HostData> Constructed<T> for T {
     fn data(self, _: &mut Scope<'_>, _: Token) -> JsResult<T> {
+        Ok(self)
+    }
+
+    fn split(self, _: Token) -> Result<T, String> {
         Ok(self)
     }
 }
@@ -393,6 +485,10 @@ impl<T: HostData> Constructed<T> for T {
 impl<T: HostData, E: Display> Constructed<T> for Result<T, E> {
     fn data(self, scope: &mut Scope<'_>, _: Token) -> JsResult<T> {
         self.map_err(|error| scope.throw_error(&error.to_string()))
+    }
+
+    fn split(self, _: Token) -> Result<T, String> {
+        self.map_err(|error| error.to_string())
     }
 }
 
@@ -435,6 +531,24 @@ pub trait HostMethod<T, Args>: Send + Sync + 'static {
         call: HostCall<'s>,
         token: Token,
     ) -> JsResult<Handle<'s>>;
+
+    /// Whether every argument and the result convert with Sandbolt's own
+    /// conversions, so the method is the engine's with one host call, the
+    /// closure.
+    #[doc(hidden)]
+    fn own(_: Token) -> bool
+    where
+        Self: Sized;
+
+    /// The method as the engine's own function, with only the closure and
+    /// any error's text as a host call.
+    #[doc(hidden)]
+    fn call_engine<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        call: HostCall<'s>,
+        token: Token,
+    ) -> JsResult<Handle<'s>>;
 }
 
 mod receiver {
@@ -465,6 +579,27 @@ macro_rules! arities {
                 $(let $arg: $arg = scope.arg(call.args, $index)?;)*
                 self($($arg),*).data(scope, token)
             }
+
+            #[allow(unused_variables)]
+            fn own(token: Token) -> bool {
+                true $(&& <$arg as FromJs<'static>>::own(token))*
+            }
+
+            #[allow(non_snake_case, unused_variables)]
+            fn construct_engine<'s>(
+                &self,
+                scope: &mut Scope<'s>,
+                call: HostCall<'s>,
+                token: Token,
+            ) -> JsResult<Handle<'s>> {
+                $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
+                let ran = crate::panics::host(|| self($($arg),*).split(token));
+                let data = match scope.keep(ran)? {
+                    Ok(data) => data,
+                    Err(message) => return Err(scope.throw_error(&message)),
+                };
+                scope.new_instance_last(&call, data)
+            }
         }
 
         impl<T, F, R, $($arg),*> HostMethod<T, (receiver::Mut, $($arg,)*)> for F
@@ -488,6 +623,24 @@ macro_rules! arities {
                 let result = self(this, $($arg),*);
                 result.into_handle(scope, token)
             }
+
+            #[allow(unused_variables)]
+            fn own(token: Token) -> bool {
+                true $(&& <$arg as FromJs<'static>>::own(token))* && R::own(token)
+            }
+
+            #[allow(non_snake_case, unused_variables)]
+            fn call_engine<'s>(
+                &self,
+                scope: &mut Scope<'s>,
+                call: HostCall<'s>,
+                token: Token,
+            ) -> JsResult<Handle<'s>> {
+                $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
+                let this = scope.host_data_mut::<T>(call.this)?;
+                let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
+                returned::<R>(scope, ran, token)
+            }
         }
 
         impl<T, F, R, $($arg),*> HostMethod<T, (receiver::Ref, $($arg,)*)> for F
@@ -510,6 +663,24 @@ macro_rules! arities {
                 let this = scope.host_data::<T>(call.this)?;
                 let result = self(this, $($arg),*);
                 result.into_handle(scope, token)
+            }
+
+            #[allow(unused_variables)]
+            fn own(token: Token) -> bool {
+                true $(&& <$arg as FromJs<'static>>::own(token))* && R::own(token)
+            }
+
+            #[allow(non_snake_case, unused_variables)]
+            fn call_engine<'s>(
+                &self,
+                scope: &mut Scope<'s>,
+                call: HostCall<'s>,
+                token: Token,
+            ) -> JsResult<Handle<'s>> {
+                $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
+                let this = scope.host_data::<T>(call.this)?;
+                let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
+                returned::<R>(scope, ran, token)
             }
         }
     )+};
