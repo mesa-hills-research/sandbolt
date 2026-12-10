@@ -2128,10 +2128,10 @@ impl<'a> Gen<'a> {
                 self.wrapped(template, None);
             }
             b'D' => {
-                if self.chance(30) {
-                    if let Some(name) = self.var_of(Ty::Duration) {
-                        return self.out.push_str(&name);
-                    }
+                if self.chance(30)
+                    && let Some(name) = self.var_of(Ty::Duration)
+                {
+                    return self.out.push_str(&name);
                 }
                 let template = self.pick(DURATION_LIKE);
                 self.wrapped(template, None);
@@ -2142,10 +2142,10 @@ impl<'a> Gen<'a> {
 
     /// A variable of kind `ty`, or a new value of it.
     fn value_of(&mut self, ty: Ty) {
-        if self.shallow() || self.chance(60) {
-            if let Some(name) = self.var_of(ty) {
-                return self.out.push_str(&name);
-            }
+        if (self.shallow() || self.chance(60))
+            && let Some(name) = self.var_of(ty)
+        {
+            return self.out.push_str(&name);
         }
         let make = kind(ty).make;
         // The first template of each kind is its simplest.
