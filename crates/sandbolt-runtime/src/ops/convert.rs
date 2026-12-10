@@ -284,6 +284,22 @@ pub fn to_length<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<u
     Ok(to_integer_or_infinity(ctx, value)?.clamp(0.0, 9_007_199_254_740_991.0) as u64)
 }
 
+/// ToLength as a `usize`. A length the target can't address becomes
+/// `usize::MAX`, which every bound refuses as too long, where a cast would
+/// wrap it to a short one on a 32-bit target.
+pub(crate) fn to_length_usize<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<usize> {
+    Ok(saturating_usize(to_length(ctx, value)?))
+}
+
+/// A length or index as a `usize`, `usize::MAX` past the target's reach.
+pub(crate) fn saturating_usize(n: u64) -> usize {
+    saturate(n, usize::MAX)
+}
+
+fn saturate(n: u64, max: usize) -> usize {
+    usize::try_from(n).map_or(max, |n| n.min(max))
+}
+
 pub fn to_string<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Handle<'s>> {
     if matches!(ctx.get(value).decode(), ValueKind::String(_)) {
         return Ok(value);
@@ -629,7 +645,7 @@ fn wrapper_to_string<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::format_f64_fast;
+    use super::{format_f64_fast, saturate};
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
     use crate::realm::Runtime;
@@ -700,5 +716,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result, "1:l");
+    }
+
+    /// On a 32-bit target a length past 2^32 stays too long, where a cast
+    /// would keep its low bits.
+    #[test]
+    fn lengths_saturate_at_the_targets_limit() {
+        let max = u32::MAX as usize;
+        for (n, expected) in [
+            (0, 0),
+            (5, 5),
+            (u64::from(u32::MAX), max),
+            ((1 << 32) + 3, max),
+            ((1 << 53) - 1, max),
+        ] {
+            assert_eq!(saturate(n, max), expected, "{n}");
+        }
+        assert_eq!(saturate(7, usize::MAX), 7);
     }
 }

@@ -540,7 +540,7 @@ fn array_like<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<(Han
     }
     let len = named(ctx, source, "length")?;
     let len = ctx.root(len)?;
-    Ok((source, convert::to_length(ctx, len)? as usize))
+    Ok((source, convert::to_length_usize(ctx, len)?))
 }
 
 fn copy_array_like<'s>(

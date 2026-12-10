@@ -524,7 +524,7 @@ fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> J
         let source = convert::to_object(ctx, src)?;
         let len = named(ctx, source, "length")?;
         let len = ctx.root(len)?;
-        let len = convert::to_length(ctx, len)? as usize;
+        let len = convert::to_length_usize(ctx, len)?;
         if len > dest_len.checked_sub(offset).ok_or_else(|| too_long(ctx))? {
             return Err(too_long(ctx));
         }
