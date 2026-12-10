@@ -54,9 +54,9 @@ if [ -d "$campaign/fuzzilli" ] && [ -z "$resume" ]; then
     echo "run.sh: $campaign already holds a campaign. Pass --resume to go on with it." >&2
     exit 1
 fi
-pid=$(cat "$campaign/fuzzilli.pid" 2>/dev/null || true)
-if [ -n "$pid" ] && tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" |
-    grep -qxF -- "--storagePath=$campaign/fuzzilli"; then
+# shellcheck source=pidfile.sh
+. "$here/pidfile.sh"
+if pid=$(running_fuzzilli "$campaign"); then
     echo "run.sh: $campaign is running as process $pid" >&2
     exit 1
 fi
@@ -91,7 +91,7 @@ echo "${command[*]}" >"$campaign/command"
 if [ -n "$detach" ]; then
     # A session of its own outlives the shell that started it.
     setsid nohup "${command[@]}" >>"$campaign/fuzzilli.log" 2>&1 </dev/null &
-    echo $! >"$campaign/fuzzilli.pid"
+    write_pidfile "$campaign" $!
     echo "run.sh: Fuzzilli runs as process $! and logs to $campaign/fuzzilli.log"
 else
     "${command[@]}" 2>&1 | tee -a "$campaign/fuzzilli.log"
