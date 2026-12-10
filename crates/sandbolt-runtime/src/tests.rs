@@ -581,9 +581,9 @@ fn ropes_flatten_in_place_without_losing_surrogates() {
 }
 
 /// No string is longer than the heap cap could hold flat, so these tests of
-/// the longest strings take a cap that could. Ropes allocate no buffers of
-/// that size.
-const ROOM_FOR_THE_LONGEST_STRINGS: usize = 4 << 30;
+/// the longest strings take a cap that could hold the longest wide one.
+/// Ropes allocate no buffers of that size.
+const ROOM_FOR_THE_LONGEST_STRINGS: usize = 2 * crate::string::MAX_STRING_LEN;
 
 #[test]
 fn ropes_stop_at_the_string_length_limit() {
