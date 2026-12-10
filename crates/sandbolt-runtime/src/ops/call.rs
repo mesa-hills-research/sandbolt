@@ -711,11 +711,13 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
             Ok(()) => {}
             Err(Abrupt::Interrupted) => {
                 ctx.take_exception();
+                exec::capture_stop(ctx);
                 return Err(Abrupt::Interrupted);
             }
             Err(Abrupt::Thrown) => {
                 if let Err(Abrupt::Interrupted) = exec::capture_throw(ctx) {
                     ctx.take_exception();
+                    exec::capture_stop(ctx);
                     return Err(Abrupt::Interrupted);
                 }
                 if !unwind(ctx, depth)? {

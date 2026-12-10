@@ -625,7 +625,10 @@ fn running_out_of_memory_while_creating_leaves_the_family_to_a_retry() {
             return;
         }
         fired_any = true;
-        assert_eq!(result, Err(EngineError::OutOfMemory), "charge {k}");
+        assert!(
+            matches!(result, Err(EngineError::OutOfMemory { .. })),
+            "charge {k}"
+        );
         let slots = slots(&engine);
         // A failure after the family is made, in the property reads that follow, keeps it.
         let made = created(&engine);
@@ -830,7 +833,10 @@ fn every_family_survives_running_out_of_memory_while_it_is_created() {
                 break;
             }
             fired_any = true;
-            assert_eq!(result, Err(EngineError::OutOfMemory), "{name}, charge {k}");
+            assert!(
+                matches!(result, Err(EngineError::OutOfMemory { .. })),
+                "{name}, charge {k}"
+            );
             // The retry runs on the heap the failure left, without a collection.
             assert_eq!(describe(&mut engine, &name), expected, "{name}, charge {k}");
         }

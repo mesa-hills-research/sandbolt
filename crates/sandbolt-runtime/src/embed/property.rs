@@ -6,6 +6,7 @@ use crate::ops::{call, convert};
 use crate::root::{ExecCtx, Handle};
 use crate::value::{JsResult as RawResult, Value};
 
+use super::call::IntoArgs;
 use super::value::{FromJs, IntoJs, ValueType};
 use super::{JsError, JsResult, Scope};
 
@@ -118,8 +119,8 @@ impl<'s, K: sealed::Key<'s>> IntoKey<'s> for K {}
 ///     assert_eq!(read.writable(), Some(false));
 ///     assert_eq!(read.enumerable(), Some(true));
 ///     assert_eq!(read.configurable(), Some(false));
-///     assert!(scope.set(object, "id", 2).is_err());
-///     scope.take_exception()?;
+///     let failed = scope.set(object, "id", 2);
+///     assert!(scope.catch(failed)?.is_err());
 ///     Ok(())
 /// }).unwrap();
 /// ```
@@ -223,10 +224,10 @@ impl<'s> Scope<'s> {
     /// before the key converts.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions, Handle};
+    /// use sandbolt_runtime::embed::{Engine, Handle};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let found = engine.eval_with("({ list: [3, 4] })", EvalOptions::default(), |scope, object| {
+    /// let found = engine.eval_with("({ list: [3, 4] })", |scope, object| {
     ///     let list: Handle = scope.get(object, "list")?;
     ///     let second: f64 = scope.get(list, 1)?;
     ///     let length: u32 = scope.get(list, "length")?;
@@ -257,7 +258,7 @@ impl<'s> Scope<'s> {
     ///     scope.set(config, "retries", 3)?;
     ///     scope.define_global("config", config)
     /// }).unwrap();
-    /// let text = engine.eval_to_string("JSON.stringify(config)", Default::default());
+    /// let text = engine.eval_to_string("JSON.stringify(config)");
     /// assert_eq!(text.unwrap(), r#"{"name":"demo","retries":3}"#);
     /// ```
     pub fn set(
@@ -331,8 +332,8 @@ impl<'s> Scope<'s> {
     ///     scope.delete(object, "temporary")?;
     ///     assert!(!scope.has_own(object, "temporary")?);
     ///     let global = scope.global()?;
-    ///     assert!(scope.delete(global, "undefined").is_err());
-    ///     scope.take_exception()?;
+    ///     let failed = scope.delete(global, "undefined");
+    ///     assert!(scope.catch(failed)?.is_err());
     ///     Ok(())
     /// }).unwrap();
     /// ```
@@ -353,17 +354,17 @@ impl<'s> Scope<'s> {
     /// allow throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions, PropertyDescriptor};
+    /// use sandbolt_runtime::embed::{Engine, PropertyDescriptor};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let object = scope.new_object()?;
-    ///     let getter = scope.new_function("get area", 0, |scope, _| scope.to_js(12))?;
+    ///     let getter = scope.new_raw_function("get area", 0, |scope, _| scope.to_js(12))?;
     ///     let area = PropertyDescriptor::new().with_get(getter).with_enumerable(true);
     ///     scope.define_property(object, "area", area)?;
     ///     scope.define_global("rect", object)
     /// }).unwrap();
-    /// assert_eq!(engine.eval_to_string("rect.area", EvalOptions::default()).unwrap(), "12");
+    /// assert_eq!(engine.eval_to_string("rect.area").unwrap(), "12");
     /// ```
     pub fn define_property(
         &mut self,
@@ -403,10 +404,10 @@ impl<'s> Scope<'s> {
     /// its wrapper object first, and `null` and `undefined` throw a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let pi = engine.eval_with("Math", EvalOptions::default(), |scope, math| {
+    /// let pi = engine.eval_with("Math", |scope, math| {
     ///     let pi = scope.own_property_descriptor(math, "PI")?.unwrap();
     ///     assert_eq!(pi.writable(), Some(false));
     ///     scope.from_js::<f64>(pi.value().unwrap())
@@ -448,11 +449,11 @@ impl<'s> Scope<'s> {
     /// TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "({ b: 1, a: 2, 1: 3, [Symbol('s')]: 4 })";
-    /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
+    /// let keys = engine.eval_with(source, |scope, object| {
     ///     let keys = scope.own_keys(object)?;
     ///     Ok(keys.into_iter().map(|key| scope.as_utf8_lossy(key)).collect::<Vec<_>>())
     /// });
@@ -486,11 +487,11 @@ impl<'s> Scope<'s> {
     /// object first.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "Object.defineProperty({ x: 1, y: 2 }, 'hidden', { value: 3 })";
-    /// let keys = engine.eval_with(source, EvalOptions::default(), |scope, object| {
+    /// let keys = engine.eval_with(source, |scope, object| {
     ///     let keys = scope.keys(object)?;
     ///     keys.into_iter().map(|key| scope.from_js::<String>(key)).collect::<Result<Vec<_>, _>>()
     /// });
@@ -518,16 +519,15 @@ impl<'s> Scope<'s> {
     /// Calls `constructor` with `new` and the given arguments.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine};
+    /// use sandbolt_runtime::embed::Engine;
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let size = engine.scope(|scope| {
     ///     let global = scope.global()?;
     ///     let map_class = scope.get(global, "Map")?;
-    ///     let map = scope.construct(map_class, &[])?;
+    ///     let map = scope.construct(map_class, ())?;
     ///     let set = scope.get(map, "set")?;
-    ///     let (key, value) = (scope.to_js("k")?, scope.to_js(1)?);
-    ///     scope.call(set, map, &[key, value])?;
+    ///     scope.call::<()>(set, map, ("k", 1))?;
     ///     scope.get::<u32>(map, "size")
     /// });
     /// assert_eq!(size, Ok(1));
@@ -535,9 +535,10 @@ impl<'s> Scope<'s> {
     pub fn construct(
         &mut self,
         constructor: Handle<'s>,
-        args: &[Handle<'s>],
+        args: impl IntoArgs<'s>,
     ) -> JsResult<Handle<'s>> {
-        let args = self.0.args(args).map_err(JsError)?;
+        let args = self.args(args)?;
+        let args = self.0.args(&args).map_err(JsError)?;
         let value = call::construct(&mut self.0, constructor, args, constructor);
         let value = value.map_err(JsError)?;
         self.0.root(value).map_err(JsError)
