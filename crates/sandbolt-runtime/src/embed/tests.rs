@@ -2927,13 +2927,41 @@ fn a_limit_s_error_says_where_the_script_stopped() {
         }
         _ => None,
     };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// Stands still until the script says it's running, and then moves a
+    /// millisecond at each reading, so the deadline can only pass in the
+    /// script, however often the engine polls before.
+    struct Gated {
+        now: u64,
+        running: Arc<AtomicBool>,
+    }
+    impl Clock for Gated {
+        fn system_time(&mut self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+        fn monotonic(&mut self) -> std::time::Duration {
+            if self.running.load(Relaxed) {
+                self.now += 1;
+            }
+            std::time::Duration::from_millis(self.now)
+        }
+    }
+    let running = Arc::new(AtomicBool::new(false));
     let mut engine = Engine::builder()
-        .clock(Stepping { now: 0, step: 1 })
+        .clock(Gated {
+            now: 0,
+            running: running.clone(),
+        })
         .build()
+        .unwrap();
+    engine
+        .define_function("running", move || running.store(true, Relaxed))
         .unwrap();
     engine.set_deadline(Duration::from_millis(20));
     let error = engine
-        .run("function spin() { for (;;) {} } spin();")
+        .run("function spin() { running(); for (;;) {} } spin();")
         .unwrap_err();
     assert!(
         matches!(error, EngineError::DeadlineExceeded { .. }),
@@ -2941,14 +2969,20 @@ fn a_limit_s_error_says_where_the_script_stopped() {
     );
     assert_eq!(function(&error).as_deref(), Some("spin"));
 
+    // The stop is asked for once the script says it's running.
     let mut engine = Engine::new().unwrap();
     let stop = engine.interrupt_handle();
+    let (started, running) = std::sync::mpsc::channel();
+    engine
+        .define_function("running", move || started.send(()).unwrap())
+        .unwrap();
     let watchdog = std::thread::spawn(move || {
+        running.recv().unwrap();
         std::thread::sleep(Duration::from_millis(20));
         stop.interrupt();
     });
     let error = engine
-        .run("function busy() { for (;;) {} } busy();")
+        .run("function busy() { running(); for (;;) {} } busy();")
         .unwrap_err();
     watchdog.join().unwrap();
     assert!(

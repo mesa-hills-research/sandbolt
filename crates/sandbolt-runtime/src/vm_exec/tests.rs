@@ -875,8 +875,13 @@ fn a_backward_nullish_branch_keeps_interrupt_ticks() {
         )
         .unwrap();
     FUSED_NULLISH_HITS.set(0);
+    // Only the loop's polls count, not those before it starts, such as a
+    // collection's.
     let mut polls = 0;
     engine.set_interrupt_handler(Some(Box::new(move || {
+        if FUSED_NULLISH_HITS.get() == 0 {
+            return false;
+        }
         polls += 1;
         polls == 4
     })));
@@ -2909,6 +2914,10 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
     use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    // The test counts the calls between polls, which collections at every
+    // allocation would poll among.
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let options = EvalOptions::default();
     engine
         .eval(

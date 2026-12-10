@@ -383,6 +383,10 @@ fn a_stop_request_ends_a_loop_with_the_same_polls() {
     for tier in [true, false] {
         OFF.set(!tier);
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        // The tiers must poll alike, which collections at every allocation
+        // would poll among.
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
         engine
             .eval(
                 "function spin(a) { var s = 0; for (;;) { s = (s + a[s & 3]) | 0; } }",
