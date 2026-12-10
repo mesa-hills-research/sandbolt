@@ -21,10 +21,10 @@ const POLL_EVERY: usize = 4096;
 /// The element type of a typed array.
 ///
 /// ```
-/// use sandbolt_runtime::embed::{Engine, EvalOptions, TypedArrayKind};
+/// use sandbolt_runtime::embed::{Engine, TypedArrayKind};
 ///
 /// let mut engine = Engine::new().unwrap();
-/// let kind = engine.eval_with("new Float32Array(4)", EvalOptions::default(), |scope, array| {
+/// let kind = engine.eval_with("new Float32Array(4)", |scope, array| {
 ///     Ok(scope.typed_array_kind(array))
 /// });
 /// assert_eq!(kind, Ok(Some(TypedArrayKind::Float32)));
@@ -194,7 +194,7 @@ impl<'s> Scope<'s> {
     /// Makes an array of the given values.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -202,7 +202,7 @@ impl<'s> Scope<'s> {
     ///     let pair = scope.new_array_from(&[global, global])?;
     ///     scope.define_global("pair", pair)
     /// }).unwrap();
-    /// let same = engine.eval_to_string("pair[0] === globalThis && pair.length", EvalOptions::default());
+    /// let same = engine.eval_to_string("pair[0] === globalThis && pair.length");
     /// assert_eq!(same.unwrap(), "2");
     /// ```
     pub fn new_array_from(&mut self, values: &[Handle<'s>]) -> JsResult<Handle<'s>> {
@@ -218,10 +218,10 @@ impl<'s> Scope<'s> {
     /// proxies. A revoked proxy throws a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// let found = engine.eval_with("[[], new Proxy([], {}), new Uint8Array(1)]", EvalOptions::default(), |scope, list| {
+    /// let found = engine.eval_with("[[], new Proxy([], {}), new Uint8Array(1)]", |scope, list| {
     ///     let mut found = Vec::new();
     ///     for i in 0..3 {
     ///         let item = scope.get(list, i)?;
@@ -252,14 +252,14 @@ impl<'s> Scope<'s> {
     /// RangeError, as `new ArrayBuffer` does.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(b"\x01\x02\x03")?;
     ///     scope.define_global("buffer", buffer)
     /// }).unwrap();
-    /// let sum = engine.eval_to_string("new Uint8Array(buffer).reduce((a, b) => a + b)", EvalOptions::default());
+    /// let sum = engine.eval_to_string("new Uint8Array(buffer).reduce((a, b) => a + b)");
     /// assert_eq!(sum.unwrap(), "6");
     /// ```
     pub fn new_array_buffer(&mut self, bytes: &[u8]) -> JsResult<Handle<'s>> {
@@ -306,11 +306,11 @@ impl<'s> Scope<'s> {
     /// thread may write, throws a TypeError, and so does any other value.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "new Uint8Array([104, 105]).buffer";
-    /// let copied = engine.eval_with(source, EvalOptions::default(), |scope, buffer| {
+    /// let copied = engine.eval_with(source, |scope, buffer| {
     ///     Ok(scope.array_buffer_bytes(buffer)?.to_vec())
     /// });
     /// assert_eq!(copied, Ok(b"hi".to_vec()));
@@ -333,7 +333,7 @@ impl<'s> Scope<'s> {
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let buffer = scope.new_array_buffer(&[0; 4])?;
-    ///     let callback = scope.new_function("f", 0, |scope, _| scope.undefined())?;
+    ///     let callback = scope.new_raw_function("f", 0, |scope, _| scope.undefined())?;
     ///     let bytes = scope.array_buffer_bytes_mut(buffer)?;
     ///     scope.call(callback, buffer, &[])?;
     ///     bytes[0] = 1;
@@ -342,7 +342,7 @@ impl<'s> Scope<'s> {
     /// ```
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -350,7 +350,7 @@ impl<'s> Scope<'s> {
     ///     scope.array_buffer_bytes_mut(buffer)?.copy_from_slice(&7_u32.to_le_bytes());
     ///     scope.define_global("buffer", buffer)
     /// }).unwrap();
-    /// let read = engine.eval_to_string("new DataView(buffer).getUint32(0, true)", EvalOptions::default());
+    /// let read = engine.eval_to_string("new DataView(buffer).getUint32(0, true)");
     /// assert_eq!(read.unwrap(), "7");
     /// ```
     pub fn array_buffer_bytes_mut(&mut self, buffer: Handle<'s>) -> JsResult<&mut [u8]> {
@@ -411,14 +411,14 @@ impl<'s> Scope<'s> {
     /// Makes a typed array holding a copy of `elements`, with its own buffer.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
     ///     let samples = scope.new_typed_array_from(&[0.5_f32, -1.0, 2.0])?;
     ///     scope.define_global("samples", samples)
     /// }).unwrap();
-    /// let text = engine.eval_to_string("samples.constructor.name + ' ' + samples.join()", EvalOptions::default());
+    /// let text = engine.eval_to_string("samples.constructor.name + ' ' + samples.join()");
     /// assert_eq!(text.unwrap(), "Float32Array 0.5,-1,2");
     /// ```
     pub fn new_typed_array_from<T: TypedArrayElement>(
@@ -456,11 +456,11 @@ impl<'s> Scope<'s> {
     /// to copy one.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "new Uint8Array([9, 8, 7, 6]).subarray(1, 3)";
-    /// let bytes = engine.eval_with(source, EvalOptions::default(), |scope, view| {
+    /// let bytes = engine.eval_with(source, |scope, view| {
     ///     Ok(scope.view_bytes(view)?.to_vec())
     /// });
     /// assert_eq!(bytes, Ok(vec![8, 7]));
@@ -479,7 +479,7 @@ impl<'s> Scope<'s> {
     /// A view of an immutable buffer throws a TypeError.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.scope(|scope| {
@@ -487,7 +487,7 @@ impl<'s> Scope<'s> {
     ///     scope.view_bytes_mut(pixels)?.fill(255);
     ///     scope.define_global("pixels", pixels)
     /// }).unwrap();
-    /// let text = engine.eval_to_string("pixels.join()", EvalOptions::default());
+    /// let text = engine.eval_to_string("pixels.join()");
     /// assert_eq!(text.unwrap(), "255,255,255,255");
     /// ```
     pub fn view_bytes_mut(&mut self, view: Handle<'s>) -> JsResult<&mut [u8]> {
@@ -514,11 +514,11 @@ impl<'s> Scope<'s> {
     /// read under the buffer's lock.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let source = "new BigInt64Array([-1n, 2n ** 40n])";
-    /// let read = engine.eval_with(source, EvalOptions::default(), |scope, array| {
+    /// let read = engine.eval_with(source, |scope, array| {
     ///     scope.typed_array_to_vec::<i64>(array)
     /// });
     /// assert_eq!(read, Ok(vec![-1, 1 << 40]));

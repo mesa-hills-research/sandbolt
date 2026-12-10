@@ -6,7 +6,7 @@ use sandbolt_bytecode::{
 };
 use sandbolt_syntax::SourceText;
 
-use crate::api::{EvalOptions, ModuleRequest as HostModuleRequest, ResolvedModule, parse_options};
+use crate::api::{EvalOptions, parse_options};
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::builtins::promise_json_extras::{
     fulfill_promise, new_promise_capability, perform_promise_then, reject_promise,
@@ -15,7 +15,7 @@ use crate::builtins::vm_internal::{
     DYNAMIC_IMPORT_JOB, MODULE_DONE, MODULE_FAILED, MODULE_IMPORT_DONE, MODULE_IMPORT_FAILED,
     MODULE_IMPORT_READY, MODULE_IMPORT_REJECT, MODULE_READY,
 };
-use crate::embed::{ModuleExports, SyntheticModule};
+use crate::embed::{Build, Content, ModuleExports};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{
     ArrayBufferData, ErrorKind, InternalData, ModuleNamespaceData, ObjectData, ObjectFlags,
@@ -41,16 +41,25 @@ const JSON: u8 = 1;
 const TEXT: u8 = 2;
 const BYTES: u8 = 3;
 
+/// Evaluates a module the host runs, whose name the host checked is new to
+/// the realm. When it fails to link, none of its code ran, so the realm
+/// drops it and every module the attempt loaded, and the host can use the
+/// name again and the loader supplies those modules afresh.
 pub(super) fn evaluate_image(
     ctx: &mut ExecCtx<'_, '_>,
     image: &ProgramImage,
     source: Option<&SourceText>,
     origin: load::Origin,
 ) -> JsResult<Value> {
-    let linked = ctx.with_scope(|ctx| {
-        let id = register_image(ctx, image, source, NO_ATTRIBUTES, origin)?;
-        link(ctx, id)?;
-        Ok(id)
+    let saved_modules = module_checkpoint(ctx);
+    let registered =
+        ctx.with_scope(|ctx| register_image(ctx, image, source, NO_ATTRIBUTES, origin));
+    let linked = registered.and_then(|id| match ctx.with_scope(|ctx| link(ctx, id)) {
+        Ok(()) => Ok(id),
+        Err(error) => {
+            rollback_modules(ctx, saved_modules);
+            Err(error)
+        }
     });
     let id = match linked {
         Ok(id) => id,
@@ -64,6 +73,32 @@ pub(super) fn evaluate_image(
         record_mut(ctx, id).waiting_host = true;
     }
     Ok(promise)
+}
+
+/// The realm's module named `name` with no `type` attribute, if it holds
+/// one.
+pub(crate) fn named(ctx: &mut ExecCtx<'_, '_>, name: &str) -> JsResult<Option<ModId>> {
+    let key = ctx.intern_str(name)?;
+    Ok(cached(ctx, key, NO_ATTRIBUTES))
+}
+
+/// Whether the realm holds a module named `name`, of any type.
+pub(crate) fn holds(ctx: &mut ExecCtx<'_, '_>, name: &str) -> JsResult<bool> {
+    let key = ctx.intern_str(name)?;
+    let realm = Some(ctx.realm_id());
+    Ok(ctx.runtime.modules.iter().any(|&id| {
+        let module = record(ctx, id);
+        module.name == Some(key) && module.realm == realm
+    }))
+}
+
+/// The namespace object of a module that has linked.
+pub(crate) fn namespace_of(ctx: &ExecCtx<'_, '_>, id: ModId) -> Value {
+    Value::object(
+        record(ctx, id)
+            .namespace
+            .expect("a linked module's namespace"),
+    )
 }
 
 fn record<'a>(ctx: &'a ExecCtx<'_, '_>, id: ModId) -> &'a ModuleRecord {
@@ -363,80 +398,86 @@ fn parse_type(ctx: &mut ExecCtx<'_, '_>, kind: &str) -> JsResult<u8> {
     }
 }
 
+/// The module a request names. The loader names it, and supplies it only
+/// when the realm doesn't hold that name and type yet.
 fn resolve_request(
     ctx: &mut ExecCtx<'_, '_>,
     referrer: &str,
     request: ModuleRequest,
 ) -> JsResult<ModId> {
     ctx.check_interrupt()?;
-    let specifier = atom_text(ctx, request.name)?;
-    let kind = match request.attributes {
-        JSON => Some("json"),
-        TEXT => Some("text"),
-        BYTES => Some("bytes"),
-        _ => None,
-    };
     let Some(loader) = ctx.runtime.vm.module_loader.clone() else {
         if let Some(id) = cached(ctx, request.name, request.attributes) {
             return check_request_phase(ctx, request, id);
         }
         return Err(ctx.throw_error(ErrorKind::Reference, "module loader is not installed"));
     };
+    let specifier = atom_text(ctx, request.name)?;
+    let resolved = ctx
+        .runtime
+        .vm
+        .interrupts
+        .run_host(|| loader.resolve(&specifier, referrer))?;
+    let name = resolved.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
+    let key = ctx.intern_str(&name)?;
+    if let Some(id) = cached(ctx, key, request.attributes) {
+        return check_request_phase(ctx, request, id);
+    }
+    let kind = match request.attributes {
+        JSON => Some("json"),
+        TEXT => Some("text"),
+        BYTES => Some("bytes"),
+        _ => None,
+    };
     let loaded = ctx
         .runtime
         .vm
         .interrupts
-        .run_host(|| loader.resolve(HostModuleRequest::new(referrer, &specifier, kind)))?;
+        .run_host(|| loader.load(&name, kind))?;
     let loaded = loaded.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
-    let name = match &loaded {
-        ResolvedModule::Source { name, .. }
-        | ResolvedModule::Json { name, .. }
-        | ResolvedModule::Text { name, .. }
-        | ResolvedModule::Bytes { name, .. }
-        | ResolvedModule::SourceObject { name, .. }
-        | ResolvedModule::Synthetic { name, .. } => name,
-    };
-    let key = ctx.intern_str(name)?;
-    if let Some(id) = cached(ctx, key, request.attributes) {
-        return check_request_phase(ctx, request, id);
-    }
-    if let ResolvedModule::SourceObject { class_name, .. } = loaded {
-        if request.phase != ImportPhase::Source {
-            return Err(ctx.throw_type_error("module has no evaluation phase"));
-        }
-        let value = crate::builtins::module_source::new_source(ctx, &class_name)?;
-        ctx.root(value)?;
-        let cell = new_cell(ctx, value)?;
-        ctx.root(Value::var_ref(cell))?;
-        let id = register(ctx, key, request.attributes, None, false)?;
-        record_mut(ctx, id).source_ref = Some(cell);
-        return Ok(id);
-    }
-    if let ResolvedModule::Synthetic { module, .. } = loaded {
-        return synthetic_module(ctx, key, request.attributes, &module);
-    }
-    if let ResolvedModule::Source { name, source } = loaded {
-        let opts = EvalOptions {
-            filename: name.clone(),
-            module: true,
-            ..Default::default()
-        };
-        let mut parse = parse_options(ctx.runtime, &opts);
-        crate::api::within_budget(ctx, &mut parse, |_, parse| {
-            Ok((source.len() <= parse.max_bytes).then_some(()))
-        })?;
-        let source = SourceText::from_utf8(name, &source);
-        let image = crate::api::compile_text(ctx, &source, parse)?;
-        return register_image(
-            ctx,
-            &image,
-            Some(&source),
-            request.attributes,
-            load::Origin::Compiler,
+    // A typed import never runs code, whatever the loader supplied.
+    if kind.is_some() && loaded.module_type() != kind {
+        let message = format!(
+            "module '{name}' is not a {} module",
+            kind.unwrap_or_default()
         );
+        return Err(ctx.throw_type_error(&message));
     }
-    let value = match loaded {
-        ResolvedModule::Json { source, .. } => {
+    let value = match loaded.0 {
+        Content::SourceObject(class_name) => {
+            if request.phase != ImportPhase::Source {
+                return Err(ctx.throw_type_error("module has no evaluation phase"));
+            }
+            let value = crate::builtins::module_source::new_source(ctx, &class_name)?;
+            ctx.root(value)?;
+            let cell = new_cell(ctx, value)?;
+            ctx.root(Value::var_ref(cell))?;
+            let id = register(ctx, key, request.attributes, None, false)?;
+            record_mut(ctx, id).source_ref = Some(cell);
+            return Ok(id);
+        }
+        Content::Host(build) => return host_module(ctx, key, request.attributes, &*build),
+        Content::Js(source) => {
+            let opts = EvalOptions {
+                filename: name.clone(),
+                module: true,
+                ..Default::default()
+            };
+            let mut parse = parse_options(ctx.runtime, &opts);
+            crate::api::within_budget(ctx, &mut parse, |_, parse| {
+                Ok((source.len() <= parse.max_bytes).then_some(()))
+            })?;
+            let source = SourceText::from_utf8(name, &source);
+            let image = crate::api::compile_text(ctx, &source, parse)?;
+            return register_image(
+                ctx,
+                &image,
+                Some(&source),
+                request.attributes,
+                load::Origin::Compiler,
+            );
+        }
+        Content::Json(source) => {
             let source = ctx.new_string(&source)?;
             let args = ctx.args(&[source])?;
             let this = ctx.root(Value::UNDEFINED)?;
@@ -447,14 +488,11 @@ fn resolve_request(
                 args,
             )?
         }
-        ResolvedModule::Text { text, .. } => {
+        Content::Text(text) => {
             let text = ctx.new_string(&text)?;
             ctx.get(text)
         }
-        ResolvedModule::Bytes { bytes, .. } => bytes_module(ctx, &bytes)?,
-        ResolvedModule::Source { .. }
-        | ResolvedModule::SourceObject { .. }
-        | ResolvedModule::Synthetic { .. } => unreachable!(),
+        Content::Bytes(bytes) => bytes_module(ctx, &bytes)?,
     };
     ctx.root(value)?;
     let saved_modules = module_checkpoint(ctx);
@@ -481,21 +519,21 @@ fn resolve_request(
     result
 }
 
-/// Registers a module whose exports `module` builds in this realm. Nothing
+/// Registers a module whose exports `build` makes in this realm. Nothing
 /// is registered if the build throws or stops.
-fn synthetic_module(
+fn host_module(
     ctx: &mut ExecCtx<'_, '_>,
     key: PropKey,
     attributes: u8,
-    module: &SyntheticModule,
+    build: &Build,
 ) -> JsResult<ModId> {
     let saved_modules = module_checkpoint(ctx);
     let realm = ctx.realm_id();
     let result = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
         let mut exports = ModuleExports::new();
-        let built = catch_unwind(AssertUnwindSafe(|| module.build(scope, &mut exports)));
+        let built = catch_unwind(AssertUnwindSafe(|| build(scope, &mut exports)));
         let ctx = &mut scope.0;
-        host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
+        crate::host::host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
         let entries = exports.entries();
         let id = register(ctx, key, attributes, None, false)?;
         ctx.allocate(|rt| {
@@ -521,32 +559,6 @@ fn synthetic_module(
         rollback_modules(ctx, saved_modules);
     }
     result
-}
-
-/// What host code that ran with a scope returned, as a host function's
-/// return is taken: a panic is kept and stops the script, a stop requested
-/// meanwhile ends it, and a throw with nothing thrown becomes a TypeError.
-fn host_returned<T>(
-    ctx: &mut ExecCtx<'_, '_>,
-    returned: std::thread::Result<JsResult<T>>,
-) -> JsResult<T> {
-    let returned = match returned {
-        Ok(returned) => returned,
-        Err(payload) => {
-            ctx.runtime.vm.interrupts.keep_panic(payload);
-            return Err(Abrupt::Interrupted);
-        }
-    };
-    if ctx.runtime.vm.interrupts.after_host() {
-        ctx.take_exception();
-        return Err(Abrupt::Interrupted);
-    }
-    match returned {
-        Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
-            Err(ctx.throw_type_error("host code threw without an exception"))
-        }
-        returned => returned,
-    }
 }
 
 fn check_request_phase(
@@ -1057,7 +1069,7 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
             let ran = catch_unwind(AssertUnwindSafe(|| loader.import_meta(scope, &name, meta)));
             Ok(ran.map(|ran| ran.map_err(|error| error.0)))
         })?;
-        if let Err(error) = host_returned(ctx, ran) {
+        if let Err(error) = crate::host::host_returned(ctx, ran) {
             // A throw leaves the next read to try again with a new object.
             record_mut(ctx, id).meta = None;
             return Err(error);

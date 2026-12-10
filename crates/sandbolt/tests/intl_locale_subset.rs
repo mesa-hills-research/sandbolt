@@ -1,13 +1,11 @@
 #![cfg(feature = "intl")]
 
-use sandbolt::{Engine, EvalOptions};
+use sandbolt::Engine;
 
 fn eval(source: &str) -> String {
     let mut engine = Engine::new().unwrap();
     engine.set_locale("ja-JP").unwrap();
-    engine
-        .eval_to_string(source, EvalOptions::default())
-        .unwrap()
+    engine.eval_to_string(source).unwrap()
 }
 
 #[test]

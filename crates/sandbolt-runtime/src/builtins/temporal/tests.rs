@@ -69,17 +69,20 @@ const SWEEP_END_YEAR: u32 = 2087;
 fn zone_sweep(day_jumps_only: bool) -> (usize, String) {
     let zones: Vec<String> = primary_identifiers().map(|id| format!("'{id}'")).collect();
     let source = format!(
-        "const zones = [{}], endYear = {SWEEP_END_YEAR}, dayJumpsOnly = {day_jumps_only};\n{}",
+        "const print = console.log;\n\
+         const zones = [{}], endYear = {SWEEP_END_YEAR}, dayJumpsOnly = {day_jumps_only};\n{}",
         zones.join(","),
         include_str!("zone_sweep.js"),
     );
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let mut engine = crate::embed::Engine::builder()
+        .console(|_, line| println!("{line}"))
+        .build()
+        .unwrap();
     // Collecting at each allocation would make a sweep this long take hours.
     #[cfg(feature = "gc_stress")]
-    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
-    engine.set_print_callback(Box::new(|line| println!("{line}")));
+    engine.0.runtime_mut().set_gc_stress_interval(usize::MAX);
     let summary = engine
-        .eval_to_string(&source, EvalOptions::default())
+        .eval_to_string(source)
         .unwrap_or_else(|error| panic!("{error:?}"));
     let swept = summary
         .split(", ")
