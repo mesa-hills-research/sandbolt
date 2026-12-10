@@ -115,12 +115,14 @@ pub(crate) struct Emitter<'a> {
     pub(crate) may_eval: bool,
     /// Where each direct call of `eval` starts, in source order.
     pub(crate) eval_calls: Vec<u32>,
+    stack: &'a StackLimit,
 }
 
 pub(crate) fn compile(
     source: &SourceText,
     program: &ParsedProgram,
     options: ParseOptions,
+    stack: &StackLimit,
 ) -> Result<ProgramImage> {
     let mut emitter = Emitter {
         source,
@@ -138,6 +140,7 @@ pub(crate) fn compile(
             text.windows(4).any(|w| w == b"eval") || text.windows(2).any(|w| w == b"\\u")
         },
         eval_calls: Vec::new(),
+        stack,
     };
     emitter.charge(source.as_bytes().len())?;
     if emitter.may_eval {
@@ -218,7 +221,7 @@ impl<'a> Emitter<'a> {
         if self.oom {
             return Err(CompileError::OutOfMemory);
         }
-        if self.depth >= self.options.max_depth {
+        if self.depth >= self.options.max_depth || !self.stack.has_room() {
             return Err(CompileError::StackOverflow);
         }
         self.depth += 1;

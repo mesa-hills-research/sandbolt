@@ -165,7 +165,7 @@ impl<'a> Emitter<'a> {
                     self.annex_mirror(name, scope)?;
                 }
                 self.source_loc(node.span);
-                self.function(function, display, false, false, None)?;
+                self.descent(|e| e.function(function, display, false, false, None))?;
                 if self.declaration_slot(scope, name) == Some(Slot::Global(name)) {
                     let Some(IrOp::Resolved(Instruction {
                         operands: Operands::Constant(i),

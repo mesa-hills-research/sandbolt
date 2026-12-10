@@ -69,24 +69,11 @@ pub fn compile_program(
     program: &ParsedProgram,
     opts: ParseOptions,
 ) -> Result<ProgramImage, CompileError> {
-    const INLINE_DEPTH: usize = 32;
-    let inline = opts.with_max_depth(opts.max_depth.min(INLINE_DEPTH));
-    match emit::compile(source, program, inline) {
-        Err(CompileError::StackOverflow) if opts.max_depth > INLINE_DEPTH => (),
-        result => return result,
-    }
     let depth = opts
         .max_depth
         .min(source.as_bytes().len().saturating_add(1));
-    let stack_size = depth
-        .saturating_mul(32 * 1024)
-        .saturating_add(2 * 1024 * 1024);
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(stack_size)
-            .spawn_scoped(scope, || emit::compile(source, program, opts))
-            .map_err(|_| CompileError::OutOfMemory)?
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    sandbolt_syntax::run_deep(depth, opts.native_stack, |stack| {
+        emit::compile(source, program, opts, stack)
     })
+    .unwrap_or(Err(CompileError::OutOfMemory))
 }

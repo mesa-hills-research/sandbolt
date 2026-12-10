@@ -1,7 +1,7 @@
 use sandbolt_bytecode::{
     ConstEntry, FunctionKind, Instruction, Opcode, Operands, ProgramImage, verify_image,
 };
-use sandbolt_compiler::{CompileError, compile_source};
+use sandbolt_compiler::{CompileError, compile_program, compile_source};
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
 fn script(text: &str) -> ProgramImage {
@@ -837,5 +837,45 @@ fn postfix_updates_of_locals_keep_a_temp_each() {
             .filter(|i| i.operands == Operands::Local(temp))
             .count();
         assert_eq!(uses, 2, "temp {temp}");
+    }
+}
+
+#[test]
+fn nested_function_declarations_count_toward_the_depth_limit() {
+    let text = "function f(){".repeat(64) + &"}".repeat(64);
+    let source = SourceText::from_utf8("example.js", &text);
+    let program = sandbolt_syntax::parse(&source, ParseOptions::default()).unwrap();
+    let shallow = ParseOptions::default().with_max_depth(32);
+    assert!(matches!(
+        compile_program(&source, &program, shallow),
+        Err(CompileError::StackOverflow)
+    ));
+    assert!(compile_program(&source, &program, ParseOptions::default()).is_ok());
+}
+
+#[test]
+fn a_compile_too_deep_for_the_callers_stack_runs_on_a_thread() {
+    let nest = |open: &str, middle: &str, close: &str, n: usize| {
+        format!("x={}{middle}{}", open.repeat(n), close.repeat(n))
+    };
+    let small = ParseOptions::default().with_native_stack(16 * 1024);
+    for text in [nest("(", "1", ")", 400), nest("", "1", "+1", 400)] {
+        let source = SourceText::from_utf8("example.js", &text);
+        verify_image(&compile_source(&source, small).unwrap()).unwrap();
+    }
+    // The thread has room for each level of the costliest forms, optimized
+    // or not, up to the depth limit.
+    let opts = ParseOptions::default().with_max_depth(256);
+    for (open, close) in [("{[", "]:1}"), ("class{f=", "}"), ("`${", "}`")] {
+        let source = SourceText::from_utf8("example.js", &nest(open, "1", close, 250));
+        assert!(compile_source(&source, opts).is_ok(), "{open}");
+        let source = SourceText::from_utf8("example.js", &nest(open, "1", close, 300));
+        assert!(
+            matches!(
+                compile_source(&source, opts),
+                Err(CompileError::StackOverflow)
+            ),
+            "{open}"
+        );
     }
 }
