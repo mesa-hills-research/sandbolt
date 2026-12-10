@@ -1,5 +1,5 @@
-//! Shared code for Sandbolt's libFuzzer targets: the limits each run gets
-//! and the checks that turn a run into a crash.
+//! Shared code for Sandbolt's libFuzzer targets: the limits each run gets,
+//! the checks that turn a run into a crash, and the program generator.
 //!
 //! Each script runs in a new engine on a thread with 1 MiB of native stack,
 //! as on wasm32, under a 16 MiB heap cap, a 256 KiB stack budget and a
@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 pub mod alloc;
+pub mod ast;
 pub mod thread;
 
 use std::sync::OnceLock;
@@ -67,6 +68,26 @@ pub fn check_script(source: &str, limits: Limits) {
     if outcome.is_failure() {
         panic!("{outcome}");
     }
+}
+
+/// With `SANDBOLT_FUZZ_EXPORT=DIR` set, writes `source` to a file in `DIR`
+/// named after a hash of `data`, and returns true so the caller skips the
+/// run. This turns a corpus of generator inputs into JavaScript files.
+pub fn export(data: &[u8], source: &str) -> bool {
+    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| std::env::var_os("SANDBOLT_FUZZ_EXPORT").map(Into::into))
+    else {
+        return false;
+    };
+    // FNV-1a, enough to tell corpus entries apart.
+    let hash = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let path = dir.join(format!("{hash:016x}.js"));
+    if let Err(error) = std::fs::write(&path, source) {
+        panic!("can't write {}: {error}", path.display());
+    }
+    true
 }
 
 /// Whether `SANDBOLT_FUZZ_VERBOSE` is set.

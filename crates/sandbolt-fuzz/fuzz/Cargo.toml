@@ -3,7 +3,7 @@ name = "sandbolt-fuzz-targets"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "libFuzzer targets for Sandbolt"
+description = "libFuzzer targets for Sandbolt: generated programs, source text and embedding API calls"
 
 [package.metadata]
 cargo-fuzz = true
@@ -30,6 +30,13 @@ debug-assertions = true
 overflow-checks = true
 incremental = false
 codegen-units = 16
+
+[[bin]]
+name = "js_ast"
+path = "fuzz_targets/js_ast.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "js_text"
