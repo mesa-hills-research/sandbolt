@@ -713,6 +713,137 @@ fn depth_budget() {
     );
 }
 
+fn wrap(before: &str, open: &str, middle: &str, close: &str, n: usize) -> String {
+    format!("{before}{}{middle}{}", open.repeat(n), close.repeat(n))
+}
+
+/// Each form the parser reaches by recursion, nested `n` deep.
+const RECURSIVE_FORMS: &[(&str, fn(usize) -> String)] = &[
+    ("parentheses", |n| wrap("x=", "(", "1", ")", n)),
+    ("comma", |n| wrap("x=", "(a,", "1", ")", n)),
+    ("array", |n| wrap("x=", "[", "1", "]", n)),
+    ("spread element", |n| wrap("x=", "[...", "a", "]", n)),
+    ("object", |n| wrap("x=", "{a:", "1", "}", n)),
+    ("computed key", |n| wrap("x=", "{[", "1", "]:1}", n)),
+    ("object method", |n| {
+        wrap("x=", "{m(){return ", "1", "}}", n)
+    }),
+    ("unary", |n| wrap("x=", "!", "1", "", n)),
+    ("await", |n| {
+        wrap("async function f(){", "await ", "1", "", n) + "}"
+    }),
+    ("exponent", |n| wrap("x=", "2**", "1", "", n)),
+    ("assignment", |n| wrap("", "a=", "1", "", n)),
+    ("conditional", |n| wrap("x=", "a?1:", "1", "", n)),
+    ("conditional middle", |n| wrap("x=", "a?", "1", ":1", n)),
+    ("arrow", |n| wrap("x=", "a=>", "1", "", n)),
+    ("arrow parameters", |n| wrap("x=", "(a)=>", "1", "", n)),
+    ("async arrow", |n| wrap("x=", "async a=>", "1", "", n)),
+    ("arrow body", |n| wrap("x=", "()=>{return ", "1", "}", n)),
+    ("yield", |n| {
+        wrap("function*g(){", "yield ", "1", "", n) + "}"
+    }),
+    ("new", |n| wrap("x=", "new ", "X", "", n)),
+    ("new arguments", |n| wrap("x=", "new X(", "1", ")", n)),
+    ("call arguments", |n| wrap("x=", "f(", "1", ")", n)),
+    ("spread argument", |n| wrap("x=", "f(...", "a", ")", n)),
+    ("computed member", |n| wrap("x=", "a[", "1", "]", n)),
+    ("optional chain", |n| wrap("x=", "a?.[", "1", "]", n)),
+    ("template", |n| wrap("x=", "`${", "1", "}`", n)),
+    ("tagged template", |n| wrap("x=", "t`${", "1", "}`", n)),
+    ("dynamic import", |n| wrap("x=", "import(", "1", ")", n)),
+    ("function", |n| {
+        wrap("x=", "function(){return ", "1", "}", n)
+    }),
+    ("async function", |n| {
+        wrap("x=", "async function(){return ", "1", "}", n)
+    }),
+    ("function declaration", |n| {
+        wrap("", "function f(){", "", "}", n)
+    }),
+    ("class heritage", |n| {
+        wrap("x=", "class extends ", "Object", "{}", n)
+    }),
+    ("class declaration heritage", |n| {
+        wrap("class A extends ", "class extends ", "Object", "{}", n) + "{}"
+    }),
+    ("class method", |n| {
+        wrap("x=", "class{m(){return ", "1", "}}", n)
+    }),
+    ("class field", |n| wrap("x=", "class{f=", "1", "}", n)),
+    ("class computed key", |n| {
+        wrap("x=", "class{[", "1", "]=1}", n)
+    }),
+    ("static block", |n| {
+        wrap("x=", "class{static{x=", "1", "}}", n)
+    }),
+    ("decorator", |n| wrap("x=", "class{@(", "1", ") m(){}}", n)),
+    ("block", |n| wrap("", "{", "", "}", n)),
+    ("if", |n| wrap("", "if(a)", ";", "", n)),
+    ("else if", |n| wrap("if(a);", "else if(a);", "", "", n)),
+    ("label", |n| {
+        (0..n).map(|i| format!("l{i}:")).collect::<String>() + ";"
+    }),
+    ("while", |n| wrap("", "while(a)", ";", "", n)),
+    ("do while", |n| wrap("", "do ", ";", " while(a)", n)),
+    ("for", |n| wrap("", "for(;;)", ";", "", n)),
+    ("for in", |n| wrap("", "for(a in b)", ";", "", n)),
+    ("for of", |n| wrap("", "for(a of b)", ";", "", n)),
+    ("with", |n| wrap("", "with(a)", ";", "", n)),
+    ("try", |n| wrap("", "try{", "", "}finally{}", n)),
+    ("catch", |n| wrap("", "try{}catch{", "", "}", n)),
+    ("switch", |n| wrap("", "switch(a){case 1:", "", "}", n)),
+    ("array pattern", |n| wrap("", "[", "a", "]", n) + "=1"),
+    ("object pattern", |n| wrap("(", "{a:", "a", "}", n) + "=1)"),
+    ("pattern default", |n| wrap("", "[a=", "1", "]", n) + "=1"),
+    ("rest pattern", |n| wrap("", "[...", "a", "]", n) + "=1"),
+    ("binding pattern", |n| wrap("var ", "[", "a", "]", n) + "=1"),
+    ("parameter pattern", |n| {
+        wrap("function f(", "[", "a", "]", n) + "){}"
+    }),
+    ("arrow parameter pattern", |n| {
+        wrap("x=(", "[", "a", "]", n) + ")=>1"
+    }),
+    ("regular expression", |n| {
+        wrap("x=/", "(", "a", ")", n) + "/"
+    }),
+];
+
+/// Parses without the validator, so a depth error comes from the parser.
+fn parse_only(text: &str, goal: ParseGoal, max_depth: usize) -> Result<ParsedProgram, ParseError> {
+    let source = SourceText::from_utf8("sample.js", text);
+    let opts = ParseOptions {
+        goal,
+        max_depth,
+        ..ParseOptions::default()
+    };
+    parser::Parser::new(&source, opts)?.program()
+}
+
+#[test]
+fn every_recursive_form_counts_toward_the_parse_depth() {
+    let export = |n| wrap("export default ", "class extends ", "Object", "{}", n);
+    let forms = RECURSIVE_FORMS
+        .iter()
+        .map(|&(name, form)| (name, ParseGoal::Script, form))
+        .chain([(
+            "exported class heritage",
+            ParseGoal::Module,
+            export as fn(usize) -> String,
+        )]);
+    for (name, goal, form) in forms {
+        let opts = ParseOptions {
+            goal,
+            ..ParseOptions::default()
+        };
+        let shallow = form(3);
+        parse(&SourceText::from_utf8("sample.js", &shallow), opts)
+            .unwrap_or_else(|e| panic!("{name}: {shallow}\n{e}"));
+        let error = parse_only(&form(64), goal, 16).map(|_| ()).expect_err(name);
+        assert_eq!(error.kind, ParseErrorKind::StackOverflow, "{name}: {error}");
+    }
+}
+
 #[test]
 fn bytes_budget() {
     let options = ParseOptions {

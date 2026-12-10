@@ -503,7 +503,7 @@ impl Parser<'_> {
             None
         };
         let extends = if self.eat_word("extends")? {
-            let heritage = self.left_hand_side(true)?;
+            let heritage = self.nest(|p| p.left_hand_side(true))?;
             if self.is_arrow(heritage) {
                 return Err(self.error_at(
                     self.arena.expr(heritage).span,
