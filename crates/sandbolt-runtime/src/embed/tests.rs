@@ -2200,6 +2200,44 @@ fn compiling_without_an_engine_is_bounded() {
 }
 
 #[test]
+fn a_module_compiles_from_a_source_under_its_own_name() {
+    let text = format!("export const list = [{}];", "1,".repeat(2048));
+    let bounded = Module::compile("list.js", Source::new(text.as_str()).max_bytes(1024));
+    assert!(
+        matches!(bounded, Err(EngineError::OutOfMemory { .. })),
+        "{bounded:?}"
+    );
+    let tight = Module::compile(
+        "list.js",
+        Source::new(text.as_str()).max_bytes(text.len() + 16),
+    );
+    assert!(
+        matches!(tight, Err(EngineError::OutOfMemory { .. })),
+        "{tight:?}"
+    );
+
+    // The argument names the module, whatever the source calls itself.
+    let source = Source::new(text.clone()).name("ignored.js").strict(false);
+    let module = Module::compile("list.js", source).unwrap();
+    assert_eq!(module.name(), "list.js");
+    let mut engine = Engine::new().unwrap();
+    let length = engine.eval_with(&module, |scope, exports| {
+        let list = scope.get(exports, "list")?;
+        scope.get::<u32>(list, "length")
+    });
+    assert_eq!(length, Ok(2048));
+    assert!(engine.eval_module("ignored.js", "export {}").is_ok());
+
+    // A module is strict whatever the source says.
+    let sloppy = Module::compile("sloppy.js", Source::new("undeclared = 1").strict(false)).unwrap();
+    let Err(EngineError::Thrown(exception)) = engine.run(&sloppy) else {
+        panic!("an undeclared assignment in a module");
+    };
+    assert_eq!(exception.name, "ReferenceError");
+    assert!(Module::compile("owned.js", String::from("export default 1")).is_ok());
+}
+
+#[test]
 fn a_source_sets_the_name_and_how_to_parse() {
     let mut engine = Engine::new().unwrap();
     let named = Source::new("\nnull.x").name("named.js");
