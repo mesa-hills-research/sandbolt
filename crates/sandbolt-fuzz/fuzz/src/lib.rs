@@ -30,8 +30,8 @@ pub fn script_limits(catchable_out_of_memory: bool) -> Limits {
         stack: 256 << 10,
         deadline: Duration::from_millis(200),
         grace: Duration::from_millis(1000),
-        module: false,
         catchable_out_of_memory,
+        ..Limits::default()
     }
 }
 
