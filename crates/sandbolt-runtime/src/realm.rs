@@ -1079,6 +1079,7 @@ impl Runtime {
         );
         self.native_dispatch = dispatch;
     }
+    #[cfg(any(test, feature = "internal"))]
     pub fn set_interrupt_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
         self.vm.interrupts.set_handler(handler);
     }

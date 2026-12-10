@@ -17,25 +17,20 @@ impl JsEngine {
     /// Sets whether each host call ends by running the jobs it left, as
     /// `run_jobs` would.
     pub fn set_auto_jobs(&mut self, auto: bool) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().auto_jobs = auto;
+        self.runtime.enter(|runtime| runtime.auto_jobs = auto);
     }
 
     /// Sets whether the jobs running dry report a rejected promise that
     /// nothing handled, as the error of the call that ran them.
     pub fn set_report_unhandled_rejections(&mut self, report: bool) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        let runtime = self.runtime.bypass();
-        if report {
-            runtime
-                .unhandled_rejections
-                .get_or_insert_with(Default::default);
-        }
-        runtime.report_rejections = report;
+        self.runtime.enter(|runtime| {
+            if report {
+                runtime
+                    .unhandled_rejections
+                    .get_or_insert_with(Default::default);
+            }
+            runtime.report_rejections = report;
+        });
     }
 }
 

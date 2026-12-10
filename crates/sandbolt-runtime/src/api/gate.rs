@@ -30,12 +30,6 @@ impl Gated {
         self.live()
     }
 
-    /// The runtime past the gate, which setters take until they go through
-    /// it.
-    pub(super) fn bypass(&mut self) -> &mut Runtime {
-        self.live()
-    }
-
     fn live(&mut self) -> &mut Runtime {
         self.runtime.as_mut().expect("a live engine")
     }
@@ -64,28 +58,6 @@ impl Gated {
                     .map_err(|error| failure(runtime, error, EvalPhase::Runtime).error)
             })
         })?
-    }
-
-    /// Runs engine work for a host call that runs no script, such as a
-    /// setter that reads the clock or the time zone data. A host panic
-    /// resumes in the host, and an engine panic poisons the engine as one in
-    /// a call does, so the next call returns its error. A poisoned engine
-    /// runs nothing and returns that error.
-    pub(super) fn work<R>(
-        &mut self,
-        run: impl FnOnce(&mut Runtime) -> R,
-    ) -> Result<R, EngineError> {
-        if let Some(error) = &self.poisoned {
-            let error = error.clone();
-            panics::drop_host(run);
-            return Err(error);
-        }
-        let runtime = self.live();
-        let done = panics::contain(|| run(runtime));
-        if let Err(error) = &done {
-            self.poisoned = Some(error.clone());
-        }
-        done
     }
 
     /// Runs one call from the host, the only place that settles how it

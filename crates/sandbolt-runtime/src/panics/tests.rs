@@ -322,19 +322,86 @@ impl Clock for Counted {
     }
 }
 
-#[test]
-fn a_panic_in_a_setter_poisons_the_engine() {
-    let poisoned = |set: &dyn Fn(&mut Engine)| {
-        let mut engine = Engine::new().unwrap();
-        panic_at(Some(PanicPoint::Contained));
-        set(&mut engine);
-        assert_eq!(engine.run("1"), Err(internal(PanicPoint::Contained)));
-    };
-    poisoned(&|engine| assert_eq!(engine.set_time_zone("UTC"), Err(TimeZoneError::Internal)));
+/// A method that changes an engine, named, ignoring what it returns.
+type Mutator = (&'static str, Box<dyn Fn(&mut Engine)>);
+
+/// Every method that changes an engine.
+fn mutators() -> Vec<Mutator> {
+    let list: Vec<Mutator> = vec![
+        ("set_time_zone", Box::new(|e| _ = e.set_time_zone("UTC"))),
+        ("clear_time_zone", Box::new(|e| e.clear_time_zone())),
+        (
+            "set_clock",
+            Box::new(|e| e.set_clock(FixedClock::new(std::time::UNIX_EPOCH))),
+        ),
+        (
+            "set_deadline",
+            Box::new(|e| e.set_deadline(std::time::Duration::from_secs(1))),
+        ),
+        ("clear_deadline", Box::new(|e| e.clear_deadline())),
+        (
+            "set_interrupt_handler",
+            Box::new(|e| e.set_interrupt_handler(|| false)),
+        ),
+        (
+            "clear_interrupt_handler",
+            Box::new(|e| e.clear_interrupt_handler()),
+        ),
+        ("clear_interrupt", Box::new(|e| e.clear_interrupt())),
+        ("interrupt_handle", Box::new(|e| drop(e.interrupt_handle()))),
+        (
+            "set_module_loader",
+            Box::new(|e| {
+                e.set_module_loader(|_: &str| -> Result<ModuleSource, String> {
+                    Err("none".into())
+                })
+            }),
+        ),
+        ("set_can_block", Box::new(|e| e.set_can_block(false))),
+        ("set_random_seed", Box::new(|e| e.set_random_seed(7))),
+        ("set_random", Box::new(|e| e.set_random(|| 7))),
+        ("set_state", Box::new(|e| e.set_state(Kept(Arc::default())))),
+    ];
     #[cfg(feature = "_intl")]
-    poisoned(&|engine| assert_eq!(engine.set_locale("de"), Err(crate::LocaleError::Internal)));
-    poisoned(&|engine| engine.set_clock(FixedClock::new(std::time::UNIX_EPOCH)));
-    poisoned(&|engine| engine.set_deadline(std::time::Duration::from_secs(1)));
+    let list = {
+        let mut list = list;
+        list.push(("set_locale", Box::new(|e| _ = e.set_locale("de"))));
+        list.push(("clear_locale", Box::new(|e| e.clear_locale())));
+        list
+    };
+    list
+}
+
+#[test]
+fn a_panic_in_any_mutator_poisons_the_engine() {
+    for (name, mutate) in mutators() {
+        let mut engine = Engine::new().unwrap();
+        panic_at(Some(PanicPoint::Call));
+        mutate(&mut engine);
+        let ran = engine.run("1");
+        assert_eq!(ran, Err(internal(PanicPoint::Call)), "{name}");
+    }
+}
+
+#[test]
+fn a_poisoned_engine_refuses_every_mutator() {
+    for (name, mutate) in mutators() {
+        let mut engine = Engine::new().unwrap();
+        panic_at(Some(PanicPoint::Call));
+        let error = engine.run("1").unwrap_err();
+        mutate(&mut engine);
+        assert_eq!(engine.run("1"), Err(error), "{name}");
+    }
+}
+
+#[test]
+fn a_poisoned_engines_setters_report_the_fault() {
+    let mut engine = Engine::new().unwrap();
+    panic_at(Some(PanicPoint::Call));
+    assert!(engine.run("1").is_err());
+    assert_eq!(engine.set_time_zone("UTC"), Err(TimeZoneError::Internal));
+    #[cfg(feature = "_intl")]
+    assert_eq!(engine.set_locale("de"), Err(crate::LocaleError::Internal));
 }
 
 #[test]

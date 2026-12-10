@@ -339,11 +339,16 @@ impl<T: HostData> HostCell for StateCell<T> {
 pub(crate) struct EngineState(Vec<Box<dyn HostCell>>);
 
 impl EngineState {
-    /// Replaces the state of `T`.
-    pub(crate) fn set<T: HostData>(&mut self, state: T) {
+    /// Replaces the state of `T`, handing back the state it replaced for the
+    /// host to drop.
+    pub(crate) fn set<T: HostData>(&mut self, state: T) -> Option<Box<dyn HostCell>> {
+        let cell: Box<dyn HostCell> = Box::new(StateCell(state));
         match self.0.iter_mut().find(|cell| cell.data().is::<T>()) {
-            Some(cell) => *cell = Box::new(StateCell(state)),
-            None => self.0.push(Box::new(StateCell(state))),
+            Some(old) => Some(std::mem::replace(old, cell)),
+            None => {
+                self.0.push(cell);
+                None
+            }
         }
     }
 

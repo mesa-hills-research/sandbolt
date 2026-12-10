@@ -105,6 +105,43 @@ impl Outcome for () {
     fn failed(_: EngineError) {}
 }
 
+/// A setter that can fail runs no script, so no stop ends it.
+impl Outcome for Result<(), TimeZoneError> {
+    fn stopped(self, _: EngineError) -> Self {
+        self
+    }
+
+    fn failed(_: EngineError) -> Self {
+        Err(TimeZoneError::Internal)
+    }
+}
+
+#[cfg(feature = "_intl")]
+impl Outcome for Result<(), crate::LocaleError> {
+    fn stopped(self, _: EngineError) -> Self {
+        self
+    }
+
+    fn failed(_: EngineError) -> Self {
+        Err(crate::LocaleError::Internal)
+    }
+}
+
+/// A poisoned engine's handle is tied to nothing, so it stops nothing.
+impl Outcome for InterruptHandle {
+    fn stopped(self, _: EngineError) -> Self {
+        self
+    }
+
+    fn failed(_: EngineError) -> Self {
+        Self {
+            requests: Arc::default(),
+            generation: 0,
+            settlements: Weak::new(),
+        }
+    }
+}
+
 impl<T: EngineValue> Outcome for Result<T, EngineError> {
     fn stopped(self, error: EngineError) -> Self {
         Err(error)
@@ -214,60 +251,54 @@ impl JsEngine {
     /// Sets the default time zone for every realm in this engine.
     /// An error leaves the previous setting in place.
     pub fn set_time_zone(&mut self, id: &str) -> Result<(), TimeZoneError> {
-        let set = self.runtime.work(|runtime| {
+        self.runtime.enter(|runtime| {
             let ledger = &runtime.heap.ledger;
             let zone = crate::builtins::time_zone::TimeZone::get(id, ledger, || Ok(()))?;
             runtime.time_zone = Some(zone);
             runtime.clear_local_zone_names();
             Ok(())
-        });
-        set.unwrap_or(Err(TimeZoneError::Internal))
+        })
     }
 
     /// Restores the platform time zone.
     pub fn clear_time_zone(&mut self) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().time_zone = None;
-        self.runtime.bypass().clear_local_zone_names();
+        self.runtime.enter(|runtime| {
+            runtime.time_zone = None;
+            runtime.clear_local_zone_names();
+        });
     }
 
     /// Sets the clock the engine reads the current time from, or the
     /// system clock again with `None`. The engine's time goes on from the
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        let clock = clock.map(panics::HostOwned::new);
-        let _poisoned = self
-            .runtime
-            .work(|runtime| runtime.vm.interrupts.set_clock(clock));
+        // The clock comes in through this slot, and the one it replaces
+        // leaves through it, so the host's clock drops in this frame.
+        let mut clock = clock;
+        self.runtime
+            .enter(|runtime| runtime.vm.interrupts.set_clock(&mut clock));
     }
 
     /// Sets where `Math.random` draws from, or the engine's own stream again
     /// with `None`.
     pub fn set_random_source(&mut self, source: Option<RandomSource>) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.random_source = source;
+        let mut source = source;
+        self.runtime
+            .enter(|runtime| std::mem::swap(&mut runtime.vm.random_source, &mut source));
     }
 
     /// Seeds the engine's own `Math.random` stream.
     pub fn seed_random(&mut self, seed: u64) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.random =
-            crate::builtins::num_date::math::RandomStream::from_seed(seed);
+        self.runtime.enter(|runtime| {
+            runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
+        });
     }
 
     /// Caps the native stack the engine's own recursion may use below a
     /// call from the host.
     pub fn set_native_stack_limit(&mut self, bytes: usize) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.native_stack = bytes;
+        self.runtime
+            .enter(|runtime| runtime.vm.native_stack = bytes);
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -324,8 +355,9 @@ impl JsEngine {
             None => StartReadings::take(&mut crate::embed::StdClock),
         };
         engine.runtime.start(readings)?;
-        let clock = clock.map(panics::HostOwned::new);
-        engine.runtime.bypass().vm.interrupts.install_clock(clock);
+        engine
+            .runtime
+            .enter(|runtime| runtime.vm.interrupts.install_clock(&mut clock));
         Ok(engine)
     }
 
@@ -363,20 +395,17 @@ impl JsEngine {
     /// Sets the default locale for new Intl objects in every realm.
     #[cfg(feature = "_intl")]
     pub fn set_locale(&mut self, locale: &str) -> Result<(), crate::LocaleError> {
-        let set = self
-            .runtime
-            .work(|runtime| crate::builtins::intl::set_locale(runtime, locale));
-        set.unwrap_or(Err(crate::LocaleError::Internal))
+        self.runtime
+            .enter(|runtime| crate::builtins::intl::set_locale(runtime, locale))
     }
 
     /// Restores the platform's default locale.
     #[cfg(feature = "_intl")]
     pub fn clear_locale(&mut self) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().locale = None;
-        self.runtime.bypass().clear_local_zone_names();
+        self.runtime.enter(|runtime| {
+            runtime.locale = None;
+            runtime.clear_local_zone_names();
+        });
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -392,55 +421,48 @@ impl JsEngine {
     }
 
     pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().set_interrupt_handler(handler);
+        let mut handler = handler;
+        self.runtime
+            .enter(|runtime| runtime.vm.interrupts.swap_handler(&mut handler));
     }
 
     /// A handle that another thread can use to stop the running script. The
     /// engine polls for requests from the first call on, beside any
-    /// interrupt handler.
+    /// interrupt handler. A poisoned engine gives a handle tied to nothing.
     pub fn interrupt_handle(&mut self) -> InterruptHandle {
-        let (requests, generation) = self.runtime.bypass().vm.interrupts.requests();
-        let settlements = self.runtime.bypass().adapters.settlements();
-        InterruptHandle {
-            requests,
-            generation,
-            settlements: Arc::downgrade(&settlements),
-        }
+        self.runtime.enter(|runtime| {
+            let (requests, generation) = runtime.vm.interrupts.requests();
+            let settlements = runtime.adapters.settlements();
+            InterruptHandle {
+                requests,
+                generation,
+                settlements: Arc::downgrade(&settlements),
+            }
+        })
     }
 
     /// Drops a standing interrupt request, so the next call runs, and
     /// disarms every [`InterruptHandle`] made before.
     pub fn clear_interrupt(&mut self) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.interrupts.clear_requests();
+        self.runtime
+            .enter(|runtime| runtime.vm.interrupts.clear_requests());
     }
 
     /// Sets whether running out of memory ends the call, which no script can
     /// catch, rather than throwing the out-of-memory error.
     pub fn set_out_of_memory_stops(&mut self, stops: bool) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.oom_stops = stops;
+        self.runtime.enter(|runtime| runtime.vm.oom_stops = stops);
     }
 
     /// Stops calls once `after` has passed on the engine's clock.
     pub fn set_deadline(&mut self, after: std::time::Duration) {
-        let _poisoned = self
-            .runtime
-            .work(|runtime| runtime.vm.interrupts.set_deadline(after));
+        self.runtime
+            .enter(|runtime| runtime.vm.interrupts.set_deadline(after));
     }
 
     pub fn clear_deadline(&mut self) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.interrupts.clear_deadline();
+        self.runtime
+            .enter(|runtime| runtime.vm.interrupts.clear_deadline());
     }
 
     /// The error a poisoned engine returns from every call.
@@ -449,17 +471,14 @@ impl JsEngine {
     }
 
     pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().vm.module_loader = Some(loader);
+        let mut loader = Some(loader);
+        self.runtime
+            .enter(|runtime| std::mem::swap(&mut runtime.vm.module_loader, &mut loader));
     }
 
     pub fn set_can_block(&mut self, can_block: bool) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().set_can_block(can_block);
+        self.runtime
+            .enter(|runtime| runtime.set_can_block(can_block));
     }
     pub fn can_block(&self) -> bool {
         self.runtime.runtime().can_block()
@@ -651,13 +670,11 @@ impl JsEngine {
     /// Keep rejected promises without handlers for the harness to check.
     #[cfg(feature = "internal")]
     pub fn track_promise_rejections(&mut self) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime
-            .bypass()
-            .unhandled_rejections
-            .get_or_insert_with(Default::default);
+        self.runtime.enter(|runtime| {
+            runtime
+                .unhandled_rejections
+                .get_or_insert_with(Default::default);
+        });
     }
 
     /// Checks for an unhandled rejection without running JavaScript to format it.
@@ -695,10 +712,15 @@ impl JsEngine {
     /// The collector traces it at every collection, and it drops with the
     /// engine.
     pub fn set_state<T: HostData>(&mut self, state: T) {
-        if self.runtime.poisoned().is_some() {
-            return;
-        }
-        self.runtime.bypass().heap.state.set(state);
+        // The state comes in through this slot, and the state it replaces
+        // leaves through the other, so a host value drops in this frame.
+        let (mut state, mut replaced) = (Some(state), None);
+        self.runtime.enter(|runtime| {
+            if let Some(state) = state.take() {
+                replaced = runtime.heap.state.set(state);
+            }
+        });
+        drop((state, replaced));
     }
 
     /// Runs `run` in the default realm, as the host's own entry into the

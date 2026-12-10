@@ -668,7 +668,7 @@ pub(crate) struct Interrupts {
     /// When calls stop, in the engine's time, until the host clears it.
     deadline: Option<Duration>,
     /// The host's clock, when it gave one, else the standard library's.
-    clock: Option<HostClock>,
+    clock: Option<Box<dyn crate::embed::Clock>>,
     /// The engine's own monotonic time, measured from the clock's.
     timeline: Timeline,
     /// Whether polls can report a stop, so ticks are counted at all.
@@ -680,9 +680,6 @@ pub(crate) struct Interrupts {
     /// however the call ends, unwinding included.
     running: bool,
 }
-
-/// The host's clock, whose drop is host code wherever the engine drops it.
-pub(crate) type HostClock = crate::panics::HostOwned<Box<dyn crate::embed::Clock>>;
 
 impl Interrupts {
     pub(crate) fn new() -> Self {
@@ -709,8 +706,16 @@ impl Interrupts {
         self.ticks = 1;
     }
 
+    #[cfg(any(test, feature = "internal"))]
     pub(crate) fn set_handler(&mut self, handler: Option<crate::api::InterruptHandler>) {
-        self.handler = handler;
+        let mut handler = handler;
+        self.swap_handler(&mut handler);
+    }
+
+    /// Replaces the handler, handing the one it replaces back through the
+    /// slot, so the host's handler drops in the host's frame.
+    pub(crate) fn swap_handler(&mut self, handler: &mut Option<crate::api::InterruptHandler>) {
+        std::mem::swap(&mut self.handler, handler);
         self.raised = None;
         self.refresh();
     }
@@ -999,31 +1004,30 @@ impl Interrupts {
     }
 
     /// Takes the clock the engine started with, whose readings it already
-    /// has, without reading it again.
-    pub(crate) fn install_clock(&mut self, clock: Option<HostClock>) {
-        let old = std::mem::replace(&mut self.clock, clock);
-        drop(old);
+    /// has, without reading it again. The slot gets back the clock it
+    /// replaces, so the host's clock drops in the host's frame.
+    pub(crate) fn install_clock(&mut self, clock: &mut Option<Box<dyn crate::embed::Clock>>) {
+        std::mem::swap(&mut self.clock, clock);
     }
 
     /// Replaces the clock, or returns to the standard library's with `None`.
     /// The engine's time goes on from the last time it read, without asking
     /// the old clock, which may be why the host replaces it. The new clock is
     /// read before it's in place, so a panic in it leaves the old one. The
-    /// clock is the host's, and so is its drop, which for the old one comes
-    /// last, once the new one is in place.
-    pub(crate) fn set_clock(&mut self, mut clock: Option<HostClock>) {
+    /// slot gets back the clock it replaces, so the host's clock drops in
+    /// the host's frame.
+    pub(crate) fn set_clock(&mut self, clock: &mut Option<Box<dyn crate::embed::Clock>>) {
         let base = crate::panics::host(|| match clock.as_mut() {
             Some(clock) => clock.monotonic(),
             None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
         });
-        let old = std::mem::replace(&mut self.clock, clock);
+        std::mem::swap(&mut self.clock, clock);
         let now = self.timeline.last;
         self.timeline = Timeline {
             base,
             offset: now,
             last: now,
         };
-        drop(old);
     }
 
     pub(crate) fn requested(&self) -> bool {
