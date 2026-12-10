@@ -105,11 +105,20 @@ const fn is_index_key(key: PropKey) -> bool {
     matches!(key.decode(), KeyKind::Index(_))
 }
 
+/// [`ShapeLookup::window`] when the table's keys don't share one.
+const NO_WINDOW: u32 = u32::MAX;
+
 #[derive(Debug)]
 struct ShapeLookup {
     buckets: TrackedVec<u32>,
     live: u32,
     tombstones: u32,
+    /// The first key of a run of index keys as long as the table, starting
+    /// at a multiple of its length, that holds every live key, or
+    /// [`NO_WINDOW`]. Within the window each key has a bucket of its own,
+    /// so the table neither hashes nor searches. A key added outside it
+    /// leaves the window for the hash until the table is next rebuilt.
+    window: u32,
     seed: u64,
 }
 
@@ -136,36 +145,130 @@ impl ShapeLookup {
         for _ in 0..len {
             buckets.push_reserved(0);
         }
-        let mask = len - 1;
         let mut table = Self {
             buckets,
-            live: live as u32,
+            live: 0,
             tombstones: 0,
+            window: NO_WINDOW,
             seed,
         };
+        table.reindex(props, true);
+        Ok(table)
+    }
+
+    /// The window that holds every live key of `props` in a table of `len`
+    /// buckets, or [`NO_WINDOW`] when no window does.
+    fn window_of(props: &[ShapeProp], len: usize) -> u32 {
+        if len > crate::atom::INLINE_INDEX_LIMIT as usize {
+            return NO_WINDOW;
+        }
+        let outside = !(len as u32 - 1);
+        let mut keys = props.iter().filter(|p| !p.is_deleted()).map(|p| p.key);
+        let Some(first) = keys.next() else {
+            return NO_WINDOW;
+        };
+        let start = first.bits() & outside;
+        let shares = |key: PropKey| is_index_key(key) && key.bits() & outside == start;
+        if shares(first) && keys.all(shares) {
+            start
+        } else {
+            NO_WINDOW
+        }
+    }
+
+    /// Whether `key` falls in the table's window. Only a table with a
+    /// window asks.
+    #[inline]
+    fn in_window(&self, key: PropKey) -> bool {
+        debug_assert_ne!(self.window, NO_WINDOW);
+        key.bits() & !(self.buckets.len() as u32 - 1) == self.window
+    }
+
+    /// Points the table, all of whose buckets go empty first, at the live
+    /// entries of `props`. It takes a window if one holds them all and
+    /// `window` allows.
+    fn reindex(&mut self, props: &[ShapeProp], window: bool) {
+        self.buckets.fill(0);
+        self.window = if window {
+            Self::window_of(props, self.buckets.len())
+        } else {
+            NO_WINDOW
+        };
+        let mask = self.buckets.len() - 1;
+        let mut live = 0;
         for (index, prop) in props.iter().enumerate() {
             if prop.is_deleted() {
                 continue;
             }
-            let mut pos = table.home(prop.key);
-            while table.buckets[pos] != 0 {
+            let mut pos = self.home(prop.key);
+            while self.buckets[pos] != 0 {
                 count_probe();
                 pos = (pos + 1) & mask;
             }
-            table.buckets[pos] = index as u32 + 1;
+            self.buckets[pos] = index as u32 + 1;
+            live += 1;
         }
-        Ok(table)
+        self.live = live;
+        self.tombstones = 0;
     }
 
-    /// The bucket where the search for `key` starts. The hash mixes the
-    /// table's seed with every bit of the key, so keys a script picks to
-    /// share a bucket share it only by chance.
+    /// The bucket where the search for `key` starts. Outside a window the
+    /// hash mixes the table's seed with every bit of the key, so keys a
+    /// script picks to share a bucket share it only by chance. In a window
+    /// the key's offset XOR the seed is a bucket no other key of the window
+    /// has.
     #[inline]
     fn home(&self, key: PropKey) -> usize {
-        crate::hash::mix64(u64::from(key.bits()) ^ self.seed) as usize & (self.buckets.len() - 1)
+        let bits = u64::from(key.bits()) ^ self.seed;
+        let hash = if self.window == NO_WINDOW {
+            crate::hash::mix64(bits)
+        } else {
+            bits
+        };
+        hash as usize & (self.buckets.len() - 1)
     }
 
-    fn insert_slot(&mut self, key: PropKey, index: usize) {
+    /// The bucket and the entry of `key` in `props`, if the table holds it.
+    #[inline]
+    fn locate(&self, props: &[ShapeProp], key: PropKey) -> Option<(usize, usize)> {
+        let mask = self.buckets.len() - 1;
+        let mut pos = self.home(key);
+        if self.window != NO_WINDOW {
+            if !self.in_window(key) {
+                return None;
+            }
+            count_probe();
+            let raw = self.buckets[pos];
+            if raw == 0 || raw == LOOKUP_TOMBSTONE {
+                return None;
+            }
+            let entry = (raw - 1) as usize;
+            debug_assert_eq!(props[entry].key, key);
+            return (props[entry].key == key).then_some((pos, entry));
+        }
+        loop {
+            count_probe();
+            let raw = self.buckets[pos];
+            if raw == 0 {
+                return None;
+            }
+            if raw != LOOKUP_TOMBSTONE {
+                let entry = (raw - 1) as usize;
+                if props[entry].key == key {
+                    return Some((pos, entry));
+                }
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    /// Points a bucket at entry `index` of `props`, the entry just added.
+    fn insert_slot(&mut self, props: &[ShapeProp], index: usize) {
+        let key = props[index].key;
+        if self.window != NO_WINDOW && !self.in_window(key) {
+            self.reindex(props, false);
+            return;
+        }
         let mask = self.buckets.len() - 1;
         let mut pos = self.home(key);
         loop {
@@ -187,25 +290,16 @@ impl ShapeLookup {
     }
 
     fn rebuild_in_place(&mut self, ledger: &HeapLedger, props: &[ShapeProp], extra: usize) {
-        let live = props.len();
-        let desired = (live + extra).saturating_mul(2).next_power_of_two().max(16);
+        debug_assert!(props.iter().all(|prop| !prop.is_deleted()));
+        let desired = (props.len() + extra)
+            .saturating_mul(2)
+            .next_power_of_two()
+            .max(16);
         if desired < self.buckets.len() {
             self.buckets.truncate(desired);
             self.buckets.shrink_to(ledger, desired);
         }
-        self.buckets.fill(0);
-        let mask = self.buckets.len() - 1;
-        for (index, prop) in props.iter().enumerate() {
-            debug_assert!(!prop.is_deleted());
-            let mut pos = self.home(prop.key);
-            while self.buckets[pos] != 0 {
-                count_probe();
-                pos = (pos + 1) & mask;
-            }
-            self.buckets[pos] = index as u32 + 1;
-        }
-        self.live = live as u32;
-        self.tombstones = 0;
+        self.reindex(props, true);
     }
 }
 
@@ -298,23 +392,8 @@ impl Shape {
             }
             return None;
         };
-        let mask = table.buckets.len() - 1;
-        let mut pos = table.home(key);
-        loop {
-            count_probe();
-            let raw = table.buckets[pos];
-            if raw == 0 {
-                return None;
-            }
-            if raw != LOOKUP_TOMBSTONE {
-                let entry = (raw - 1) as usize;
-                let prop = self.props[entry];
-                if prop.key == key {
-                    return Some((entry, prop.flags));
-                }
-            }
-            pos = (pos + 1) & mask;
-        }
+        let (_, entry) = table.locate(&self.props, key)?;
+        Some((entry, self.props[entry].flags))
     }
 
     pub fn build(
@@ -539,7 +618,7 @@ impl Shape {
         self.props.push_reserved(prop);
         values.push_reserved(value);
         if let Some(table) = self.lookup.as_deref_mut() {
-            table.insert_slot(prop.key, index);
+            table.insert_slot(&self.props, index);
         }
     }
 
@@ -568,22 +647,7 @@ impl Shape {
             values.remove(index);
             return Some(true);
         };
-        let mask = table.buckets.len() - 1;
-        let mut pos = table.home(key);
-        let index = loop {
-            count_probe();
-            let raw = table.buckets[pos];
-            if raw == 0 {
-                return None;
-            }
-            if raw != LOOKUP_TOMBSTONE {
-                let entry = (raw - 1) as usize;
-                if self.props[entry].key == key {
-                    break entry;
-                }
-            }
-            pos = (pos + 1) & mask;
-        };
+        let (pos, index) = table.locate(&self.props, key)?;
         if !self.props[index].flags.contains(PropFlags::CONFIGURABLE) {
             return Some(false);
         }
@@ -651,9 +715,301 @@ impl Shape {
 }
 
 #[cfg(test)]
+impl Shape {
+    /// Checks what the shape's table keeps true and says whether the table
+    /// has a window, or gives `None` without a table.
+    fn check_lookup(&self) -> Option<bool> {
+        let table = self.lookup.as_deref()?;
+        let live: Vec<_> = self.live_props().collect();
+        let count = |pick: fn(u32) -> bool| table.buckets.iter().filter(|&&raw| pick(raw)).count();
+        assert_eq!(table.live as usize, live.len());
+        assert_eq!(count(|raw| raw != 0 && raw != LOOKUP_TOMBSTONE), live.len());
+        assert_eq!(
+            table.tombstones as usize,
+            count(|raw| raw == LOOKUP_TOMBSTONE)
+        );
+        let windowed = table.window != NO_WINDOW;
+        for &(index, prop) in &live {
+            let found = table.locate(&self.props, prop.key);
+            assert_eq!(found.map(|(_, entry)| entry), Some(index), "{prop:?}");
+            if windowed {
+                assert!(table.in_window(prop.key), "{prop:?} {}", table.window);
+                assert_eq!(table.buckets[table.home(prop.key)], index as u32 + 1);
+            }
+        }
+        Some(windowed)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::object::{JsObject, ObjectFlags, ObjectKind, PropSlots};
+
+    #[test]
+    fn a_dictionary_holds_what_a_map_holds_as_its_keys_enter_and_leave_a_window() {
+        let ledger = HeapLedger::new_seeded(64 << 20, 4096, 7).unwrap();
+        let mut shape = Shape::build(&ledger, None, 0, std::iter::empty(), 0, true).unwrap();
+        let mut object = JsObject::new(
+            ShapeId::from_parts(0, 0),
+            PropSlots::new(),
+            ObjectFlags::EXTENSIBLE,
+            ObjectKind::Ordinary,
+        );
+        let mut values = object.props_mut();
+        let mut model = std::collections::HashMap::new();
+        let mut state = 0x5eed_u64;
+        let mut next = |below: u32| {
+            state = crate::hash::mix64(state.wrapping_add(0x9e37_79b9_7f4a_7c15));
+            (state % u64::from(below)) as u32
+        };
+        let top = crate::atom::INLINE_INDEX_LIMIT;
+        let (mut windowed, mut hashed, mut left, mut entered) = (0, 0, 0, 0);
+        let mut before = None;
+        // Each phase draws its keys from one set: a run from 0, a run
+        // starting elsewhere, a run below the largest index key, a run with
+        // string and symbol keys among it, and keys anywhere. Most phases
+        // end by deleting their keys at random, which compacts the table,
+        // and every third deletes all of them.
+        for phase in 0..12 {
+            for step in 0..2400 {
+                let key = match phase % 5 {
+                    0 => PropKey::index(next(300)),
+                    1 => PropKey::index(1000 + next(300)),
+                    2 => PropKey::index(top - 1 - next(300)),
+                    3 => match next(16) {
+                        0 => Some(PropKey::atom(Atom(1 + next(40)))),
+                        1 => Some(PropKey::symbol(next(40))),
+                        _ => PropKey::index(next(300)),
+                    },
+                    _ => PropKey::index(next(top)),
+                }
+                .unwrap();
+                let delete = if step < 2000 { next(3) == 0 } else { true };
+                let value = Value::int32(step);
+                if delete {
+                    let deleted = shape.dict_delete_if_configurable(&ledger, &mut values, key);
+                    assert_eq!(deleted.is_some(), model.remove(&key).is_some(), "{key:?}");
+                } else if let Some((slot, _)) = shape.find(key) {
+                    assert!(model.insert(key, value).is_some(), "{key:?}");
+                    values[slot] = value;
+                } else {
+                    assert!(model.insert(key, value).is_none(), "{key:?}");
+                    let prop = ShapeProp {
+                        key,
+                        flags: PropFlags::DEFAULT_DATA,
+                    };
+                    shape
+                        .dict_insert(&ledger, &mut values, prop, value)
+                        .unwrap();
+                }
+                let now = shape.check_lookup();
+                match (before, now) {
+                    (Some(true), Some(false)) => left += 1,
+                    (Some(false) | None, Some(true)) => entered += 1,
+                    _ => (),
+                }
+                match now {
+                    Some(true) => windowed += 1,
+                    Some(false) => hashed += 1,
+                    None => (),
+                }
+                before = now;
+                if step % 500 == 0 {
+                    for (&key, &value) in &model {
+                        let (slot, _) = shape.find(key).unwrap();
+                        assert_eq!(values[slot], value, "{key:?}");
+                    }
+                    assert_eq!(shape.live_count(), model.len());
+                }
+            }
+            if phase % 3 == 2 {
+                for key in model.drain().map(|(key, _)| key) {
+                    let deleted = shape.dict_delete_if_configurable(&ledger, &mut values, key);
+                    assert_eq!(deleted, Some(true));
+                    shape.check_lookup();
+                }
+                before = None;
+            }
+        }
+        assert!(windowed > 1000 && hashed > 1000, "{windowed} {hashed}");
+        assert!(left > 0 && entered > 0, "{left} {entered}");
+    }
+
+    #[test]
+    fn a_table_leaves_its_window_for_a_key_outside_and_takes_one_back_when_rebuilt() {
+        let ledger = HeapLedger::new_seeded(64 << 20, 4096, 7).unwrap();
+        let mut shape = Shape::build(&ledger, None, 0, std::iter::empty(), 0, true).unwrap();
+        let mut object = JsObject::new(
+            ShapeId::from_parts(0, 0),
+            PropSlots::new(),
+            ObjectFlags::EXTENSIBLE,
+            ObjectKind::Ordinary,
+        );
+        let mut values = object.props_mut();
+        let index = |i| PropKey::index(i).unwrap();
+        let mut keys = Vec::new();
+        let mut change = |shape: &mut Shape, key: PropKey, add: bool| {
+            if add {
+                let prop = ShapeProp {
+                    key,
+                    flags: PropFlags::DEFAULT_DATA,
+                };
+                let value = Value::int32(key.bits() as i32);
+                shape
+                    .dict_insert(&ledger, &mut values, prop, value)
+                    .unwrap();
+                keys.push(key);
+            } else {
+                let deleted = shape.dict_delete_if_configurable(&ledger, &mut values, key);
+                assert_eq!(deleted, Some(true));
+                keys.retain(|&kept| kept != key);
+            }
+            for &key in &keys {
+                let (slot, _) = shape.find(key).unwrap();
+                assert_eq!(values[slot], Value::int32(key.bits() as i32));
+            }
+            let Some(table) = shape.lookup.as_deref() else {
+                return (false, NO_WINDOW, 0);
+            };
+            (
+                shape.check_lookup().unwrap(),
+                table.window,
+                table.buckets.len(),
+            )
+        };
+        for i in 0..99 {
+            change(&mut shape, index(i), true);
+        }
+        assert_eq!(change(&mut shape, index(99), true), (true, 0, 256));
+        // An index key outside the window leaves it, and deleting the key
+        // doesn't bring it back.
+        assert!(!change(&mut shape, index(5000), true).0);
+        assert!(!change(&mut shape, index(5000), false).0);
+        // The rebuild where the table would grow drops the tombstone and
+        // takes a window again. Whether a key took the tombstone's bucket
+        // before then depends on the seed.
+        let mut top = 100;
+        while !change(&mut shape, index(top), true).0 {
+            top += 1;
+        }
+        assert!((127..=128).contains(&top), "{top}");
+        // So does compaction after a string key and a symbol key leave.
+        let string = PropKey::atom(Atom::LENGTH);
+        let symbol = PropKey::symbol(7);
+        assert!(!change(&mut shape, string, true).0);
+        assert!(!change(&mut shape, symbol, true).0);
+        change(&mut shape, string, false);
+        change(&mut shape, symbol, false);
+        if top == 128 {
+            change(&mut shape, index(128), false);
+        }
+        let mut last = (false, NO_WINDOW, 0);
+        for i in 0..96 {
+            last = change(&mut shape, index(i), false);
+        }
+        let (windowed, start, len) = last;
+        assert!(
+            windowed && start <= 96 && 127 < start + len as u32,
+            "{last:?}"
+        );
+        assert!(len < 256, "{last:?}");
+        // A table whose keys span two windows hashes, also once it grows.
+        for i in 1000..1100 {
+            last = change(&mut shape, index(i), true);
+            assert!(!last.0, "{last:?}");
+        }
+        assert!(last.2 > len, "{last:?}");
+    }
+
+    #[test]
+    fn objects_keep_their_keys_and_order_as_index_keys_leave_a_window() {
+        // Runs of index keys at offsets in and across windows of several
+        // table lengths, with deletions, refills and keys outside any
+        // window: other index keys, -1, indices past the inline range, a
+        // non-index number, a string and a symbol. A Map is the model.
+        let script = r#"
+            const keyOf = k => typeof k === 'symbol' ? k : String(k);
+            function check(o, m, probes) {
+                for (const [k, v] of m) if (o[k] !== v) throw new Error('get ' + String(k));
+                for (const k of probes) if (!m.has(keyOf(k)) && k in o) throw new Error('has ' + String(k));
+                const ints = [], strs = [], syms = [];
+                for (const k of m.keys()) {
+                    if (typeof k === 'symbol') { syms.push(k); continue; }
+                    const n = Number(k);
+                    if (String(n) === k && Number.isInteger(n) && n >= 0 && n < 2 ** 32 - 1) ints.push(n);
+                    else strs.push(k);
+                }
+                ints.sort((a, b) => a - b);
+                const want = [...ints.map(String), ...strs, ...syms];
+                const got = Reflect.ownKeys(o);
+                if (got.length !== want.length || got.some((k, i) => k !== want[i]))
+                    throw new Error('keys ' + got.length + ' ' + want.length);
+            }
+            const extra = [-1, 2 ** 30, 2 ** 30 - 1, 2 ** 32 - 2, 2 ** 32 - 1, 1.5, 'outside', Symbol('s')];
+            for (const width of [32, 64, 256, 1024]) {
+                for (const offset of [0, width / 2 - 1, width, width * 3 / 4, 2 ** 30 - width]) {
+                    const o = {}, m = new Map();
+                    const set = (k, v) => { o[k] = v; m.set(keyOf(k), v); };
+                    const del = k => { if (delete o[k] !== true) throw new Error('delete'); m.delete(keyOf(k)); };
+                    const probes = [offset - 1, offset + width / 2, offset + width, offset + 2 * width, ...extra];
+                    for (let i = 0; i < width / 2; i++) set(offset + i, i);
+                    check(o, m, probes);
+                    for (let round = 0; round < 3; round++) {
+                        for (let i = 0; i < width / 2; i += 3) del(offset + i);
+                        check(o, m, probes);
+                        for (let i = 0; i < width / 2; i += 3) set(offset + i, round);
+                        for (const k of extra) set(k, round + 10);
+                        check(o, m, probes);
+                        for (const k of extra) del(k);
+                        for (let i = 0; i < width / 2; i++) if (i % 7) del(offset + i);
+                        check(o, m, probes);
+                        for (let i = 0; i < width / 2; i++) set(offset + i, i + round);
+                        check(o, m, probes);
+                    }
+                }
+            }
+        "#;
+        let limits = crate::EngineLimits::default();
+        let mut engine = crate::api::JsEngine::with_clock(limits, None, Some(3)).unwrap();
+        engine.eval(script, Default::default()).unwrap();
+    }
+
+    #[test]
+    fn index_keys_in_a_window_take_one_probe_each() {
+        let ledger = HeapLedger::new(64 << 20, 4096).unwrap();
+        let mut shape = Shape::build(&ledger, None, 0, std::iter::empty(), 0, true).unwrap();
+        let mut object = JsObject::new(
+            ShapeId::from_parts(0, 0),
+            PropSlots::new(),
+            ObjectFlags::EXTENSIBLE,
+            ObjectKind::Ordinary,
+        );
+        let mut values = object.props_mut();
+        let keys = 5000..10_000;
+        for i in keys.clone() {
+            let prop = ShapeProp {
+                key: PropKey::index(i).unwrap(),
+                flags: PropFlags::DEFAULT_DATA,
+            };
+            let value = Value::int32(i as i32);
+            shape
+                .dict_insert(&ledger, &mut values, prop, value)
+                .unwrap();
+        }
+        assert_eq!(shape.check_lookup(), Some(true));
+        PROBES.with(|probes| probes.set(0));
+        for i in keys.clone() {
+            let (slot, _) = shape.find(PropKey::index(i).unwrap()).unwrap();
+            assert_eq!(values[slot], Value::int32(i as i32));
+        }
+        for i in [0, 4999, 10_000, 16_383, 16_384, 1 << 29] {
+            assert_eq!(shape.find(PropKey::index(i).unwrap()), None);
+        }
+        assert_eq!(shape.find(PropKey::atom(Atom::LENGTH)), None);
+        // Each key and miss in the window takes one probe, and the rest none.
+        assert_eq!(PROBES.with(std::cell::Cell::get), keys.len() + 4);
+    }
 
     /// The first `count` index keys that `home` sends to bucket 0.
     fn colliding_keys(count: usize, home: impl Fn(PropKey) -> usize) -> Vec<PropKey> {
