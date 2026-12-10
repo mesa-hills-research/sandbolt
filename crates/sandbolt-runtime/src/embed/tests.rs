@@ -2158,6 +2158,24 @@ fn call_passes_rust_arguments_and_reads_the_result() {
 }
 
 #[test]
+fn call_reads_its_result_after_the_jobs_it_left() {
+    let source =
+        "function array() { const a = [1]; Promise.resolve().then(() => a.push(2)); return a }";
+    let mut engine = Engine::new().unwrap();
+    engine.run(source).unwrap();
+    assert_eq!(engine.call::<Vec<i32>>("array", ()), Ok(vec![1, 2]));
+    let mut manual = Engine::builder().auto_jobs(false).build().unwrap();
+    manual.run(source).unwrap();
+    assert_eq!(manual.call::<Vec<i32>>("array", ()), Ok(vec![1]));
+    // A rejection nothing handled fails the call, as it fails a script.
+    engine
+        .run("function reject() { Promise.reject(new Error('lost')); return 1 }")
+        .unwrap();
+    let error = engine.call::<u32>("reject", ()).unwrap_err();
+    assert_eq!(error.to_string(), "Error: lost");
+}
+
+#[test]
 fn a_source_sets_the_name_and_how_to_parse() {
     let mut engine = Engine::new().unwrap();
     let named = Source::new("\nnull.x").name("named.js");

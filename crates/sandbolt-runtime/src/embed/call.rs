@@ -124,9 +124,9 @@ impl<'s> Scope<'s> {
 
 impl Engine {
     /// Calls the global function `name` with Rust arguments and reads its
-    /// result as a Rust type. The function gets `undefined` as `this`, as
-    /// a call by name in a script does. A global that isn't a function
-    /// throws a TypeError.
+    /// result as a Rust type, once the jobs the call left have run. The
+    /// function gets `undefined` as `this`, as a call by name in a script
+    /// does. A global that isn't a function throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -141,13 +141,16 @@ impl Engine {
         name: &str,
         args: impl for<'s> IntoArgs<'s>,
     ) -> Result<R, EngineError> {
-        self.scope(|scope| {
-            let global = scope.global()?;
-            let function = scope.get(global, name)?;
-            if !scope.is_callable(function) {
-                return Err(scope.throw_type_error(&format!("{name} is not a function")));
-            }
-            scope.call(function, (), args)
-        })
+        self.0.call_public(
+            |scope| {
+                let global = scope.global()?;
+                let function = scope.get(global, name)?;
+                if !scope.is_callable(function) {
+                    return Err(scope.throw_type_error(&format!("{name} is not a function")));
+                }
+                scope.call(function, (), args)
+            },
+            |scope, value| scope.from_js(value),
+        )
     }
 }

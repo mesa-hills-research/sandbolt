@@ -229,7 +229,7 @@ pub trait Code: sealed::Sealed {}
 impl<T: sealed::Sealed> Code for T {}
 
 impl Engine {
-    /// Runs a script and discards its result.
+    /// Runs a script or a compiled module and discards its result.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -246,8 +246,8 @@ impl Engine {
         self.eval_with(code, |_, _| Ok(()))
     }
 
-    /// Runs a script and reads its result as a Rust type, as
-    /// [`Scope::from_js`] does.
+    /// Runs a script or a compiled module and reads its result as a Rust
+    /// type, as [`Scope::from_js`] does.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -260,7 +260,8 @@ impl Engine {
         self.eval_with(code, |scope, value| scope.from_js(value))
     }
 
-    /// Runs a script and passes its result to `read` in a scope.
+    /// Runs a script or a compiled module and passes its result to `read`
+    /// in a scope.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -294,8 +295,8 @@ impl Engine {
         }
     }
 
-    /// Runs a script and converts its result to text as a template literal
-    /// does, so a symbol throws a TypeError.
+    /// Runs a script or a compiled module and converts its result to text
+    /// as a template literal does, so a symbol throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;

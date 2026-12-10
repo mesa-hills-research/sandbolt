@@ -875,6 +875,26 @@ impl JsEngine {
         })
     }
 
+    /// Runs `call` in a scope, then hands the value it returns to `read`
+    /// once the jobs have run, as a script's result reaches its reader.
+    pub(crate) fn call_public<R>(
+        &mut self,
+        call: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<Handle<'s>>,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    ) -> Result<R, EngineError> {
+        self.scope_entry(|runtime, realm| {
+            RootScope::new(runtime, realm)
+                .run_scope(|scope| {
+                    let called = call(scope);
+                    // The result stays rooted here while the jobs run.
+                    let result = scope.end(called)?;
+                    let result = scope.0.get(result);
+                    jobs::read_settled(&mut scope.0, result, read).map_err(ScopedError)
+                })
+                .map_err(|error| error.0)
+        })
+    }
+
     fn scope_entry<R>(
         &mut self,
         run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<R>,
