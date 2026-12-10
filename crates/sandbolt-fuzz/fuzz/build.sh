@@ -2,7 +2,7 @@
 # Builds the fuzz targets with libFuzzer's coverage instrumentation, on
 # stable Rust and without a sanitizer. The targets land in
 # target/<host triple>/fuzz/. Extra arguments go to cargo, such as
-# `--bin js_ast` or `--config 'build.rustflags=[...]'`.
+# `--bin js_ast`. The build uses the committed lock file as it is.
 #
 # Set CARGO to run cargo through a wrapper. The host triple is passed
 # explicitly so the flags reach only the targets, not build scripts or
@@ -20,5 +20,5 @@ flags='"-Cpasses=sancov-module",
 if [ -n "${SANDBOLT_FUZZ_PLANTED:-}" ]; then
     flags="$flags, \"--cfg=sandbolt_fuzz_planted\""
 fi
-exec ${CARGO:-cargo} build --profile fuzz --target "$triple" \
+exec ${CARGO:-cargo} build --locked --profile fuzz --target "$triple" \
     --config "build.rustflags=[$(echo "$flags" | tr -d '\n')]" "$@"
