@@ -144,11 +144,13 @@ struct Runner {
     counts: Counts,
 }
 
-/// How many runs ended with each status since the last report, appended as
-/// one line of six numbers to `SANDBOLT_REPRL_STATS` every 100 runs.
+/// How many runs ended with each status since the last report, and the
+/// milliseconds they took, appended as one line of twelve numbers to
+/// `SANDBOLT_REPRL_STATS` every 20 runs.
 struct Counts {
     file: Option<File>,
     statuses: [u64; 6],
+    millis: [u64; 6],
 }
 
 impl Counts {
@@ -166,15 +168,17 @@ impl Counts {
         Self {
             file,
             statuses: [0; 6],
+            millis: [0; 6],
         }
     }
 
-    fn add(&mut self, status: u8) {
+    fn add(&mut self, status: u8, took: Duration) {
         if self.file.is_none() {
             return;
         }
         self.statuses[usize::from(status)] += 1;
-        if self.statuses.iter().sum::<u64>() >= 100 {
+        self.millis[usize::from(status)] += took.as_millis() as u64;
+        if self.statuses.iter().sum::<u64>() >= 20 {
             self.flush();
         }
     }
@@ -186,11 +190,17 @@ impl Counts {
         if self.statuses == [0; 6] {
             return;
         }
-        let [completed, thrown, heap, stack, deadline, other] = self.statuses;
+        let numbers: Vec<String> = self
+            .statuses
+            .iter()
+            .chain(&self.millis)
+            .map(u64::to_string)
+            .collect();
         // One write, so lines from several processes never interleave.
-        let line = format!("{completed} {thrown} {heap} {stack} {deadline} {other}\n");
+        let line = format!("{}\n", numbers.join(" "));
         let _ = file.write_all(line.as_bytes());
         self.statuses = [0; 6];
+        self.millis = [0; 6];
     }
 }
 
@@ -266,7 +276,7 @@ impl Runner {
                 ),
             ),
         };
-        self.counts.add(status);
+        self.counts.add(status, started.elapsed());
         (status, outcome)
     }
 }

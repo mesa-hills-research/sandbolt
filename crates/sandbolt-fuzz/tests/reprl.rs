@@ -100,7 +100,18 @@ fn the_stats_file_counts_each_status() {
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     let lines = fs::read_to_string(&stats).unwrap();
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(lines, "1 0 0 0 0 0\n1 1 0 0 1 0\n");
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "1 0 0 0 0 0");
+    let numbers: Vec<u64> = lines[1].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert_eq!(numbers[..6], [1, 1, 0, 0, 1, 0], "{lines:?}");
+    // The deadline run took at least its 100 ms, and absent statuses took none.
+    assert!(numbers[10] >= 100, "{lines:?}");
+    assert_eq!(
+        [numbers[8], numbers[9], numbers[11]],
+        [0, 0, 0],
+        "{lines:?}"
+    );
 }
 
 /// Asserts that the run aborted after the class line.
