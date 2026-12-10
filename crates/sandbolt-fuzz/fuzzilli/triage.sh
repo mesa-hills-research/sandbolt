@@ -62,6 +62,9 @@ deadline=${SANDBOLT_REPRL_DEADLINE_MS:-500}
 grace=${SANDBOLT_REPRL_GRACE_MS:-2000}
 margin=${SANDBOLT_REPRL_MARGIN_MS:-1000}
 thread=${SANDBOLT_REPRL_THREAD_STACK:-1048576}
+settings=()
+[ "${SANDBOLT_REPRL_CATCHABLE_OOM:-0}" = 0 ] || settings+=(--catchable-oom)
+[ "${SANDBOLT_REPRL_QUIET_REJECTIONS:-0}" = 0 ] || settings+=(--quiet-rejections)
 limit=$(((deadline + grace + margin) / 1000 + 10))
 
 if [ -z "$run" ]; then
@@ -119,7 +122,7 @@ for key in "${!count[@]}"; do
     file=${smallest[$key]}
     status=0
     (timeout "$limit" "$run" --quiet --heap "$heap" --stack "$stack" --deadline-ms "$deadline" \
-        --grace-ms "$grace" --thread-stack "$thread" "$file" >/dev/null 2>"$log" </dev/null; exit $?) 2>/dev/null ||
+        --grace-ms "$grace" --thread-stack "$thread" "${settings[@]}" "$file" >/dev/null 2>"$log" </dev/null; exit $?) 2>/dev/null ||
         status=$?
     case $status in
     0) plain="no failure" ;;

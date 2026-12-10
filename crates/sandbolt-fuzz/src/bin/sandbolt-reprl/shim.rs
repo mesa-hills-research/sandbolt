@@ -53,6 +53,7 @@ impl Config {
             grace: Duration::from_millis(number("SANDBOLT_REPRL_GRACE_MS", 2000) as u64),
             module: false,
             catchable_out_of_memory: number("SANDBOLT_REPRL_CATCHABLE_OOM", 0) != 0,
+            report_unhandled_rejections: number("SANDBOLT_REPRL_QUIET_REJECTIONS", 0) == 0,
         };
         Self {
             limits,

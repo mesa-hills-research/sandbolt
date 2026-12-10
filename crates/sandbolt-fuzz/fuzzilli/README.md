@@ -57,6 +57,7 @@ A long campaign runs with `--detach` and ends with `stop.sh`, and `--resume` pic
 | `SANDBOLT_REPRL_DEADLINE_MS` | 500 | The deadline the engine gets for each script |
 | `SANDBOLT_REPRL_GRACE_MS` | 2000 | How long past the deadline the engine has to return |
 | `SANDBOLT_REPRL_CATCHABLE_OOM` | 0 | Set to 1 to let scripts catch the out-of-memory error and go on at the heap cap |
+| `SANDBOLT_REPRL_QUIET_REJECTIONS` | 0 | Set to 1 to end a call without error when a rejection found no handler |
 | `SANDBOLT_REPRL_MARGIN_MS` | 1000 | How much longer before a run counts as hung |
 | `SANDBOLT_REPRL_THREAD_STACK` | 1048576 (1 MiB) | The engine thread's native stack |
 | `SANDBOLT_REPRL_MEMORY` | 4 × heap + 96 MiB | The most resident memory the process may hold |
@@ -74,7 +75,7 @@ A run that breaks the engine's promise to its host prints one line on stderr, `s
 | `HANG` | It hadn't returned by deadline + grace + margin |
 | `MEMORY` | Resident memory went over the limit during a run, at its peak, or stayed over it after the run |
 
-A native stack overflow kills the process with a signal. A thrown exception or a limit that ended the script cleanly is an ordinary run, which ends with a status of 1 for an exception, 2 for the heap cap, 3 for the stack budget, 4 for the deadline and 5 for another engine error, so Fuzzilli counts it as a failed run rather than a crash.
+A native stack overflow kills the process with a signal. A thrown exception or a limit that ended the script cleanly is an ordinary run, which ends with a status of 1 for an exception or a rejection no handler took, 2 for the heap cap, 3 for the stack budget, 4 for the deadline and 5 for another engine error, so Fuzzilli counts it as a failed run rather than a crash.
 
 `fuzzilli('FUZZILLI_CRASH', n)` breaks the host on purpose, and Fuzzilli's startup tests check that each failure is caught:
 
