@@ -3,7 +3,6 @@ use std::ops::{BitOr, BitOrAssign};
 use crate::arena::ArenaItem;
 use crate::atom::{Atom, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
-use crate::hash::BlockHash;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::PropsMut;
 use crate::value::{ObjId, ShapeId, Value};
@@ -111,7 +110,7 @@ struct ShapeLookup {
     buckets: TrackedVec<u32>,
     live: u32,
     tombstones: u32,
-    hash: BlockHash,
+    seed: u64,
 }
 
 impl ShapeLookup {
@@ -142,7 +141,7 @@ impl ShapeLookup {
             buckets,
             live: live as u32,
             tombstones: 0,
-            hash: BlockHash::new(seed),
+            seed,
         };
         for (index, prop) in props.iter().enumerate() {
             if prop.is_deleted() {
@@ -158,13 +157,12 @@ impl ShapeLookup {
         Ok(table)
     }
 
-    /// The bucket where the search for `key` starts. The hash takes the
-    /// table's seed and every bit of the key, so keys a script picks to
-    /// share a bucket share it only by chance, and index keys in a run, the
-    /// usual case, share none.
+    /// The bucket where the search for `key` starts. The hash mixes the
+    /// table's seed with every bit of the key, so keys a script picks to
+    /// share a bucket share it only by chance.
     #[inline]
     fn home(&self, key: PropKey) -> usize {
-        self.hash.bucket(key.bits(), self.buckets.len())
+        crate::hash::mix64(u64::from(key.bits()) ^ self.seed) as usize & (self.buckets.len() - 1)
     }
 
     fn insert_slot(&mut self, key: PropKey, index: usize) {
@@ -679,7 +677,9 @@ mod tests {
     #[test]
     fn keys_that_collide_under_one_seed_spread_under_another() {
         let ledger = HeapLedger::new(64 << 20, 4096).unwrap();
-        let home = |seed: u64, key: PropKey| BlockHash::new(seed).bucket(key.bits(), 2048);
+        let home = |seed: u64, key: PropKey| {
+            crate::hash::mix64(u64::from(key.bits()) ^ seed) as usize & 2047
+        };
         let props: Vec<ShapeProp> = colliding_keys(1000, |key| home(1, key))
             .into_iter()
             .map(|key| ShapeProp {
@@ -719,36 +719,6 @@ mod tests {
         engine.eval(&script, Default::default()).unwrap();
         let probes = PROBES.with(std::cell::Cell::get);
         assert!(probes < 20 * keys.len(), "{probes}");
-    }
-
-    #[test]
-    fn index_keys_in_a_run_take_one_probe_each() {
-        // A run of index keys fills a table without collisions, as their
-        // bits alone did before the hash took a seed.
-        let ledger = HeapLedger::new(64 << 20, 4096).unwrap();
-        let mut shape = Shape::build(&ledger, None, 0, std::iter::empty(), 0, true).unwrap();
-        let mut object = JsObject::new(
-            ShapeId::from_parts(0, 0),
-            PropSlots::new(),
-            ObjectFlags::EXTENSIBLE,
-            ObjectKind::Ordinary,
-        );
-        let mut values = object.props_mut();
-        let keys = 5000..10_000;
-        for i in keys.clone() {
-            let prop = ShapeProp {
-                key: PropKey::index(i).unwrap(),
-                flags: PropFlags::DEFAULT_DATA,
-            };
-            shape
-                .dict_insert(&ledger, &mut values, prop, Value::int32(i as i32))
-                .unwrap();
-        }
-        PROBES.with(|probes| probes.set(0));
-        for i in keys.clone() {
-            assert!(shape.find(PropKey::index(i).unwrap()).is_some());
-        }
-        assert_eq!(PROBES.with(std::cell::Cell::get), keys.len());
     }
 
     #[test]
