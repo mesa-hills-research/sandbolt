@@ -391,13 +391,21 @@ fn interrupt_during_stack_preparation_escapes_javascript_handlers() {
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let interrupt = Shared::new(false);
-    engine.set_print_callback(Box::new({
-        let interrupt = interrupt.clone();
-        move |_| interrupt.set(true)
-    }));
+    let realm = engine.default_realm();
+    engine
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let interrupt = interrupt.clone();
+            let signal = ctx.new_function("signal", 0, move |ctx, _| {
+                interrupt.set(true);
+                ctx.root(crate::value::Value::UNDEFINED)
+            })?;
+            ctx.define_global("signal", signal)
+        })
+        .unwrap();
     engine.set_interrupt_handler(Some(Box::new(move || interrupt.replace(false))));
     let result = engine.eval(
-        "Error.prepareStackTrace = () => { print('interrupt'); while (true) {} };
+        "Error.prepareStackTrace = () => { signal(); while (true) {} };
          try { noSuchGlobal; } catch {}",
         EvalOptions::default(),
     );
@@ -1718,13 +1726,15 @@ fn promise_jobs_resume_async_functions_and_generators() {
 
 #[test]
 fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let module_type = request.module_type();
-            let source = match (specifier, module_type) {
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+            let source = match (name, module_type) {
                 ("a", None) => {
                     "import 'b'; export function f() { return 7 } globalThis.events.push('a'); await 1; globalThis.events.push('a end')"
                 }
@@ -1732,30 +1742,12 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
                     "import {f} from 'a'; globalThis.events.push(f()); await 1; globalThis.events.push('b')"
                 }
                 ("c", None) => "import 'b'; globalThis.events.push('c')",
-                ("data" | "./data", None | Some("json")) => {
-                    return Ok(ResolvedModule::Json {
-                        name: "data".into(),
-                        source: "{\"n\":42}".into(),
-                    });
-                }
-                ("text", Some("text")) => {
-                    return Ok(ResolvedModule::Text {
-                        name: "text".into(),
-                        text: "text".into(),
-                    });
-                }
-                ("bytes", Some("bytes")) => {
-                    return Ok(ResolvedModule::Bytes {
-                        name: "bytes".into(),
-                        bytes: vec![255],
-                    });
-                }
-                _ => return Err(format!("unknown module {specifier}")),
+                ("data", None | Some("json")) => return Ok(ModuleSource::json("{\"n\":42}")),
+                ("text", Some("text")) => return Ok(ModuleSource::text("text")),
+                ("bytes", Some("bytes")) => return Ok(ModuleSource::bytes([255])),
+                _ => return Err(format!("unknown module {name}")),
             };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+            Ok(ModuleSource::js(source))
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -1797,17 +1789,17 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
 
 #[test]
 fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            match specifier {
-                "source" | "./source" => Ok(ResolvedModule::SourceObject {
-                    name: "source".into(),
-                    class_name: "ExampleModule".into(),
-                }),
-                _ => Err(format!("unknown module {specifier}")),
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            match name {
+                "source" => Ok(ModuleSource::source_object("ExampleModule")),
+                _ => Err(format!("unknown module {name}")),
             }
         }
     }
@@ -1842,24 +1834,20 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
 
 #[test]
 fn deferred_imports_share_a_namespace_without_running_its_body() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
-    struct Loader;
-    impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let source = match specifier {
-                "leaf" => "events.push('start'); await 0; events.push('end');",
-                "root" => "import 'leaf'; events.push('root'); export let value = 42;",
-                _ => return Err(format!("unknown module {specifier}")),
-            };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+    use crate::embed::ModuleSource;
+    fn modules(name: &str) -> Result<ModuleSource, String> {
+        match name {
+            "leaf" => Ok(ModuleSource::js(
+                "events.push('start'); await 0; events.push('end');",
+            )),
+            "root" => Ok(ModuleSource::js(
+                "import 'leaf'; events.push('root'); export let value = 42;",
+            )),
+            _ => Err(format!("unknown module {name}")),
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(std::sync::Arc::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(modules));
     let script = EvalOptions::default();
     engine.eval("var events = []", script.clone()).unwrap();
     engine
@@ -2573,7 +2561,8 @@ fn rethrow_keeps_error_creation_frames() {
             },
         )
         .unwrap();
-    let Err(EngineError::Thrown(exception)) = engine.call_global("rethrow", "") else {
+    let Err(EngineError::Thrown(exception)) = engine.eval("rethrow()", EvalOptions::default())
+    else {
         panic!("expected a throw");
     };
     assert_eq!(exception.to_string(), "Error: origin");
@@ -2993,23 +2982,18 @@ fn regexp_literals_share_code_but_not_last_index() {
 }
 
 #[test]
-fn host_bridge_and_print_are_opt_in() {
+fn scripts_get_no_host_globals_by_default() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let opts = EvalOptions::default();
     assert_eq!(
         engine
-            .eval_to_string("typeof print + ':' + typeof __host", opts.clone())
+            .eval_to_string(
+                "typeof print + ':' + typeof __host + ':' + typeof console",
+                opts
+            )
             .unwrap(),
-        "undefined:undefined"
+        "undefined:undefined:undefined"
     );
-    engine
-        .install_host_bridge(Box::new(|text| format!("echo {text}")))
-        .unwrap();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
-    engine.eval("print(__host('text'), 42)", opts).unwrap();
-    assert_eq!(&*lines.lock().unwrap(), &["echo text 42"]);
 }
 
 #[test]
@@ -3711,9 +3695,9 @@ fn collections_after_arming(
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
-            let arm = scope.new_function("arm", 0, {
+            let arm = scope.new_raw_function("arm", 0, {
                 let (traced, at, armed) = (traced.clone(), at.clone(), armed.clone());
                 move |scope, _| {
                     let now = traced.load(Relaxed);
@@ -3829,10 +3813,10 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
             // Asks for a stop during the collection at the next allocation.
-            let arm = scope.new_function("arm", 0, move |scope, _| {
+            let arm = scope.new_raw_function("arm", 0, move |scope, _| {
                 at.store(traced.load(Relaxed) + 1, Relaxed);
                 scope.0.heap().ledger.set_gc_threshold(0);
                 scope.undefined()

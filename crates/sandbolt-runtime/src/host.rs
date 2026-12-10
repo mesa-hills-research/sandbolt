@@ -15,7 +15,7 @@
 //!
 //! ```
 //! use sandbolt_runtime::embed::{
-//!     EngineError, EvalOptions, HostData, Engine, Stored, Tracer,
+//!     EngineError, HostData, Engine, Stored, Tracer,
 //! };
 //!
 //! struct Counter {
@@ -33,7 +33,7 @@
 //! engine
 //!     .scope(|ctx| {
 //!         let proto = ctx.new_object()?;
-//!         let tick = ctx.new_function("tick", 0, |ctx, call| {
+//!         let tick = ctx.new_raw_function("tick", 0, |ctx, call| {
 //!             let counter = ctx.host_data_mut::<Counter>(call.this)?;
 //!             counter.ticks += 1;
 //!             let (on_tick, ticks) = (counter.on_tick, counter.ticks);
@@ -61,7 +61,7 @@
 //!     stop.interrupt();
 //! });
 //! let script = "const c = new Counter(n => n); for (;;) c.tick();";
-//! let result = engine.eval(script, EvalOptions::default());
+//! let result = engine.run(script);
 //! assert!(matches!(result, Err(EngineError::Interrupted { .. })));
 //! engine.clear_interrupt();
 //! ```
@@ -72,7 +72,6 @@ use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::api::{HostCallback, PrintCallback, display_value};
 use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
@@ -82,54 +81,15 @@ use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox}
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
-use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value, ValueKind};
+use crate::value::{Abrupt, JsResult, ObjId, RealmId, Value};
 use crate::vm::CallFrame;
 
 #[derive(Default)]
 pub(crate) struct Adapters {
-    pub(crate) bridge: Option<HostCallback>,
-    pub(crate) print: Option<PrintCallback>,
+    /// Where `console` sends its lines, when the host gave a sink.
+    pub(crate) console: Option<crate::embed::ConsoleSink>,
     /// Promise settlements made away from the engine, made on first use.
     pub(crate) settlements: Option<crate::embed::SharedSettlements>,
-}
-
-pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let bridge = ctx.new_function("__host", 1, |ctx, call| {
-        let arg = call
-            .args
-            .get(0)
-            .ok_or_else(|| ctx.throw_type_error("__host expects a string"))?;
-        let ValueKind::String(id) = ctx.get(arg).decode() else {
-            return Err(ctx.throw_type_error("__host expects a string"));
-        };
-        let text = crate::vm::exec::utf16_lossy(ctx.heap(), id);
-        let Some(callback) = ctx.runtime.adapters.bridge.as_mut() else {
-            return Err(ctx.throw_type_error("host callback is not installed"));
-        };
-        let answer = callback(&text);
-        // Poll before using the answer rather than waiting for a VM tick.
-        ctx.check_interrupt()?;
-        ctx.new_string(&answer)
-    })?;
-    ctx.define_global("__host", bridge)
-}
-
-pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-    let print = ctx.new_function("print", 0, |ctx, call| {
-        let mut line = String::new();
-        for i in 0..call.args.len() {
-            if i != 0 {
-                line.push(' ');
-            }
-            line.push_str(&display_value(ctx, call.args.get(i).unwrap())?);
-        }
-        let result = ctx.root(Value::UNDEFINED)?;
-        if let Some(callback) = ctx.runtime.adapters.print.as_mut() {
-            callback(&line);
-        }
-        Ok(result)
-    })?;
-    ctx.define_global("print", print)
 }
 
 /// The current time in nanoseconds since the Unix epoch, from the host's
@@ -163,6 +123,36 @@ pub trait HostData: Send + 'static {
     fn trace(&self, tracer: &Tracer<'_>) {
         let _ = tracer;
     }
+
+    /// Describes the type to scripts: its name, the methods and accessors
+    /// its objects share, and how `new` makes one. A realm asks once, the
+    /// first time it makes an object of the type with
+    /// [`Scope::new_host_object`] or its class with [`Scope::class`]. The
+    /// default describes a class with no members and no constructor.
+    ///
+    /// [`Scope::new_host_object`]: crate::embed::Scope::new_host_object
+    /// [`Scope::class`]: crate::embed::Scope::class
+    fn class(class: &mut crate::embed::ClassBuilder<Self>)
+    where
+        Self: Sized,
+    {
+        let _ = class;
+    }
+}
+
+/// A host data type's class in one realm.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostClass {
+    pub(crate) type_id: std::any::TypeId,
+    pub(crate) prototype: ObjId,
+    pub(crate) constructor: ObjId,
+}
+
+impl Trace for HostClass {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.prototype.trace(tracer);
+        self.constructor.trace(tracer);
+    }
 }
 
 /// A JavaScript value kept in host data. Make it with [`Scope::store`] and
@@ -179,7 +169,7 @@ pub trait HostData: Send + 'static {
 /// engine.scope(|ctx| {
 ///     let object = ctx.new_object()?;
 ///     let stored = ctx.store(object);
-///     ctx.new_function("f", 0, move |ctx, _| {
+///     ctx.new_raw_function("f", 0, move |ctx, _| {
 ///         let _copy = stored;
 ///         ctx.undefined()
 ///     })?;
@@ -413,10 +403,69 @@ pub struct HostCall<'s> {
 
 trait HostFn: Send + Sync + 'static {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>>;
+
+    /// The heap bytes the callback owns apart from its own size, which the
+    /// function's charge covers too.
+    fn owned_bytes(&self) -> usize {
+        0
+    }
 }
 
+/// A host function's closure in a box, with the heap bytes the box owns:
+/// the closure, and what it holds that its maker counted. A function made
+/// from it is charged for them.
+pub(crate) struct BoxedFn {
+    run: BoxedRun,
+    bytes: usize,
+}
+
+type BoxedRun =
+    Box<dyn for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>> + Send + Sync>;
+
+impl BoxedFn {
+    /// `run` in a box, owning its size and `held` more bytes it holds.
+    pub(crate) fn new(
+        run: impl for<'a> Fn(&mut Scope<'a>, HostCall<'a>) -> ScopedResult<Handle<'a>>
+        + Send
+        + Sync
+        + 'static,
+        held: usize,
+    ) -> Self {
+        let bytes = size_of_val(&run).saturating_add(held);
+        Self {
+            run: Box::new(run),
+            bytes,
+        }
+    }
+
+    /// The heap bytes the box owns.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn call<'s>(
+        &self,
+        scope: &mut Scope<'s>,
+        call: HostCall<'s>,
+    ) -> ScopedResult<Handle<'s>> {
+        (self.run)(scope, call)
+    }
+}
+
+impl HostFn for BoxedFn {
+    fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>> {
+        (self.run)(scope, call).map_err(|error| error.0)
+    }
+
+    fn owned_bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+#[cfg(any(test, feature = "internal"))]
 struct InternalFn<F>(F);
 
+#[cfg(any(test, feature = "internal"))]
 impl<F> HostFn for InternalFn<F>
 where
     F: for<'rt, 's> Fn(&mut ExecCtx<'rt, 's>, HostCall<'s>) -> JsResult<Handle<'s>>
@@ -469,6 +518,38 @@ impl std::fmt::Debug for HostFunctionData {
     }
 }
 
+/// What host code that ran with a scope returned, as a host function's
+/// return is taken: a panic is kept and stops the script, a stop requested
+/// meanwhile ends it, a throw with nothing thrown becomes a TypeError, and
+/// a normal return drops whatever throw the code left uncaught, with its
+/// saved frames, so nothing of it reaches a later throw or call.
+pub(crate) fn host_returned<T>(
+    ctx: &mut ExecCtx<'_, '_>,
+    returned: std::thread::Result<JsResult<T>>,
+) -> JsResult<T> {
+    let returned = match returned {
+        Ok(returned) => returned,
+        Err(payload) => {
+            ctx.runtime.vm.interrupts.keep_panic(payload);
+            return Err(Abrupt::Interrupted);
+        }
+    };
+    if ctx.runtime.vm.interrupts.after_host() {
+        ctx.take_exception();
+        return Err(Abrupt::Interrupted);
+    }
+    match returned {
+        Ok(value) => {
+            ctx.discard_exception();
+            Ok(value)
+        }
+        Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
+            Err(ctx.throw_type_error("host code threw without an exception"))
+        }
+        returned => returned,
+    }
+}
+
 /// Calls the host function of `frame`.
 pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Value> {
     let ObjectData::HostFunction(data) = &ctx.heap().object(frame.callee).data else {
@@ -495,7 +576,7 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
         match returned {
             Ok(Ok(value)) => {
                 // A throw the closure caught and dropped ends with it.
-                ctx.take_exception();
+                ctx.discard_exception();
                 let value = ctx.get(value);
                 if constructing && value.as_object().is_none() {
                     return Err(ctx.throw_type_error("a host constructor must return an object"));
@@ -524,11 +605,25 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
 }
 
 impl<'s> Scope<'s> {
-    /// Makes a function that runs the Rust closure when called.
+    /// Makes a function that runs a Rust closure with the scope and the
+    /// call's receiver, arguments and `new.target`. `length` is the
+    /// function's `length`. [`Scope::new_function`] makes one from a closure
+    /// of plain Rust values.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// engine.scope(|scope| {
+    ///     let count = scope.new_raw_function("count", 0, |scope, call| scope.to_js(call.args.len()))?;
+    ///     scope.define_global("count", count)
+    /// }).unwrap();
+    /// assert_eq!(engine.eval::<u32>("count(1, 2, 3)"), Ok(3));
+    /// ```
     ///
     /// The collector cannot see into the closure. Keep the JavaScript values
     /// it needs in traced host data on the function, receiver, or engine.
-    pub fn new_function(
+    pub fn new_raw_function(
         &mut self,
         name: &str,
         length: u32,
@@ -542,8 +637,9 @@ impl<'s> Scope<'s> {
             .map_err(ScopedError)
     }
 
-    /// Makes a function with Rust data on its callee object.
-    pub fn new_function_with_data<T: HostData>(
+    /// Makes a function as [`Scope::new_raw_function`] does, with Rust data
+    /// on its callee object.
+    pub fn new_raw_function_with_data<T: HostData>(
         &mut self,
         name: &str,
         length: u32,
@@ -556,6 +652,23 @@ impl<'s> Scope<'s> {
         self.0
             .host_function(name, length, None, Some(data), ScopedFn(f))
             .map_err(ScopedError)
+    }
+
+    /// A function as [`Scope::new_raw_function`] makes, or with a
+    /// `prototype` a constructor as [`Scope::new_constructor`] makes, from
+    /// a boxed closure whose bytes it's charged for.
+    pub(crate) fn new_boxed_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        prototype: Option<Handle<'s>>,
+        f: BoxedFn,
+    ) -> ScopedResult<Handle<'s>> {
+        let made = match prototype {
+            Some(prototype) => self.0.host_constructor(name, length, prototype, f),
+            None => self.0.host_function::<NoData>(name, length, None, None, f),
+        };
+        made.map_err(ScopedError)
     }
 
     /// Makes a function with the given prototype that can be called with `new`.
@@ -582,6 +695,7 @@ impl<'s> ExecCtx<'_, 's> {
     /// The closure can't hold JS values, since the collector can't see into
     /// it. Values a function needs go in host data on the function or on
     /// `this`, and state shared by many functions goes on the engine.
+    #[cfg(any(test, feature = "internal"))]
     pub fn new_function(
         &mut self,
         name: &str,
@@ -656,6 +770,7 @@ impl<'s> ExecCtx<'_, 's> {
         let prototype = prototype.map(|proto| self.object_id(proto)).transpose()?;
         // The closure sits in an `Arc` with two counts beside it.
         let closure_bytes = size_of_val(&callback) + 2 * size_of::<usize>();
+        let closure_bytes = closure_bytes.saturating_add(callback.owned_bytes());
         let callback: Arc<dyn HostFn> = Arc::new(callback);
         let id = self.allocate(|runtime| {
             let heap = &mut runtime.heap;
@@ -806,6 +921,16 @@ impl<'s> ExecCtx<'_, 's> {
     /// next call into JS.
     pub fn state_mut<T: HostData>(&mut self) -> Option<&mut T> {
         self.runtime.heap.state.get_mut()
+    }
+
+    /// Drops the pending exception with what was saved of its throw, as
+    /// when host code returns normally after a throw it didn't propagate.
+    /// Every place host code returns into the engine does this: a host
+    /// function, [`host_returned`], and a scope or reader through
+    /// `Scope::end`.
+    pub(crate) fn discard_exception(&mut self) {
+        self.take_exception();
+        self.runtime.vm.thrown_frames.clear();
     }
 
     /// `value`, to keep in host data.

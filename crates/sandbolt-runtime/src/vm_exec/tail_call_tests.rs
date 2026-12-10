@@ -396,13 +396,21 @@ fn native_and_host_callees_run_in_tail_position() {
         Ok("4,5,deep,0,9")
     );
     let mut engine = small_stack();
+    let realm = engine.default_realm();
     engine
-        .install_host_bridge(Box::new(|input| format!("host:{input}")))
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let host = ctx.new_function("host", 1, |ctx, call| {
+                let input = crate::api::display_value(ctx, call.args.get(0).unwrap())?;
+                ctx.new_string(&format!("host:{input}"))
+            })?;
+            ctx.define_global("host", host)
+        })
         .unwrap();
     assert_eq!(
         engine
             .eval_to_string(
-                "'use strict'; function f(n) { return n === 0 ? __host('done') : f(n - 1); } f(5000)",
+                "'use strict'; function f(n) { return n === 0 ? host('done') : f(n - 1); } f(5000)",
                 EvalOptions::default(),
             )
             .as_deref(),

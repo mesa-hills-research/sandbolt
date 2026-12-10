@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sandbolt::{Engine, EngineError, EvalOptions, Frame};
+use sandbolt::{Engine, EngineError, Frame, Source};
 use sandbolt_runtime::internal::SANDBOX_PRELUDE;
 
 const MB: u64 = 1024 * 1024;
@@ -490,10 +490,7 @@ fn line_in(frames: &[Frame], file: &str) -> Option<u32> {
 }
 
 fn eval_strict(engine: &mut Engine, file: &str, source: &str) -> Result<(), EngineError> {
-    engine.eval(
-        source,
-        EvalOptions::default().with_filename(file).with_strict(true),
-    )
+    engine.run(Source::new(source).name(file).strict(true))
 }
 
 fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
@@ -525,15 +522,18 @@ fn run_host(start: &Start, calls: Echo, stop: Arc<AtomicBool>) -> Done {
     };
     let to_host = {
         let (state, clock, calls) = (state.clone(), clock.clone(), calls.clone());
-        move |text: &str| hear(text, &state, &clock, &calls, limits)
+        move |text: String| hear(&text, &state, &clock, &calls, limits)
     };
+    // The prelude reports the failed calls that nothing read, so their
+    // rejections aren't errors of their own.
     let engine = Engine::builder()
         .heap_limit(usize::try_from(limits.heap_bytes).unwrap_or(usize::MAX))
         .stack_limit(usize::try_from(limits.stack_bytes).unwrap_or(usize::MAX))
+        .report_unhandled_rejections(false)
         .build();
     let (ended, heap_bytes) = match engine.and_then(|mut engine| {
-        engine.set_interrupt_handler(Some(Box::new(polled)));
-        engine.install_host_bridge(Box::new(to_host))?;
+        engine.set_interrupt_handler(polled);
+        engine.define_function("__host", to_host)?;
         Ok(engine)
     }) {
         Ok(mut engine) => {
@@ -567,7 +567,7 @@ fn drive(
 ) -> Ended {
     let names = Json::Array(start.tools.iter().cloned().map(Json::Str).collect()).encode();
     let setup = eval_strict(engine, PRELUDE_FILE, SANDBOX_PRELUDE)
-        .and_then(|()| engine.call_global("__setup", &names));
+        .and_then(|()| engine.call::<()>("__setup", (&names,)));
     if let Err(error) = setup {
         return Ended::Failed {
             message: format!("The prelude failed: {error:?}"),
@@ -593,7 +593,7 @@ fn drive(
         }
         if let Some((refused, tool)) = current.failed.take() {
             drop(current);
-            return match clock.computing(|| engine.call_global("__rethrow", "")) {
+            return match clock.computing(|| engine.call::<()>("__rethrow", ())) {
                 Err(EngineError::Thrown(exception)) => Ended::Threw {
                     line: line_in(&exception.frames, CODE_FILE),
                     message: message(exception.to_string()),
@@ -623,7 +623,7 @@ fn drive(
         map.insert("text".into(), Json::Str(answer.text));
         map.insert("refused".into(), Json::Bool(answer.refused));
         let text = Json::Object(map).encode();
-        if let Err(error) = clock.computing(|| engine.call_global("__settle", &text)) {
+        if let Err(error) = clock.computing(|| engine.call::<()>("__settle", (&text,))) {
             return ended_by(error, false, clock);
         }
     }
@@ -885,17 +885,17 @@ fn pending_calls_survive_collection_across_host_turns() {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let mut engine = Engine::new().unwrap();
         engine
-            .install_host_bridge(Box::new({
+            .define_function("__host", {
                 let messages = messages.clone();
-                move |text| {
-                    messages.lock().unwrap().push(text.to_owned());
+                move |text: String| {
+                    messages.lock().unwrap().push(text);
                     String::new()
                 }
-            }))
+            })
             .unwrap();
         eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
-        engine.call_global("__setup", r#"["timer"]"#).unwrap();
-        engine.collect_garbage();
+        engine.call::<()>("__setup", (r#"["timer"]"#,)).unwrap();
+        engine.collect_garbage().unwrap();
         eval_strict(
             &mut engine,
             CODE_FILE,
@@ -918,16 +918,16 @@ fn pending_calls_survive_collection_across_host_turns() {
         );
 
         // The host advances its timer by delivering the reply on a later turn.
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
         let answer = if fail {
             r#"{"id":1,"ok":false,"text":"timer failed","refused":true}"#
         } else {
             r#"{"id":1,"ok":true,"text":"tick","refused":false}"#
         };
-        engine.call_global("__settle", answer).unwrap();
-        engine.collect_garbage();
+        engine.call::<()>("__settle", (answer,)).unwrap();
+        engine.collect_garbage().unwrap();
         engine.run_jobs().unwrap();
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
 
         if fail {
             assert_eq!(
@@ -935,7 +935,7 @@ fn pending_calls_survive_collection_across_host_turns() {
                 [r#"{"t":"failed","refused":true,"tool":"timer"}"#]
             );
             assert!(matches!(
-                engine.call_global("__rethrow", ""),
+                engine.call::<()>("__rethrow", ()),
                 Err(EngineError::Thrown(exception)) if exception.to_string() == "Error: timer failed"
             ));
         } else {

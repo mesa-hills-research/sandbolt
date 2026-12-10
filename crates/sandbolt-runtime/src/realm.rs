@@ -158,6 +158,9 @@ macro_rules! intrinsics {
             /// [`crate::builtins::family::Intrinsic`]. It stays empty until the
             /// first family is created and grows to cover the families created since.
             pub(crate) lazy: TrackedVec<Value>,
+            /// The prototype and constructor of each host data type that
+            /// has made an object or class here.
+            pub(crate) host_classes: TrackedVec<crate::host::HostClass>,
         }
 
         impl Trace for Realm {
@@ -198,6 +201,9 @@ macro_rules! intrinsics {
                 }
                 for value in self.lazy.iter() {
                     value.trace(tracer);
+                }
+                for class in self.host_classes.iter() {
+                    class.trace(tracer);
                 }
             }
         }
@@ -298,6 +304,7 @@ macro_rules! intrinsics {
                 intl_legacy: None,
                 uri_error: None,
                 lazy: TrackedVec::new(),
+                host_classes: TrackedVec::new(),
             });
             let prev_building = heap.building_shapes;
             heap.building_shapes = true;
@@ -921,8 +928,15 @@ pub struct Runtime {
     pub vm: VmState,
     pub(crate) adapters: crate::host::Adapters,
     pub(crate) job_queue: TrackedDeque<Job>,
-    #[cfg(feature = "internal")]
+    /// Whether each host call ends by running the jobs it left.
+    pub(crate) auto_jobs: bool,
+    /// Rejected promises that nothing handled yet, while the engine tracks
+    /// them.
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
+    /// Whether the jobs running dry report a tracked rejection.
+    pub(crate) report_rejections: bool,
+    /// The promise the host is awaiting, whose rejection the host reads.
+    pub(crate) awaited: Option<ObjId>,
     pub(crate) async_waits: AsyncWaits,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
@@ -986,8 +1000,10 @@ impl Runtime {
             vm: VmState::new(limits),
             adapters: Default::default(),
             job_queue: TrackedDeque::new(),
-            #[cfg(feature = "internal")]
+            auto_jobs: false,
             unhandled_rejections: None,
+            report_rejections: false,
+            awaited: None,
             async_waits: AsyncWaits::default(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),

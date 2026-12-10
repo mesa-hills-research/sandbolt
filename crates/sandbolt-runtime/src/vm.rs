@@ -1103,7 +1103,7 @@ pub struct VmState {
     pub(crate) thrown_frames: ThrownFrames,
     /// Where the script was when a stop reached it, for the host's error.
     pub(crate) stop_frames: Vec<crate::Frame>,
-    pub(crate) module_loader: Option<Arc<dyn crate::api::ModuleLoader>>,
+    pub(crate) module_loader: Option<Arc<dyn crate::embed::ModuleLoader>>,
     pub(crate) resolution_failed: bool,
     pub(crate) global_lexical_epoch: usize,
     pub(crate) random: crate::builtins::num_date::math::RandomStream,

@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sandbolt::{Clock, Engine, EngineError, EvalOptions};
+use sandbolt::{Clock, Engine, EngineError};
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -156,7 +156,7 @@ pub extern "C" fn set_deadline(ms: f64) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn eval() -> u32 {
     with_engine(|engine, input| match std::str::from_utf8(input) {
-        Ok(source) => engine.eval_to_string(source, EvalOptions::default()),
+        Ok(source) => engine.eval_to_string(source),
         Err(_) => Err(EngineError::Failed("the input isn't UTF-8".into())),
     })
 }

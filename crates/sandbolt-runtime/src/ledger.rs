@@ -817,6 +817,9 @@ impl<T> TrackedDeque<T> {
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
     pub(crate) fn capacity(&self) -> usize {
         self.data.capacity()
     }

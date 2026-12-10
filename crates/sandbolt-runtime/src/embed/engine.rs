@@ -4,43 +4,11 @@ use crate::api;
 use crate::host::HostData;
 use crate::{EngineError, EngineLimits};
 
-use super::{Clock, JsResult, Scope};
+use super::{Clock, ConsoleLevel, JsResult, Scope};
 #[cfg(feature = "_intl")]
 use crate::LocaleError;
-use crate::api::{
-    HostCallback, InterruptHandle, InterruptHandler, ModuleLoader, PrintCallback, TimeZoneError,
-};
-use crate::root::Handle;
-
-/// Settings for evaluating a script or module.
-#[derive(Clone, Debug, Default)]
-pub struct EvalOptions(pub(crate) api::EvalOptions);
-
-impl EvalOptions {
-    /// Names the source for diagnostics and as a referrer for imports.
-    pub fn with_filename(mut self, name: impl Into<String>) -> Self {
-        self.0.filename = name.into();
-        self
-    }
-
-    /// Sets whether a script runs in strict mode. Modules are always strict.
-    pub fn with_strict(mut self, strict: bool) -> Self {
-        self.0.strict = strict;
-        self
-    }
-
-    /// Evaluates the source as a module when enabled, rather than a script.
-    pub fn with_module(mut self, module: bool) -> Self {
-        self.0.module = module;
-        self
-    }
-
-    /// Sets whether Annex B web-compatibility syntax is accepted.
-    pub fn with_annex_b(mut self, annex_b: bool) -> Self {
-        self.0.annex_b = annex_b;
-        self
-    }
-}
+use crate::api::{InterruptHandle, TimeZoneError};
+use crate::embed::ModuleLoader;
 
 /// An embedded JavaScript engine. Move it between threads between calls,
 /// and use its [`InterruptHandle`] to stop it from another thread.
@@ -67,39 +35,20 @@ impl Engine {
     ///     .build()
     ///     .unwrap();
     /// assert_eq!(engine.heap_limit(), 16 << 20);
-    /// let hours = engine.eval_to_string("new Date(0).getHours()", Default::default());
-    /// assert_eq!(hours.unwrap(), "0");
+    /// assert_eq!(engine.eval::<f64>("new Date(0).getHours()"), Ok(0.0));
     /// ```
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
     }
 
-    /// Evaluates a script or module, discarding its result. Call [`Self::run_jobs`]
-    /// separately to run pending jobs.
-    pub fn eval(&mut self, source: &str, options: EvalOptions) -> Result<(), EngineError> {
-        self.0.eval(source, options.0)
-    }
-
-    /// Evaluates a script or module and reads its result as text.
-    pub fn eval_to_string(
-        &mut self,
-        source: &str,
-        options: EvalOptions,
-    ) -> Result<String, EngineError> {
-        self.0.eval_to_string(source, options.0)
-    }
-
-    /// Evaluates a script or module and passes its result to `read` in a scope.
-    pub fn eval_with<R>(
-        &mut self,
-        source: &str,
-        options: EvalOptions,
-        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
-    ) -> Result<R, EngineError> {
-        self.0.eval_public(source, options.0, read)
-    }
-
-    /// Runs pending jobs, such as promise reactions.
+    /// Applies the settlements that [`PromiseResolver`]s made from other
+    /// threads, delivers `Atomics.waitAsync` results, and runs the jobs
+    /// they and earlier calls left, until none is left. Each call into the
+    /// engine already ends by running the jobs it left, unless
+    /// [`EngineBuilder::auto_jobs`] turned that off, so a host calls this
+    /// to deliver work that finished between calls.
+    ///
+    /// [`PromiseResolver`]: crate::embed::PromiseResolver
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.0.run_jobs()
     }
@@ -116,11 +65,6 @@ impl Engine {
         run: impl for<'s> FnOnce(&mut Scope<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
         self.0.scope_public(run)
-    }
-
-    /// Calls a named global function with one string argument, discarding its result.
-    pub fn call_global(&mut self, name: &str, argument: &str) -> Result<(), EngineError> {
-        self.0.call_global(name, argument)
     }
 
     /// Makes a handle any thread can use to stop this engine.
@@ -146,14 +90,14 @@ impl Engine {
     /// ```
     /// use std::time::Duration;
     ///
-    /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_deadline(Duration::from_millis(20));
-    /// let looped = engine.eval("for (;;) {}", EvalOptions::default());
+    /// let looped = engine.run("for (;;) {}");
     /// assert!(matches!(looped, Err(EngineError::DeadlineExceeded { .. })));
     /// engine.clear_deadline();
-    /// assert_eq!(engine.eval_to_string("1 + 1", EvalOptions::default()).unwrap(), "2");
+    /// assert_eq!(engine.eval_to_string("1 + 1").unwrap(), "2");
     /// ```
     pub fn set_deadline(&mut self, after: std::time::Duration) {
         self.0.set_deadline(after);
@@ -164,26 +108,39 @@ impl Engine {
         self.0.clear_deadline();
     }
 
-    /// Sets the function polled while code runs. Returning `true` stops execution.
-    /// The engine polls it every thousand backward jumps or calls, after each
-    /// garbage collection, and within long built-ins.
-    pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
-        self.0.set_interrupt_handler(handler);
+    /// Sets the function polled while code runs, in place of any set before.
+    /// Returning `true` stops execution. The engine polls it every thousand
+    /// backward jumps or calls, after each garbage collection, and within
+    /// long built-ins. It runs on the thread running JavaScript, and a panic
+    /// in it stops the script and resumes in the host.
+    ///
+    /// ```
+    /// use std::time::{Duration, Instant};
+    ///
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let until = Instant::now() + Duration::from_millis(20);
+    /// engine.set_interrupt_handler(move || Instant::now() >= until);
+    /// assert!(matches!(engine.run("for (;;) {}"), Err(EngineError::Interrupted { .. })));
+    /// engine.clear_interrupt_handler();
+    /// assert_eq!(engine.eval::<f64>("1 + 1"), Ok(2.0));
+    /// ```
+    pub fn set_interrupt_handler(&mut self, handler: impl FnMut() -> bool + Send + 'static) {
+        self.0.set_interrupt_handler(Some(Box::new(handler)));
     }
 
-    /// Installs `__host`, a JavaScript function that takes and returns a string.
-    pub fn install_host_bridge(&mut self, callback: HostCallback) -> Result<(), EngineError> {
-        self.0.install_host_bridge(callback)
+    /// Removes the function [`Self::set_interrupt_handler`] set.
+    pub fn clear_interrupt_handler(&mut self) {
+        self.0.set_interrupt_handler(None);
     }
 
-    /// Installs `print` at the next engine entry and directs its output to `callback`.
-    pub fn set_print_callback(&mut self, callback: PrintCallback) {
-        self.0.set_print_callback(callback);
-    }
-
-    /// Sets the loader that supplies imported modules.
-    pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
-        self.0.set_module_loader(loader);
+    /// Replaces the loader that [`EngineBuilder::module_loader`] set. The
+    /// modules the engine already holds stay as they are. The new loader
+    /// names each import from then on, and loads only names the engine
+    /// doesn't hold.
+    pub fn set_module_loader(&mut self, loader: impl ModuleLoader) {
+        self.0.set_module_loader(Arc::new(loader));
     }
 
     /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
@@ -217,22 +174,24 @@ impl Engine {
     /// ran out of memory.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::Engine;
     ///
     /// let mut engine = Engine::builder().catchable_out_of_memory(true).build().unwrap();
     /// let before = engine.out_of_memory_count();
     /// let script = "try { new ArrayBuffer(1e9); } catch { 'caught' }";
-    /// assert_eq!(engine.eval_to_string(script, EvalOptions::default()).unwrap(), "caught");
+    /// assert_eq!(engine.eval_to_string(script).unwrap(), "caught");
     /// assert_eq!(engine.out_of_memory_count(), before + 1);
     /// ```
     pub fn out_of_memory_count(&self) -> u64 {
         self.0.out_of_memory_count()
     }
 
-    /// Collects objects that are no longer reachable and runs their Rust finalizers.
-    /// JavaScript finalization callbacks run as jobs instead.
-    pub fn collect_garbage(&mut self) {
-        self.0.collect_garbage();
+    /// Collects objects that are no longer reachable and runs their Rust
+    /// finalizers. The `FinalizationRegistry` callbacks it queues run as
+    /// jobs, before it returns unless [`EngineBuilder::auto_jobs`] turned
+    /// that off, and an error one of them throws is the call's error.
+    pub fn collect_garbage(&mut self) -> Result<(), EngineError> {
+        self.0.collect_garbage_public()
     }
 
     /// Overrides the default time zone for Date and Temporal in every realm.
@@ -261,7 +220,7 @@ impl Engine {
     /// ```
     /// use std::time::{Duration, SystemTime, UNIX_EPOCH};
     ///
-    /// use sandbolt_runtime::embed::{Clock, Engine, EvalOptions, SystemClock};
+    /// use sandbolt_runtime::embed::{Clock, Engine, SystemClock};
     ///
     /// struct Stopped(SystemTime);
     /// impl Clock for Stopped {
@@ -275,7 +234,7 @@ impl Engine {
     ///
     /// let mut engine = Engine::new().unwrap();
     /// engine.set_clock(Stopped(UNIX_EPOCH + Duration::from_secs(1_700_000_000)));
-    /// let iso = engine.eval_to_string("new Date().toISOString()", EvalOptions::default());
+    /// let iso = engine.eval_to_string("new Date().toISOString()");
     /// assert_eq!(iso.unwrap(), "2023-11-14T22:13:20.000Z");
     /// engine.set_clock(SystemClock);
     /// ```
@@ -289,12 +248,12 @@ impl Engine {
     /// runs repeat.
     ///
     /// ```
-    /// use sandbolt_runtime::embed::{Engine, EvalOptions};
+    /// use sandbolt_runtime::embed::{Engine};
     ///
     /// let mut engine = Engine::new().unwrap();
     /// let mut draw = |engine: &mut Engine| {
     ///     engine.set_random_seed(42);
-    ///     engine.eval_to_string("Math.random()", EvalOptions::default()).unwrap()
+    ///     engine.eval_to_string("Math.random()").unwrap()
     /// };
     /// assert_eq!(draw(&mut engine), draw(&mut engine));
     /// ```
@@ -340,6 +299,10 @@ pub struct EngineBuilder {
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
     locale: Option<String>,
+    console: Option<super::console::ConsoleSink>,
+    module_loader: Option<Arc<dyn ModuleLoader>>,
+    manual_jobs: bool,
+    quiet_rejections: bool,
 }
 
 /// Where `Math.random` draws from.
@@ -424,6 +387,89 @@ impl EngineBuilder {
         self
     }
 
+    /// Gives scripts a `console` whose `log`, `info`, `warn`, `error` and
+    /// `debug` send each line to `sink`. A line is the call's arguments
+    /// converted as `String(value)` converts them, joined by spaces, so
+    /// `console.log(Symbol('tag'))` writes `Symbol(tag)`. Without a sink,
+    /// scripts have no `console`. The sink is called on the thread running
+    /// JavaScript, and a panic in it stops the script and resumes in the
+    /// host.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use sandbolt_runtime::embed::{ConsoleLevel, Engine};
+    ///
+    /// let lines = Arc::new(Mutex::new(Vec::new()));
+    /// let mut engine = Engine::builder()
+    ///     .console({
+    ///         let lines = lines.clone();
+    ///         move |level: ConsoleLevel, line: &str| lines.lock().unwrap().push(format!("{} {line}", level.name()))
+    ///     })
+    ///     .build()
+    ///     .unwrap();
+    /// engine.run("console.log('total', 6 * 7); console.warn({ toString: () => 'low' })").unwrap();
+    /// assert_eq!(*lines.lock().unwrap(), ["log total 42", "warn low"]);
+    /// ```
+    pub fn console(mut self, sink: impl FnMut(ConsoleLevel, &str) + Send + 'static) -> Self {
+        self.console = Some(Box::new(sink));
+        self
+    }
+
+    /// Sets the loader that names and supplies the modules scripts import.
+    /// Without one, an import of a module the engine doesn't hold throws a
+    /// ReferenceError.
+    pub fn module_loader(mut self, loader: impl ModuleLoader) -> Self {
+        self.module_loader = Some(Arc::new(loader));
+        self
+    }
+
+    /// Sets whether each call into the engine ends by running the jobs it
+    /// left, such as promise reactions, as a browser runs them when a task
+    /// ends. It's on unless set. Turned off, jobs run only in
+    /// [`Engine::run_jobs`], for a host that orders its own queue against
+    /// them or attaches handlers over several calls before they run.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine};
+    ///
+    /// let mut engine = Engine::builder().auto_jobs(false).build().unwrap();
+    /// engine.run("Promise.resolve().then(() => globalThis.ran = true)").unwrap();
+    /// assert_eq!(engine.eval_to_string("typeof ran").unwrap(), "undefined");
+    /// engine.run_jobs().unwrap();
+    /// assert_eq!(engine.eval_to_string("ran").unwrap(), "true");
+    /// ```
+    pub fn auto_jobs(mut self, auto: bool) -> Self {
+        self.manual_jobs = !auto;
+        self
+    }
+
+    /// Sets whether a rejected promise that nothing handled is an error.
+    /// It's on unless set. When the jobs run dry, as a call ends or in
+    /// [`Engine::run_jobs`], the first such rejection fails that call as
+    /// [`EngineError::Thrown`], even when the call had computed a value, as
+    /// a throw late in a script replaces it. Later ones in the same call
+    /// are dropped, and so are all of them when the call fails for another
+    /// reason, so none fails a later call. A handler attached before the
+    /// jobs run dry handles a rejection, and so does reading it from a
+    /// promise the host awaits. Turned off, such rejections pass silently.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::{Engine, EngineError};
+    ///
+    /// let mut engine = Engine::new().unwrap();
+    /// let source = "async function main() { throw new Error('boom') } main()";
+    /// let error = engine.run(source).unwrap_err();
+    /// assert!(matches!(error, EngineError::Thrown(exception) if exception.message == "boom"));
+    ///
+    /// let mut quiet = Engine::builder().report_unhandled_rejections(false).build().unwrap();
+    /// quiet.run(source).unwrap();
+    /// ```
+    pub fn report_unhandled_rejections(mut self, report: bool) -> Self {
+        self.quiet_rejections = !report;
+        self
+    }
+
     /// Starts the engine. A heap limit too small for the built-ins, or for
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`].
@@ -456,6 +502,14 @@ impl EngineBuilder {
                 error => EngineError::Failed(format!("locale {locale:?}: {error}")),
             })?;
         }
+        if let Some(loader) = self.module_loader {
+            engine.set_module_loader(loader);
+        }
+        engine.set_auto_jobs(!self.manual_jobs);
+        engine.set_report_unhandled_rejections(!self.quiet_rejections);
+        if let Some(sink) = self.console {
+            super::console::install(&mut engine, sink)?;
+        }
         Ok(Engine(engine))
     }
 }
@@ -463,28 +517,25 @@ impl EngineBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embed::Source;
 
     #[test]
     fn eval_with_reads_a_rooted_result() {
         let mut engine = Engine::new().unwrap();
-        let result = engine.eval_with("6 * 7", EvalOptions::default(), |scope, value| {
-            Ok(scope.as_f64(value))
-        });
+        let result = engine.eval_with("6 * 7", |scope, value| Ok(scope.as_f64(value)));
         assert_eq!(result, Ok(Some(42.0)));
     }
 
     #[test]
-    fn taking_an_exception_leaves_no_frames_on_the_next_throw() {
+    fn catching_an_exception_leaves_no_frames_on_the_next_throw() {
         let mut engine = Engine::new().unwrap();
         let error = engine
             .eval_with(
-                "(function firstThrow() { throw 1; })",
-                EvalOptions::default().with_filename("caught.js"),
+                Source::new("(function firstThrow() { throw 1; })").name("caught.js"),
                 |scope, function| -> JsResult<()> {
                     let this = scope.undefined()?;
-                    let error = scope.call(function, this, &[]).unwrap_err();
-                    assert!(error.is_thrown());
-                    let first = scope.take_exception()?.unwrap();
+                    let called = scope.call::<()>(function, this, ());
+                    let first = scope.catch(called)?.unwrap_err();
                     assert_eq!(scope.as_f64(first), Some(1.0));
                     let second = scope.number(2.0)?;
                     Err(scope.throw(second))
