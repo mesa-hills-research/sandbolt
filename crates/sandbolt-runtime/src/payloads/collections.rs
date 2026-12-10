@@ -1,11 +1,8 @@
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::num::NonZeroUsize;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::atom::PropKey;
 use crate::gc::{Trace, Tracer};
+use crate::hash::mix64;
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
@@ -14,14 +11,43 @@ use crate::string::{Chunk, POLL_UNITS, StringChunks, flat_chunk};
 use crate::value::{ModId, ObjId, StrId, Value, ValueKind};
 use crate::vm::Interrupts;
 
-payloads!(
-    MapData {
-        entries: OrderedCollection
-    },
-    SetData {
-        entries: OrderedCollection
-    },
-);
+#[derive(Debug)]
+pub struct MapData {
+    pub entries: OrderedCollection,
+}
+
+#[derive(Debug)]
+pub struct SetData {
+    pub entries: OrderedCollection,
+}
+
+impl MapData {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            entries: OrderedCollection::new(ledger),
+        }
+    }
+}
+
+impl SetData {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            entries: OrderedCollection::new(ledger),
+        }
+    }
+}
+
+impl Trace for MapData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.entries.trace(tracer);
+    }
+}
+
+impl Trace for SetData {
+    fn trace(&self, tracer: &Tracer<'_>) {
+        self.entries.trace(tracer);
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
@@ -37,6 +63,18 @@ impl Bucket {
 
 fn encode_row(row: usize) -> NonZeroUsize {
     NonZeroUsize::new(row + 1).unwrap()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The buckets this thread's hash indexes looked at.
+    pub(crate) static INDEX_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_probe() {
+    #[cfg(test)]
+    INDEX_PROBES.with(|probes| probes.set(probes.get() + 1));
 }
 
 #[derive(Debug, Default)]
@@ -62,6 +100,7 @@ impl HashIndex {
         let mask = self.buckets.len() - 1;
         let mut offset = hash as usize & mask;
         while let Some(bucket) = self.buckets[offset] {
+            count_probe();
             if bucket.hash == hash && matches(bucket.row()) {
                 return Some(offset);
             }
@@ -72,6 +111,14 @@ impl HashIndex {
 
     pub(crate) fn has_spare_capacity(&self) -> bool {
         self.len < self.buckets.len() / 2
+    }
+
+    /// Each bucket's row plus one, or 0 for an empty bucket.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Vec<u32> {
+        let rows = self.buckets.iter();
+        rows.map(|bucket| bucket.map_or(0, |bucket| bucket.row() as u32 + 1))
+            .collect()
     }
 
     pub(crate) fn reserve(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
@@ -111,6 +158,7 @@ impl HashIndex {
         let mask = buckets.len() - 1;
         let mut offset = bucket.hash as usize & mask;
         while buckets[offset].is_some() {
+            count_probe();
             offset = (offset + 1) & mask;
         }
         buckets[offset] = Some(bucket);
@@ -172,30 +220,16 @@ pub struct OrderedCollection {
     epoch: u64,
 }
 
-impl Default for OrderedCollection {
-    fn default() -> Self {
+impl OrderedCollection {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             entries: TrackedVec::new(),
             index: HashIndex::default(),
-            seed: collection_seed(),
+            seed: ledger.table_seed(),
             next_order: 0,
             epoch: 0,
         }
     }
-}
-
-pub(super) fn collection_seed() -> u64 {
-    static PROCESS_SEED: OnceLock<u64> = OnceLock::new();
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seed = *PROCESS_SEED.get_or_init(|| RandomState::new().hash_one(0u64));
-    mix64(seed ^ NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-#[inline]
-pub(super) fn mix64(word: u64) -> u64 {
-    let word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    let word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    word ^ (word >> 31)
 }
 
 /// A key that [`KeyIndex`] and [`KeySet`] can hash.
@@ -223,16 +257,14 @@ pub(crate) struct KeyIndex {
     seed: u64,
 }
 
-impl Default for KeyIndex {
-    fn default() -> Self {
+impl KeyIndex {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             index: HashIndex::default(),
-            seed: collection_seed(),
+            seed: ledger.table_seed(),
         }
     }
-}
 
-impl KeyIndex {
     fn hash(&self, key: impl IndexKey) -> u64 {
         mix64(self.seed ^ key.bits())
     }
@@ -267,10 +299,10 @@ pub(crate) struct KeySet<K = PropKey> {
 }
 
 impl<K: IndexKey> KeySet<K> {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             keys: TrackedVec::new(),
-            index: KeyIndex::default(),
+            index: KeyIndex::new(ledger),
         }
     }
 
@@ -314,6 +346,11 @@ impl Trace for OrderedCollection {
 impl OrderedCollection {
     pub(crate) fn len(&self) -> usize {
         self.index.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Vec<u32> {
+        self.index.layout()
     }
 
     pub(crate) fn hash(&self, heap: &Heap, key: Value) -> u64 {
@@ -665,7 +702,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let map = OrderedCollection::default();
+        let map = OrderedCollection::new(&heap.ledger);
         let hash = |value| map.hash(&heap, value);
         for id in [wide, rope, slice] {
             assert_eq!(hash(Value::string(id)), hash(Value::string(flat)));

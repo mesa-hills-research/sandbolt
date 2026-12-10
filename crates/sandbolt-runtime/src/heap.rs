@@ -1,6 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
@@ -10,6 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{AtomTable, KeyKind, PropKey};
 use crate::gc::{Trace, Tracer};
+use crate::hash::mix64;
 use crate::ledger::{AllocResult, HeapCharge, HeapLedger, TrackedVec};
 use crate::object::{Accessor, HashIndex, JsObject, ObjectFlags, ObjectKind, PropSlots, WeakKey};
 use crate::realm::Realm;
@@ -118,12 +117,26 @@ struct EmptyShape {
     hash: u64,
 }
 
-#[derive(Default)]
 struct EmptyShapeCache {
     null: Option<ShapeId>,
     entries: TrackedVec<EmptyShape>,
     index: HashIndex,
-    seed: RandomState,
+    seed: u64,
+}
+
+impl EmptyShapeCache {
+    fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            null: None,
+            entries: TrackedVec::new(),
+            index: HashIndex::default(),
+            seed: ledger.table_seed(),
+        }
+    }
+
+    fn hash(&self, proto: ObjId) -> u64 {
+        mix64(self.seed ^ (u64::from(proto.index()) << 16) ^ u64::from(proto.generation()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +316,9 @@ impl Heap {
     }
 
     pub fn with_ledger(ledger: HeapLedger) -> AllocResult<Self> {
+        let kept_objects = crate::payloads::WeakEntries::new(&ledger);
+        let empty_shapes = EmptyShapeCache::new(&ledger);
+        let long_hashes = RefCell::new(LongHashes::new(&ledger));
         let mut heap = Self {
             ledger: HeapBudget::new(ledger),
             id: HeapId::next(),
@@ -321,15 +337,15 @@ impl Heap {
             symbol_registry: SymbolRegistry::default(),
             persistent_roots: Arena::new(),
             persistent_releases: None,
-            kept_objects: Default::default(),
+            kept_objects,
             registrations: 0,
             collections: 0,
             trace_epoch: 0,
-            empty_shapes: EmptyShapeCache::default(),
+            empty_shapes,
             rope_joins: [None; 2],
             building_shapes: false,
             read_units: Cell::new(0),
-            long_hashes: RefCell::default(),
+            long_hashes,
             state: Default::default(),
         };
         for symbol in WellKnown::ALL {
@@ -572,7 +588,7 @@ impl Heap {
             cache.null = Some(id);
             return Ok(id);
         };
-        let hash = cache.seed.hash_one(proto);
+        let hash = cache.hash(proto);
         if let Some(row) = cache
             .index
             .find(hash, |row| cache.entries[row].proto == proto)
@@ -593,7 +609,7 @@ impl Heap {
     #[cfg(feature = "ctor-templates")]
     pub(crate) fn existing_empty_shape(&self, proto: ObjId) -> Option<ShapeId> {
         let cache = &self.empty_shapes;
-        let hash = cache.seed.hash_one(proto);
+        let hash = cache.hash(proto);
         let row = cache
             .index
             .find(hash, |row| cache.entries[row].proto == proto)?;
@@ -683,23 +699,29 @@ thread_local! {
 /// The content hashes of strings longer than [`crate::string::POLL_UNITS`]
 /// units, kept by string id once computed. The collector drops the entries
 /// of the strings that died.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct LongHashes {
     entries: TrackedVec<(StrId, u64)>,
     index: HashIndex,
+    seed: u64,
 }
 
 impl LongHashes {
-    fn key(id: StrId) -> u64 {
-        let bits = (u64::from(id.index()) << 16) | u64::from(id.generation());
-        let bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        bits ^ (bits >> 31)
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            entries: TrackedVec::new(),
+            index: HashIndex::default(),
+            seed: ledger.table_seed(),
+        }
+    }
+
+    fn key(&self, id: StrId) -> u64 {
+        mix64(self.seed ^ (u64::from(id.index()) << 16) ^ u64::from(id.generation()))
     }
 
     pub(crate) fn get(&self, id: StrId) -> Option<u64> {
         self.index
-            .find(Self::key(id), |row| self.entries[row].0 == id)
+            .find(self.key(id), |row| self.entries[row].0 == id)
             .map(|row| self.entries[row].1)
     }
 
@@ -717,7 +739,7 @@ impl LongHashes {
         if REFUSE_LONG_HASHES.with(Cell::get) {
             return;
         }
-        let key = Self::key(id);
+        let key = self.key(id);
         if self.reserve_one(ledger).is_ok() {
             let row = self.entries.len();
             self.entries.push_reserved((id, hash));
@@ -725,7 +747,7 @@ impl LongHashes {
         } else if !self.entries.is_empty() {
             let row = key as usize % self.entries.len();
             let old = self.entries[row].0;
-            self.index.remove(Self::key(old), |found| found == row);
+            self.index.remove(self.key(old), |found| found == row);
             self.entries[row] = (id, hash);
             self.index.insert(key, row);
         }
@@ -736,7 +758,7 @@ impl LongHashes {
         let mut to = 0;
         for from in 0..self.entries.len() {
             let entry = self.entries[from];
-            let key = Self::key(entry.0);
+            let key = self.key(entry.0);
             if strings.is_marked(entry.0) {
                 if from != to {
                     self.index.relocate(key, from, to);
@@ -761,7 +783,7 @@ mod tests {
     #[test]
     fn long_hashes_replace_one_when_the_heap_is_full() {
         let ledger = HeapLedger::new(1 << 20, 0).unwrap();
-        let mut hashes = LongHashes::default();
+        let mut hashes = LongHashes::new(&ledger);
         let id = |index| StrId::from_parts(index, 1);
         hashes.insert_or_replace(&ledger, id(1), 11);
         hashes.insert_or_replace(&ledger, id(2), 22);

@@ -367,7 +367,7 @@ impl HeapLedger {
     /// A new seed for one hash table, drawn from the heap's hash seed. The
     /// draws are a splitmix64 stream, so no two tables share a seed, even
     /// tables of heaps that share the account, and keys that collide in one
-    /// table don't collide in another.
+    /// table collide in another only by chance.
     pub(crate) fn table_seed(&self) -> u64 {
         const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
         crate::hash::mix64(

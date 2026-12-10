@@ -31,17 +31,28 @@ mod tests {
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
     use crate::ledger::HeapLedger;
+    use crate::object::ObjectData;
 
     /// The bucket layouts of the engine's seeded tables, in a fixed order.
     fn layouts(engine: &JsEngine) -> Vec<Vec<u32>> {
         let heap = engine.runtime().heap();
-        heap.shapes
-            .iter()
+        let shapes = heap.shapes.iter();
+        let mut layouts: Vec<_> = shapes
             .filter_map(|(_, shape)| shape.lookup_buckets())
-            .collect()
+            .collect();
+        for (_, object) in heap.objects.iter() {
+            match &object.data {
+                ObjectData::Map(data) => layouts.push(data.entries.layout()),
+                ObjectData::Set(data) => layouts.push(data.entries.layout()),
+                _ => (),
+            }
+        }
+        layouts
     }
 
-    const SCRIPT: &str = "globalThis.o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i;";
+    const SCRIPT: &str = "globalThis.o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; \
+                          globalThis.m = new Map(); for (let i = 0; i < 100; i++) m.set('k' + i, i); \
+                          globalThis.s = new Set(); for (let i = 0; i < 100; i++) s.add(i + 0.5);";
 
     fn engine(seed: Option<u64>) -> JsEngine {
         JsEngine::with_clock(EngineLimits::default(), None, seed).unwrap()
@@ -86,6 +97,25 @@ mod tests {
         eval(&mut quiet, SCRIPT);
         eval(&mut busy, churn);
         assert_eq!(layouts(&quiet), alone);
+    }
+
+    #[test]
+    fn for_in_over_keys_picked_against_the_unseeded_hash_stays_fast() {
+        use crate::payloads::INDEX_PROBES;
+        // for-in's index of the keys it has seen hashed a key as its bits
+        // folded once, which sent these keys to one bucket of every table up
+        // to 65,536 buckets.
+        let keys: Vec<String> = (1..=2000u32).map(|j| ((j << 16) | j).to_string()).collect();
+        let script = format!(
+            "const o = {{}}; for (const k of [{}]) o[k] = 1; \
+             let n = 0; for (const k in o) n++; if (n !== 2000) throw n;",
+            keys.join(",")
+        );
+        let mut engine = engine(Some(1));
+        INDEX_PROBES.with(|probes| probes.set(0));
+        eval(&mut engine, &script);
+        let probes = INDEX_PROBES.with(std::cell::Cell::get);
+        assert!(probes < 10 * keys.len(), "{probes}");
     }
 
     #[test]

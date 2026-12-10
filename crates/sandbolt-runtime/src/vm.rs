@@ -455,8 +455,8 @@ pub struct ModuleRecord {
     /// Built from `export_bindings` the first time an export is resolved.
     pub(crate) export_index: Option<ExportIndex>,
     pub(crate) namespace_bindings: TrackedVec<(PropKey, VarRefId)>,
-    /// Finds a row of `namespace_bindings` by its key.
-    pub(crate) namespace_index: KeyIndex,
+    /// Finds a row of `namespace_bindings` by its key, once they are linked.
+    pub(crate) namespace_index: Option<KeyIndex>,
     pub(crate) namespace_ref: Option<VarRefId>,
     pub(crate) deferred_namespace: Option<(ObjId, VarRefId)>,
     pub(crate) source_ref: Option<VarRefId>,

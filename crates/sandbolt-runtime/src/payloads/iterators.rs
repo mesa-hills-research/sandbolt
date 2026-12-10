@@ -15,7 +15,7 @@ payloads!(
     IteratorData { kind: IteratorKind },
 );
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ForInIteratorData {
     pub(crate) target: Option<ObjId>,
     pub(crate) keys: Option<TrackedVec<PropKey>>,
@@ -23,6 +23,7 @@ pub struct ForInIteratorData {
     pub(crate) dense: Option<DenseForIn>,
     visited: TrackedVec<PropKey>,
     by_key: HashIndex,
+    seed: u64,
 }
 
 #[derive(Debug)]
@@ -33,6 +34,18 @@ pub(crate) struct DenseForIn {
 }
 
 impl ForInIteratorData {
+    pub(crate) fn new(ledger: &HeapLedger, target: Option<ObjId>) -> Self {
+        Self {
+            target,
+            keys: None,
+            index: 0,
+            dense: None,
+            visited: TrackedVec::new(),
+            by_key: HashIndex::default(),
+            seed: ledger.table_seed(),
+        }
+    }
+
     /// Whether no key has been seen yet, so the current object's keys need
     /// no check against keys of objects earlier in the chain.
     pub(crate) fn is_fresh(&self) -> bool {
@@ -52,22 +65,23 @@ impl ForInIteratorData {
             }
         }
         self.by_key
-            .find(key_hash(key), |i| self.visited[i] == key)
+            .find(self.key_hash(key), |i| self.visited[i] == key)
             .is_some()
     }
 
     pub(crate) fn visit(&mut self, ledger: &HeapLedger, key: PropKey) -> AllocResult<()> {
         self.visited.try_reserve(ledger, 1)?;
         self.by_key.reserve(ledger)?;
-        self.by_key.insert(key_hash(key), self.visited.len());
+        self.by_key.insert(self.key_hash(key), self.visited.len());
         self.visited.push_reserved(key);
         Ok(())
     }
 }
 
-fn key_hash(key: PropKey) -> u64 {
-    let bits = key.bits();
-    u64::from(bits ^ (bits >> 16))
+impl ForInIteratorData {
+    fn key_hash(&self, key: PropKey) -> u64 {
+        crate::hash::mix64(u64::from(key.bits()) ^ self.seed)
+    }
 }
 
 impl Trace for ForInIteratorData {

@@ -476,6 +476,7 @@ fn namespace_binding(heap: &Heap, module: ModId, key: PropKey) -> Option<VarRefI
     let bindings = &module.namespace_bindings;
     let row = module
         .namespace_index
+        .as_ref()?
         .find(key, |row| bindings[row].0 == key)?;
     Some(bindings[row].1)
 }
@@ -1623,7 +1624,7 @@ fn proxy_own_keys(ctx: &mut ExecCtx<'_, '_>, id: ObjId) -> JsResult<TrackedVec<P
             let length = ctx.root(length)?;
             let length = super::convert::to_length(ctx, length)?;
             let size = usize::try_from(length).map_err(|_| ctx.throw_oom())?;
-            let mut keys = KeySet::new();
+            let mut keys = KeySet::new(&ctx.heap().ledger);
             ctx.allocate(|rt| keys.reserve(&rt.heap.ledger, size))?;
             // Room to keep each key's value, outside the stack's budget.
             ctx.allocate(|rt| rt.vm.key_roots.try_reserve(&rt.heap.ledger, size))?;
