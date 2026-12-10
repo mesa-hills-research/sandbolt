@@ -154,6 +154,9 @@ pub(super) fn write(ctx: &mut ExecCtx<'_, '_>, buffer: ObjId, offset: usize, inp
     }
 }
 
+/// Copies `len` bytes a block at a time. When the ranges share storage and
+/// the target lies after the source, it starts from the end, so each byte
+/// is read before it's overwritten.
 pub(super) fn copy(
     ctx: &mut ExecCtx<'_, '_>,
     source: ObjId,
@@ -161,28 +164,33 @@ pub(super) fn copy(
     target: ObjId,
     to: usize,
     len: usize,
-) {
-    if len == 0 {
-        return;
-    }
-    if source == target
-        && let ObjectData::ArrayBuffer(b) =
-            &mut ctx.runtime.heap.objects.write(source).unwrap().data
-    {
-        debug_assert!(!b.immutable);
-        b.bytes.copy_within(from..from + len, to);
-        return;
-    }
-    let mut block = [0; 256];
+) -> JsResult<()> {
     let backward = same_storage(ctx.heap(), source, target) && to > from;
+    let in_place =
+        source == target && matches!(ctx.heap().object(source).data, ObjectData::ArrayBuffer(_));
+    // A copy within one ArrayBuffer moves bytes in place, in larger steps.
+    let size = if in_place { 64 * BLOCK } else { BLOCK };
+    let mut block = [0; BLOCK];
     let mut copied = 0;
     while copied < len {
-        let n = (len - copied).min(block.len());
+        let n = (len - copied).min(size);
         let i = if backward { len - copied - n } else { copied };
-        read(ctx.heap(), source, from + i, &mut block[..n]);
-        write(ctx, target, to + i, &block[..n]);
+        if in_place {
+            let ObjectData::ArrayBuffer(b) =
+                &mut ctx.runtime.heap.objects.write(source).unwrap().data
+            else {
+                unreachable!()
+            };
+            debug_assert!(!b.immutable);
+            b.bytes.copy_within(from + i..from + i + n, to + i);
+        } else {
+            read(ctx.heap(), source, from + i, &mut block[..n]);
+            write(ctx, target, to + i, &block[..n]);
+        }
         copied += n;
+        tick_bytes(ctx, n)?;
     }
+    Ok(())
 }
 
 fn resize_data(bytes: &mut TrackedVec<u8>, len: usize, ledger: &HeapLedger) -> AllocResult<()> {
@@ -453,7 +461,7 @@ fn slice<'s>(
         target,
         0,
         count.min(src.len.saturating_sub(start)),
-    );
+    )?;
     if immutable {
         let ObjectData::ArrayBuffer(data) =
             &mut ctx.runtime.heap.objects.write(target).unwrap().data

@@ -1018,3 +1018,48 @@ fn bigint_element_strings_poll_in_proportion_to_their_digits() {
         assert!(polls >= 1000, "{code}: {polls} polls");
     }
 }
+
+/// Each loop over a typed array's elements or bytes ticks the interrupt
+/// counter as it goes, so the handler is polled in proportion to the work
+/// even where no script runs.
+#[test]
+fn typed_array_loops_poll_in_proportion_to_their_work() {
+    // An element that goes through a conversion counts one tick, and moving
+    // raw bytes one tick per 64. 100,000 elements make 100 polls, and
+    // 800,000 bytes 12.
+    let setup = "var n = 100000; var u8 = new Uint8Array(n); var f64 = new Float64Array(n);
+                 var hex = '00'.repeat(n); var base64 = 'AAAA'.repeat(n / 4);
+                 var sorted = new Float64Array(20000);";
+    let short = [
+        ("u8.indexOf(1)", 40),
+        ("u8.lastIndexOf(1)", 40),
+        ("u8.includes(1)", 40),
+        ("u8.set({length: n})", 40),
+        ("new Uint8Array({length: n})", 40),
+        ("Uint8Array.from({length: n})", 40),
+        ("new Float32Array(u8)", 40),
+        ("new Float32Array(n).set(u8)", 40),
+        ("u8.join()", 40),
+        ("f64.fill(1)", 5),
+        ("f64.reverse()", 5),
+        ("f64.toReversed()", 5),
+        ("f64.with(0, 1)", 5),
+        ("f64.slice()", 5),
+        ("f64.copyWithin(0, 1)", 5),
+        ("new Float64Array(f64)", 5),
+        ("f64.buffer.slice(0)", 5),
+        ("sorted.sort()", 40),
+        ("sorted.toSorted()", 40),
+        ("u8.toHex()", 40),
+        ("u8.toBase64()", 20),
+        ("Uint8Array.fromHex(hex)", 40),
+        ("Uint8Array.fromBase64(base64)", 40),
+    ]
+    .into_iter()
+    .filter_map(|(code, expected)| {
+        let polls = polls_during(setup, code);
+        (polls < expected).then(|| format!("{code}: {polls} polls"))
+    })
+    .collect::<Vec<_>>();
+    assert!(short.is_empty(), "{short:#?}");
+}
