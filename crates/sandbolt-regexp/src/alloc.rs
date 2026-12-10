@@ -24,8 +24,17 @@ impl<'a> Budget<'a> {
     /// whether to stop every `STEPS_PER_POLL` steps.
     #[inline]
     pub(crate) fn step(&mut self) -> Result<()> {
-        self.steps += 1;
-        if self.steps < STEPS_PER_POLL {
+        self.steps(1)
+    }
+
+    /// Counts `n` steps of work done at once, such as the elements a set
+    /// operation reads or every 64 bytes of code it moves, so a poll comes
+    /// in proportion to the time spent and not to the tokens read.
+    #[inline]
+    pub(crate) fn steps(&mut self, n: usize) -> Result<()> {
+        let total = (self.steps as usize).saturating_add(n);
+        if total < STEPS_PER_POLL as usize {
+            self.steps = total as u32;
             return Ok(());
         }
         self.steps = 0;
@@ -34,6 +43,12 @@ impl<'a> Budget<'a> {
         } else {
             Ok(())
         }
+    }
+
+    /// Counts the steps of moving `bytes` bytes of code.
+    #[inline]
+    pub(crate) fn moved(&mut self, bytes: usize) -> Result<()> {
+        self.steps(bytes / 64)
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<()> {

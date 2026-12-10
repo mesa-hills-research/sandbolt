@@ -346,6 +346,7 @@ impl Compiler<'_, '_> {
     fn insert(&mut self, pos: usize, bytes: &[u8]) -> Result<()> {
         self.check_size(bytes.len())?;
         let old = self.code.len();
+        self.budget.moved(old - pos)?;
         self.budget.reserve(&mut self.code, bytes.len())?;
         self.code.resize(old + bytes.len(), 0);
         self.code.copy_within(pos..old, pos + bytes.len());
@@ -425,6 +426,7 @@ impl Compiler<'_, '_> {
             self.arg32(Op::Char32, u32::MAX)?;
             return Ok(());
         }
+        self.budget.steps(points.len())?;
         let mut high = points[points.len() - 1];
         if high == u32::MAX {
             high = points[points.len() - 2];
@@ -468,6 +470,9 @@ impl Compiler<'_, '_> {
                     self.budget.push(&mut tab, seq)?;
                 }
             }
+            // A sort of n strings by length compares about n log n pairs.
+            self.budget
+                .steps(tab.len() * (tab.len().max(1).ilog2() as usize + 1))?;
             sort_by_length(&mut tab);
             let mut last = u32::MAX;
             for (i, seq) in tab.iter().enumerate() {
@@ -476,6 +481,7 @@ impl Compiler<'_, '_> {
                 } else {
                     Some(self.arg32(Op::SplitNext, 0)?)
                 };
+                self.budget.steps(seq.len())?;
                 for &ch in *seq {
                     self.char(ch)?;
                 }
@@ -606,6 +612,7 @@ impl Compiler<'_, '_> {
         }
         if frame.backward {
             let len = self.code.len() - start;
+            self.budget.moved(self.code.len() - frame.alt)?;
             self.code[frame.alt..].rotate_right(len);
         }
         Ok(())

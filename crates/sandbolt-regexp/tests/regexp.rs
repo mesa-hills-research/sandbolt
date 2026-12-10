@@ -1377,3 +1377,31 @@ fn unicode_set_operations_and_strings() {
         Some(vec![Some((1, input.len() - 1))])
     );
 }
+
+#[test]
+fn set_operations_and_moved_code_poll_the_host_by_their_work() {
+    // Each of these is short for the work it asks for. An operand of
+    // RGI_Emoji holds about 3,700 strings, a class of distinct characters
+    // copies its ranges for each one, and each alternative or term of a
+    // lookbehind moves the code built before it.
+    let distinct: String = (0..4000u32)
+        .map(|i| char::from_u32(0x4e00 + 2 * i).unwrap())
+        .collect();
+    let cases = [
+        (
+            r"[\p{RGI_Emoji}--\p{RGI_Emoji}]".repeat(10),
+            F::UNICODE_SETS,
+            1000,
+        ),
+        (r"[\p{L}]".repeat(50), F::UNICODE | F::IGNORECASE, 100),
+        (format!("[{distinct}]"), 0, 1000),
+        ("a|".repeat(4000), 0, 500),
+        (format!("(?<={})", "a".repeat(4000)), 0, 300),
+    ];
+    for (pattern, flags, expected) in cases {
+        let mut host = Host::default();
+        compile(pattern.as_bytes(), F(flags), &mut host).unwrap();
+        let start: String = pattern.chars().take(12).collect();
+        assert!(host.polls >= expected, "{start}: {} polls", host.polls);
+    }
+}

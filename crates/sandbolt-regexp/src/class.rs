@@ -16,15 +16,22 @@ pub(crate) struct Set {
     pub(crate) strings: Strings,
 }
 
+/// Steps that canonicalizing a set's characters costs besides its own
+/// ranges, since it maps each code point that case folding changes.
+const CANONICALIZE_STEPS: usize = 8192;
+
 impl Set {
-    fn range(&mut self, budget: &mut Budget<'_>, f: impl FnOnce(&mut CharRange)) -> Result<()> {
+    fn canonicalize_chars(&mut self, budget: &mut Budget<'_>, unicode: bool) -> Result<()> {
         let old = self.chars.points.capacity();
-        f(&mut self.chars);
-        range_charge(budget, old, self.chars.points.capacity())
+        let len = self.chars.points.len();
+        self.chars.regexp_canonicalize(unicode);
+        range_charge(budget, old, self.chars.points.capacity())?;
+        budget.steps(len + self.chars.points.len() + CANONICALIZE_STEPS)
     }
 
     fn invert(&mut self, budget: &mut Budget<'_>) -> Result<()> {
         budget.reserve(&mut self.chars.points, 2)?;
+        budget.steps(self.chars.points.len())?;
         self.chars.invert();
         Ok(())
     }
@@ -44,7 +51,7 @@ impl Set {
     }
 
     fn canonicalize(&mut self, budget: &mut Budget<'_>, unicode: bool) -> Result<()> {
-        self.range(budget, |chars| chars.regexp_canonicalize(unicode))?;
+        self.canonicalize_chars(budget, unicode)?;
         let mut old = std::mem::take(&mut self.strings);
         for &head in &old.heads {
             let mut i = head;
@@ -82,7 +89,7 @@ impl Set {
             CharRangeOp::Inter | CharRangeOp::Sub => {
                 self.strings.retain(budget, |seq| {
                     other.strings.contains(seq) == matches!(op, CharRangeOp::Inter)
-                });
+                })?;
             }
             CharRangeOp::Xor => unreachable!(),
         }
@@ -121,6 +128,7 @@ fn range_op(
         .checked_add(b.len())
         .ok_or(RegExpError::OutOfMemory)?;
     budget.reserve(&mut out.points, endpoints)?;
+    budget.steps(endpoints)?;
     cr_op(out, a, b, op);
     Ok(())
 }
@@ -170,6 +178,7 @@ impl Strings {
     }
 
     fn add(&mut self, budget: &mut Budget<'_>, points: &[u32]) -> Result<()> {
+        budget.steps(points.len() + 1)?;
         let hash = Self::hash(points);
         if self.find(points, hash) {
             return Ok(());
@@ -180,6 +189,7 @@ impl Strings {
             budget.reserve(&mut heads, count)?;
             heads.resize(count, None);
             let old = std::mem::replace(&mut self.heads, heads);
+            budget.steps(old.len() + self.entries.len())?;
             for &head in &old {
                 let mut i = head;
                 while let Some(index) = i {
@@ -207,11 +217,12 @@ impl Strings {
         Ok(())
     }
 
-    fn retain(&mut self, budget: &mut Budget<'_>, f: impl Fn(&[u32]) -> bool) {
+    fn retain(&mut self, budget: &mut Budget<'_>, f: impl Fn(&[u32]) -> bool) -> Result<()> {
         for head in &mut self.heads {
             let mut previous: Option<usize> = None;
             let mut i = *head;
             while let Some(index) = i {
+                budget.steps(self.entries[index].points.len() + 1)?;
                 i = self.entries[index].next;
                 if f(&self.entries[index].points) {
                     previous = Some(index);
@@ -226,6 +237,7 @@ impl Strings {
                 }
             }
         }
+        Ok(())
     }
 
     fn free(self, budget: &mut Budget<'_>) {
@@ -342,8 +354,7 @@ impl<'p> Compiler<'p, '_> {
                                 let mut range = Set::default();
                                 self.budget
                                     .extend(&mut range.chars.points, &[low, high + 1])?;
-                                range
-                                    .range(&mut self.budget, |r| r.regexp_canonicalize(unicode))?;
+                                range.canonicalize_chars(&mut self.budget, unicode)?;
                                 frame.set.op(&mut self.budget, range, CharRangeOp::Union)?;
                             } else {
                                 frame.set.interval(&mut self.budget, low, high)?;
@@ -579,6 +590,7 @@ impl<'p> Compiler<'p, '_> {
         };
         self.budget
             .charge(set.chars.points.capacity() * size_of::<u32>())?;
+        self.budget.steps(set.chars.points.len())?;
         self.finish_property(set, result, error, invert)
     }
 
