@@ -2669,6 +2669,45 @@ fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     assert_eq!(names, ["made late", ""]);
 }
 
+/// Spreading an array-like into a call's arguments polls for a stop as it
+/// reads each element, whichever way the call comes.
+#[test]
+fn spreading_an_array_like_into_arguments_polls_for_a_stop() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let polls = crate::tests::Shared::new(0usize);
+    let counted = polls.clone();
+    engine.set_interrupt_handler(Some(Box::new(move || {
+        counted.set(counted.get() + 1);
+        false
+    })));
+    engine
+        .eval(
+            "function f() { return arguments.length; }\n\
+             function F() { this.n = arguments.length; }\n\
+             var bound = Function.prototype.apply.bind(f);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    for call in [
+        "f.apply(null, LIST)",
+        "Reflect.apply(f, null, LIST)",
+        "Reflect.construct(F, LIST).n",
+        "Function.prototype.apply.call(f, null, LIST)",
+        "bound(null, LIST)",
+    ] {
+        let mut count = |length: usize| {
+            let source = call.replace("LIST", &format!("({{ length: {length} }})"));
+            let before = polls.get();
+            let result = engine.eval_to_string(&source, EvalOptions::default());
+            assert_eq!(result, Ok(length.to_string()), "{source}");
+            polls.get() - before
+        };
+        let idle = count(0);
+        let busy = count(30_000);
+        assert!(busy >= idle + 25, "{call}: {busy} polls against {idle}");
+    }
+}
+
 /// An async function whose body throws returns a rejected promise, even
 /// where the stack has no room left to reject it: a rejection that fails
 /// throws from the call, and the caller handles that as any throw.

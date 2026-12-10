@@ -5635,6 +5635,7 @@ fn expand_array_like<'s>(
     let start = ctx.runtime.vm.stack.len();
     replace(ctx, 0, &[callee, this]);
     for n in 0..count {
+        ctx.tick_interrupt(1)?;
         let value = ctx.with_scope(|ctx| {
             let arg_array = ctx.root(raw)?;
             let key = load::index_key(ctx, n as u64)?;
