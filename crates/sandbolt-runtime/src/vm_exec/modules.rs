@@ -861,27 +861,26 @@ fn index_exports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
     if record(ctx, id).export_index.is_some() {
         return Ok(());
     }
-    let index = ctx.allocate(|rt| {
-        let bindings = &rt.heap.modules.get(id).unwrap().export_bindings;
-        let mut index = ExportIndex {
-            names: KeyIndex::default(),
-            stars: TrackedVec::new(),
-        };
-        for (row, binding) in bindings.iter().enumerate() {
-            if let Some(name) = binding.name() {
-                if index
-                    .names
-                    .find(name, |row| bindings[row].name() == Some(name))
-                    .is_none()
-                {
-                    index.names.insert(&rt.heap.ledger, name, row)?;
-                }
-            } else {
-                index.stars.push(&rt.heap.ledger, row)?;
+    let mut index = ExportIndex {
+        names: KeyIndex::default(),
+        stars: TrackedVec::new(),
+    };
+    for row in 0..record(ctx, id).export_bindings.len() {
+        ctx.tick_interrupt(1)?;
+        let bindings = &record(ctx, id).export_bindings;
+        if let Some(name) = bindings[row].name() {
+            if index
+                .names
+                .find(name, |row| bindings[row].name() == Some(name))
+                .is_none()
+            {
+                ctx.allocate(|rt| index.names.insert(&rt.heap.ledger, name, row))?;
             }
+        } else {
+            ctx.allocate(|rt| index.stars.push(&rt.heap.ledger, row))?;
         }
-        Ok(index)
-    })?;
+    }
+    // Only a whole index is kept, so a stop or a failed allocation leaves none.
     record_mut(ctx, id).export_index = Some(index);
     Ok(())
 }
@@ -1014,21 +1013,21 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
     sorted.sort_unstable_by(|&(a, _, _), &(b, _, _)| {
         ctx.heap().string_units(a).cmp(ctx.heap().string_units(b))
     });
+    let mut index = KeyIndex::default();
+    for (row, &(_, key, _)) in sorted.iter().enumerate() {
+        ctx.tick_interrupt(1)?;
+        ctx.allocate(|rt| index.insert(&rt.heap.ledger, key, row))?;
+    }
     ctx.allocate(|rt| {
-        let mut index = KeyIndex::default();
-        for (row, &(_, key, _)) in sorted.iter().enumerate() {
-            index.insert(&rt.heap.ledger, key, row)?;
-        }
-        let module = rt.heap.modules.write(id).unwrap();
-        module
-            .namespace_bindings
-            .try_reserve_exact(&rt.heap.ledger, sorted.len())?;
+        let names = &mut rt.heap.modules.write(id).unwrap().namespace_bindings;
+        names.try_reserve_exact(&rt.heap.ledger, sorted.len())?;
         for &(_, key, binding) in sorted.iter() {
-            module.namespace_bindings.push_reserved((key, binding));
+            names.push_reserved((key, binding));
         }
-        module.namespace_index = index;
         Ok(())
-    })
+    })?;
+    record_mut(ctx, id).namespace_index = index;
+    Ok(())
 }
 
 pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Value> {
@@ -1710,4 +1709,82 @@ pub(crate) fn finish_import<'s>(
     let args = ctx.args(&[args.get(0).unwrap()])?;
     let undefined = ctx.root(Value::UNDEFINED)?;
     call::call(ctx, this, undefined, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EngineLimits;
+    use crate::api::JsEngine;
+    use crate::tests::Shared;
+
+    // Registers a module with `count` local exports named by their index, then a repeat of the
+    // first name and an `export *`, and indexes its exports under an interrupt handler that
+    // answers `stop`. Returns how many times the handler was asked, whether indexing ended in a
+    // stop, and the rows the index gives for names 0, 1 and `count - 1` and for each star.
+    fn index_with(count: u32, stop: bool) -> (u32, bool, Option<[Option<usize>; 3]>, Vec<usize>) {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let polls = Shared::new(0u32);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                stop
+            }
+        })));
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let id = register(ctx, Atom::get("default"), NO_ATTRIBUTES, None, false).unwrap();
+            let name = |i| PropKey::index(i).unwrap();
+            let mut entries: Vec<ModuleExport> = (0..count)
+                .map(|i| ModuleExport::Local {
+                    name: name(i),
+                    slot: i as usize,
+                })
+                .collect();
+            entries.push(ModuleExport::Local {
+                name: name(0),
+                slot: 0,
+            });
+            entries.push(ModuleExport::Star(0));
+            for entry in entries {
+                ctx.allocate(|rt| {
+                    let bindings = &mut rt.heap.modules.write(id).unwrap().export_bindings;
+                    bindings.push(&rt.heap.ledger, entry)
+                })
+                .unwrap();
+            }
+            let stopped = matches!(index_exports(ctx, id), Err(Abrupt::Interrupted));
+            let module = record(ctx, id);
+            let rows = module.export_index.as_ref().map(|index| {
+                [0, 1, count - 1].map(|i| {
+                    let key = name(i);
+                    index
+                        .names
+                        .find(key, |row| module.export_bindings[row].name() == Some(key))
+                })
+            });
+            let stars = module
+                .export_index
+                .as_ref()
+                .map_or(Vec::new(), |index| index.stars.to_vec());
+            (polls.get(), stopped, rows, stars)
+        })
+    }
+
+    #[test]
+    fn indexing_exports_polls_and_keeps_the_first_of_a_repeated_name() {
+        let (polls, stopped, rows, stars) = index_with(5000, false);
+        assert!(!stopped);
+        assert!(polls >= 4, "indexing polled {polls} times");
+        assert_eq!(rows, Some([Some(0), Some(1), Some(4999)]));
+        assert_eq!(stars, [5001]);
+    }
+
+    #[test]
+    fn a_stop_while_indexing_exports_leaves_no_index() {
+        let (_, stopped, rows, _) = index_with(5000, true);
+        assert!(stopped);
+        assert_eq!(rows, None);
+    }
 }
