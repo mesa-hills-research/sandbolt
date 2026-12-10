@@ -1,5 +1,15 @@
-//! The jobs a host call leaves, run as the call ends, and the rejections
-//! nothing handled once they run dry.
+//! Checkpoints, where the engine runs the jobs a host call left until none
+//! is left, as a browser runs microtasks when a task ends, and then reports
+//! a rejected promise that nothing handled.
+//!
+//! Every host call goes through `entry`, and every one whose outcome is a
+//! `Result` ends at a checkpoint in [`Outcome::end_call`], after any Rust
+//! reader it ran, so jobs a reader queued run too. A call that hands a
+//! result to a Rust reader passes one more before the reader sees it, in
+//! [`read_settled`], so the reader sees what the jobs left. Awaiting a
+//! promise runs the jobs as it polls, whatever `auto_jobs` says, and ends
+//! at a checkpoint once its reader has run. Builders and setters don't run
+//! JavaScript and aren't checkpoints.
 
 use super::*;
 
@@ -21,11 +31,11 @@ impl JsEngine {
         self.runtime.report_rejections = report;
     }
 
-    /// Ends a host call by running the jobs it left, when the engine runs
-    /// them itself. A call that threw runs them too, as a browser runs
-    /// microtasks after a script that threw, and keeps its own error unless
-    /// the jobs hit a limit. A call that a limit or a stop ended leaves them
-    /// for the next call, and its unhandled rejections go with its error.
+    /// Ends a host call at a checkpoint, when the engine runs jobs itself.
+    /// A call that threw runs them too, as a browser runs microtasks after
+    /// a script that threw, and keeps its own error unless the jobs hit a
+    /// limit. A call that a limit or a stop ended leaves them for the next
+    /// call, and its unhandled rejections go with its error.
     pub(super) fn end_call<T>(&mut self, result: Result<T, EvalFailure>) -> Result<T, EvalFailure> {
         if !self.runtime.auto_jobs {
             return result;
@@ -35,7 +45,7 @@ impl JsEngine {
                 .as_ref()
                 .is_err_and(|failure| !thrown(&failure.error));
         if limited {
-            self.forget_rejections();
+            forget_rejections(&mut self.runtime);
             return result;
         }
         if !self.has_jobs() {
@@ -49,7 +59,16 @@ impl JsEngine {
         }
     }
 
-    /// Whether anything is left for `drive_jobs` to do.
+    /// Runs jobs until none is left, then reports a rejection nothing
+    /// handled. See [`drain`].
+    pub(super) fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
+        let realm = self.default_realm();
+        self.runtime
+            .with_scope(realm, drain)
+            .map_err(|error| failure(&mut self.runtime, error, EvalPhase::Runtime))
+    }
+
+    /// Whether anything is left for [`drain`] to do.
     fn has_jobs(&self) -> bool {
         let runtime = &self.runtime;
         !runtime.job_queue.is_empty()
@@ -68,54 +87,79 @@ impl JsEngine {
                     .is_some_and(|module| module.waiting_host)
             })
     }
+}
 
-    /// Ends a run of the jobs. A run that `drained` without an error
-    /// reports the first rejected promise that nothing handled, once. Every
-    /// tracked rejection goes either way, so a later call never reports one
-    /// an earlier call left.
-    pub(super) fn report_rejection(
-        &mut self,
-        drained: Result<(), EvalFailure>,
-    ) -> Result<(), EvalFailure> {
-        if !self.runtime.report_rejections {
-            return drained;
-        }
-        let first = self
-            .runtime
-            .unhandled_rejections
-            .as_ref()
-            .and_then(|pending| pending.first().copied());
-        let reason = first.map(|id| match &self.runtime.heap.object(id).data {
-            ObjectData::Promise(data) => data.result.expect("a rejected promise"),
-            _ => unreachable!("only promises are tracked"),
-        });
-        // The pending exception roots the reason once the list lets go.
-        if drained.is_ok()
-            && let Some(reason) = reason
-        {
-            self.runtime.vm.exception = Some(reason);
-            self.runtime.vm.oom_thrown = false;
-            self.runtime.vm.thrown_frames.clear();
-        }
-        self.forget_rejections();
-        drained?;
-        match reason {
-            Some(_) => Err(failure(
-                &mut self.runtime,
-                Abrupt::Thrown,
-                EvalPhase::Runtime,
-            )),
-            None => Ok(()),
+/// Applies queued promise settlements and runs jobs until neither is left,
+/// checks the modules the jobs evaluated, and then throws the first
+/// rejected promise that nothing handled, once. Every tracked rejection
+/// goes either way, as consequences of the first error, so a later call
+/// never reports one an earlier call left. The promise a host is awaiting
+/// stays out of it until the host reads it.
+pub(crate) fn drain(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let drained = run_dry(ctx);
+    if !ctx.runtime.report_rejections {
+        return drained;
+    }
+    if drained.is_err() {
+        forget_rejections(ctx.runtime);
+        return drained;
+    }
+    let awaited = ctx.runtime.awaited;
+    let first = ctx
+        .runtime
+        .unhandled_rejections
+        .as_ref()
+        .and_then(|pending| pending.iter().copied().find(|&id| Some(id) != awaited));
+    let Some(first) = first else {
+        return Ok(());
+    };
+    let reason = match &ctx.heap().object(first).data {
+        ObjectData::Promise(data) => data.result.expect("a rejected promise"),
+        _ => unreachable!("only promises are tracked"),
+    };
+    let reason = ctx.root(reason)?;
+    forget_rejections(ctx.runtime);
+    ctx.runtime.vm.thrown_frames.clear();
+    Err(ctx.throw_value(ctx.get(reason), false))
+}
+
+fn run_dry(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
+    let realm = ctx.realm_id();
+    loop {
+        RootScope::new(ctx.runtime, realm)
+            .run_scope(|scope| crate::embed::apply_settlements(scope).map_err(|e| e.0))?;
+        ctx.runtime.run_jobs()?;
+        // A job may have settled a promise from its host function.
+        if !crate::embed::has_pending(ctx.runtime.adapters.settlements.as_ref()) {
+            break;
         }
     }
+    exec::modules::check_host_modules(ctx)
+}
 
-    /// Forgets the tracked rejections, when the engine reports them.
-    fn forget_rejections(&mut self) {
-        if self.runtime.report_rejections
-            && let Some(pending) = &mut self.runtime.unhandled_rejections
-        {
-            pending.clear();
+/// Passes a call's result to a Rust reader once the jobs have run, when the
+/// engine runs them itself, so the reader sees what they left.
+pub(crate) fn read_settled<R>(
+    ctx: &mut ExecCtx<'_, '_>,
+    value: Value,
+    read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+) -> JsResult<R> {
+    let realm = ctx.realm_id();
+    RootScope::new(ctx.runtime, realm).run_scope(|scope| {
+        let result = scope.0.root(value)?;
+        if scope.0.runtime.auto_jobs {
+            drain(&mut scope.0)?;
         }
+        read(scope, result).map_err(|error| error.0)
+    })
+}
+
+/// Forgets the tracked rejections, when the engine reports them.
+fn forget_rejections(runtime: &mut Runtime) {
+    if runtime.report_rejections
+        && let Some(pending) = &mut runtime.unhandled_rejections
+    {
+        pending.clear();
     }
 }
 

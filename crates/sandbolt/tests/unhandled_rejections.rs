@@ -143,3 +143,23 @@ fn a_promise_the_host_awaits_is_handled() {
     worker.join().unwrap();
     engine.run_jobs().unwrap();
 }
+
+#[test]
+fn a_promise_whose_wait_was_dropped_is_reported() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let mut engine = Engine::new().unwrap();
+    let (promise, resolver) = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            Ok((scope.persist(promise)?, resolver))
+        })
+        .unwrap();
+    let mut future = engine.await_promise::<()>(promise);
+    let polled = std::pin::Pin::new(&mut future).poll(&mut Context::from_waker(Waker::noop()));
+    assert!(polled.is_pending());
+    drop(future);
+    resolver.reject("abandoned");
+    assert_thrown(engine.run_jobs(), "abandoned");
+}

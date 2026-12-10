@@ -223,10 +223,12 @@ impl Engine {
         self.0.out_of_memory_count()
     }
 
-    /// Collects objects that are no longer reachable and runs their Rust finalizers.
-    /// JavaScript finalization callbacks run as jobs instead.
-    pub fn collect_garbage(&mut self) {
-        self.0.collect_garbage();
+    /// Collects objects that are no longer reachable and runs their Rust
+    /// finalizers. The `FinalizationRegistry` callbacks it queues run as
+    /// jobs, before it returns unless [`EngineBuilder::auto_jobs`] turned
+    /// that off, and an error one of them throws is the call's error.
+    pub fn collect_garbage(&mut self) -> Result<(), EngineError> {
+        self.0.collect_garbage_public()
     }
 
     /// Overrides the default time zone for Date and Temporal in every realm.
@@ -451,11 +453,13 @@ impl EngineBuilder {
 
     /// Sets whether a rejected promise that nothing handled is an error.
     /// It's on unless set. When the jobs run dry, as a call ends or in
-    /// [`Engine::run_jobs`], the first such rejection becomes that call's
-    /// [`EngineError::Thrown`], once, even when the call had computed a
-    /// value, as a throw late in a script replaces it. A handler attached
-    /// before the jobs run dry handles it, and a promise the host awaits
-    /// counts as handled. Turned off, such rejections pass silently.
+    /// [`Engine::run_jobs`], the first such rejection fails that call as
+    /// [`EngineError::Thrown`], even when the call had computed a value, as
+    /// a throw late in a script replaces it. Later ones in the same call
+    /// are dropped, and so are all of them when the call fails for another
+    /// reason, so none fails a later call. A handler attached before the
+    /// jobs run dry handles a rejection, and so does reading it from a
+    /// promise the host awaits. Turned off, such rejections pass silently.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};

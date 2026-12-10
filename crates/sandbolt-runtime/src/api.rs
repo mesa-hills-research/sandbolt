@@ -438,8 +438,9 @@ impl JsEngine {
     ) -> Result<String, EngineError> {
         self.entry(|engine| {
             engine.eval_source(source, options, |ctx, value| {
-                let value = ctx.root(value)?;
-                display_value(ctx, value)
+                jobs::read_settled(ctx, value, |scope, value| {
+                    display_value(&mut scope.0, value).map_err(ScopedError)
+                })
             })
         })
         .map_err(|e| e.error)
@@ -453,10 +454,7 @@ impl JsEngine {
     ) -> Result<R, EngineError> {
         self.entry(|engine| {
             engine.eval_source(source, options, |ctx, value| {
-                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
-                    let result = scope.0.root(value)?;
-                    read(scope, result).map_err(|error| error.0)
-                })
+                jobs::read_settled(ctx, value, read)
             })
         })
         .map_err(|failure| failure.error)
@@ -548,10 +546,7 @@ impl JsEngine {
         self.entry(|engine| {
             engine.begin_eval()?;
             engine.run_image(image, source, |ctx, value| {
-                RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
-                    let result = scope.0.root(value)?;
-                    read(scope, result).map_err(|error| error.0)
-                })
+                jobs::read_settled(ctx, value, read)
             })
         })
         .map_err(|failure| failure.error)
@@ -649,38 +644,36 @@ impl JsEngine {
         })
     }
 
-    /// Runs jobs until none is left, then reports a rejection nothing
-    /// handled.
-    fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
-        let drained = self.run_jobs_dry();
-        self.report_rejection(drained)
-    }
-
-    /// Applies queued promise settlements and runs jobs until neither is
-    /// left, then checks modules evaluated by the jobs.
-    fn run_jobs_dry(&mut self) -> Result<(), EvalFailure> {
-        let realm = self.default_realm();
-        loop {
-            let applied = RootScope::new(&mut self.runtime, realm)
-                .run_scope(|scope| crate::embed::apply_settlements(scope).map_err(|e| e.0));
-            applied.map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            self.runtime
-                .run_jobs()
-                .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))?;
-            // A job may have settled a promise from its host function.
-            if !crate::embed::has_pending(self.runtime.adapters.settlements.as_ref()) {
-                break;
-            }
-        }
-        self.runtime
-            .with_scope(realm, exec::modules::check_host_modules)
-            .map_err(|e| failure(&mut self.runtime, e, EvalPhase::Runtime))
-    }
-
     /// One poll of a future awaiting `promise`, as `PromiseFuture` makes it.
     pub(crate) fn poll_promise<R, F>(
         &mut self,
         promise: &mut Persistent,
+        waker: &Waker,
+        read: &mut Option<F>,
+    ) -> Poll<Result<R, EngineError>>
+    where
+        F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+    {
+        self.entry(|engine| {
+            if let Err(failure) = engine.begin_eval() {
+                return Poll::Ready(Err(failure.error));
+            }
+            let awaited = match engine.adopt(promise) {
+                Ok(awaited) => awaited,
+                Err(error) => return Poll::Ready(Err(error)),
+            };
+            // The drains leave the awaited promise's rejection to the read.
+            engine.runtime.awaited = Some(awaited);
+            let polled = engine.poll_adopted(promise, waker, read);
+            engine.runtime.awaited = None;
+            polled
+        })
+    }
+
+    /// One poll of an adopted promise, which `poll_promise` marks awaited.
+    fn poll_adopted<R, F>(
+        &mut self,
+        promise: &Persistent,
         waker: &Waker,
         read: &mut Option<F>,
     ) -> Poll<Result<R, EngineError>>
@@ -693,63 +686,57 @@ impl JsEngine {
             Stuck,
             Wait,
         }
-        self.entry(|engine| {
-            if let Err(failure) = engine.begin_eval() {
+        loop {
+            if let Err(failure) = self.drive_jobs() {
                 return Poll::Ready(Err(failure.error));
             }
-            if let Err(error) = engine.adopt(promise) {
-                return Poll::Ready(Err(error));
+            if let Poll::Ready(result) = self.read_promise(promise, read) {
+                // Jobs the reader queued run as the call ends.
+                return Poll::Ready(result.end_call(self));
             }
-            loop {
-                if let Err(failure) = engine.drive_jobs() {
-                    return Poll::Ready(Err(failure.error));
+            let waits = self.runtime.has_pending_async_waits();
+            let settlements = self.runtime.adapters.settlements();
+            let mut stored = Some(waker.clone());
+            // The resolvers' lock, held only to look and to swap wakers.
+            let next = {
+                let mut shared = settlements.lock().unwrap();
+                if shared.has_pending() {
+                    Next::Again
+                } else if waits {
+                    Next::Yield
+                } else if shared.live() == 0 {
+                    Next::Stuck
+                } else {
+                    stored = shared.wait(stored.take().unwrap());
+                    Next::Wait
                 }
-                if let Poll::Ready(result) = engine.read_promise(promise, read) {
-                    return Poll::Ready(result);
+            };
+            // An old waker drops here, outside the lock.
+            drop(stored);
+            match next {
+                Next::Again => continue,
+                // `Atomics.waitAsync` waits settle only when polled.
+                Next::Yield => waker.wake_by_ref(),
+                Next::Stuck => {
+                    return Poll::Ready(Err(EngineError::Failed(
+                        "the promise can't settle: no job, resolver or wait is left".into(),
+                    )));
                 }
-                let waits = engine.runtime.has_pending_async_waits();
-                let settlements = engine.runtime.adapters.settlements();
-                let mut stored = Some(waker.clone());
-                // The resolvers' lock, held only to look and to swap wakers.
-                let next = {
-                    let mut shared = settlements.lock().unwrap();
-                    if shared.has_pending() {
-                        Next::Again
-                    } else if waits {
-                        Next::Yield
-                    } else if shared.live() == 0 {
-                        Next::Stuck
-                    } else {
-                        stored = shared.wait(stored.take().unwrap());
-                        Next::Wait
-                    }
-                };
-                // An old waker drops here, outside the lock.
-                drop(stored);
-                match next {
-                    Next::Again => continue,
-                    // `Atomics.waitAsync` waits settle only when polled.
-                    Next::Yield => waker.wake_by_ref(),
-                    Next::Stuck => {
-                        return Poll::Ready(Err(EngineError::Failed(
-                            "the promise can't settle: no job, resolver or wait is left".into(),
-                        )));
-                    }
-                    // A stop requested before the waker was stored found
-                    // nothing to wake, so this looks for one after.
-                    Next::Wait if engine.runtime.vm.interrupts.requested() => {
-                        waker.wake_by_ref();
-                    }
-                    Next::Wait => {}
+                // A stop requested before the waker was stored found
+                // nothing to wake, so this looks for one after.
+                Next::Wait if self.runtime.vm.interrupts.requested() => {
+                    waker.wake_by_ref();
                 }
-                return Poll::Pending;
+                Next::Wait => {}
             }
-        })
+            return Poll::Pending;
+        }
     }
 
     /// Replaces a value that isn't a promise with the promise `await` would
-    /// make of it, which adopts a thenable through a job.
-    fn adopt(&mut self, promise: &mut Persistent) -> Result<(), EngineError> {
+    /// make of it, which adopts a thenable through a job, and returns the
+    /// promise.
+    fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
         let realm = self.default_realm();
         let adopted = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
             let value = scope.load_persistent(promise)?;
@@ -757,9 +744,7 @@ impl JsEngine {
             if let Some(id) = id
                 && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
             {
-                // The host handles a rejection of the promise it awaits.
-                crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
-                return Ok(None);
+                return Ok::<_, ScopedError>((id, None));
             }
             let ctx = &mut scope.0;
             let constructor = ctx
@@ -770,15 +755,15 @@ impl JsEngine {
                 crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
             let made = made.map_err(ScopedError)?;
             let id = scope.0.object_id(made).map_err(ScopedError)?;
-            crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
-            scope.persist(made).map(Some)
+            Ok((id, Some(scope.persist(made)?)))
         });
         match adopted {
-            Ok(Some(made)) => {
-                *promise = made;
-                Ok(())
+            Ok((id, made)) => {
+                if let Some(made) = made {
+                    *promise = made;
+                }
+                Ok(id)
             }
-            Ok(None) => Ok(()),
             Err(error) => Err(failure(&mut self.runtime, error.0, EvalPhase::Runtime).error),
         }
     }
@@ -801,17 +786,19 @@ impl JsEngine {
         let realm = self.default_realm();
         let found = RootScope::new(&mut self.runtime, realm).run_scope(|scope| {
             let value = scope.load_persistent(promise)?;
-            let raw = scope.0.get(value);
-            let settled = match raw.as_object().map(|id| &scope.0.heap().object(id).data) {
-                Some(ObjectData::Promise(data)) => {
-                    data.result.map(|result| (result, data.rejected))
-                }
+            let id = scope.0.get(value).as_object().expect("an adopted promise");
+            let settled = match &scope.0.heap().object(id).data {
+                ObjectData::Promise(data) => data.result.map(|result| (result, data.rejected)),
                 _ => unreachable!("an adopted promise"),
             };
             match settled {
                 None => Ok(Found::Pending),
-                // The promise, rooted by `promise`, keeps the reason alive.
-                Some((reason, true)) => Ok(Found::Rejected(reason)),
+                // The host takes the rejection, so it's handled. The
+                // promise, rooted by `promise`, keeps the reason alive.
+                Some((reason, true)) => {
+                    crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
+                    Ok(Found::Rejected(reason))
+                }
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
@@ -850,6 +837,16 @@ impl JsEngine {
 
     pub fn collect_garbage(&mut self) {
         self.entry(|engine| engine.runtime.collect());
+    }
+
+    /// Collects garbage as a call that ends at a checkpoint, so the
+    /// finalization callbacks the collection queued run before it returns.
+    pub(crate) fn collect_garbage_public(&mut self) -> Result<(), EngineError> {
+        self.entry(|engine| {
+            engine.runtime.collect();
+            engine.begin_eval()
+        })
+        .map_err(|failure| failure.error)
     }
 
     /// Keep rejected promises without handlers for the harness to check.

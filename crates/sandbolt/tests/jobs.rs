@@ -84,3 +84,113 @@ fn jobs_a_stopped_call_left_run_as_the_next_call_ends() {
     assert_eq!(read(&mut engine, "typeof ran"), "undefined");
     assert_eq!(read(&mut engine, "typeof ran"), "boolean");
 }
+
+#[test]
+fn a_reader_sees_what_the_jobs_left_and_its_own_jobs_run() {
+    let mut engine = Engine::new().unwrap();
+    let price = engine.eval_with(
+        "const shelf = { price: 1 }; Promise.resolve().then(() => shelf.price++); shelf",
+        EvalOptions::default(),
+        |scope, shelf| scope.get::<u32>(shelf, "price"),
+    );
+    assert_eq!(price, Ok(2));
+
+    let queued = engine.eval_with(
+        "globalThis.count = 0; () => Promise.resolve().then(() => count++)",
+        EvalOptions::default(),
+        |scope, queue| {
+            let this = scope.undefined()?;
+            scope.call(queue, this, &[]).map(drop)
+        },
+    );
+    queued.unwrap();
+    assert_eq!(read(&mut engine, "count"), "1");
+
+    let mut manual = Engine::builder().auto_jobs(false).build().unwrap();
+    let price = manual.eval_with(
+        "const shelf = { price: 1 }; Promise.resolve().then(() => shelf.price++); shelf",
+        EvalOptions::default(),
+        |scope, shelf| scope.get::<u32>(shelf, "price"),
+    );
+    assert_eq!(price, Ok(1));
+}
+
+#[test]
+fn a_module_reader_sees_what_the_jobs_left_and_its_own_jobs_run() {
+    let mut engine = Engine::new().unwrap();
+    let source = "export let score = 1; Promise.resolve().then(() => { score = 2 }); \
+                  export const later = () => Promise.resolve().then(() => { score = 3 });";
+    let score = engine.eval_module_with("scores.js", source, |scope, exports| {
+        let score = scope.get::<u32>(exports, "score")?;
+        let later = scope.get(exports, "later")?;
+        let this = scope.undefined()?;
+        scope.call(later, this, &[])?;
+        Ok(score)
+    });
+    assert_eq!(score, Ok(2));
+    let score = engine.eval_module_with(
+        "check.js",
+        "import { score } from 'scores.js'; export { score };",
+        |scope, exports| scope.get::<u32>(exports, "score"),
+    );
+    assert_eq!(score, Ok(3));
+}
+
+#[test]
+fn an_awaited_value_s_reader_has_its_jobs_run_before_wait_returns() {
+    let mut engine = Engine::new().unwrap();
+    let promise = engine
+        .eval_with(
+            "globalThis.n = 0; Promise.resolve(() => Promise.resolve().then(() => n++))",
+            EvalOptions::default(),
+            |scope, promise| scope.persist(promise),
+        )
+        .unwrap();
+    engine
+        .await_promise_with(promise, |scope, next| {
+            let this = scope.undefined()?;
+            scope.call(next, this, &[]).map(drop)
+        })
+        .wait()
+        .unwrap();
+    assert_eq!(read(&mut engine, "n"), "1");
+}
+
+#[test]
+fn collecting_garbage_runs_the_finalizers_it_queues() {
+    let mut engine = Engine::new().unwrap();
+    run(
+        &mut engine,
+        "globalThis.n = 0; \
+         globalThis.registry = new FinalizationRegistry(v => { n += v }); \
+         registry.register({}, 3);",
+    )
+    .unwrap();
+    engine.collect_garbage().unwrap();
+    assert_eq!(read(&mut engine, "n"), "3");
+
+    let mut manual = Engine::builder().auto_jobs(false).build().unwrap();
+    run(
+        &mut manual,
+        "globalThis.n = 0; \
+         globalThis.registry = new FinalizationRegistry(v => { n += v }); \
+         registry.register({}, 3);",
+    )
+    .unwrap();
+    manual.collect_garbage().unwrap();
+    assert_eq!(read(&mut manual, "n"), "0");
+    manual.run_jobs().unwrap();
+    assert_eq!(read(&mut manual, "n"), "3");
+
+    run(
+        &mut engine,
+        "globalThis.failing = new FinalizationRegistry(() => { throw new Error('cleanup') }); \
+         failing.register({}, 0);",
+    )
+    .unwrap();
+    let error = engine.collect_garbage().unwrap_err();
+    assert!(
+        matches!(error, EngineError::Thrown(ref exception) if exception.message == "cleanup"),
+        "{error:?}"
+    );
+}

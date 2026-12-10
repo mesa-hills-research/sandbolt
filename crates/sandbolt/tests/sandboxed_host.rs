@@ -898,7 +898,7 @@ fn pending_calls_survive_collection_across_host_turns() {
             .unwrap();
         eval_strict(&mut engine, PRELUDE_FILE, SANDBOX_PRELUDE).unwrap();
         engine.call_global("__setup", r#"["timer"]"#).unwrap();
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
         eval_strict(
             &mut engine,
             CODE_FILE,
@@ -921,16 +921,16 @@ fn pending_calls_survive_collection_across_host_turns() {
         );
 
         // The host advances its timer by delivering the reply on a later turn.
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
         let answer = if fail {
             r#"{"id":1,"ok":false,"text":"timer failed","refused":true}"#
         } else {
             r#"{"id":1,"ok":true,"text":"tick","refused":false}"#
         };
         engine.call_global("__settle", answer).unwrap();
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
         engine.run_jobs().unwrap();
-        engine.collect_garbage();
+        engine.collect_garbage().unwrap();
 
         if fail {
             assert_eq!(

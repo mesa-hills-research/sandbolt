@@ -776,6 +776,8 @@ pub struct Runtime {
     pub(crate) unhandled_rejections: Option<TrackedVec<ObjId>>,
     /// Whether the jobs running dry report a tracked rejection.
     pub(crate) report_rejections: bool,
+    /// The promise the host is awaiting, whose rejection the host reads.
+    pub(crate) awaited: Option<ObjId>,
     pub(crate) async_waits: TrackedVec<PendingAsyncWait>,
     pub(crate) realms: TrackedVec<RealmId>,
     pub(crate) modules: TrackedVec<ModId>,
@@ -842,6 +844,7 @@ impl Runtime {
             auto_jobs: false,
             unhandled_rejections: None,
             report_rejections: false,
+            awaited: None,
             async_waits: TrackedVec::new(),
             realms: TrackedVec::new(),
             modules: TrackedVec::new(),

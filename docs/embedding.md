@@ -192,7 +192,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Promises
 
-Each call into the engine ends by running the jobs it left, such as promise reactions. A rejected promise that nothing handled by then becomes the call's `EngineError::Thrown`, so an async function that throws can't fail unseen. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
+Each call into the engine ends by running the jobs it left, such as promise reactions. The first rejected promise that nothing handled by then fails the call as `EngineError::Thrown`, so an async function that throws can't fail unseen. Later ones in the same call are dropped. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
 
 ```rust
 use sandbolt::{Engine, EngineError, EvalOptions};
@@ -215,5 +215,19 @@ fn main() -> Result<(), EngineError> {
     Ok(())
 }
 ```
+
+These calls end by running the jobs, unless `EngineBuilder::auto_jobs(false)` leaves them to `run_jobs`:
+
+| Call | Jobs run |
+|---|---|
+| `eval`, `eval_to_string`, `execute` | After the script |
+| `eval_with`, `execute_with` | After the script, before the reader sees the result, and after the reader |
+| `eval_module`, `eval_module_with` | After the module and while its top-level await waits, then after the reader |
+| `scope` | After the closure |
+| `collect_garbage` | After the collection, so finalization callbacks have run |
+| `run_jobs` | Until none is left, whatever `auto_jobs` says |
+| `await_promise` and its `wait()` or `.await` | Until the promise settles, whatever `auto_jobs` says, then after the reader |
+
+Builders and setters such as `set_time_zone` run no JavaScript and leave the jobs alone.
 
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.
