@@ -1,8 +1,11 @@
+use std::collections::hash_map::RandomState;
+
 use crate::arena::{Arena, ArenaItem};
-use crate::atom::{INLINE_INDEX_LIMIT, PropKey};
+use crate::atom::{INLINE_INDEX_LIMIT, PropKey, content_hash};
 use crate::gc::{Trace, Tracer};
 use crate::heap::HeapBudget;
 use crate::ledger::{AllocError, AllocResult, TrackedVec};
+use crate::object::HashIndex;
 use crate::string::{JsString, StringUnits};
 use crate::value::{StrId, SymId};
 
@@ -94,6 +97,9 @@ pub struct SymbolRegistry {
     keys: TrackedVec<(u32, SymId)>,
     issued: u32,
     registered: TrackedVec<(StrId, SymId)>,
+    /// The rows of `registered` by the content of their names.
+    by_name: HashIndex,
+    seed: RandomState,
     well_known: [Option<SymId>; WellKnown::ALL.len()],
 }
 
@@ -115,16 +121,21 @@ impl SymbolRegistry {
         strings: &Arena<JsString>,
         description: StrId,
     ) -> Option<SymId> {
-        self.registered.iter().find_map(|&(key, sym)| {
-            (key == description
-                || StringUnits::new(strings, key).eq(StringUnits::new(strings, description)))
-            .then_some(sym)
-        })
+        let hash = content_hash(&self.seed, StringUnits::new(strings, description));
+        let row = self.by_name.find(hash, |row| {
+            #[cfg(test)]
+            NAME_COMPARISONS.set(NAME_COMPARISONS.get() + 1);
+            let key = self.registered[row].0;
+            key == description
+                || StringUnits::new(strings, key).eq(StringUnits::new(strings, description))
+        })?;
+        Some(self.registered[row].1)
     }
 
     pub(crate) fn insert(
         &mut self,
         arena: &mut Arena<SymbolData>,
+        strings: &Arena<JsString>,
         ledger: &HeapBudget,
         description: SymbolDescription,
         is_registered: bool,
@@ -139,6 +150,7 @@ impl SymbolRegistry {
                 unreachable!()
             };
             self.registered.try_reserve(ledger, 1)?;
+            self.by_name.reserve(ledger)?;
             Some(name)
         } else {
             None
@@ -156,6 +168,8 @@ impl SymbolRegistry {
         self.keys.push_reserved((token, id));
         self.issued += 1;
         if let Some(name) = name {
+            let hash = content_hash(&self.seed, StringUnits::new(strings, name));
+            self.by_name.insert(hash, self.registered.len());
             self.registered.push_reserved((name, id));
         }
         if let SymbolDescription::WellKnown(which) = description {
@@ -169,6 +183,12 @@ impl SymbolRegistry {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many registered names `Symbol.for` compared on this thread.
+    pub(crate) static NAME_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Trace for SymbolRegistry {
     fn trace(&self, tracer: &Tracer<'_>) {
         for &(_, sym) in self.registered.iter() {
@@ -177,5 +197,33 @@ impl Trace for SymbolRegistry {
         for id in self.well_known {
             id.trace(tracer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NAME_COMPARISONS;
+    use crate::EngineLimits;
+    use crate::api::{EvalOptions, JsEngine};
+
+    fn run(engine: &mut JsEngine, script: &str) -> String {
+        engine
+            .eval_to_string(script, EvalOptions::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn symbol_for_compares_a_name_with_few_registered_names() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        run(
+            &mut engine,
+            "var names = []; for (var i = 0; i < 2000; i++) names.push(Symbol.for('name' + i));",
+        );
+        NAME_COMPARISONS.set(0);
+        let check = "[Symbol.for('name' + 1234) === names[1234], Symbol.for('new') !== names[0],
+            Symbol.keyFor(Symbol.for('new'))].join()";
+        assert_eq!(run(&mut engine, check), "true,true,new");
+        let compared = NAME_COMPARISONS.get();
+        assert!(compared <= 4, "{compared} names compared");
     }
 }

@@ -154,6 +154,24 @@ impl Default for AtomTable {
     }
 }
 
+/// The hash of the units' bytes, fed to the hasher in runs. It equals
+/// feeding them one unit at a time.
+pub(crate) fn content_hash(seed: &RandomState, units: impl Iterator<Item = u16>) -> u64 {
+    let mut hasher = seed.build_hasher();
+    let mut run = [0u8; 128];
+    let mut filled = 0;
+    for unit in units {
+        run[filled..filled + 2].copy_from_slice(&unit.to_ne_bytes());
+        filled += 2;
+        if filled == run.len() {
+            hasher.write(&run);
+            filled = 0;
+        }
+    }
+    hasher.write(&run[..filled]);
+    hasher.finish()
+}
+
 impl AtomTable {
     pub(crate) fn ascii_string(&self, slot: usize) -> Option<StrId> {
         self.ascii_strings[slot]
@@ -191,22 +209,8 @@ impl AtomTable {
         Some(before[index].id)
     }
 
-    /// The hash of the units' bytes, fed to the hasher in runs. It equals
-    /// feeding them one unit at a time.
     fn content_hash(&self, units: impl Iterator<Item = u16>) -> u64 {
-        let mut hasher = self.seed.build_hasher();
-        let mut run = [0u8; 128];
-        let mut filled = 0;
-        for unit in units {
-            run[filled..filled + 2].copy_from_slice(&unit.to_ne_bytes());
-            filled += 2;
-            if filled == run.len() {
-                hasher.write(&run);
-                filled = 0;
-            }
-        }
-        hasher.write(&run[..filled]);
-        hasher.finish()
+        content_hash(&self.seed, units)
     }
 
     pub(crate) fn find_str(&self, strings: &Arena<JsString>, text: &str) -> Option<PropKey> {

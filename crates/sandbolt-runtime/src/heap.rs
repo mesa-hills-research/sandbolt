@@ -312,6 +312,7 @@ impl Heap {
         for symbol in WellKnown::ALL {
             heap.symbol_registry.insert(
                 &mut heap.symbols,
+                &heap.strings,
                 &heap.ledger,
                 SymbolDescription::WellKnown(symbol),
                 false,
