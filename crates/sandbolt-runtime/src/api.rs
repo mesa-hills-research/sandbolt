@@ -15,7 +15,7 @@ use crate::host::HostData;
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{convert, property};
-use crate::panics::{self, Caught};
+use crate::panics::{self, Caught, HostOwned};
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
@@ -223,6 +223,7 @@ impl JsEngine {
     /// system clock again with `None`. The engine's time goes on from the
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
+        let clock = clock.map(HostOwned::new);
         let _poisoned = self.work(|engine| engine.runtime.vm.interrupts.set_clock(clock));
     }
 
@@ -281,6 +282,8 @@ impl JsEngine {
         clock: Option<Box<dyn crate::embed::Clock>>,
     ) -> Result<Self, EngineError> {
         let owner = ledger.clone();
+        // The clock is the host's, and so is its drop if the engine fails.
+        let clock = clock.map(HostOwned::new);
         panics::contain(|| {
             owner.with_local_counts(|| {
                 let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
@@ -397,7 +400,9 @@ impl JsEngine {
     /// runs nothing and returns that error.
     fn work<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> Result<R, EngineError> {
         if let Some(error) = &self.poisoned {
-            return Err(error.clone());
+            let error = error.clone();
+            panics::drop_host(run);
+            return Err(error);
         }
         let done = panics::contain(|| run(self));
         if let Err(error) = &done {
@@ -422,19 +427,22 @@ impl JsEngine {
     /// [`EngineError::DeadlineExceeded`], even if the code it ran finished.
     fn entry<T: Outcome>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         if let Some(error) = &self.poisoned {
-            return T::failed(error.clone());
+            let error = error.clone();
+            // The call's closure may own host values, whose drop is host code.
+            panics::drop_host(run);
+            return T::failed(error);
         }
         self.runtime.vm.interrupts.begin();
         let ledger = self.runtime.heap.ledger.clone();
         // A host closure can unwind through here, and an embedder that
         // catches it may call again. The engine leaves its run either way.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panics::catch(|| {
             ledger.with_local_counts(|| {
                 #[cfg(any(test, feature = "internal"))]
                 panics::reach(panics::PanicPoint::Call);
                 run(self).end_call(self)
             })
-        }));
+        });
         let interrupts = &mut self.runtime.vm.interrupts;
         interrupts.end_run();
         // A panic that host code raised first resumes, whatever followed.
@@ -696,7 +704,7 @@ impl JsEngine {
         promise: &mut Persistent,
         waker: &Waker,
         read: &mut Option<F>,
-    ) -> Poll<Result<R, EngineError>>
+    ) -> Poll<Result<HostOwned<R>, EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
@@ -722,7 +730,7 @@ impl JsEngine {
         promise: &Persistent,
         waker: &Waker,
         read: &mut Option<F>,
-    ) -> Poll<Result<R, EngineError>>
+    ) -> Poll<Result<HostOwned<R>, EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
@@ -821,7 +829,7 @@ impl JsEngine {
         &mut self,
         promise: &Persistent,
         read: &mut Option<F>,
-    ) -> Poll<Result<R, EngineError>>
+    ) -> Poll<Result<HostOwned<R>, EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
@@ -849,7 +857,7 @@ impl JsEngine {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    let read = panics::host(|| read(scope, result));
+                    let read = panics::host(|| read(scope, result)).map(HostOwned::new);
                     scope.end(read).map(Found::Fulfilled)
                 }
             }

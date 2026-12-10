@@ -984,7 +984,7 @@ impl Runtime {
     pub(crate) fn with_ledger_for_builtins(
         limits: EngineLimits,
         ledger: HeapLedger,
-        clock: Option<Box<dyn crate::embed::Clock>>,
+        clock: Option<crate::vm::HostClock>,
     ) -> AllocResult<Self> {
         Self::with_ledger_inner(limits, ledger, clock, true)
     }
@@ -992,7 +992,7 @@ impl Runtime {
     fn with_ledger_inner(
         limits: EngineLimits,
         ledger: HeapLedger,
-        clock: Option<Box<dyn crate::embed::Clock>>,
+        clock: Option<crate::vm::HostClock>,
         keep_building: bool,
     ) -> AllocResult<Self> {
         let mut runtime = Self {

@@ -22,6 +22,7 @@ use crate::object::{
     ObjectKind, TypedArrayData, TypedArrayKind,
 };
 use crate::ops::{call, convert, property};
+use crate::panics::HostOwned;
 use crate::payloads::{KeyIndex, KeySet};
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle, RootScope};
@@ -435,6 +436,8 @@ fn resolve_request(
         .interrupts
         .run_host(|| loader.load(&name, kind))?;
     let loaded = loaded.map_err(|error| ctx.throw_error(ErrorKind::Reference, &error))?;
+    // The source is the host's, and so is its drop, such as a host build's.
+    let loaded = HostOwned::new(loaded);
     // A typed import never runs code, whatever the loader supplied.
     if kind.is_some() && loaded.module_type() != kind {
         let message = format!(
@@ -443,12 +446,12 @@ fn resolve_request(
         );
         return Err(ctx.throw_type_error(&message));
     }
-    let value = match loaded.0 {
+    let value = match &loaded.0 {
         Content::SourceObject(class_name) => {
             if request.phase != ImportPhase::Source {
                 return Err(ctx.throw_type_error("module has no evaluation phase"));
             }
-            let value = crate::builtins::module_source::new_source(ctx, &class_name)?;
+            let value = crate::builtins::module_source::new_source(ctx, class_name)?;
             ctx.root(value)?;
             let cell = new_cell(ctx, value)?;
             ctx.root(Value::var_ref(cell))?;
@@ -456,7 +459,7 @@ fn resolve_request(
             record_mut(ctx, id).source_ref = Some(cell);
             return Ok(id);
         }
-        Content::Host(build) => return host_module(ctx, key, request.attributes, &*build),
+        Content::Host(build) => return host_module(ctx, key, request.attributes, &**build),
         Content::Js(source) => {
             let opts = EvalOptions {
                 filename: name.clone(),
@@ -467,7 +470,7 @@ fn resolve_request(
             crate::api::within_budget(ctx, &mut parse, |_, parse| {
                 Ok((source.len() <= parse.max_bytes).then_some(()))
             })?;
-            let source = SourceText::from_utf8(name, &source);
+            let source = SourceText::from_utf8(name, source);
             let image = crate::api::compile_text(ctx, &source, parse)?;
             return register_image(
                 ctx,
@@ -478,7 +481,7 @@ fn resolve_request(
             );
         }
         Content::Json(source) => {
-            let source = ctx.new_string(&source)?;
+            let source = ctx.new_string(source)?;
             let args = ctx.args(&[source])?;
             let this = ctx.root(Value::UNDEFINED)?;
             crate::builtins::promise_json_extras::dispatch(
@@ -489,10 +492,10 @@ fn resolve_request(
             )?
         }
         Content::Text(text) => {
-            let text = ctx.new_string(&text)?;
+            let text = ctx.new_string(text)?;
             ctx.get(text)
         }
-        Content::Bytes(bytes) => bytes_module(ctx, &bytes)?,
+        Content::Bytes(bytes) => bytes_module(ctx, bytes)?,
     };
     ctx.root(value)?;
     let saved_modules = module_checkpoint(ctx);

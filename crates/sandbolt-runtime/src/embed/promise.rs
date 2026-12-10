@@ -533,9 +533,11 @@ where
             this.read.is_some(),
             "a PromiseFuture polled after completion"
         );
-        this.engine
+        let polled = this
+            .engine
             .0
-            .poll_promise(&mut this.promise, cx.waker(), &mut this.read)
+            .poll_promise(&mut this.promise, cx.waker(), &mut this.read);
+        polled.map(|read| read.map(crate::panics::HostOwned::take))
     }
 }
 

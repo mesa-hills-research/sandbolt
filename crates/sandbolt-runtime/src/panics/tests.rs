@@ -9,8 +9,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::{PanicPoint, panic_at};
 use crate::EngineError;
 use crate::embed::{
-    Clock, Engine, FixedClock, FromJs, Handle, IntoJs, JsResult, Module, Scope, Script,
-    TimeZoneError,
+    Clock, Engine, FixedClock, FromJs, Handle, IntoJs, JsResult, Module, ModuleSource, Scope,
+    Script, TimeZoneError,
 };
 
 fn internal(point: PanicPoint) -> EngineError {
@@ -364,5 +364,124 @@ fn a_panicking_clock_resumes_from_building_and_setters() {
     resumes(&mut engine, "clock bug", |engine| {
         engine.set_clock(Counted::new(1));
         engine.set_deadline(std::time::Duration::from_secs(1));
+    });
+}
+
+/// A host value whose drop panics.
+struct DropBomb;
+
+impl Drop for DropBomb {
+    fn drop(&mut self) {
+        panic!("drop bug")
+    }
+}
+
+impl<'s> IntoJs<'s> for DropBomb {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        std::mem::forget(self);
+        scope.undefined()
+    }
+}
+
+/// Leaves a rejection that nothing handles, so the call fails as it ends.
+fn reject(scope: &mut Scope<'_>) -> JsResult<()> {
+    let (_, resolver) = scope.new_promise()?;
+    scope.reject(resolver, 1)
+}
+
+#[test]
+fn a_host_value_the_engine_drops_resumes_its_drops_panic() {
+    let mut engine = Engine::new().unwrap();
+    // A result the call drops when the jobs it left fail.
+    resumes(&mut engine, "drop bug", |engine| {
+        engine.scope(|scope| {
+            reject(scope)?;
+            Ok(DropBomb)
+        })
+    });
+    resumes(&mut engine, "drop bug", |engine| {
+        engine.eval_with("1", |scope, _| {
+            reject(scope)?;
+            Ok(DropBomb)
+        })
+    });
+    let promise = engine
+        .eval_with("Promise.resolve(1)", |scope, p| scope.persist(p))
+        .unwrap();
+    resumes(&mut engine, "drop bug", |engine| {
+        let future = engine.await_promise_with(promise, |scope, _| {
+            reject(scope)?;
+            Ok(DropBomb)
+        });
+        future.wait()
+    });
+    // A reader the call drops without calling, as the source doesn't parse.
+    resumes(&mut engine, "drop bug", |engine| {
+        let bomb = DropBomb;
+        engine.eval_with("let = ;", move |_, _| {
+            let _bomb = &bomb;
+            Ok(())
+        })
+    });
+    resumes(&mut engine, "drop bug", |engine| {
+        let bomb = DropBomb;
+        engine.eval_module_with("broken.js", "export = ;", move |_, _| {
+            let _bomb = &bomb;
+            Ok(())
+        })
+    });
+    // Arguments a call drops, as there is no function to take them.
+    resumes(&mut engine, "drop bug", |engine| {
+        let bomb = Some(DropBomb);
+        engine.call::<()>("missing", (bomb,))
+    });
+}
+
+struct DropClock;
+
+impl Clock for DropClock {
+    fn system_time(&mut self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+    }
+
+    fn monotonic(&mut self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+impl Drop for DropClock {
+    fn drop(&mut self) {
+        panic!("clock drop")
+    }
+}
+
+#[test]
+fn a_clock_the_engine_drops_resumes_its_drops_panic() {
+    let mut engine = Engine::new().unwrap();
+    engine.set_clock(DropClock);
+    resumes(&mut engine, "clock drop", |engine| {
+        engine.set_clock(FixedClock::new(std::time::UNIX_EPOCH))
+    });
+    assert_eq!(engine.eval::<f64>("Date.now()").unwrap(), 0.0);
+}
+
+#[test]
+fn a_module_the_loader_built_drops_as_host_code() {
+    let loader = |name: &str| -> Result<ModuleSource, String> {
+        let bomb = DropBomb;
+        match name {
+            "host:bomb" => Ok(ModuleSource::host(move |scope, exports| {
+                let _bomb = &bomb;
+                exports.export(scope, "value", 1)
+            })),
+            _ => {
+                std::mem::forget(bomb);
+                Err(format!("no module {name}"))
+            }
+        }
+    };
+    let mut engine = Engine::builder().module_loader(loader).build().unwrap();
+    resumes(&mut engine, "drop bug", |engine| {
+        engine.eval_module("main.js", "import { value } from 'host:bomb';")
     });
 }

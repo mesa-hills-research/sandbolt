@@ -9,6 +9,7 @@ use sandbolt_syntax::SourceText;
 use crate::api::{self, ModuleCode};
 use crate::atom::PropKey;
 use crate::ledger::TrackedVec;
+use crate::panics::HostOwned;
 use crate::root::Handle;
 
 use super::value::IntoJs;
@@ -468,9 +469,12 @@ impl Engine {
         source: &str,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        self.run_module(ModuleCode::Source { name, source }, |scope, exports| {
-            crate::panics::host(|| read(scope, exports))
-        })
+        let read = HostOwned::new(read);
+        let read = self.run_module(ModuleCode::Source { name, source }, |scope, exports| {
+            let read = read.take();
+            crate::panics::host(|| read(scope, exports)).map(HostOwned::new)
+        });
+        read.map(HostOwned::take)
     }
 
     /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates

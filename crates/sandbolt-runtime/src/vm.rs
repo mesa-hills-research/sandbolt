@@ -668,7 +668,7 @@ pub(crate) struct Interrupts {
     /// When calls stop, in the engine's time, until the host clears it.
     deadline: Option<Duration>,
     /// The host's clock, when it gave one, else the standard library's.
-    clock: Option<Box<dyn crate::embed::Clock>>,
+    clock: Option<HostClock>,
     /// The engine's own monotonic time, measured from the clock's.
     timeline: Timeline,
     /// Whether polls can report a stop, so ticks are counted at all.
@@ -680,6 +680,9 @@ pub(crate) struct Interrupts {
     /// however the call ends, unwinding included.
     running: bool,
 }
+
+/// The host's clock, whose drop is host code wherever the engine drops it.
+pub(crate) type HostClock = crate::panics::HostOwned<Box<dyn crate::embed::Clock>>;
 
 impl Interrupts {
     pub(crate) fn new() -> Self {
@@ -981,7 +984,7 @@ impl Interrupts {
     }
 
     /// Takes the clock the engine starts with, whose time starts at zero.
-    pub(crate) fn start_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
+    pub(crate) fn start_clock(&mut self, clock: Option<HostClock>) {
         self.timeline = Timeline::default();
         self.set_clock(clock);
     }
@@ -989,19 +992,22 @@ impl Interrupts {
     /// Replaces the clock, or returns to the standard library's with `None`.
     /// The engine's time goes on from the last time it read, without asking
     /// the old clock, which may be why the host replaces it. The new clock is
-    /// read before it's in place, so a panic in it leaves the old one.
-    pub(crate) fn set_clock(&mut self, mut clock: Option<Box<dyn crate::embed::Clock>>) {
+    /// read before it's in place, so a panic in it leaves the old one. The
+    /// clock is the host's, and so is its drop, which for the old one comes
+    /// last, once the new one is in place.
+    pub(crate) fn set_clock(&mut self, mut clock: Option<HostClock>) {
         let base = crate::panics::host(|| match clock.as_mut() {
             Some(clock) => clock.monotonic(),
             None => crate::embed::Clock::monotonic(&mut crate::embed::StdClock),
         });
-        self.clock = clock;
+        let old = std::mem::replace(&mut self.clock, clock);
         let now = self.timeline.last;
         self.timeline = Timeline {
             base,
             offset: now,
             last: now,
         };
+        drop(old);
     }
 
     pub(crate) fn requested(&self) -> bool {

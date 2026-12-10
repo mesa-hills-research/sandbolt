@@ -196,7 +196,8 @@ impl Engine {
         name: &str,
         function: impl HostFunction<Args>,
     ) -> Result<(), EngineError> {
-        self.0.scope_public(|scope| {
+        // The function is the host's, and so is its drop if this fails.
+        self.scope(|scope| {
             let function = scope.new_function(name, function)?;
             scope.define_global(name, function)
         })
