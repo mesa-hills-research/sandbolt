@@ -8,9 +8,11 @@
 | `run.sh` | Builds `sandbolt-reprl` with coverage and runs a campaign |
 | `stop.sh CAMPAIGN` | Stops a campaign started with `run.sh --detach` |
 | `triage.sh` | Runs each crash again and prints one line per distinct failure |
+| `seeds.py` | Compiles Test262 tests into programs Fuzzilli imports |
 | `SandboltProfile.swift` | The profile |
 | `fuzzilli.patch` | Registers the profile and moves swift-protobuf to 1.42.1 |
 | `Package.resolved` | Fuzzilli's Swift packages, pinned by commit |
+| `parser/` | The packages of Fuzzilli's JavaScript parser, pinned by hash, and `fetch.py`, which installs them |
 
 They need x86-64 Ubuntu 26.04 with curl, git, python3, Rust and the libraries swift.org lists for the toolchain, and gpg to check its signature.
 
