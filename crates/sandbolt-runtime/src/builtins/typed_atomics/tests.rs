@@ -944,3 +944,77 @@ fn reading_one_typed_array_creates_it_and_typed_array_only() {
     assert!(!made(family::ARRAY_BUFFER_PROTO));
     assert!(!made(family::DATA_VIEW_PROTO));
 }
+
+/// Polls of the interrupt handler while `code` runs after `setup`, less
+/// the poll that ends each collection.
+fn polls_during(setup: &str, code: &str) -> u32 {
+    use crate::api::{EvalOptions, JsEngine};
+    use crate::tests::Shared;
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.eval(setup, EvalOptions::default()).unwrap();
+    let polls = Shared::new(0u32);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    let before = engine.runtime().heap().collection_count();
+    engine.eval(code, EvalOptions::default()).unwrap();
+    let collections = engine.runtime().heap().collection_count() - before;
+    polls.get().saturating_sub(collections as u32)
+}
+
+/// A BigInt element stored from a string takes the value `BigInt` gives
+/// that string, wrapped to 64 bits, or throws the error `BigInt` throws.
+#[test]
+fn bigint_elements_parse_strings_as_bigint_does() {
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    let result = engine.eval_to_string(
+        r#"var texts = ['', ' ', '0', '-0', '+5', '-5', '  12  ', ' ﻿42 \n',
+             '0x10', '0X1f', '0o17', '0O7', '0b101', '0B1', '00012', '0x0',
+             '18446744073709551617', '-9223372036854775809', '0xffffffffffffffffff',
+             '9'.repeat(400), '-' + '7'.repeat(300), '0b' + '1'.repeat(200),
+             '-0x10', '+0b1', '0x', '0b', '0b2', '0o8', '0xg', '-', '+', '--1', '1e3',
+             '1.0', '1 2', '12n', 'abc', '٣', '１', '1\u0000', 'Infinity'];
+           var mismatches = [];
+           for (var text of texts) {
+             for (var [Type, wrap] of [[BigInt64Array, BigInt.asIntN],
+                                       [BigUint64Array, BigInt.asUintN]]) {
+               var expected, actual;
+               try { expected = String(wrap(64, BigInt(text))); }
+               catch (e) { expected = e.constructor.name; }
+               try { var a = new Type(1); a[0] = text; actual = String(a[0]); }
+               catch (e) { actual = e.constructor.name; }
+               if (expected !== actual)
+                 mismatches.push(Type.name + ' ' + JSON.stringify(text) + ': ' +
+                                 expected + ' then ' + actual);
+             }
+           }
+           mismatches.join('\n')"#,
+        crate::api::EvalOptions::default(),
+    );
+    assert_eq!(result, Ok(String::new()));
+}
+
+/// Parsing a BigInt element from a string polls for a stop in proportion to
+/// its work, through every way a script stores one.
+#[test]
+fn bigint_element_strings_poll_in_proportion_to_their_digits() {
+    // 20000 digits are 1053 chunks of 19 multiplied into up to 1038 limbs,
+    // about 550000 steps and 2100 polls.
+    let setup = "var digits = '9'.repeat(20000);";
+    for code in [
+        "new BigInt64Array(1).fill(digits)",
+        "new BigUint64Array(1)[0] = digits",
+        "BigInt64Array.of(digits)",
+        "BigInt64Array.from([digits])",
+        "new DataView(new ArrayBuffer(8)).setBigInt64(0, digits)",
+        "Atomics.store(new BigInt64Array(1), 0, digits)",
+    ] {
+        let polls = polls_during(setup, code);
+        assert!(polls >= 1000, "{code}: {polls} polls");
+    }
+}
