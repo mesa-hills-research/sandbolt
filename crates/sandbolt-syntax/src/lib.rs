@@ -65,6 +65,38 @@ impl Default for ParseOptions<'_> {
     }
 }
 
+impl<'a> ParseOptions<'a> {
+    pub fn with_goal(mut self, goal: ParseGoal) -> Self {
+        self.goal = goal;
+        self
+    }
+
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub fn with_annex_b(mut self, annex_b: bool) -> Self {
+        self.annex_b = annex_b;
+        self
+    }
+
+    pub fn with_enclosing_private_names(mut self, names: &'a [(String, PrivateNameKind)]) -> Self {
+        self.enclosing_private_names = names;
+        self
+    }
+
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseErrorKind {
     Syntax,

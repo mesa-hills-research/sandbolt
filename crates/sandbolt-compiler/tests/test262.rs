@@ -91,12 +91,10 @@ fn compile_test262() {
         let source = SourceText::from_utf8(path.to_string_lossy(), text);
         let result = compile_source(
             &source,
-            ParseOptions {
-                goal,
-                strict: flag("onlyStrict"),
-                max_bytes: 512 * 1024 * 1024,
-                ..ParseOptions::default()
-            },
+            ParseOptions::default()
+                .with_goal(goal)
+                .with_strict(flag("onlyStrict"))
+                .with_max_bytes(512 * 1024 * 1024),
         );
         match result {
             Ok(image) => {

@@ -266,14 +266,7 @@ fn run_file(
 
 fn detect_module(name: &str, source: &str) -> bool {
     let text = SourceText::from_utf8(name, source);
-    sandbolt_syntax::parse(
-        &text,
-        ParseOptions {
-            goal: ParseGoal::Module,
-            ..Default::default()
-        },
-    )
-    .is_ok()
+    sandbolt_syntax::parse(&text, ParseOptions::default().with_goal(ParseGoal::Module)).is_ok()
 }
 
 struct Plan<'a> {

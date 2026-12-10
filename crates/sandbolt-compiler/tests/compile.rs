@@ -106,10 +106,7 @@ fn scopes_after_u16_max_keep_their_bindings_and_parent() {
         "{;}".repeat(66_000),
     );
     let source = SourceText::from_utf8("example.js", &text);
-    let options = ParseOptions {
-        max_bytes: 128 * 1024 * 1024,
-        ..ParseOptions::default()
-    };
+    let options = ParseOptions::default().with_max_bytes(128 * 1024 * 1024);
     let image = compile_source(&source, options).unwrap();
     verify_image(&image).unwrap();
     let function = &image.functions[1];
@@ -560,10 +557,7 @@ fn module_imports_exports_and_top_level_await() {
     );
     let image = compile_source(
         &source,
-        ParseOptions {
-            goal: ParseGoal::Module,
-            ..ParseOptions::default()
-        },
+        ParseOptions::default().with_goal(ParseGoal::Module),
     )
     .unwrap();
     verify_image(&image).unwrap();
@@ -621,23 +615,11 @@ fn source_map_and_compilation_limits() {
         b"function /* name */ (a, b = 2) { return a; }"
     );
     assert!(matches!(
-        compile_source(
-            &source,
-            ParseOptions {
-                max_bytes: 1,
-                ..ParseOptions::default()
-            }
-        ),
+        compile_source(&source, ParseOptions::default().with_max_bytes(1)),
         Err(CompileError::OutOfMemory)
     ));
     assert!(matches!(
-        compile_source(
-            &source,
-            ParseOptions {
-                max_depth: 1,
-                ..ParseOptions::default()
-            }
-        ),
+        compile_source(&source, ParseOptions::default().with_max_depth(1)),
         Err(CompileError::StackOverflow)
     ));
 }
@@ -822,11 +804,9 @@ fn generated_eval_code_reuses_short_lived_temps() {
     };
     let image = compile_source(
         &source,
-        ParseOptions {
-            goal,
-            max_bytes: usize::MAX,
-            ..ParseOptions::default()
-        },
+        ParseOptions::default()
+            .with_goal(goal)
+            .with_max_bytes(usize::MAX),
     )
     .unwrap();
     verify_image(&image).unwrap();

@@ -70,10 +70,7 @@ pub fn compile_program(
     opts: ParseOptions,
 ) -> Result<ProgramImage, CompileError> {
     const INLINE_DEPTH: usize = 32;
-    let inline = ParseOptions {
-        max_depth: opts.max_depth.min(INLINE_DEPTH),
-        ..opts
-    };
+    let inline = opts.with_max_depth(opts.max_depth.min(INLINE_DEPTH));
     match emit::compile(source, program, inline) {
         Err(CompileError::StackOverflow) if opts.max_depth > INLINE_DEPTH => (),
         result => return result,
