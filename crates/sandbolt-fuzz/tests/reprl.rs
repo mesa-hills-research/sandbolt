@@ -264,6 +264,40 @@ fn reprl_dies_with_a_crashing_script() {
 }
 
 #[test]
+fn reprl_maps_only_a_shared_memory_name() {
+    let dir = scratch("escape");
+    let region = dir.join("region");
+    let mut file = File::create(&region).unwrap();
+    file.write_all(&[0xff; 4]).unwrap();
+    file.set_len(0x20_0000).unwrap();
+    let link = format!("sandbolt-reprl-test-link-{}", std::process::id());
+    let link_path = Path::new("/dev/shm").join(&link);
+    let _ = fs::remove_file(&link_path);
+    std::os::unix::fs::symlink(&region, &link_path).unwrap();
+    let escape = format!("../..{}", region.display());
+    for id in [&escape, &link] {
+        let mut command = Command::new("bash");
+        let output = with_limits(&mut command)
+            .env("SHM_ID", id)
+            .arg("-c")
+            .arg(r#"exec "$0" --reprl 100</dev/null 101>/dev/null 102</dev/null 103>/dev/null"#)
+            .arg(shim())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{id}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("can't map"),
+            "{id}: {}",
+            stderr(&output)
+        );
+    }
+    let bytes = fs::read(&region).unwrap();
+    fs::remove_file(&link_path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(&bytes[..4], &[0xff; 4]);
+}
+
+#[test]
 fn reprl_writes_a_zero_edge_count_without_instrumentation() {
     let id = format!("sandbolt-reprl-test-{}", std::process::id());
     let region = Path::new("/dev/shm").join(&id);

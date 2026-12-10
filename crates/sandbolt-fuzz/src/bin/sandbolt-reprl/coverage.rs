@@ -22,6 +22,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering::Relaxed};
 
@@ -33,6 +34,7 @@ const MAX_EDGES: usize = (SHM_SIZE - 4) * 8;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
+const O_NOFOLLOW: i32 = 0o400_000;
 
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
@@ -102,11 +104,19 @@ fn guard_count() -> usize {
 
 /// Maps Fuzzilli's region `/dev/shm/<id>`, writes the edge count to it and
 /// numbers the guards. Returns the edge count, which is zero for a build
-/// without the instrumentation.
+/// without the instrumentation. Like `shm_open`, it takes a single name and
+/// follows no symbolic link, so the id can't name a file elsewhere.
 pub(crate) fn map_region(id: &str) -> io::Result<u32> {
+    if id.is_empty() || id == "." || id == ".." || id.contains('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a shared memory name is one path component",
+        ));
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)
+        .custom_flags(O_NOFOLLOW)
         .open(format!("/dev/shm/{id}"))?;
     if file.metadata()?.len() < SHM_SIZE as u64 {
         return Err(io::Error::other(format!(
