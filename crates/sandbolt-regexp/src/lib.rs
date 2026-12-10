@@ -200,9 +200,9 @@ pub fn compile(
 /// It parses the pattern as [`compile`] does but builds no code and no
 /// character sets, so a property escape or a class set operation costs it
 /// no more than its text. [`compile`] can still refuse a pattern that
-/// passes, for a limit of this engine's: counted repeats nested past 255,
-/// a class of 65,535 ranges or more, or code too large. Its encoding and
-/// flags are those [`compile`] takes.
+/// passes, for a limit of this engine's, such as counted repeats nested past
+/// 255, a class of 65,535 ranges or more, or code too large. Its encoding
+/// and flags are those [`compile`] takes.
 pub fn check(
     pattern: &[u8],
     flags: RegExpFlags,

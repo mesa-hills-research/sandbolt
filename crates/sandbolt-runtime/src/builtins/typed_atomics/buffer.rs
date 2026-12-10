@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::{AllocResult, HeapLedger, TrackedBox, TrackedVec};
+use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{ArrayBufferData, SharedArrayBufferData};
 
 const IMMUTABLE: u16 = 13;
@@ -154,6 +154,9 @@ pub(super) fn write(ctx: &mut ExecCtx<'_, '_>, buffer: ObjId, offset: usize, inp
     }
 }
 
+/// Copies `len` bytes a block at a time. When the ranges share storage and
+/// the target lies after the source, it starts from the end, so each byte
+/// is read before it's overwritten.
 pub(super) fn copy(
     ctx: &mut ExecCtx<'_, '_>,
     source: ObjId,
@@ -161,42 +164,74 @@ pub(super) fn copy(
     target: ObjId,
     to: usize,
     len: usize,
-) {
-    if len == 0 {
-        return;
-    }
-    if source == target
-        && let ObjectData::ArrayBuffer(b) =
-            &mut ctx.runtime.heap.objects.write(source).unwrap().data
-    {
-        debug_assert!(!b.immutable);
-        b.bytes.copy_within(from..from + len, to);
-        return;
-    }
-    let mut block = [0; 256];
+) -> JsResult<()> {
     let backward = same_storage(ctx.heap(), source, target) && to > from;
+    let in_place =
+        source == target && matches!(ctx.heap().object(source).data, ObjectData::ArrayBuffer(_));
+    // A copy within one ArrayBuffer moves bytes in place, in larger steps.
+    let size = if in_place { 64 * BLOCK } else { BLOCK };
+    let mut block = [0; BLOCK];
     let mut copied = 0;
     while copied < len {
-        let n = (len - copied).min(block.len());
+        let n = (len - copied).min(size);
         let i = if backward { len - copied - n } else { copied };
-        read(ctx.heap(), source, from + i, &mut block[..n]);
-        write(ctx, target, to + i, &block[..n]);
-        copied += n;
-    }
-}
-
-fn resize_data(bytes: &mut TrackedVec<u8>, len: usize, ledger: &HeapLedger) -> AllocResult<()> {
-    if len == 0 {
-        *bytes = TrackedVec::new();
-    } else if len <= bytes.len() {
-        bytes.truncate(len);
-    } else {
-        bytes.try_reserve_exact(ledger, len - bytes.len())?;
-        while bytes.len() < len {
-            bytes.push_reserved(0);
+        if in_place {
+            let ObjectData::ArrayBuffer(b) =
+                &mut ctx.runtime.heap.objects.write(source).unwrap().data
+            else {
+                unreachable!()
+            };
+            debug_assert!(!b.immutable);
+            b.bytes.copy_within(from + i..from + i + n, to + i);
+        } else {
+            read(ctx.heap(), source, from + i, &mut block[..n]);
+            write(ctx, target, to + i, &block[..n]);
         }
+        copied += n;
+        tick_bytes(ctx, n)?;
     }
     Ok(())
+}
+
+/// The bytes of the ArrayBuffer `obj`.
+fn bytes_mut<'a>(ctx: &'a mut ExecCtx<'_, '_>, obj: ObjId) -> &'a mut TrackedVec<u8> {
+    let ObjectData::ArrayBuffer(data) = &mut ctx.runtime.heap.objects.write(obj).unwrap().data
+    else {
+        unreachable!()
+    };
+    &mut data.bytes
+}
+
+/// Grows the bytes of the ArrayBuffer `obj` to `len` with zeros, a block at
+/// a time so a stop can end it, and a stop leaves the bytes as they were.
+/// Within the capacity the buffer kept, the bytes grow in place. Past it they
+/// move to a new allocation, copied a block at a time too.
+fn grow_bytes(ctx: &mut ExecCtx<'_, '_>, obj: ObjId, len: usize) -> JsResult<()> {
+    static ZEROS: [u8; 64 * BLOCK] = [0; 64 * BLOCK];
+    let old = bytes_mut(ctx, obj).len();
+    if len > bytes_mut(ctx, obj).capacity() {
+        let mut bytes = TrackedVec::new();
+        ctx.allocate(|runtime| bytes.try_reserve_exact(&runtime.heap.ledger, len))?;
+        while bytes.len() < old {
+            let at = bytes.len();
+            let n = (old - at).min(ZEROS.len());
+            bytes.extend_from_slice_reserved(&bytes_mut(ctx, obj)[at..at + n]);
+            tick_bytes(ctx, n)?;
+        }
+        *bytes_mut(ctx, obj) = bytes;
+    }
+    loop {
+        let bytes = bytes_mut(ctx, obj);
+        let n = (len - bytes.len()).min(ZEROS.len());
+        if n == 0 {
+            return Ok(());
+        }
+        bytes.extend_from_slice_reserved(&ZEROS[..n]);
+        if let Err(stop) = tick_bytes(ctx, n) {
+            bytes_mut(ctx, obj).truncate(old);
+            return Err(stop);
+        }
+    }
 }
 
 #[cfg(any(test, feature = "internal"))]
@@ -223,25 +258,45 @@ fn allocate<'s>(
     shared: bool,
 ) -> JsResult<Handle<'s>> {
     check_size(ctx, len.max(max.unwrap_or(0)))?;
-    ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
+    // The buffer is made empty and then cleared a block at a time, so a stop
+    // can end a large allocation.
+    let buffer = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
         if shared {
-            let backing = SharedArrayBufferData::new(ledger, len, max)?;
+            let backing = SharedArrayBufferData::reserve(ledger, 0, None)?;
             Ok(ObjectKind::SharedArrayBuffer(TrackedBox::new(
                 ledger, backing,
             )?))
         } else {
-            let mut bytes = TrackedVec::new();
-            resize_data(&mut bytes, len, ledger)?;
             Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
                 ledger,
                 ArrayBufferData {
-                    bytes,
                     max_byte_length: max,
                     ..Default::default()
                 },
             )?))
         }
-    })
+    })?;
+    let id = ctx.object_id(buffer)?;
+    if shared {
+        let mut backing =
+            ctx.allocate(|rt| SharedArrayBufferData::reserve(&rt.heap.ledger, len, max))?;
+        loop {
+            match backing.clear_more(64 * BLOCK) {
+                0 => break,
+                n => tick_bytes(ctx, n)?,
+            }
+        }
+        let ObjectData::SharedArrayBuffer(data) =
+            &mut ctx.runtime.heap.objects.write(id).unwrap().data
+        else {
+            unreachable!()
+        };
+        let data: &mut SharedArrayBufferData = data;
+        *data = backing;
+    } else {
+        grow_bytes(ctx, id, len)?;
+    }
+    Ok(buffer)
 }
 
 fn check_size(ctx: &mut ExecCtx<'_, '_>, len: usize) -> JsResult<()> {
@@ -387,15 +442,21 @@ pub(super) fn dispatch<'s>(
     }
 }
 
+/// Gives an ArrayBuffer `len` bytes. Shrinking keeps the capacity to grow
+/// back into, unless the buffer empties.
 fn resize(ctx: &mut ExecCtx<'_, '_>, obj: ObjId, len: usize) -> JsResult<()> {
     check_size(ctx, len)?;
-    ctx.allocate(|runtime| {
-        let heap = &mut runtime.heap;
-        let ObjectData::ArrayBuffer(data) = &mut heap.objects.write(obj).unwrap().data else {
-            unreachable!()
-        };
-        resize_data(&mut data.bytes, len, &heap.ledger)
-    })
+    let bytes = bytes_mut(ctx, obj);
+    if len > bytes.len() {
+        grow_bytes(ctx, obj, len)
+    } else {
+        if len == 0 {
+            *bytes = TrackedVec::new();
+        } else {
+            bytes.truncate(len);
+        }
+        Ok(())
+    }
 }
 
 fn slice<'s>(
@@ -453,7 +514,7 @@ fn slice<'s>(
         target,
         0,
         count.min(src.len.saturating_sub(start)),
-    );
+    )?;
     if immutable {
         let ObjectData::ArrayBuffer(data) =
             &mut ctx.runtime.heap.objects.write(target).unwrap().data

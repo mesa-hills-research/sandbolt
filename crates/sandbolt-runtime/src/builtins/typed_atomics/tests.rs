@@ -1018,3 +1018,124 @@ fn bigint_element_strings_poll_in_proportion_to_their_digits() {
         assert!(polls >= 1000, "{code}: {polls} polls");
     }
 }
+
+/// Each loop over a typed array's elements or bytes ticks the interrupt
+/// counter as it goes, so the handler is polled in proportion to the work
+/// even where no script runs.
+#[test]
+fn typed_array_loops_poll_in_proportion_to_their_work() {
+    // An element that goes through a conversion counts one tick, and moving
+    // raw bytes one tick per 64. 100,000 elements make 100 polls, and
+    // 800,000 bytes 12.
+    let setup = "var n = 100000; var u8 = new Uint8Array(n); var f64 = new Float64Array(n);
+                 var hex = '00'.repeat(n); var base64 = 'AAAA'.repeat(n / 4);
+                 var sorted = new Float64Array(20000); var separator = 'x'.repeat(2 ** 18);";
+    let short = [
+        ("u8.indexOf(1)", 40),
+        ("u8.lastIndexOf(1)", 40),
+        ("u8.includes(1)", 40),
+        ("u8.set({length: n})", 40),
+        ("new Uint8Array({length: n})", 40),
+        ("Uint8Array.from({length: n})", 40),
+        ("new Float32Array(u8)", 40),
+        ("new Float32Array(n).set(u8)", 40),
+        ("u8.join()", 40),
+        ("u8.subarray(0, 1000).join('x'.repeat(5000))", 40),
+        ("u8.subarray(0, 2).join(separator)", 4),
+        ("f64.fill(1)", 5),
+        ("f64.reverse()", 5),
+        ("f64.toReversed()", 5),
+        ("f64.with(0, 1)", 5),
+        ("f64.slice()", 5),
+        ("f64.copyWithin(0, 1)", 5),
+        ("new Float64Array(f64)", 5),
+        ("f64.buffer.slice(0)", 5),
+        ("sorted.sort()", 40),
+        ("sorted.toSorted()", 40),
+        ("u8.toHex()", 40),
+        ("u8.toBase64()", 20),
+        ("Uint8Array.fromHex(hex)", 40),
+        ("Uint8Array.fromBase64(base64)", 40),
+    ]
+    .into_iter()
+    .filter_map(|(code, expected)| {
+        let polls = polls_during(setup, code);
+        (polls < expected).then(|| format!("{code}: {polls} polls"))
+    })
+    .collect::<Vec<_>>();
+    assert!(short.is_empty(), "{short:#?}");
+}
+
+/// A new or grown buffer clears its bytes a block at a time, ticking the
+/// interrupt counter once per 64 bytes, so 16 MiB make 256 polls.
+#[test]
+fn buffers_clear_their_bytes_in_proportion_to_their_size() {
+    let short = [
+        "new ArrayBuffer(2 ** 24)",
+        "new SharedArrayBuffer(2 ** 24)",
+        "new SharedArrayBuffer(0, {maxByteLength: 2 ** 24})",
+        "new ArrayBuffer(8, {maxByteLength: 2 ** 24}).resize(2 ** 24)",
+        "new ArrayBuffer(8).transfer(2 ** 24)",
+        "new Float64Array(2 ** 21)",
+    ]
+    .into_iter()
+    .filter_map(|code| {
+        let polls = polls_during("", code);
+        (polls < 100).then(|| format!("{code}: {polls} polls"))
+    })
+    .collect::<Vec<_>>();
+    assert!(short.is_empty(), "{short:#?}");
+}
+
+/// A buffer that shrank grows back into the capacity it kept, so it fits a
+/// heap with no room for a second copy, and a stop while it grows leaves its
+/// old length.
+#[test]
+fn a_buffer_grows_back_into_its_capacity_or_not_at_all() {
+    use crate::api::{EvalOptions, JsEngine};
+
+    let limits = EngineLimits {
+        heap_bytes: 600_000,
+        ..EngineLimits::default()
+    };
+    let mut engine = JsEngine::new(limits).unwrap();
+    engine
+        .eval(
+            "var b = new ArrayBuffer(300000, {maxByteLength: 400000});
+             var a = new Uint8Array(b); a[0] = 31; a[290000] = 93; b.resize(8);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let grown = engine.eval_to_string(
+        "b.resize(300000); [b.byteLength, a[0], a[290000]].join()",
+        EvalOptions::default(),
+    );
+    assert_eq!(grown, Ok("300000,31,0".into()));
+
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var b = new ArrayBuffer(8, {maxByteLength: 2 ** 24}); new Uint8Array(b)[7] = 5;",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = crate::tests::Shared::new(0u32);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            polls.get() > 3
+        }
+    })));
+    assert!(
+        engine
+            .eval("b.resize(2 ** 24)", EvalOptions::default())
+            .is_err()
+    );
+    engine.set_interrupt_handler(None);
+    let kept = engine.eval_to_string(
+        "[b.byteLength, new Uint8Array(b)[7]].join()",
+        EvalOptions::default(),
+    );
+    assert_eq!(kept, Ok("8,5".into()));
+}

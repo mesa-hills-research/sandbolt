@@ -1696,7 +1696,8 @@ fn split<'s>(
             }
             start = e;
             let captures = get(ctx, m, LENGTH)?;
-            let captures = to_length(ctx, captures)?.saturating_sub(1) as usize;
+            let captures = to_length(ctx, captures)?.saturating_sub(1);
+            let captures = crate::ops::convert::saturating_usize(captures);
             let result = ctx.get(result);
             let m = ctx.get(m);
             for i in 1..=captures.min(limit - n) {
@@ -1792,7 +1793,8 @@ fn replace_method<'s>(
             let records = ctx.root(records)?;
             let record = get_index(ctx, records, i)?;
             let length = get(ctx, record, LENGTH)?;
-            let length = to_length(ctx, length)?.saturating_sub(1) as usize;
+            let length = to_length(ctx, length)?.saturating_sub(1);
+            let length = crate::ops::convert::saturating_usize(length);
             let matched = get_index(ctx, record, 0)?;
             let matched = to_string(ctx, matched)?;
             let matched_units = units(ctx, ctx.get(matched))?;

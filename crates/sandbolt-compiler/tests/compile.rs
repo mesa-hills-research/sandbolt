@@ -909,13 +909,15 @@ fn bigint_literals_keep_their_radix_in_constants() {
     assert_eq!(small, [255, 15, 5, i32::MAX, 0, 0]);
 }
 
+#[allow(
+    clippy::field_reassign_with_default,
+    reason = "a literal can't name the fields of a non-exhaustive ParseOptions"
+)]
 fn module(text: &str) -> ProgramImage {
     let source = SourceText::from_utf8("example.mjs", text);
-    let options = ParseOptions {
-        goal: ParseGoal::Module,
-        max_bytes: usize::MAX,
-        ..ParseOptions::default()
-    };
+    let mut options = ParseOptions::default();
+    options.goal = ParseGoal::Module;
+    options.max_bytes = usize::MAX;
     let image = compile_source(&source, options).unwrap();
     verify_image(&image).unwrap();
     image

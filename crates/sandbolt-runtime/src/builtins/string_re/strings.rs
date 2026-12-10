@@ -316,7 +316,7 @@ fn raw<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let raw = get(ctx, template, key)?;
     let raw = to_object(ctx, raw)?;
     let len = get(ctx, raw, LENGTH)?;
-    let len = to_length(ctx, len)? as usize;
+    let len = crate::ops::convert::to_length_usize(ctx, len)?;
     let mut out = Builder::new();
     let raw = ctx.get(raw);
     for i in 0..len {

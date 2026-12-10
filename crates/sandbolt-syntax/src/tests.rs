@@ -775,12 +775,10 @@ fn regexp_literals_are_checked_without_building_their_sets() {
     // reads the pattern once, so it fits a budget far smaller than the
     // 3,700 strings of RGI_Emoji.
     let text = r"/[\p{RGI_Emoji}--\p{RGI_Emoji}][\p{L}--\p{Lu}]\p{RGI_Emoji}/vi";
-    let parsed = parse(
-        &SourceText::from_utf8("test.js", text),
-        ParseOptions {
-            max_bytes: 64 * 1024,
-            ..ParseOptions::default()
-        },
-    );
+    let options = ParseOptions {
+        max_bytes: 64 * 1024,
+        ..ParseOptions::default()
+    };
+    let parsed = parse(&SourceText::from_utf8("test.js", text), options);
     assert!(parsed.is_ok(), "{parsed:?}");
 }

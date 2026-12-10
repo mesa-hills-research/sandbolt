@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::*;
 use crate::ledger::TrackedBox;
 use crate::value::ValueKind;
@@ -200,6 +202,114 @@ pub(super) fn raw(heap: &Heap, view: TypedArrayData, index: usize) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
+/// Passes the raw bits of elements `range` of `view` to `f` in order, reading
+/// a block at a time.
+pub(super) fn read_elements(
+    ctx: &mut ExecCtx<'_, '_>,
+    view: TypedArrayData,
+    range: Range<usize>,
+    mut f: impl FnMut(u64),
+) -> JsResult<()> {
+    let size = view.kind.size();
+    let mut block = [0; BLOCK];
+    let mut offset = view.byte_offset + range.start * size;
+    let end = view.byte_offset + range.end * size;
+    while offset < end {
+        let n = (end - offset).min(BLOCK);
+        buffer::read(ctx.heap(), view.buffer, offset, &mut block[..n]);
+        for element in block[..n].chunks_exact(size) {
+            let mut bytes = [0; 8];
+            bytes[..size].copy_from_slice(element);
+            f(u64::from_le_bytes(bytes));
+        }
+        offset += n;
+        tick_bytes(ctx, n)?;
+    }
+    Ok(())
+}
+
+/// Writes the raw bits of `values` to the elements of `view` from `start`,
+/// a block at a time.
+pub(super) fn write_elements(
+    ctx: &mut ExecCtx<'_, '_>,
+    view: TypedArrayData,
+    start: usize,
+    values: &[u64],
+) -> JsResult<()> {
+    let size = view.kind.size();
+    let mut block = [0; BLOCK];
+    let mut offset = view.byte_offset + start * size;
+    for chunk in values.chunks(BLOCK / size) {
+        let n = chunk.len() * size;
+        for (element, bits) in block[..n].chunks_exact_mut(size).zip(chunk) {
+            element.copy_from_slice(&bits.to_le_bytes()[..size]);
+        }
+        buffer::write(ctx, view.buffer, offset, &block[..n]);
+        offset += n;
+        tick_bytes(ctx, n)?;
+    }
+    Ok(())
+}
+
+/// Writes `bits` to elements `range` of `view`, a block at a time.
+pub(super) fn fill_elements(
+    ctx: &mut ExecCtx<'_, '_>,
+    view: TypedArrayData,
+    range: Range<usize>,
+    bits: u64,
+) -> JsResult<()> {
+    let size = view.kind.size();
+    let mut offset = view.byte_offset + range.start * size;
+    let end = view.byte_offset + range.end * size;
+    let mut block = [0; BLOCK];
+    let used = end.saturating_sub(offset).min(BLOCK);
+    for element in block[..used].chunks_exact_mut(size) {
+        element.copy_from_slice(&bits.to_le_bytes()[..size]);
+    }
+    while offset < end {
+        let n = (end - offset).min(BLOCK);
+        buffer::write(ctx, view.buffer, offset, &block[..n]);
+        offset += n;
+        tick_bytes(ctx, n)?;
+    }
+    Ok(())
+}
+
+/// Reverses elements `0..len` of `view` in place, swapping a block from
+/// each end at a time.
+pub(super) fn reverse_elements(
+    ctx: &mut ExecCtx<'_, '_>,
+    view: TypedArrayData,
+    len: usize,
+) -> JsResult<()> {
+    let size = view.kind.size();
+    let (mut front, mut back) = (0, len);
+    let mut first = [0; BLOCK];
+    let mut last = [0; BLOCK];
+    loop {
+        let count = (BLOCK / size).min((back - front) / 2);
+        if count == 0 {
+            return Ok(());
+        }
+        let n = count * size;
+        let at_front = view.byte_offset + front * size;
+        let at_back = view.byte_offset + (back - count) * size;
+        buffer::read(ctx.heap(), view.buffer, at_front, &mut first[..n]);
+        buffer::read(ctx.heap(), view.buffer, at_back, &mut last[..n]);
+        for block in [&mut first[..n], &mut last[..n]] {
+            block.reverse();
+            for element in block.chunks_exact_mut(size) {
+                element.reverse();
+            }
+        }
+        buffer::write(ctx, view.buffer, at_front, &last[..n]);
+        buffer::write(ctx, view.buffer, at_back, &first[..n]);
+        front += count;
+        back -= count;
+        tick_bytes(ctx, 2 * n)?;
+    }
+}
+
 pub(super) fn put_element(
     ctx: &mut ExecCtx<'_, '_>,
     view: TypedArrayData,
@@ -296,7 +406,7 @@ pub(super) fn construct<'s>(
                     dest.buffer,
                     0,
                     len * kind.size(),
-                );
+                )?;
             } else {
                 convert_range(ctx, src, 0, dest, 0, len)?;
             }
@@ -372,6 +482,7 @@ fn convert_range(
     n: usize,
 ) -> JsResult<()> {
     for k in 0..n {
+        tick_element(ctx, k)?;
         ctx.with_scope(|ctx| {
             if source.kind.is_bigint() {
                 let bits = raw(ctx.heap(), source, first + k);
@@ -429,7 +540,7 @@ fn array_like<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<(Han
     }
     let len = named(ctx, source, "length")?;
     let len = ctx.root(len)?;
-    Ok((source, convert::to_length(ctx, len)? as usize))
+    Ok((source, convert::to_length_usize(ctx, len)?))
 }
 
 fn copy_array_like<'s>(
@@ -444,6 +555,7 @@ fn copy_array_like<'s>(
     let source = ctx.get(source);
     let map = map.map(|(f, this)| (ctx.get(f), ctx.get(this)));
     for i in 0..len {
+        tick_element(ctx, i)?;
         ctx.with_scope(|ctx| {
             let source = ctx.root(source)?;
             let key = key_at(ctx, i)?;
@@ -519,6 +631,7 @@ pub(super) fn dispatch<'s>(
             let result = create(ctx, this, &[n], Some(args.len()))?;
             let dest = data(ctx.heap(), ctx.get(result).as_object().unwrap()).unwrap();
             for i in 0..args.len() {
+                tick_element(ctx, i)?;
                 let bits = elements::encode(ctx, dest.kind, args.get(i).unwrap())?;
                 put_element(ctx, dest, i, bits);
             }

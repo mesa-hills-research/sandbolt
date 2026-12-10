@@ -111,7 +111,7 @@ pub(super) fn dispatch<'s>(
                 view.buffer,
                 view.byte_offset + to * size,
                 count * size,
-            );
+            )?;
             Ok(ctx.get(this))
         }
         ENTRIES | KEYS | VALUES => {
@@ -130,22 +130,14 @@ pub(super) fn dispatch<'s>(
             let start = position(ctx, args, 1, len, 0)?;
             let end = position(ctx, args, 2, len, len)?;
             let current = length(ctx.heap(), view).ok_or_else(|| oob(ctx))?;
-            for k in start..end.min(current) {
-                write_raw(ctx, view, k, bits);
-            }
+            fill_elements(ctx, view, start..end.min(current), bits)?;
             Ok(ctx.get(this))
         }
         INCLUDES | INDEX_OF | LAST_INDEX_OF => search(op, ctx, args, view, len),
         JOIN | TO_LOCALE_STRING => join(ctx, args, view, len, op == TO_LOCALE_STRING),
         REDUCE | REDUCE_RIGHT => reduce(ctx, this, args, view, len, op == REDUCE_RIGHT),
         REVERSE => {
-            for i in 0..len / 2 {
-                let j = len - 1 - i;
-                let first = raw(ctx.heap(), view, i);
-                let last = raw(ctx.heap(), view, j);
-                write_raw(ctx, view, i, last);
-                write_raw(ctx, view, j, first);
-            }
+            reverse_elements(ctx, view, len)?;
             Ok(ctx.get(this))
         }
         SET => set(ctx, args, view),
@@ -154,10 +146,16 @@ pub(super) fn dispatch<'s>(
         TO_REVERSED => {
             let target = intrinsic(ctx, view.kind, len)?;
             let dest = data(ctx.heap(), ctx.get(target).as_object().unwrap()).unwrap();
-            for i in 0..len {
-                let bits = raw(ctx.heap(), view, len - 1 - i);
-                write_raw(ctx, dest, i, bits);
-            }
+            let size = view.kind.size();
+            buffer::copy(
+                ctx,
+                view.buffer,
+                view.byte_offset,
+                dest.buffer,
+                0,
+                len * size,
+            )?;
+            reverse_elements(ctx, dest, len)?;
             Ok(ctx.get(target))
         }
         WITH => {
@@ -184,14 +182,12 @@ pub(super) fn dispatch<'s>(
                 dest.buffer,
                 0,
                 len.min(current) * size,
-            );
+            )?;
             put_element(ctx, dest, index as usize, bits);
             if current < len {
                 let undefined = ctx.root(Value::UNDEFINED)?;
                 let bits = elements::encode(ctx, view.kind, undefined)?;
-                for i in current..len {
-                    write_raw(ctx, dest, i, bits);
-                }
+                fill_elements(ctx, dest, current..len, bits)?;
             }
             Ok(ctx.get(target))
         }
@@ -254,6 +250,7 @@ fn search<'s>(
         ((start.max(0.0) as usize).min(max), max)
     };
     for offset in 0..(hi - lo) {
+        tick_element(ctx, offset)?;
         let i = if op == LAST_INDEX_OF {
             hi - 1 - offset
         } else {
@@ -416,6 +413,7 @@ fn join<'s>(
     let locale_args = super::super::super::intl::locale_string_args(ctx, args);
     let mut units = TrackedVec::new();
     for i in 0..len {
+        tick_element(ctx, i)?;
         if i != 0 {
             if let Some(id) = separator {
                 append_units(ctx, &mut units, id)?;
@@ -460,8 +458,16 @@ fn append_units(
 ) -> JsResult<()> {
     let len = ctx.heap().string(str).len() as usize;
     reserve_units(ctx, to, len)?;
-    for c in ctx.heap().string_units(str) {
-        to.push_reserved(c);
+    // A separator can be as long as the heap allows, so the copy ticks as it
+    // goes, once per 32 units as raw bytes do per 64.
+    let mut stopped = false;
+    let runtime = &mut *ctx.runtime;
+    let units = runtime.heap.string_units(str);
+    for unit in polled_units(units, 32, &mut runtime.vm.interrupts, &mut stopped) {
+        to.push_reserved(unit);
+    }
+    if stopped {
+        return Err(interrupted(ctx));
     }
     Ok(())
 }
@@ -505,7 +511,7 @@ fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> J
                 dest.buffer,
                 dest.byte_offset + size * offset,
                 src_len * size,
-            );
+            )?;
         } else if buffer::same_storage(ctx.heap(), source.buffer, dest.buffer) {
             let proto = kind_proto(ctx, source.kind)?;
             let copy = allocate_length(ctx, proto, source.kind, src_len)?;
@@ -517,7 +523,7 @@ fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> J
                 copied.buffer,
                 0,
                 src_len * source.kind.size(),
-            );
+            )?;
             convert_range(ctx, copied, 0, dest, offset, src_len)?;
         } else {
             convert_range(ctx, source, 0, dest, offset, src_len)?;
@@ -526,12 +532,13 @@ fn set<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>, dest: TypedArrayData) -> J
         let source = convert::to_object(ctx, src)?;
         let len = named(ctx, source, "length")?;
         let len = ctx.root(len)?;
-        let len = convert::to_length(ctx, len)? as usize;
+        let len = convert::to_length_usize(ctx, len)?;
         if len > dest_len.checked_sub(offset).ok_or_else(|| too_long(ctx))? {
             return Err(too_long(ctx));
         }
         let source = ctx.get(source);
         for i in 0..len {
+            tick_element(ctx, i)?;
             ctx.with_scope(|ctx| {
                 let source = ctx.root(source)?;
                 let key = key_at(ctx, i)?;
@@ -592,6 +599,7 @@ fn slice<'s>(
                 && dest.byte_offset < from + count * size
             {
                 for i in 0..count {
+                    tick_element(ctx, i)?;
                     let bits = raw(ctx.heap(), view, first + i);
                     write_raw(ctx, dest, i, bits);
                 }
@@ -603,7 +611,7 @@ fn slice<'s>(
                     dest.buffer,
                     dest.byte_offset,
                     count * size,
-                );
+                )?;
             }
         } else {
             convert_range(ctx, view, first, dest, 0, count)?;
@@ -629,9 +637,7 @@ fn sort<'s>(
     let n = length(ctx.heap(), view).ok_or_else(|| oob(ctx))?;
     let mut values = TrackedVec::new();
     ctx.allocate(|rt| values.try_reserve_exact(&rt.heap.ledger, n))?;
-    for i in 0..n {
-        values.push_reserved(raw(ctx.heap(), view, i));
-    }
+    read_elements(ctx, view, 0..n, |bits| values.push_reserved(bits))?;
     if n <= crate::builtins::INSERTION_SORT_LIMIT {
         crate::builtins::stable_insertion_sort(&mut values, |left, right| {
             cmp(ctx, view.kind, func, left, right)
@@ -639,8 +645,11 @@ fn sort<'s>(
     } else {
         let mut scratch = TrackedVec::new();
         ctx.allocate(|rt| scratch.try_reserve_exact(&rt.heap.ledger, n))?;
-        for _ in 0..n {
-            scratch.push_reserved(0);
+        let zeros = [0; BLOCK / size_of::<u64>()];
+        while scratch.len() < n {
+            let count = (n - scratch.len()).min(zeros.len());
+            scratch.extend_from_slice_reserved(&zeros[..count]);
+            tick_bytes(ctx, count * size_of::<u64>())?;
         }
         let mut width = 1usize;
         while width < n {
@@ -649,7 +658,8 @@ fn sort<'s>(
                 let mid = (start + width).min(n);
                 let end = (mid + width).min(n);
                 let (mut i, mut j) = (start, mid);
-                for out in &mut scratch[start..end] {
+                for (k, out) in scratch[start..end].iter_mut().enumerate() {
+                    tick_element(ctx, start + k)?;
                     let from_left = j == end
                         || (i < mid
                             && cmp(ctx, view.kind, func, values[i], values[j])?
@@ -675,9 +685,7 @@ fn sort<'s>(
     };
     let dest_view = data(ctx.heap(), ctx.get(dest).as_object().unwrap()).unwrap();
     let live = length(ctx.heap(), dest_view).unwrap_or(0);
-    for (i, &bits) in values[..n.min(live)].iter().enumerate() {
-        write_raw(ctx, dest_view, i, bits);
-    }
+    write_elements(ctx, dest_view, 0, &values[..n.min(live)])?;
     Ok(ctx.get(dest))
 }
 

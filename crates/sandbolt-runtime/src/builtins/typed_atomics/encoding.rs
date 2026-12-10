@@ -96,7 +96,7 @@ pub(super) fn dispatch<'s>(
         if writing_string {
             return encode(ctx, view, length, base64, url, omit);
         }
-        let result = decode_into(ctx, input.unwrap(), view, length, base64, url, last);
+        let result = decode_into(ctx, input.unwrap(), view, length, base64, url, last)?;
         let (read, written) = result.ok_or_else(|| syntax(ctx, base64))?;
         let result = ctx.new_object()?;
         put(ctx, result, "read", number(read), PropFlags::DEFAULT_DATA)?;
@@ -111,19 +111,22 @@ pub(super) fn dispatch<'s>(
     } else {
         let input = input.unwrap();
         let len = ctx.heap().string(input).len() as usize;
-        let (_, n) = decode(
-            ctx.heap().string_units(input),
-            len,
-            usize::MAX,
-            base64,
-            url,
-            last,
-            |_, _| {},
-        )
-        .ok_or_else(|| syntax(ctx, base64))?;
+        let mut stopped = false;
+        let runtime = &mut *ctx.runtime;
+        let units = polled_units(
+            runtime.heap.string_units(input),
+            1,
+            &mut runtime.vm.interrupts,
+            &mut stopped,
+        );
+        let decoded = decode(units, len, usize::MAX, base64, url, last, |_, _| {});
+        if stopped {
+            return Err(interrupted(ctx));
+        }
+        let (_, n) = decoded.ok_or_else(|| syntax(ctx, base64))?;
         let result = typed::intrinsic(ctx, TypedArrayKind::Uint8, n)?;
         let view = typed::data(ctx.heap(), ctx.get(result).as_object().unwrap()).unwrap();
-        decode_into(ctx, input, view, n, base64, url, last);
+        decode_into(ctx, input, view, n, base64, url, last)?;
         Ok(ctx.get(result))
     }
 }
@@ -169,37 +172,47 @@ fn encode(
     let max = max.ok_or_else(|| ctx.throw_range_error("Encoded string is too large"))?;
     let mut out = TrackedVec::new();
     ctx.allocate(|rt| out.try_reserve_exact(&rt.heap.ledger, max))?;
-    if base64 {
-        let alphabet = if url { BASE64URL } else { BASE64 };
-        for start in (0..len).step_by(3) {
-            let count = (len - start).min(3);
-            let mut bytes = [0; 3];
-            buffer::read(
-                ctx.heap(),
-                view.buffer,
-                view.byte_offset + start,
-                &mut bytes[..count],
-            );
-            let [a, b, c] = bytes;
-            out.push_reserved(alphabet[(a >> 2) as usize]);
-            out.push_reserved(alphabet[(((a & 3) << 4) | (b >> 4)) as usize]);
-            if count > 1 {
-                out.push_reserved(alphabet[(((b & 15) << 2) | (c >> 6)) as usize]);
-            } else if !omit {
-                out.push_reserved(b'=');
+    // Whole groups of three bytes, so base64 never splits one, and no more
+    // than a poll's worth of ticks.
+    let mut block = [0; 1020];
+    let mut start = 0;
+    while start < len {
+        let n = (len - start).min(block.len());
+        buffer::read(
+            ctx.heap(),
+            view.buffer,
+            view.byte_offset + start,
+            &mut block[..n],
+        );
+        if base64 {
+            let alphabet = if url { BASE64URL } else { BASE64 };
+            for group in block[..n].chunks(3) {
+                let mut bytes = [0; 3];
+                bytes[..group.len()].copy_from_slice(group);
+                let [a, b, c] = bytes;
+                out.push_reserved(alphabet[(a >> 2) as usize]);
+                out.push_reserved(alphabet[(((a & 3) << 4) | (b >> 4)) as usize]);
+                if group.len() > 1 {
+                    out.push_reserved(alphabet[(((b & 15) << 2) | (c >> 6)) as usize]);
+                } else if !omit {
+                    out.push_reserved(b'=');
+                }
+                if group.len() > 2 {
+                    out.push_reserved(alphabet[(c & 63) as usize]);
+                } else if !omit {
+                    out.push_reserved(b'=');
+                }
             }
-            if count > 2 {
-                out.push_reserved(alphabet[(c & 63) as usize]);
-            } else if !omit {
-                out.push_reserved(b'=');
+        } else {
+            for &value in &block[..n] {
+                out.push_reserved(HEX[usize::from(value >> 4)]);
+                out.push_reserved(HEX[usize::from(value & 15)]);
             }
         }
-    } else {
-        for i in 0..len {
-            let value = typed::raw(ctx.heap(), view, i) as usize;
-            out.push_reserved(HEX[value >> 4]);
-            out.push_reserved(HEX[value & 15]);
-        }
+        start += n;
+        // Each byte is a step of the encoding, as each element is of a
+        // conversion.
+        ctx.tick_interrupt(n as u32)?;
     }
     ctx.new_string(std::str::from_utf8(&out).unwrap())
         .map(|s| ctx.get(s))
@@ -213,12 +226,15 @@ fn decode_into(
     base64: bool,
     url: bool,
     last: Last,
-) -> Option<(usize, usize)> {
-    let heap = &mut ctx.runtime.heap;
+) -> JsResult<Option<(usize, usize)>> {
+    let mut stopped = false;
+    let runtime = &mut *ctx.runtime;
+    let heap = &mut runtime.heap;
     let str_len = heap.strings.get(input).unwrap().len() as usize;
     let units = StringUnits::new(&heap.strings, input);
+    let units = polled_units(units, 1, &mut runtime.vm.interrupts, &mut stopped);
     let obj = heap.objects.write(view.buffer).unwrap();
-    decode(units, str_len, len, base64, url, last, |offset, bytes| {
+    let decoded = decode(units, str_len, len, base64, url, last, |offset, bytes| {
         let offset = view.byte_offset + offset;
         match &mut obj.data {
             ObjectData::ArrayBuffer(data) => {
@@ -227,7 +243,11 @@ fn decode_into(
             ObjectData::SharedArrayBuffer(data) => data.backing.write(offset, bytes),
             _ => unreachable!(),
         }
-    })
+    });
+    if stopped {
+        return Err(interrupted(ctx));
+    }
+    Ok(decoded)
 }
 
 fn decode(
@@ -245,8 +265,9 @@ fn decode(
         }
         let n = (len / 2).min(cap);
         for i in 0..n {
-            let hi = nibble(units.next().unwrap())?;
-            let lo = nibble(units.next().unwrap())?;
+            // The units end early only when a stop ends the decoding.
+            let hi = nibble(units.next()?)?;
+            let lo = nibble(units.next()?)?;
             emit(i, &[(hi << 4) | lo]);
         }
         return Some((n * 2, n));

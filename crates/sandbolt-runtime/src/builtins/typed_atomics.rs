@@ -38,6 +38,53 @@ const VIEW_START: u16 = 128;
 const ATOMIC_START: u16 = 160;
 const ENCODING_START: u16 = 192;
 
+/// Bytes a loop over raw elements moves between two ticks of the interrupt
+/// counter, a multiple of every element's size. A block is scratch space on
+/// the stack, so a small one costs a short call little to clear.
+const BLOCK: usize = 1024;
+
+/// Counts the ticks of moving `bytes` bytes of elements toward a poll for a
+/// stop, one per 64 bytes, about the time an interpreted loop iteration
+/// takes. A loop that converts each element uses [`tick_element`].
+fn tick_bytes(ctx: &mut ExecCtx<'_, '_>, bytes: usize) -> JsResult<()> {
+    ctx.tick_interrupt(u32::try_from(bytes / 64).unwrap_or(u32::MAX).max(1))
+}
+
+/// Counts the ticks of a loop that converts each element toward a poll for
+/// a stop, one per element, 64 at a time so the loop calls no more often.
+#[inline]
+fn tick_element(ctx: &mut ExecCtx<'_, '_>, index: usize) -> JsResult<()> {
+    if index.is_multiple_of(64) {
+        ctx.tick_interrupt(64)
+    } else {
+        Ok(())
+    }
+}
+
+/// The units of a string, counting a tick of the interrupt counter for
+/// every `per` units and ending early once a poll says stop, which
+/// `stopped` then records.
+fn polled_units<'a>(
+    units: impl Iterator<Item = u16> + 'a,
+    per: usize,
+    interrupts: &'a mut crate::vm::Interrupts,
+    stopped: &'a mut bool,
+) -> impl Iterator<Item = u16> + 'a {
+    units.enumerate().map_while(move |(i, unit)| {
+        if i % per == 0 && interrupts.tick(1) {
+            *stopped = true;
+            return None;
+        }
+        Some(unit)
+    })
+}
+
+/// The stop a [`polled_units`] iterator found.
+fn interrupted(ctx: &mut ExecCtx<'_, '_>) -> crate::Abrupt {
+    ctx.take_exception();
+    crate::Abrupt::Interrupted
+}
+
 fn method_flags() -> PropFlags {
     PropFlags::WRITABLE | PropFlags::CONFIGURABLE
 }

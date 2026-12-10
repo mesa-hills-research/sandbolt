@@ -110,8 +110,9 @@ impl<'p, 'h> Compiler<'p, 'h> {
 
 /// Checks a pattern for the errors the specification reports early. It
 /// builds no code and no character sets, so it passes a pattern that
-/// compiling refuses for a limit of this engine's: counted repeats nested
-/// past 255, a class of 65,535 ranges or more, or code past the size limit.
+/// compiling refuses for a limit of this engine's, such as counted repeats
+/// nested past 255, a class of 65,535 ranges or more, or code past the size
+/// limit.
 pub(crate) fn check(pattern: &[u8], flags: RegExpFlags, host: &mut dyn RegExpHost) -> Result<()> {
     let mut c = Compiler::new(pattern, flags, host, true);
     c.parse_all()?;
