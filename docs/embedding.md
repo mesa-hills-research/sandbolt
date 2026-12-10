@@ -77,12 +77,19 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
+## Hash seeds
+
+An object with many properties finds them through a hash table, which hashes the keys under a seed, so a script that doesn't know the seed can't choose keys that all collide and make each new key search all the others. Each engine has its own. On native targets the engine draws it from the operating system, so a host needs to do nothing. `EngineBuilder::hash_seed` sets it, to replay a run with the same table layouts, and `Engine::hash_seed` reads it. Keep it from scripts as you would a `Math.random` seed. The seed doesn't change the order in which properties or entries iterate.
+
+`random_seed` never seeds hashing, since tests often fix it and `Math.random`'s numbers reveal it.
+
 ## WebAssembly
 
 On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:
 
 - `Atomics.wait` throws a TypeError, since no other thread could wake it.
 - `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
+- The engine draws its hash seed once from the generator the builder gives `random`, as it starts, before any script runs. With neither `hash_seed` nor `random` set, the seed is the same in every process, and a script can predict the hashes and choose keys that collide. A host that runs untrusted scripts here sets one of them.
 - Date uses UTC unless the builder sets `time_zone`.
 - A panic aborts, so a panic in a host callback traps the instance instead of stopping the script.
 - There is no helper-thread fallback, so source that nests deeper than `native_stack_limit` allows gets a RangeError. With debug assertions on, the limit defaults to 576 KiB, since wasm frames also take the stack of the JavaScript engine running the module.
