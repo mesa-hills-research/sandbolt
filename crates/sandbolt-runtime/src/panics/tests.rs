@@ -1257,12 +1257,20 @@ fn sandbolts_own_conversions_are_engine_code() {
     let called = engine.eval::<f64>("length('abc')");
     assert_eq!(called, Err(internal(PanicPoint::Conversion)));
 
-    // Engine::call's argument pack.
+    // Engine::call's argument pack, which faults before the callee runs.
     let mut engine = Engine::new().unwrap();
-    engine.run("function id(x) { return x }").unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    engine
+        .define_function("tick", move || {
+            counter.fetch_add(1, Relaxed);
+        })
+        .unwrap();
+    engine.run("function count(x) { tick() }").unwrap();
     panic_at(Some(PanicPoint::Conversion));
-    let called = engine.call::<String>("id", ("abc",));
+    let called = engine.call::<()>("count", ("abc".to_string(),));
     assert_eq!(called, Err(internal(PanicPoint::Conversion)));
+    assert_eq!(calls.load(Relaxed), 0);
 }
 
 /// A host's type whose conversion throws.

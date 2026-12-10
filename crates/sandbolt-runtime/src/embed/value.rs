@@ -540,6 +540,8 @@ impl<'s> IntoJs<'s> for String {
     }
 
     fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::Conversion);
         scope.new_string(&self)
     }
 }
