@@ -945,9 +945,11 @@ impl<'s> ExecCtx<'_, 's> {
         let none = &mut None::<NoData>;
         let constructor =
             self.host_function(name, length, Some(prototype), none, callback, owned, false)?;
+        // The prototype may be a proxy whose trap sees the constructor, so
+        // the callback is in place before anything outside can reach it.
+        self.install_callback(constructor, callback);
         let key = Atom::get("constructor");
         self.define_with(prototype, key, constructor)?;
-        self.install_callback(constructor, callback);
         Ok(constructor)
     }
 

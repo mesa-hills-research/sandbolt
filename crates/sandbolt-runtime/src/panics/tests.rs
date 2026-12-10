@@ -1138,6 +1138,30 @@ fn each_host_value_an_engine_drops_has_a_catch_of_its_own() {
 }
 
 #[test]
+fn a_constructor_a_proxy_prototype_sees_is_already_whole() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run(
+            "globalThis.proto = new Proxy({}, { defineProperty(target, key, desc) { \
+             globalThis.seen = desc.value; return Reflect.defineProperty(target, key, desc); } })",
+        )
+        .unwrap();
+    engine
+        .scope(|scope| {
+            let global = scope.global()?;
+            let prototype = scope.get(global, "proto")?;
+            scope.new_constructor("Made", 0, prototype, |scope, _| scope.new_object())?;
+            Ok(())
+        })
+        .unwrap();
+    // The trap saw the constructor, and calling it runs the host's closure.
+    assert_eq!(
+        engine.eval_to_string("typeof new seen()").unwrap(),
+        "object"
+    );
+}
+
+#[test]
 fn a_fault_as_an_engine_finds_the_host_values_leaves_it_undropped() {
     let (data, drops, _) = observer();
     let mut engine = Engine::new().unwrap();
@@ -1146,4 +1170,33 @@ fn a_fault_as_an_engine_finds_the_host_values_leaves_it_undropped() {
     drop(engine);
     // The engine leaked with its state, rather than drop it unguarded.
     assert_eq!(drops.load(Relaxed), 0);
+}
+
+#[test]
+fn a_constructor_a_proxy_kept_and_declined_keeps_its_closure() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run(
+            "globalThis.proto = new Proxy({}, { defineProperty(target, key, desc) { \
+             globalThis.observed = desc.value; return false; } })",
+        )
+        .unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let held = Dropped(drops.clone());
+    let made = engine.scope(|scope| {
+        let global = scope.global()?;
+        let prototype = scope.get(global, "proto")?;
+        let made = scope.new_constructor("Made", 0, prototype, move |scope, _| {
+            let _held = &held;
+            scope.new_object()
+        });
+        Ok(made.is_err())
+    });
+    assert_eq!(made, Ok(true));
+    // The function the trap kept is whole, and its closure is alive.
+    assert_eq!(drops.load(Relaxed), 0);
+    assert_eq!(
+        engine.eval_to_string("typeof new observed()").unwrap(),
+        "object"
+    );
 }
