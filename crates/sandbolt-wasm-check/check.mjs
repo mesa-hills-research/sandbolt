@@ -39,6 +39,8 @@ function instance(start = START) {
     clock,
     output,
     start: (seed = 1n) => ok(wasm.start(seed, 1), "start"),
+    startHashed: (how, seed = 0n) => ok(wasm.start_hashed(how, seed), "start_hashed"),
+    hashSeed: () => BigInt.asUintN(64, wasm.hash_seed()),
     run: (source) => {
       const bytes = encoder.encode(source);
       const at = wasm.input(bytes.length);
@@ -133,6 +135,37 @@ check("Math.random repeats from a seed", () => {
   assert.equal(draw(42n), first);
   assert.notEqual(draw(43n), first);
   for (const n of first.split(",").map(Number)) assert.ok(n >= 0 && n < 1, first);
+});
+
+check("the hash seed comes from the host's generator, drawn once as the engine starts", () => {
+  const drawn = (seed) => {
+    const { startHashed, hashSeed, run } = instance();
+    assert.equal(startHashed(2, seed), "1");
+    assert.equal(hashSeed(), seed);
+    assert.equal(run("new Map([['a', 1], ['b', 2]]).get('b')"), "2");
+    return run("Math.random()");
+  };
+  assert.notEqual(drawn(0x1234n), drawn(0x5678n));
+});
+
+check("a hash seed the host sets wins over its generator", () => {
+  const { startHashed, hashSeed, run } = instance();
+  assert.equal(startHashed(1, 0xfeedn), "0");
+  assert.equal(hashSeed(), 0xfeedn);
+  assert.equal(run("Object.keys({ b: 1, a: 2, 1: 3 }).join()"), "1,b,a");
+});
+
+check("without a hash seed or a generator the hash seed is fixed", () => {
+  const fixed = (start) => {
+    const { hashSeed, ...engine } = instance();
+    start(engine);
+    return hashSeed();
+  };
+  const neither = fixed(({ startHashed }) => startHashed(0));
+  assert.equal(fixed(({ startHashed }) => startHashed(0)), neither);
+  // A Math.random seed never seeds hashing.
+  assert.equal(fixed(({ start }) => start(42n)), neither);
+  assert.equal(fixed(({ start }) => start(43n)), neither);
 });
 
 check("a deadline on the host's clock ends a loop", () => {

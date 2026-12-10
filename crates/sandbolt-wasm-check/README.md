@@ -1,6 +1,6 @@
 # sandbolt-wasm-check
 
-Runs Sandbolt on wasm32-unknown-unknown under node, the way a page or a node script embeds it without wasm-bindgen. The host supplies the clock through two imports, `host.wall_ms` and `host.monotonic_ms`, and `check.mjs` runs scripts that read Date, Temporal, `performance`, `Atomics` timeouts, `Math.random` and, with Intl, `Intl.DateTimeFormat`.
+Runs Sandbolt on wasm32-unknown-unknown under node, the way a page or a node script embeds it without wasm-bindgen. The host supplies the clock through two imports, `host.wall_ms` and `host.monotonic_ms`, and `check.mjs` runs scripts that read Date, Temporal, `performance`, `Atomics` timeouts, `Math.random` and, with Intl, `Intl.DateTimeFormat`. It also checks where an engine's hash seed comes from without the system's randomness.
 
 Build it for the target with Intl and without, and run the checks after each build:
 
