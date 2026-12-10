@@ -467,11 +467,22 @@ impl JsEngine {
         finish: impl FnOnce(&mut ExecCtx<'_, '_>, Value) -> JsResult<T>,
     ) -> Result<T, EvalFailure> {
         self.begin_eval()?;
-        let mut parse = parse_options(&self.runtime, &options);
+        let (image, source) = self.compile_within_cap(source, &options)?;
+        self.run_image(&image, &source, finish)
+    }
+
+    /// Compiles `source` as `options` say, within the room the heap cap
+    /// leaves, after a collection if it needs more.
+    fn compile_within_cap(
+        &mut self,
+        source: &str,
+        options: &EvalOptions,
+    ) -> Result<(ProgramImage, SourceText), EvalFailure> {
+        let mut parse = parse_options(&self.runtime, options);
         if source.len() > parse.max_bytes {
             // Collect, as an allocation would, before the source fails to fit.
             self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, &options);
+            parse = parse_options(&self.runtime, options);
         }
         if source.len() > parse.max_bytes {
             self.runtime.vm.count_oom();
@@ -486,14 +497,14 @@ impl JsEngine {
         let mut compiled = sandbolt_compiler::compile_source(&source, parse);
         if matches!(compiled, Err(CompileError::OutOfMemory)) {
             self.collect_before_compile()?;
-            parse = parse_options(&self.runtime, &options);
+            parse = parse_options(&self.runtime, options);
             compiled = sandbolt_compiler::compile_source(&source, parse);
             if matches!(compiled, Err(CompileError::OutOfMemory)) {
                 self.runtime.vm.count_oom();
             }
         }
         let image = compiled.map_err(|error| compile_failure(&source, error))?;
-        self.run_image(&image, &source, finish)
+        Ok((image, source))
     }
 
     /// Collects to make room for a compile, unless the poll at the

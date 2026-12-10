@@ -27,16 +27,16 @@ fn already_loaded(name: &str) -> EngineError {
 fn a_second_module_under_a_name_fails_and_runs_nothing() {
     let mut engine = Engine::new().unwrap();
     engine
-        .eval_module::<()>(
+        .eval_module(
             "plugin.js",
             "globalThis.version = 1; export const version = 1;",
         )
         .unwrap();
-    let reload = engine.eval_module::<()>("plugin.js", "globalThis.version = 2;");
+    let reload = engine.eval_module("plugin.js", "globalThis.version = 2;");
     assert_eq!(reload, Err(already_loaded("plugin.js")));
     assert_eq!(read(&mut engine, "version"), "1");
 
-    let broken = engine.eval_module::<()>("plugin.js", "export const = ;");
+    let broken = engine.eval_module("plugin.js", "export const = ;");
     assert_eq!(broken, Err(already_loaded("plugin.js")));
 
     let mut read_called = false;
@@ -53,10 +53,10 @@ fn a_second_module_under_a_name_fails_and_runs_nothing() {
 fn imports_of_a_held_name_keep_giving_the_first_module() {
     let mut engine = Engine::new().unwrap();
     engine
-        .eval_module::<()>("plugin.js", "export const version = 1;")
+        .eval_module("plugin.js", "export const version = 1;")
         .unwrap();
     engine
-        .eval_module::<()>("plugin.js", "export const version = 2;")
+        .eval_module("plugin.js", "export const version = 2;")
         .unwrap_err();
     let version = engine.eval_module_with(
         "main.js",
@@ -69,12 +69,12 @@ fn imports_of_a_held_name_keep_giving_the_first_module() {
 #[test]
 fn a_module_that_threw_keeps_its_name() {
     let mut engine = Engine::new().unwrap();
-    let broken = engine.eval_module::<()>("job.js", "throw new Error('typo');");
+    let broken = engine.eval_module("job.js", "throw new Error('typo');");
     assert!(
         matches!(broken, Err(EngineError::Thrown(ref exception)) if exception.message == "typo"),
         "{broken:?}"
     );
-    let fixed = engine.eval_module::<()>("job.js", "globalThis.done = true;");
+    let fixed = engine.eval_module("job.js", "globalThis.done = true;");
     assert_eq!(fixed, Err(already_loaded("job.js")));
     assert_eq!(read(&mut engine, "typeof done"), "undefined");
 }
@@ -82,15 +82,15 @@ fn a_module_that_threw_keeps_its_name() {
 #[test]
 fn a_module_that_failed_to_link_frees_its_name() {
     let mut engine = Engine::new().unwrap();
-    let missing = engine.eval_module::<()>("main.js", "import 'nowhere';");
+    let missing = engine.eval_module("main.js", "import 'nowhere';");
     assert!(
         matches!(missing, Err(EngineError::Thrown(_))),
         "{missing:?}"
     );
-    let syntax = engine.eval_module::<()>("main.js", "export const = 1;");
+    let syntax = engine.eval_module("main.js", "export const = 1;");
     assert!(matches!(syntax, Err(EngineError::Thrown(_))), "{syntax:?}");
     engine
-        .eval_module::<()>("main.js", "globalThis.ran = true;")
+        .eval_module("main.js", "globalThis.ran = true;")
         .unwrap();
     assert_eq!(read(&mut engine, "ran"), "true");
 }
@@ -98,10 +98,8 @@ fn a_module_that_failed_to_link_frees_its_name() {
 #[test]
 fn a_host_module_cannot_take_a_loaded_name() {
     let mut engine = Engine::builder().module_loader(files).build().unwrap();
-    engine
-        .eval_module::<()>("main.js", "import 'lib.js';")
-        .unwrap();
-    let host = engine.eval_module::<()>("lib.js", "globalThis.lib = 'from the host';");
+    engine.eval_module("main.js", "import 'lib.js';").unwrap();
+    let host = engine.eval_module("lib.js", "globalThis.lib = 'from the host';");
     assert_eq!(host, Err(already_loaded("lib.js")));
     assert_eq!(read(&mut engine, "lib"), "from the loader");
 }
@@ -116,7 +114,7 @@ fn a_module_finishes_its_top_level_await_before_it_returns() {
     assert_eq!(early, Ok(1));
     assert_eq!(read(&mut engine, "late"), "5");
 
-    let failed = engine.eval_module::<()>("rejects.js", "await Promise.reject(new Error('tla'));");
+    let failed = engine.eval_module("rejects.js", "await Promise.reject(new Error('tla'));");
     assert!(
         matches!(failed, Err(EngineError::Thrown(ref exception)) if exception.message == "tla"),
         "{failed:?}"
@@ -169,7 +167,7 @@ fn a_cycle_that_fails_to_link_drops_every_module_it_loaded() {
         .build()
         .unwrap();
     let source = "import { a } from 'a'; export const b = 2; export const sum = a + b;";
-    let first = engine.eval_module::<()>("main.js", source);
+    let first = engine.eval_module("main.js", source);
     assert!(matches!(first, Err(EngineError::Thrown(_))), "{first:?}");
     let sum = engine.eval_module_with("main.js", source, |scope, exports| {
         scope.get::<u32>(exports, "sum")

@@ -20,7 +20,7 @@ pub use clock::SystemClock;
 pub use clock::{Clock, FixedClock};
 pub use engine::{Engine, EngineBuilder, EvalOptions};
 pub(crate) use module::{Build, Content};
-pub use module::{ModuleExports, ModuleLoader, ModuleSource};
+pub use module::{Module, ModuleExports, ModuleLoader, ModuleSource};
 pub use promise::{PromiseFuture, PromiseResolver, PromiseState};
 pub(crate) use promise::{Settlements, SharedSettlements, apply_settlements, has_pending, wake};
 pub use property::{IntoKey, PropertyDescriptor};

@@ -181,8 +181,9 @@ impl Engine {
     }
 
     /// Replaces the loader that [`EngineBuilder::module_loader`] set. The
-    /// modules the engine already holds stay as they are, and only names it
-    /// doesn't hold yet go to the new loader.
+    /// modules the engine already holds stay as they are. The new loader
+    /// names each import from then on, and loads only names the engine
+    /// doesn't hold.
     pub fn set_module_loader(&mut self, loader: impl ModuleLoader) {
         self.0.set_module_loader(Arc::new(loader));
     }

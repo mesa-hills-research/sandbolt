@@ -159,7 +159,7 @@ fn main() -> Result<(), EngineError> {
     })?;
     assert_eq!(rate, 0.2);
 
-    let again = engine.eval_module::<()>("rates.js", "export const rate = 0.3;");
+    let again = engine.eval_module("rates.js", "export const rate = 0.3;");
     assert!(matches!(again, Err(EngineError::Failed(_))));
     Ok(())
 }

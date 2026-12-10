@@ -61,7 +61,7 @@ fn promise_reject_fails_the_call_and_replaces_its_value() {
 #[test]
 fn a_failed_top_level_await_fails_its_module_once() {
     let mut engine = Engine::new().unwrap();
-    let module = engine.eval_module::<()>("tla.js", "await Promise.reject(new Error('tla'));");
+    let module = engine.eval_module("tla.js", "await Promise.reject(new Error('tla'));");
     assert_thrown(module, "Error: tla");
     engine.run_jobs().unwrap();
 }

@@ -3,11 +3,15 @@
 
 use std::sync::Arc;
 
+use sandbolt_bytecode::ProgramImage;
+use sandbolt_syntax::SourceText;
+
+use crate::api;
 use crate::atom::PropKey;
 use crate::ledger::TrackedVec;
 use crate::root::Handle;
 
-use super::value::{FromJs, IntoJs};
+use super::value::IntoJs;
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 /// Names and supplies the modules that scripts and modules import. Give it
@@ -313,22 +317,78 @@ impl<'s> ModuleExports<'s> {
     }
 }
 
+/// A module compiled once, for any number of engines on any threads to
+/// evaluate. Cloning it is cheap, and it can't change once made.
+///
+/// Its name is fixed as it compiles, since the name is the module's
+/// identity in an engine and the referrer of its imports. Compiling needs
+/// no engine, and each engine that evaluates the module loads it into its
+/// own heap, which counts toward that engine's cap. An engine that already
+/// holds the name refuses it, as [`Engine::eval_module`] refuses source.
+///
+/// ```
+/// use sandbolt_runtime::embed::{EngineError, Module};
+///
+/// let rules = Module::compile("rules.js", "export const fee = (n) => n * 0.02;").unwrap();
+/// assert_eq!(rules.name(), "rules.js");
+///
+/// let error = Module::compile("broken.js", "export const = 1;").unwrap_err();
+/// let EngineError::Thrown(exception) = error else { unreachable!() };
+/// assert_eq!(exception.name, "SyntaxError");
+/// ```
+#[derive(Clone)]
+pub struct Module(Arc<Compiled>);
+
+struct Compiled {
+    image: ProgramImage,
+    source: SourceText,
+}
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Module>();
+};
+
+impl Module {
+    /// Compiles `source` as the module `name`. A syntax error is the
+    /// [`EngineError::Thrown`] that [`Engine::eval_module`] would give for
+    /// it.
+    pub fn compile(name: &str, source: &str) -> Result<Self, EngineError> {
+        let options = api::EvalOptions {
+            filename: name.to_owned(),
+            module: true,
+            ..api::EvalOptions::default()
+        };
+        let (image, source) = api::compile_script(source, &options)?;
+        Ok(Self(Arc::new(Compiled { image, source })))
+    }
+
+    /// The name it was compiled with.
+    pub fn name(&self) -> &str {
+        &self.0.source.filename
+    }
+}
+
+impl std::fmt::Debug for Module {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Module")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Engine {
-    /// Runs `source` as the module `name` and reads the namespace object that
-    /// holds its exports as `T`. See [`Self::eval_module_with`].
+    /// Runs `source` as the module `name`, as [`Self::eval_module_with`]
+    /// does, without reading its exports.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
     ///
     /// let mut engine = Engine::new().unwrap();
-    /// engine.eval_module::<()>("setup.js", "globalThis.ready = true").unwrap();
+    /// engine.eval_module("setup.js", "globalThis.ready = true").unwrap();
     /// ```
-    pub fn eval_module<T: for<'s> FromJs<'s>>(
-        &mut self,
-        name: &str,
-        source: &str,
-    ) -> Result<T, EngineError> {
-        self.eval_module_with(name, source, |scope, exports| scope.from_js(exports))
+    pub fn eval_module(&mut self, name: &str, source: &str) -> Result<(), EngineError> {
+        self.eval_module_with(name, source, |_, _| Ok(()))
     }
 
     /// Runs `source` as the module `name`, waits for its top-level await to
@@ -338,10 +398,12 @@ impl Engine {
     /// The name is the module's identity in the engine, so other modules
     /// and `import()` reach the same module by it. A name the engine already
     /// holds, for a module the host ran or one an import loaded, gives
-    /// [`EngineError::Failed`] and runs nothing. A module that fails to
-    /// parse or link isn't kept, nor are the modules that attempt loaded, so
-    /// its name can be used again. One that threw is kept with its error, as
-    /// JavaScript keeps it for every later import.
+    /// [`EngineError::Failed`] and runs nothing, whatever the source holds.
+    /// A module that fails to parse or link isn't kept, nor are the modules
+    /// that attempt loaded, so its name can be used again. One that threw
+    /// is kept with its error, as JavaScript keeps it for every later
+    /// import. The source compiles within the heap cap, and otherwise the
+    /// module runs as a compiled [`Module`] does.
     ///
     /// While a top-level await waits, the engine runs jobs and applies
     /// settlements, and waits for a [`PromiseResolver`] that another thread
@@ -361,7 +423,7 @@ impl Engine {
     /// });
     /// assert_eq!(answer, Ok(42.0));
     ///
-    /// let again = engine.eval_module::<()>("main.js", "export const answer = 0");
+    /// let again = engine.eval_module("main.js", "export const answer = 0");
     /// assert!(matches!(again, Err(EngineError::Failed(_))));
     /// ```
     pub fn eval_module_with<R>(
@@ -370,7 +432,20 @@ impl Engine {
         source: &str,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let (pending, exports) = self.0.start_module(name, source)?;
+        let (image, source) = self.0.compile_module(name, source)?;
+        let module = Module(Arc::new(Compiled { image, source }));
+        self.eval_compiled_module_with(&module, read)
+    }
+
+    /// Evaluates a compiled module as [`Self::eval_module_with`] evaluates
+    /// source: it waits for the module's top-level await and passes its
+    /// namespace to `read`.
+    pub(crate) fn eval_compiled_module_with<R>(
+        &mut self,
+        module: &Module,
+        read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
+    ) -> Result<R, EngineError> {
+        let (pending, exports) = self.0.start_module(&module.0.image, &module.0.source)?;
         if let Some(pending) = pending {
             self.await_promise::<()>(pending).block()?;
         }

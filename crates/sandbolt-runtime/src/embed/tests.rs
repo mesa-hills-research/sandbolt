@@ -1476,7 +1476,7 @@ fn module_engine(loader: std::sync::Arc<HostModules>) -> Engine {
 }
 
 fn run_module(engine: &mut Engine, name: &str, source: &str) -> Result<(), EngineError> {
-    engine.eval_module::<()>(name, source)?;
+    engine.eval_module(name, source)?;
     engine.run_jobs()
 }
 
@@ -1665,6 +1665,43 @@ fn a_compiled_script_reports_errors_as_eval_does() {
         if exception.to_string().starts_with("ReferenceError")),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_compiled_module_runs_in_many_engines_once_each() {
+    let source = "import { build } from 'host:values'; export const built = build;";
+    let module = Module::compile("main.js", source).unwrap();
+    assert_eq!(module.name(), "main.js");
+    let loader = std::sync::Arc::new(HostModules::new());
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let (module, loader) = (module.clone(), loader.clone());
+            std::thread::spawn(move || {
+                let mut engine = module_engine(loader);
+                engine.eval_compiled_module_with(&module, |scope, exports| {
+                    scope.get::<u32>(exports, "built")
+                })
+            })
+        })
+        .collect();
+    let mut builds: Vec<u32> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap().unwrap())
+        .collect();
+    builds.sort_unstable();
+    assert_eq!(builds, [1, 2]);
+
+    let mut engine = module_engine(loader);
+    engine
+        .eval_compiled_module_with(&module, |_, _| Ok(()))
+        .unwrap();
+    let again = engine.eval_compiled_module_with(&module, |_, _| Ok(()));
+    assert!(
+        matches!(again, Err(EngineError::Failed(ref why)) if why.ends_with("is already loaded")),
+        "{again:?}"
+    );
+    let source = engine.eval_module("main.js", "export const other = 1;");
+    assert!(matches!(source, Err(EngineError::Failed(_))), "{source:?}");
 }
 
 #[test]

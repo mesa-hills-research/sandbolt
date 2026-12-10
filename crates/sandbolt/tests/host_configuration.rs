@@ -78,14 +78,14 @@ fn a_loader_can_supply_a_source_only_module() {
 
     let mut engine = Engine::builder().module_loader(Loader).build().unwrap();
     engine
-        .eval_module::<()>(
+        .eval_module(
             "main.js",
             "import source rules from 'example:rules';\n\
              globalThis.source = Object.prototype.toString.call(rules);",
         )
         .unwrap();
     assert_eq!(read(&mut engine, "source"), "[object Rules]");
-    let run = engine.eval_module::<()>("run.js", "import 'example:rules';");
+    let run = engine.eval_module("run.js", "import 'example:rules';");
     assert!(
         matches!(run, Err(EngineError::Thrown(ref exception))
             if exception.to_string() == "TypeError: module has no evaluation phase"),

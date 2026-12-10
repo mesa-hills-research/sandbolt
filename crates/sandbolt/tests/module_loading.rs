@@ -105,8 +105,8 @@ fn a_host_module_cannot_take_a_name_held_under_a_type() {
         .build()
         .unwrap();
     let source = "import data from 'config' with { type: 'json' }; export const from = data.from;";
-    engine.eval_module::<()>("main.js", source).unwrap();
-    let host = engine.eval_module::<()>("config", "export default 'host';");
+    engine.eval_module("main.js", source).unwrap();
+    let host = engine.eval_module("config", "export default 'host';");
     assert_eq!(
         host,
         Err(EngineError::Failed(
@@ -122,7 +122,7 @@ fn a_typed_import_of_code_throws_without_running_it() {
         .build()
         .unwrap();
     let source = "import data from 'script' with { type: 'json' };";
-    let error = engine.eval_module::<()>("main.js", source).unwrap_err();
+    let error = engine.eval_module("main.js", source).unwrap_err();
     let EngineError::Thrown(exception) = error else {
         panic!("{error:?}")
     };
@@ -151,7 +151,7 @@ fn a_closure_is_a_loader_with_the_default_names() {
         |scope, exports| scope.get::<f64>(exports, "total"),
     );
     assert_eq!(total, Ok(42.0));
-    let missing = engine.eval_module::<()>("other.js", "import './shop';");
+    let missing = engine.eval_module("other.js", "import './shop';");
     let Err(EngineError::Thrown(exception)) = missing else {
         panic!("{missing:?}")
     };

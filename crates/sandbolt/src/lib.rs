@@ -236,8 +236,8 @@ pub use sandbolt_runtime::embed::SystemClock;
 pub use sandbolt_runtime::embed::{
     Args, Clock, CompiledScript, Engine, EngineBuilder, EngineError, EvalOptions, Exception,
     FixedClock, Frame, FromJs, Handle, HeapCharge, HeapChargeError, HostCall, HostCallback,
-    HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, ModuleExports,
-    ModuleLoader, ModuleSource, Persistent, PrintCallback, PromiseFuture, PromiseResolver,
-    PromiseState, PropertyDescriptor, Scope, Stored, TimeZoneError, Tracer, TypedArrayElement,
-    TypedArrayKind, ValueType,
+    HostData, InterruptHandle, InterruptHandler, IntoJs, IntoKey, JsError, JsResult, Module,
+    ModuleExports, ModuleLoader, ModuleSource, Persistent, PrintCallback, PromiseFuture,
+    PromiseResolver, PromiseState, PropertyDescriptor, Scope, Stored, TimeZoneError, Tracer,
+    TypedArrayElement, TypedArrayKind, ValueType,
 };
