@@ -1040,6 +1040,7 @@ fn typed_array_loops_poll_in_proportion_to_their_work() {
         ("new Float32Array(u8)", 40),
         ("new Float32Array(n).set(u8)", 40),
         ("u8.join()", 40),
+        ("u8.subarray(0, 1000).join('x'.repeat(5000))", 40),
         ("f64.fill(1)", 5),
         ("f64.reverse()", 5),
         ("f64.toReversed()", 5),

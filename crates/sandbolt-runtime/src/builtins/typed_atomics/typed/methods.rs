@@ -461,7 +461,8 @@ fn append_units(
     for c in ctx.heap().string_units(str) {
         to.push_reserved(c);
     }
-    Ok(())
+    // A separator as long as the heap allows is copied once per element.
+    tick_bytes(ctx, len * size_of::<u16>())
 }
 
 /// Makes room for `additional` more units of a string that can't pass
