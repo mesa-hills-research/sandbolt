@@ -18,6 +18,11 @@ libfuzzer-sys = "=0.4.13"
 sandbolt = { path = "../../sandbolt" }
 sandbolt-fuzz = { path = ".." }
 
+[features]
+# Builds the engine to collect garbage at every allocation point, to find
+# values a collection frees while something still uses them.
+gc_stress = ["sandbolt-fuzz/gc_stress"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(sandbolt_fuzz_planted)"] }
 
@@ -30,6 +35,10 @@ debug-assertions = true
 overflow-checks = true
 incremental = false
 codegen-units = 16
+
+# The same with the gc_stress feature, so both builds can stand side by side.
+[profile.fuzz-gc]
+inherits = "fuzz"
 
 [[bin]]
 name = "js_ast"

@@ -109,6 +109,7 @@ name = "sandbolt-fuzz"
 version = "0.2.0"
 dependencies = [
  "sandbolt",
+ "sandbolt-runtime",
 ]
 
 [[package]]
