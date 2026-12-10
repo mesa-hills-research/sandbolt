@@ -317,7 +317,13 @@ fn function_constructor<'s>(
     // The frame and the commas between parameters are ASCII.
     let ascii = frame_len + parameter_count.saturating_sub(1);
     let mut parse = parse_options(ctx.runtime, &EvalOptions::default());
-    exec::eval::check_source_size(ctx, &texts, ascii, 0, &mut parse)?;
+    // The frame's own lines take their place in the line table too.
+    let frame_lines = frame
+        .iter()
+        .map(|text| text.matches('\n').count())
+        .sum::<usize>();
+    let other = frame_lines * size_of::<u32>();
+    exec::eval::check_source_size(ctx, &texts, ascii, other, &mut parse)?;
     let (mut text, _charge) = ctx.charged_units(units)?;
     parse.max_bytes = ctx.heap_room();
     text.extend(frame[0].encode_utf16());

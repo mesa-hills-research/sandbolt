@@ -1,4 +1,3 @@
-use std::collections::TryReserveError;
 use std::convert::Infallible;
 
 use crate::{ParseError, ParseErrorKind};
@@ -28,7 +27,7 @@ pub struct SourceText {
 impl SourceText {
     pub fn from_utf8(filename: impl Into<String>, src: &str) -> Self {
         let bytes = src.as_bytes().to_vec();
-        let mut line_starts = Vec::new();
+        let mut line_starts = Vec::with_capacity(count_lines(&bytes));
         let scanned: Result<(), Infallible> = scan_lines(&bytes, |start| {
             line_starts.push(start);
             Ok(())
@@ -71,14 +70,14 @@ impl SourceText {
             push_encoded(&mut bytes, u32::from(unit));
         }
         let mut line_starts = Vec::new();
-        let scanned: Result<(), TryReserveError> = scan_lines(&bytes, |start| {
-            line_starts.try_reserve(1)?;
+        if line_starts.try_reserve_exact(count_lines(&bytes)).is_err() {
+            return Err(out_of_memory(&filename));
+        }
+        let scanned: Result<(), Infallible> = scan_lines(&bytes, |start| {
             line_starts.push(start);
             Ok(())
         });
-        if scanned.is_err() {
-            return Err(out_of_memory(&filename));
-        }
+        let Ok(()) = scanned;
         Ok(Self {
             filename,
             units,
@@ -91,12 +90,12 @@ impl SourceText {
         self.bytes.as_slice()
     }
 
-    /// The bytes of the encoded text and its line table, which a parse and
+    /// The bytes the encoded text and its line table hold, which a parse and
     /// a compile count against their budget.
     pub fn budget_bytes(&self) -> usize {
         self.bytes
-            .len()
-            .saturating_add(self.line_starts.len().saturating_mul(size_of::<u32>()))
+            .capacity()
+            .saturating_add(self.line_starts.capacity().saturating_mul(size_of::<u32>()))
     }
 
     /// Exact bytes, including line endings and encoded lone surrogates.
@@ -128,6 +127,17 @@ impl SourceText {
             byte_offset.saturating_sub(self.line_starts[idx]) + 1,
         )
     }
+}
+
+/// The lines of `bytes`, as [`scan_lines`] finds them.
+fn count_lines(bytes: &[u8]) -> usize {
+    let mut lines = 0;
+    let scanned: Result<(), Infallible> = scan_lines(bytes, |_| {
+        lines += 1;
+        Ok(())
+    });
+    let Ok(()) = scanned;
+    lines
 }
 
 /// Passes `push` the byte offset of each line's start, the first included.

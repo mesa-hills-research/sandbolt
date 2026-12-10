@@ -866,6 +866,10 @@ fn bytes_budget() {
         parse(&source, options).unwrap_err().kind,
         ParseErrorKind::OutOfMemory
     );
+    // The table holds exactly its lines, from UTF-16 too.
+    let source = SourceText::from_utf16("example.js", vec![10; 33]).unwrap();
+    assert_eq!(source.line_starts.capacity(), 34);
+    assert_eq!(source.budget_bytes(), 33 + 34 * 4);
 }
 
 #[test]

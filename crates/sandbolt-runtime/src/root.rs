@@ -968,6 +968,32 @@ impl<'s> ExecCtx<'_, 's> {
         Ok(bytes)
     }
 
+    /// The units of string `id` that may end a line of source text, at
+    /// most what its line table holds less its first line. Counting polls
+    /// for a stop.
+    pub(crate) fn line_breaks(&mut self, id: StrId) -> JsResult<usize> {
+        let runtime = &mut *self.runtime;
+        let mut breaks = 0usize;
+        for_each_run(
+            &runtime.heap.strings,
+            &mut runtime.vm.interrupts,
+            id,
+            |run| {
+                breaks += match run {
+                    Chunk::Latin1(bytes) => {
+                        bytes.iter().filter(|&&b| b == b'\n' || b == b'\r').count()
+                    }
+                    Chunk::Utf16(units) => units
+                        .iter()
+                        .filter(|&&u| matches!(u, 0x0a | 0x0d | 0x2028 | 0x2029))
+                        .count(),
+                };
+            },
+        )
+        .map_err(|error| self.throw_alloc_error(error))?;
+        Ok(breaks)
+    }
+
     /// Appends string `id` to `out` as UTF-8, with U+FFFD for each lone
     /// surrogate, and polls for a stop as it copies. `out` has room for
     /// [`Self::utf8_len_bound`] more bytes.

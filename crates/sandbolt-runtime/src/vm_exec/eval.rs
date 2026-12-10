@@ -57,9 +57,10 @@ pub(crate) fn compile_indirect(
 /// Fails with the out-of-memory error, before any of it is copied, a source
 /// made of the strings `parts` and `ascii` more ASCII units that doesn't fit
 /// the parse budget, as a host's source text past its budget fails. Its
-/// parsed text takes 1 to 3 bytes a unit, its UTF-16 copy 2 more, and
-/// `other` bytes go beside them. Most sources too long fail on their length
-/// alone, unread. A collection runs before either check fails.
+/// parsed text takes 1 to 3 bytes a unit, its UTF-16 copy 2 more, its line
+/// table 4 a line, and `other` bytes go beside them. Most sources too long
+/// fail on their length alone, unread. A collection runs before either
+/// check fails.
 pub(crate) fn check_source_size(
     ctx: &mut ExecCtx<'_, '_>,
     parts: &[StrId],
@@ -74,12 +75,16 @@ pub(crate) fn check_source_size(
     crate::api::within_budget(ctx, parse, |_, parse| {
         Ok((least <= parse.max_bytes).then_some(()))
     })?;
+    // The line table takes four bytes a line.
     let mut bytes = units
         .saturating_mul(2)
         .saturating_add(ascii)
-        .saturating_add(other);
+        .saturating_add(other)
+        .saturating_add(size_of::<u32>());
     for &id in parts {
         bytes = bytes.saturating_add(ctx.utf8_len_bound(id)?);
+        let lines = ctx.line_breaks(id)?.saturating_mul(size_of::<u32>());
+        bytes = bytes.saturating_add(lines);
     }
     crate::api::within_budget(ctx, parse, |_, parse| {
         Ok((bytes <= parse.max_bytes).then_some(()))

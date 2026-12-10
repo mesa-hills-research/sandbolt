@@ -1560,6 +1560,42 @@ fn dynamic_sources_too_wide_to_fit_fail_before_they_are_copied() {
     }
 }
 
+/// eval and the Function constructor count a source's line table before
+/// they copy it, so a source of many lines that fits on its text alone,
+/// but not with four bytes a line beside it, fails first.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn dynamic_sources_of_many_lines_fail_before_they_are_copied() {
+    use crate::ledger::HeapLedger;
+
+    // 4.5 million newlines leave about 27 MB free under a 32 MiB cap: room
+    // for their text and its copy, but not for the line table too.
+    let lines = 4_500_000;
+    for code in ["Function(source)", "eval(source)", "(0, eval)(source)"] {
+        let limits = EngineLimits {
+            heap_bytes: 32 << 20,
+            ..EngineLimits::default()
+        };
+        let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+        let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+        engine
+            .eval(
+                &format!("var source = '\\n'.repeat({lines});"),
+                EvalOptions::default(),
+            )
+            .unwrap();
+        engine.collect_garbage();
+        let used = ledger.used_bytes();
+        assert!(3 * lines < limits.heap_bytes - used, "{code}");
+        let result = engine.eval(code, EvalOptions::default());
+        assert!(
+            matches!(result, Err(EngineError::OutOfMemory { .. })),
+            "{code}: {result:?}"
+        );
+        assert!(ledger.peak_bytes() < used + 2 * lines, "{code}");
+    }
+}
+
 /// The copy of the source that the Function constructor or eval parses
 /// counts toward the heap cap while it lasts, and copying a long source polls
 /// for a stop.
