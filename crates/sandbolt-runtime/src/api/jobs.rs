@@ -147,19 +147,26 @@ fn run_dry(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 
 /// Passes a call's result to a Rust reader once the jobs have run, when the
 /// engine runs them itself, so the reader sees what they left. A throw the
-/// reader dropped ends with it when it returns normally.
-pub(crate) fn read_settled<R>(
+/// reader dropped ends with it when it returns normally. The reader comes
+/// from its slot and its result goes to `out`, both in the host's frame, so
+/// the engine never drops either.
+pub(crate) fn read_settled<R, F>(
     ctx: &mut ExecCtx<'_, '_>,
     value: Value,
-    read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
-) -> JsResult<R> {
+    read: &mut Option<F>,
+    out: &mut Option<R>,
+) -> JsResult<()>
+where
+    F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
+{
     let realm = ctx.realm_id();
     RootScope::new(ctx.runtime, realm).run_scope(|scope| {
         let result = scope.0.root(value)?;
         if scope.0.runtime.auto_jobs {
             drain(&mut scope.0)?;
         }
-        let read = read(scope, result);
+        let read = read.take().expect("a reader reads once");
+        let read = read(scope, result).map(|value| *out = Some(value));
         scope.end(read).map_err(|error| error.0)
     })
 }

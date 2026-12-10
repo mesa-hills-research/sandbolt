@@ -551,11 +551,14 @@ where
             this.read.is_some(),
             "a PromiseFuture polled after completion"
         );
-        let polled = this
-            .engine
-            .0
-            .poll_promise(&mut this.promise, cx.waker(), &mut this.read);
-        polled.map(|read| read.map(crate::panics::HostOwned::take))
+        // The value stays in this frame if the poll fails after reading it,
+        // so the engine never drops a host value.
+        let mut out = None;
+        let polled =
+            this.engine
+                .0
+                .poll_promise(&mut this.promise, cx.waker(), &mut this.read, &mut out);
+        polled.map(|done| done.map(|()| out.take().expect("the reader's result")))
     }
 }
 

@@ -6,7 +6,6 @@ use sandbolt_bytecode::ProgramImage;
 use sandbolt_syntax::SourceText;
 
 use crate::api;
-use crate::panics::HostOwned;
 use crate::root::Handle;
 
 use super::value::FromJs;
@@ -332,12 +331,9 @@ impl Engine {
         code: impl Code,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let read = HostOwned::new(read);
-        let read = self.read_result(code, |scope, value| {
-            let read = read.take();
-            crate::panics::host(|| read(scope, value)).map(HostOwned::new)
-        });
-        read.map(HostOwned::take)
+        self.read_result(code, |scope, value| {
+            crate::panics::host(|| read(scope, value))
+        })
     }
 
     /// Runs a script or a compiled module and passes its result to `read`,

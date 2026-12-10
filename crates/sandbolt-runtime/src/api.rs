@@ -15,7 +15,7 @@ use crate::host::HostData;
 use crate::object::ObjectFlags;
 use crate::object::{ErrorKind, ObjectData};
 use crate::ops::{convert, property};
-use crate::panics::{self, Caught, HostOwned};
+use crate::panics::{self, Caught};
 use crate::root::{ExecCtx, Handle, Persistent, RootScope};
 use crate::value::*;
 use crate::vm::exec;
@@ -88,13 +88,23 @@ trait Outcome: Sized {
     }
 }
 
+/// A value a call hands back through the gate. Only the engine's own values
+/// are, so a host's value never crosses the gate's catch. A public method
+/// keeps it in a slot in its own frame instead.
+trait EngineValue {}
+
+impl EngineValue for () {}
+impl EngineValue for String {}
+impl EngineValue for Persistent {}
+impl EngineValue for (Option<Persistent>, Persistent) {}
+
 impl Outcome for () {
     fn stopped(self, _: EngineError) {}
 
     fn failed(_: EngineError) {}
 }
 
-impl<T> Outcome for Result<T, EngineError> {
+impl<T: EngineValue> Outcome for Result<T, EngineError> {
     fn stopped(self, error: EngineError) -> Self {
         Err(error)
     }
@@ -109,7 +119,7 @@ impl<T> Outcome for Result<T, EngineError> {
     }
 }
 
-impl<T> Outcome for Result<T, EvalFailure> {
+impl<T: EngineValue> Outcome for Result<T, EvalFailure> {
     fn stopped(self, error: EngineError) -> Self {
         let phase = self.as_ref().err().map_or(EvalPhase::Runtime, |e| e.phase);
         Err(eval_failure(error, phase, None, None))
@@ -125,7 +135,7 @@ impl<T> Outcome for Result<T, EvalFailure> {
 }
 
 /// A poll of a future awaiting a promise, which runs jobs itself.
-impl<T> Outcome for Poll<Result<T, EngineError>> {
+impl<T: EngineValue> Outcome for Poll<Result<T, EngineError>> {
     fn stopped(self, error: EngineError) -> Self {
         Poll::Ready(Err(error))
     }
@@ -226,7 +236,7 @@ impl JsEngine {
     /// system clock again with `None`. The engine's time goes on from the
     /// last time it read.
     pub fn set_clock(&mut self, clock: Option<Box<dyn crate::embed::Clock>>) {
-        let clock = clock.map(HostOwned::new);
+        let clock = clock.map(panics::HostOwned::new);
         let _poisoned = self
             .runtime
             .work(|runtime| runtime.vm.interrupts.set_clock(clock));
@@ -298,7 +308,7 @@ impl JsEngine {
     ) -> Result<Self, EngineError> {
         let owner = ledger.clone();
         // The clock is the host's, and so is its drop if the engine fails.
-        let clock = clock.map(HostOwned::new);
+        let clock = clock.map(panics::HostOwned::new);
         panics::contain(|| {
             owner.with_local_counts(|| {
                 let mut runtime = Runtime::with_ledger_for_builtins(limits, ledger, clock)
@@ -473,15 +483,18 @@ impl JsEngine {
         source: &str,
         options: EvalOptions,
     ) -> Result<String, EngineError> {
+        fn display<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> ScopedResult<String> {
+            display_value(&mut scope.0, value).map_err(ScopedError)
+        }
+        let (mut read, mut out) = (Some(display), None);
         self.runtime
             .enter(|runtime| {
                 runtime.eval_source(source, options, |ctx, value| {
-                    jobs::read_settled(ctx, value, |scope, value| {
-                        display_value(&mut scope.0, value).map_err(ScopedError)
-                    })
+                    jobs::read_settled(ctx, value, &mut read, &mut out)
                 })
             })
-            .map_err(|e| e.error)
+            .map_err(|e| e.error)?;
+        Ok(out.expect("the reader's result"))
     }
 
     pub(crate) fn eval_public<R>(
@@ -490,13 +503,17 @@ impl JsEngine {
         options: EvalOptions,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
+        // The reader and its result stay in this frame, so the engine never
+        // drops a host value.
+        let (mut read, mut out) = (Some(read), None);
         self.runtime
             .enter(|runtime| {
                 runtime.eval_source(source, options, |ctx, value| {
-                    jobs::read_settled(ctx, value, read)
+                    jobs::read_settled(ctx, value, &mut read, &mut out)
                 })
             })
-            .map_err(|failure| failure.error)
+            .map_err(|failure| failure.error)?;
+        Ok(out.expect("the reader's result"))
     }
 
     /// Runs a script or module that [`compile_script`] compiled and reads
@@ -507,14 +524,16 @@ impl JsEngine {
         source: &SourceText,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
+        let (mut read, mut out) = (Some(read), None);
         self.runtime
             .enter(|runtime| {
                 runtime.begin_eval()?;
                 runtime.run_image(image, source, |ctx, value| {
-                    jobs::read_settled(ctx, value, read)
+                    jobs::read_settled(ctx, value, &mut read, &mut out)
                 })
             })
-            .map_err(|failure| failure.error)
+            .map_err(|failure| failure.error)?;
+        Ok(out.expect("the reader's result"))
     }
 
     #[cfg(any(test, feature = "internal"))]
@@ -582,7 +601,8 @@ impl JsEngine {
         promise: &mut Persistent,
         waker: &Waker,
         read: &mut Option<F>,
-    ) -> Poll<Result<HostOwned<R>, EngineError>>
+        out: &mut Option<R>,
+    ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
@@ -596,7 +616,7 @@ impl JsEngine {
             };
             // The drains leave the awaited promise's rejection to the read.
             runtime.awaited = Some(awaited);
-            let polled = runtime.poll_adopted(promise, waker, read);
+            let polled = runtime.poll_adopted(promise, waker, read, out);
             runtime.awaited = None;
             polled
         })
@@ -683,23 +703,33 @@ impl JsEngine {
         &mut self,
         run: impl for<'s> FnOnce(&mut ExecCtx<'_, 's>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
+        let (mut run, mut out) = (Some(run), None);
         self.scope_entry(|runtime, realm| {
-            runtime.with_scope(realm, |ctx| panics::host(|| run(ctx)))
-        })
+            runtime.with_scope(realm, |ctx| {
+                let run = run.take().expect("a scope runs once");
+                panics::host(|| run(ctx)).map(|value| out = Some(value))
+            })
+        })?;
+        Ok(out.expect("the scope's result"))
     }
 
     pub(crate) fn scope_public<R>(
         &mut self,
         run: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
+        // The closure and its result stay in this frame, so the engine never
+        // drops a host value.
+        let (mut run, mut out) = (Some(run), None);
         self.scope_entry(|runtime, realm| {
             RootScope::new(runtime, realm)
                 .run_scope(|scope| {
-                    let result = run(scope);
+                    let run = run.take().expect("a scope runs once");
+                    let result = run(scope).map(|value| out = Some(value));
                     scope.end(result)
                 })
                 .map_err(|error| error.0)
-        })
+        })?;
+        Ok(out.expect("the scope's result"))
     }
 
     /// Runs `call` in a scope, then hands the value it returns to `read`
@@ -709,23 +739,27 @@ impl JsEngine {
         call: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<Handle<'s>>,
         read: impl for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     ) -> Result<R, EngineError> {
+        let (mut call, mut read, mut out) = (Some(call), Some(read), None);
         self.scope_entry(|runtime, realm| {
             RootScope::new(runtime, realm)
                 .run_scope(|scope| {
+                    let call = call.take().expect("a call runs once");
                     let called = call(scope);
                     // The result stays rooted here while the jobs run.
                     let result = scope.end(called)?;
                     let result = scope.0.get(result);
-                    jobs::read_settled(&mut scope.0, result, read).map_err(ScopedError)
+                    jobs::read_settled(&mut scope.0, result, &mut read, &mut out)
+                        .map_err(ScopedError)
                 })
                 .map_err(|error| error.0)
-        })
+        })?;
+        Ok(out.expect("the reader's result"))
     }
 
-    fn scope_entry<R>(
+    fn scope_entry(
         &mut self,
-        run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<R>,
-    ) -> Result<R, EngineError> {
+        run: impl FnOnce(&mut Runtime, RealmId) -> JsResult<()>,
+    ) -> Result<(), EngineError> {
         self.runtime.enter(|runtime| {
             runtime.begin_eval().map_err(|e| e.error)?;
             let realm = runtime.default_realm();
@@ -846,7 +880,8 @@ impl Runtime {
         promise: &Persistent,
         waker: &Waker,
         read: &mut Option<F>,
-    ) -> Poll<Result<HostOwned<R>, EngineError>>
+        out: &mut Option<R>,
+    ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
@@ -860,7 +895,7 @@ impl Runtime {
             if let Err(failure) = self.drive_jobs() {
                 return Poll::Ready(Err(failure.error));
             }
-            if let Poll::Ready(result) = self.read_promise(promise, read) {
+            if let Poll::Ready(result) = self.read_promise(promise, read, out) {
                 // Jobs the reader queued run as the call ends.
                 return Poll::Ready(result.end_call(self));
             }
@@ -943,13 +978,14 @@ impl Runtime {
         &mut self,
         promise: &Persistent,
         read: &mut Option<F>,
-    ) -> Poll<Result<HostOwned<R>, EngineError>>
+        out: &mut Option<R>,
+    ) -> Poll<Result<(), EngineError>>
     where
         F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> ScopedResult<R>,
     {
-        enum Found<R> {
+        enum Found {
             Pending,
-            Fulfilled(R),
+            Fulfilled,
             Rejected(Value),
         }
         let realm = self.default_realm();
@@ -971,15 +1007,15 @@ impl Runtime {
                 Some((result, false)) => {
                     let result = scope.0.root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
-                    let read = panics::host(|| read(scope, result)).map(HostOwned::new);
-                    scope.end(read).map(Found::Fulfilled)
+                    let read = panics::host(|| read(scope, result)).map(|value| *out = Some(value));
+                    scope.end(read).map(|()| Found::Fulfilled)
                 }
             }
         });
         self.clear_kept_objects();
         match found {
             Ok(Found::Pending) => Poll::Pending,
-            Ok(Found::Fulfilled(value)) => Poll::Ready(Ok(value)),
+            Ok(Found::Fulfilled) => Poll::Ready(Ok(())),
             Ok(Found::Rejected(reason)) => {
                 self.vm.exception = Some(reason);
                 self.vm.oom_thrown = false;

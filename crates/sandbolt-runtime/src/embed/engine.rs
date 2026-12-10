@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::api;
 use crate::host::HostData;
-use crate::panics::HostOwned;
 use crate::{EngineError, EngineLimits};
 
 use super::{Clock, ConsoleLevel, JsResult, Scope};
@@ -73,12 +72,8 @@ impl Engine {
         &mut self,
         run: impl for<'s> FnOnce(&mut Scope<'s>) -> JsResult<R>,
     ) -> Result<R, EngineError> {
-        let run = HostOwned::new(run);
-        let scoped = self.0.scope_public(|scope| {
-            let run = run.take();
-            crate::panics::host(|| run(scope)).map(HostOwned::new)
-        });
-        scoped.map(HostOwned::take)
+        self.0
+            .scope_public(|scope| crate::panics::host(|| run(scope)))
     }
 
     /// Makes a handle any thread can use to stop this engine.

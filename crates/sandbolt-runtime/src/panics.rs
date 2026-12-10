@@ -85,11 +85,6 @@ impl<T> HostOwned<T> {
     pub(crate) fn new(value: T) -> Self {
         Self { value: Some(value) }
     }
-
-    /// The value, to call or to hand back to the host.
-    pub(crate) fn take(mut self) -> T {
-        self.value.take().expect("a host value is taken once")
-    }
 }
 
 impl<T> Deref for HostOwned<T> {

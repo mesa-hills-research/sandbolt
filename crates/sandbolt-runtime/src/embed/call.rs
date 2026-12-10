@@ -1,7 +1,6 @@
 //! Calling JavaScript functions from Rust with Rust arguments.
 
 use crate::ops::call;
-use crate::panics::HostOwned;
 use crate::root::Handle;
 
 use super::value::{FromJs, IntoJs};
@@ -142,8 +141,10 @@ impl Engine {
         name: &str,
         args: impl for<'s> IntoArgs<'s>,
     ) -> Result<R, EngineError> {
-        let args = HostOwned::new(args);
-        let called = self.0.call_public(
+        // The arguments stay in this frame until they convert, so the engine
+        // never drops a host value.
+        let mut args = Some(args);
+        self.0.call_public(
             |scope| {
                 let global = scope.global()?;
                 let function = scope.get(global, name)?;
@@ -151,12 +152,11 @@ impl Engine {
                     return Err(scope.throw_type_error(&format!("{name} is not a function")));
                 }
                 // A host type's conversions are host code.
-                let args = args.take();
+                let args = args.take().expect("arguments convert once");
                 let args = crate::panics::host(|| scope.args(args))?;
                 scope.call(function, (), args)
             },
-            |scope, value| crate::panics::host(|| scope.from_js(value)).map(HostOwned::new),
-        );
-        called.map(HostOwned::take)
+            |scope, value| crate::panics::host(|| scope.from_js(value)),
+        )
     }
 }
