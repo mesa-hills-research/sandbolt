@@ -2,7 +2,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::ledger::HeapLedger;
 use crate::object::ErrorKind;
+use crate::object::SharedBufferBacking;
 use crate::value::ValueKind;
 use crate::vm::MiniOp;
 use crate::{Abrupt, EngineLimits, Runtime};
@@ -110,6 +112,70 @@ fn queueing_async_wait_results_polls_for_a_stop() {
     engine.set_interrupt_handler(None);
     engine.run_jobs().unwrap();
     assert!(!engine.runtime().has_pending_async_waits());
+}
+
+#[test]
+fn a_buffer_sheds_the_waiters_that_stopped_waiting() {
+    use crate::api::{EvalOptions, JsEngine};
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
+             for (let i = 0; i < 1000; i++) Atomics.waitAsync(cells, i % 2, 0);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let backing = {
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            let cells = global(ctx, "cells");
+            let buffer = get(ctx, cells, "buffer");
+            let id = ctx.object_id(buffer).unwrap();
+            buffer::shared(ctx.heap(), id).unwrap().clone()
+        })
+    };
+    let bounded = |backing: &SharedBufferBacking| {
+        let (waiting, held, room) = backing.waiter_room();
+        assert!(held <= 2 * waiting, "{held} held for {waiting} waiting");
+        assert!(room <= 8 * waiting, "room for {room} for {waiting} waiting");
+        waiting
+    };
+    assert_eq!(bounded(&backing), 1000);
+    for (cell, count, left) in [(0, 300, 700), (1, 400, 300), (0, 199, 101), (1, 100, 1)] {
+        assert_eq!(backing.notify(cell * 4, count), count);
+        assert_eq!(bounded(&backing), left);
+        engine.run_jobs().unwrap();
+    }
+    assert_eq!(backing.notify(0, 1), 1);
+    assert_eq!(backing.waiter_room(), (0, 0, 0));
+    engine.run_jobs().unwrap();
+    assert!(!engine.runtime().has_pending_async_waits());
+}
+
+#[test]
+fn an_engine_with_waits_gives_back_all_it_charged() {
+    use crate::api::{EvalOptions, JsEngine};
+    let limits = EngineLimits::default();
+    let bare = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096))
+        .unwrap()
+        .used_bytes();
+    let ledger = HeapLedger::new(limits.heap_bytes, (limits.heap_bytes / 32).min(4096)).unwrap();
+    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    engine
+        .eval(
+            "var cells = new Int32Array(new SharedArrayBuffer(8));\n\
+             for (let i = 0; i < 300; i++) Atomics.waitAsync(cells, i % 2, 0, i % 3 ? 1e9 : Infinity);\n\
+             Atomics.notify(cells, 0, 100);",
+            EvalOptions::default(),
+        )
+        .unwrap();
+    engine.run_jobs().unwrap();
+    engine
+        .eval("Atomics.notify(cells, 1, 50)", EvalOptions::default())
+        .unwrap();
+    assert!(engine.runtime().has_pending_async_waits());
+    drop(engine);
+    assert_eq!(ledger.used_bytes(), bare);
 }
 
 #[test]

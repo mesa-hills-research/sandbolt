@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -767,49 +766,151 @@ impl Trace for PendingAsyncWait {
     }
 }
 
-/// The `Atomics.waitAsync` calls whose results the engine hasn't queued.
-/// Each wait's charge covers its entries here.
+/// The `Atomics.waitAsync` calls whose results the engine hasn't queued,
+/// in storage the heap cap counts.
 #[derive(Default)]
 pub(crate) struct AsyncWaits {
-    /// By the wait's number, in the order the waits began.
-    pending: BTreeMap<u64, PendingAsyncWait>,
-    /// The waits that can time out, the soonest first.
-    deadlines: BTreeSet<(Duration, u64)>,
-    /// The waits notifies woke, in the order they woke.
+    /// Each pending wait at its slot. A slot is free again once the wait's
+    /// result is queued.
+    slots: TrackedVec<Option<PendingAsyncWait>>,
+    /// The free slots, with room for every slot.
+    free: TrackedVec<u32>,
+    len: usize,
+    /// The waits that can time out, as a heap with the soonest first, each
+    /// with its wait's number and slot. An entry whose wait has gone stays
+    /// until it reaches the top or there are twice as many entries as timed
+    /// waits.
+    deadlines: TrackedVec<(Duration, u64, u32)>,
+    timed: usize,
+    /// The slots of the waits notifies woke, in the order they woke.
     wakes: Arc<Wakes>,
 }
 
 impl AsyncWaits {
     pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.len == 0
     }
 
     #[cfg(feature = "internal")]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &PendingAsyncWait> {
-        self.pending.values()
+        self.slots.iter().flatten()
+    }
+
+    /// Makes room for one more wait, so [`Self::push`] can't fail.
+    pub(crate) fn reserve(&mut self, ledger: &HeapLedger) -> AllocResult<()> {
+        if self.free.is_empty() {
+            self.slots.try_reserve(ledger, 1)?;
+            let slots = self.slots.capacity();
+            self.free.try_reserve(ledger, slots - self.free.len())?;
+        }
+        if self.deadlines.len() >= 2 * self.timed + 16 {
+            self.shed_deadlines();
+        }
+        self.deadlines.try_reserve(ledger, 1)?;
+        self.wakes.reserve(ledger, self.len + 1)
     }
 
     pub(crate) fn push(&mut self, pending: PendingAsyncWait) {
-        let id = pending.wait.id();
-        pending.wait.report_to(&self.wakes);
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.slots.push_reserved(None);
+            self.slots.len() as u32 - 1
+        });
+        pending.wait.report_to(&self.wakes, slot);
         if let Some(deadline) = pending.wait.deadline() {
-            self.deadlines.insert((deadline, id));
+            self.deadlines
+                .push_reserved((deadline, pending.wait.id(), slot));
+            let last = self.deadlines.len() - 1;
+            sift_up(&mut self.deadlines, last);
+            self.timed += 1;
         }
-        self.pending.insert(id, pending);
+        self.slots[slot as usize] = Some(pending);
+        self.len += 1;
     }
 
-    fn remove(&mut self, id: u64) -> Option<PendingAsyncWait> {
-        let pending = self.pending.remove(&id)?;
-        if let Some(deadline) = pending.wait.deadline() {
-            self.deadlines.remove(&(deadline, id));
-        }
-        Some(pending)
+    fn get(&self, slot: u32) -> &PendingAsyncWait {
+        self.slots[slot as usize].as_ref().unwrap()
     }
+
+    fn remove(&mut self, slot: u32) {
+        let pending = self.slots[slot as usize].take().unwrap();
+        self.free.push_reserved(slot);
+        self.len -= 1;
+        if pending.wait.deadline().is_some() {
+            self.timed -= 1;
+        }
+    }
+
+    /// The slot of the soonest deadline's wait, if the deadline has passed
+    /// by `now` and the wait is still here.
+    fn first_due(&mut self, now: Duration) -> Option<u32> {
+        while let Some(&(deadline, id, slot)) = self.deadlines.first()
+            && deadline <= now
+        {
+            let live = self.slots[slot as usize]
+                .as_ref()
+                .is_some_and(|pending| pending.wait.id() == id);
+            if live {
+                return Some(slot);
+            }
+            pop_first(&mut self.deadlines);
+        }
+        None
+    }
+
+    fn shed_deadlines(&mut self) {
+        let slots = &self.slots;
+        self.deadlines.retain(|&(_, id, slot)| {
+            slots[slot as usize]
+                .as_ref()
+                .is_some_and(|pending| pending.wait.id() == id)
+        });
+        for i in (0..self.deadlines.len() / 2).rev() {
+            sift_down(&mut self.deadlines, i);
+        }
+    }
+}
+
+fn sift_up<T: Ord>(heap: &mut [T], mut i: usize) {
+    while i > 0 {
+        let parent = (i - 1) / 2;
+        if heap[i] >= heap[parent] {
+            break;
+        }
+        heap.swap(i, parent);
+        i = parent;
+    }
+}
+
+fn sift_down<T: Ord>(heap: &mut [T], mut i: usize) {
+    loop {
+        let left = 2 * i + 1;
+        if left >= heap.len() {
+            break;
+        }
+        let right = left + 1;
+        let child = if right < heap.len() && heap[right] < heap[left] {
+            right
+        } else {
+            left
+        };
+        if heap[i] <= heap[child] {
+            break;
+        }
+        heap.swap(i, child);
+        i = child;
+    }
+}
+
+fn pop_first<T: Ord>(heap: &mut TrackedVec<T>) {
+    let last = heap.len() - 1;
+    heap.swap(0, last);
+    heap.pop();
+    sift_down(heap, 0);
 }
 
 impl Trace for AsyncWaits {
     fn trace(&self, tracer: &Tracer<'_>) {
-        for pending in self.pending.values() {
+        for pending in self.slots.iter().flatten() {
             pending.trace(tracer);
         }
     }
@@ -1105,41 +1206,42 @@ impl Runtime {
     /// Queues the results of the waits notifies woke, in the order they
     /// woke, then of the waits whose deadline has passed, the soonest first.
     fn queue_ready_async_waits(&mut self) -> JsResult<()> {
-        while let Some(id) = self.async_waits.wakes.first() {
-            if self.async_waits.pending.contains_key(&id) {
-                self.queue_async_result(id, WaitResult::Ok)?;
-            }
+        while let Some(slot) = self.async_waits.wakes.first() {
+            self.queue_async_result(slot, WaitResult::Ok)?;
             self.async_waits.wakes.pop_first();
+            self.poll_async_waits()?;
         }
         // The engine reads its clock only for a wait that can time out.
-        if self.async_waits.deadlines.is_empty() {
+        if self.async_waits.timed == 0 {
             return Ok(());
         }
         let now = self.vm.engine_time()?;
-        while let Some(&(deadline, id)) = self.async_waits.deadlines.first()
-            && deadline <= now
-        {
-            if self.async_waits.pending[&id].wait.time_out() {
-                self.queue_async_result(id, WaitResult::TimedOut)?;
-            } else {
-                // A notify woke it first, and the next pass queues that.
-                self.async_waits.deadlines.remove(&(deadline, id));
+        while let Some(slot) = self.async_waits.first_due(now) {
+            // A notify that came first queues its wake instead.
+            if self.async_waits.get(slot).wait.time_out() {
+                self.queue_async_result(slot, WaitResult::TimedOut)?;
             }
+            pop_first(&mut self.async_waits.deadlines);
+            self.poll_async_waits()?;
         }
         Ok(())
     }
 
     /// Queues the job that settles a wait's promise with `status`, and
     /// forgets the wait.
-    fn queue_async_result(&mut self, id: u64, status: WaitResult) -> JsResult<()> {
-        let pending = &self.async_waits.pending[&id];
+    fn queue_async_result(&mut self, slot: u32, status: WaitResult) -> JsResult<()> {
+        let pending = self.async_waits.get(slot);
         let (realm, resolve) = (pending.realm, pending.resolve);
         self.with_scope(realm, |ctx| {
             let resolve = ctx.root(resolve)?;
             let status = ctx.new_string(status.text().unwrap())?;
             ctx.enqueue_job(resolve, status)
         })?;
-        self.async_waits.remove(id);
+        self.async_waits.remove(slot);
+        Ok(())
+    }
+
+    fn poll_async_waits(&mut self) -> JsResult<()> {
         if self.vm.interrupts.tick(1) {
             return Err(Abrupt::Interrupted);
         }

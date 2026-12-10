@@ -1,10 +1,9 @@
-use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::gc::{Trace, Tracer};
-use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedDeque, TrackedVec};
 use crate::value::ObjId;
 
 #[derive(Debug, Default)]
@@ -88,40 +87,55 @@ pub struct SharedBufferBacking {
     changed: Condvar,
 }
 
-/// Numbers every waiter on every buffer in the order the waits began, so an
-/// engine can name its waits on all buffers by one number.
+/// Numbers every wait on every buffer in the order the waits began.
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
 
+/// The buffer's waiters in the order they began. One that stopped waiting
+/// stays until a notify passes it, or until those that stopped outnumber
+/// those still waiting, when the list sheds them all.
 #[derive(Debug, Default)]
 struct SharedState {
-    /// The waiters still waiting, by location and then in the order they
-    /// began. A notify takes the ones it wakes out.
-    waiters: BTreeMap<(usize, u64), Waiter>,
+    waiters: Vec<Waiter>,
+    /// How many of `waiters` have stopped waiting.
+    gone: usize,
 }
 
 #[derive(Debug)]
 struct Waiter {
+    offset: usize,
     ticket: Arc<Ticket>,
-    /// The engine an `Atomics.waitAsync` belongs to, once it holds the wait.
-    wakes: Option<Arc<Wakes>>,
 }
 
 const WAITING: u8 = 0;
 const NOTIFIED: u8 = 1;
 const TIMED_OUT: u8 = 2;
+const GONE: u8 = 3;
 
-/// How one wait stands. It leaves `WAITING` once, under the buffer's lock,
-/// as its waiter leaves the list.
+/// How one wait stands. It leaves `WAITING` once, under its buffer's lock.
 #[derive(Debug)]
-struct Ticket(AtomicU8);
+struct Ticket {
+    state: AtomicU8,
+    /// For an `Atomics.waitAsync` an engine holds, where a notify reports
+    /// it: the engine's wakes and the wait's slot in that engine. Read and
+    /// changed under the buffer's lock, which is taken before this one.
+    reports: Mutex<Option<(Arc<Wakes>, u32)>>,
+}
 
-/// The `Atomics.waitAsync` calls of one engine that notifies woke, in the
-/// order they woke, until the engine queues their results.
+impl Ticket {
+    fn state(&self) -> u8 {
+        self.state.load(SeqCst)
+    }
+}
+
+/// The slots of one engine's `Atomics.waitAsync` calls that notifies woke,
+/// in the order they woke, until the engine queues their results. The
+/// engine keeps room for a slot of every wait it holds, so a notify never
+/// allocates. Its lock is taken after a buffer's and a ticket's.
 #[derive(Debug, Default)]
-pub(crate) struct Wakes(Mutex<VecDeque<u64>>);
+pub(crate) struct Wakes(Mutex<TrackedDeque<u32>>);
 
 impl Wakes {
-    pub(crate) fn first(&self) -> Option<u64> {
+    pub(crate) fn first(&self) -> Option<u32> {
         self.0.lock().unwrap().front().copied()
     }
 
@@ -129,14 +143,20 @@ impl Wakes {
         self.0.lock().unwrap().pop_front();
     }
 
-    fn push(&self, id: u64) {
-        self.0.lock().unwrap().push_back(id);
+    /// Makes room for a wake from each of `waits` waits.
+    pub(crate) fn reserve(&self, ledger: &HeapLedger, waits: usize) -> AllocResult<()> {
+        let mut queue = self.0.lock().unwrap();
+        let additional = waits.saturating_sub(queue.len());
+        queue.try_reserve(ledger, additional)
+    }
+
+    fn push(&self, slot: u32) {
+        self.0.lock().unwrap().push_reserved(slot);
     }
 }
 
 pub(crate) struct AsyncWait {
     backing: Arc<SharedBufferBacking>,
-    offset: usize,
     id: u64,
     ticket: Arc<Ticket>,
     /// When the wait times out, in the waiting engine's time. Only that
@@ -147,7 +167,7 @@ pub(crate) struct AsyncWait {
 }
 
 impl AsyncWait {
-    /// The number the engine knows this wait by, unique across buffers.
+    /// The number of this wait, unique across buffers.
     pub(crate) fn id(&self) -> u64 {
         self.id
     }
@@ -161,14 +181,14 @@ impl AsyncWait {
         self.deadline.is_some()
     }
 
-    /// Tells later notifies to report this wait to `wakes`, and reports it
-    /// now if a notify already woke it.
-    pub(crate) fn report_to(&self, wakes: &Arc<Wakes>) {
-        let mut state = self.backing.state.lock().unwrap();
-        match state.waiters.get_mut(&(self.offset, self.id)) {
-            Some(waiter) => waiter.wakes = Some(wakes.clone()),
-            None if self.ticket.0.load(SeqCst) == NOTIFIED => wakes.push(self.id),
-            None => {}
+    /// Tells later notifies to report this wait to `wakes` as `slot`, and
+    /// reports it now if a notify already woke it. `wakes` has room for it.
+    pub(crate) fn report_to(&self, wakes: &Arc<Wakes>, slot: u32) {
+        let _state = self.backing.state.lock().unwrap();
+        match self.ticket.state() {
+            WAITING => *self.ticket.reports.lock().unwrap() = Some((wakes.clone(), slot)),
+            NOTIFIED => wakes.push(slot),
+            _ => {}
         }
     }
 
@@ -177,45 +197,64 @@ impl AsyncWait {
     /// its deadline still wakes it, as the timeout's job hasn't run.
     pub(crate) fn time_out(&self) -> bool {
         let mut state = self.backing.state.lock().unwrap();
-        if state.waiters.remove(&(self.offset, self.id)).is_some() {
-            self.ticket.0.store(TIMED_OUT, SeqCst);
-        }
-        self.ticket.0.load(SeqCst) == TIMED_OUT
+        state.stop(&self.ticket, TIMED_OUT);
+        self.ticket.state() == TIMED_OUT
     }
 }
 
 impl Drop for AsyncWait {
     fn drop(&mut self) {
-        // A settled wait has already left the list.
-        if self.ticket.0.load(SeqCst) == WAITING {
-            let mut state = self.backing.state.lock().unwrap();
-            state.waiters.remove(&(self.offset, self.id));
-        }
+        let mut state = self.backing.state.lock().unwrap();
+        state.stop(&self.ticket, GONE);
     }
 }
 
 impl SharedState {
     fn push(&mut self, offset: usize) -> (u64, Arc<Ticket>) {
         let id = NEXT_WAITER.fetch_add(1, SeqCst);
-        let ticket = Arc::new(Ticket(AtomicU8::new(WAITING)));
-        let waiter = Waiter {
+        let ticket = Arc::new(Ticket {
+            state: AtomicU8::new(WAITING),
+            reports: Mutex::new(None),
+        });
+        self.waiters.push(Waiter {
+            offset,
             ticket: ticket.clone(),
-            wakes: None,
-        };
-        self.waiters.insert((offset, id), waiter);
+        });
         (id, ticket)
+    }
+
+    /// Ends a wait that is still waiting as `end`, and forgets where it
+    /// reports.
+    fn stop(&mut self, ticket: &Ticket, end: u8) {
+        if ticket.state() == WAITING {
+            ticket.state.store(end, SeqCst);
+            self.left(1);
+        }
+        ticket.reports.lock().unwrap().take();
+    }
+
+    /// Counts `count` more waiters that stopped waiting, and sheds them all
+    /// once they outnumber those still waiting. The list then holds at most
+    /// twice as many waiters as are waiting, and its buffer at most four
+    /// times as many as it holds.
+    fn left(&mut self, count: usize) {
+        self.gone += count;
+        if self.gone * 2 > self.waiters.len() {
+            self.waiters
+                .retain(|waiter| waiter.ticket.state() == WAITING);
+            self.gone = 0;
+            if self.waiters.capacity() > 4 * self.waiters.len() {
+                self.waiters.shrink_to(2 * self.waiters.len());
+            }
+        }
     }
 }
 
-/// What a waiter costs while it waits: its entry in the buffer's list, its
-/// ticket and, for an `Atomics.waitAsync`, its entries in its engine. Each
-/// map entry counts twice for the room a tree's nodes keep spare.
-const WAITER_BYTES: usize = 2 * size_of::<((usize, u64), Waiter)>()
-    + size_of::<Ticket>()
-    + 2 * size_of::<usize>()
-    + 2 * size_of::<(u64, crate::realm::PendingAsyncWait)>()
-    + 2 * size_of::<(Duration, u64)>()
-    + 2 * size_of::<u64>();
+/// What a waiter costs while it waits: by the bounds in [`SharedState::left`],
+/// eight places in its buffer's list, and two tickets for itself and one that
+/// stopped waiting but hasn't been shed.
+const WAITER_BYTES: usize =
+    8 * size_of::<Waiter>() + 2 * (size_of::<Ticket>() + 2 * size_of::<usize>());
 
 fn charge_waiter(ledger: &HeapLedger) -> AllocResult<BackingCharge> {
     BackingCharge::new(ledger, WAITER_BYTES)
@@ -307,23 +346,33 @@ impl SharedBufferBacking {
         u64::from_le_bytes(bytes)
     }
 
+    /// How many waiters are waiting, how many the list holds and how many it
+    /// has room for.
+    #[cfg(test)]
+    pub(crate) fn waiter_room(&self) -> (usize, usize, usize) {
+        let state = self.state.lock().unwrap();
+        let held = state.waiters.len();
+        (held - state.gone, held, state.waiters.capacity())
+    }
+
     /// Wakes up to `count` of the waiters at `offset`, the earliest first,
     /// and says how many it woke.
     pub(crate) fn notify(&self, offset: usize, count: usize) -> usize {
         let mut state = self.state.lock().unwrap();
         let mut n = 0;
-        while n < count {
-            let Some(entry) = state.waiters.range((offset, 0)..=(offset, u64::MAX)).next() else {
+        for waiter in &state.waiters {
+            if n == count {
                 break;
-            };
-            let key = *entry.0;
-            let waiter = state.waiters.remove(&key).unwrap();
-            waiter.ticket.0.store(NOTIFIED, SeqCst);
-            if let Some(wakes) = waiter.wakes {
-                wakes.push(key.1);
             }
-            n += 1;
+            if waiter.offset == offset && waiter.ticket.state() == WAITING {
+                waiter.ticket.state.store(NOTIFIED, SeqCst);
+                if let Some((wakes, slot)) = waiter.ticket.reports.lock().unwrap().take() {
+                    wakes.push(slot);
+                }
+                n += 1;
+            }
         }
+        state.left(n);
         if n != 0 {
             self.changed.notify_all();
         }
@@ -350,7 +399,6 @@ impl SharedBufferBacking {
         let (id, ticket) = state.push(offset);
         Ok(Ok(AsyncWait {
             backing: self.clone(),
-            offset,
             id,
             ticket,
             deadline,
@@ -384,10 +432,10 @@ impl SharedBufferBacking {
             return Ok(WaitResult::TimedOut);
         }
         let _charge = charge_waiter(ledger)?;
-        let (id, ticket) = state.push(offset);
+        let (_, ticket) = state.push(offset);
         let mut now = start;
         let result = loop {
-            if ticket.0.load(SeqCst) == NOTIFIED {
+            if ticket.state() == NOTIFIED {
                 break WaitResult::Ok;
             }
             let remaining = timeout.map(|limit| limit.saturating_sub(now.saturating_sub(start)));
@@ -405,8 +453,7 @@ impl SharedBufferBacking {
                 None => break WaitResult::Interrupted,
             }
         };
-        // A notify has already taken out the waiter it woke.
-        state.waiters.remove(&(offset, id));
+        state.stop(&ticket, GONE);
         Ok(result)
     }
 }
