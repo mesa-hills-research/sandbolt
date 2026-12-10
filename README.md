@@ -41,14 +41,14 @@ See [embedding examples](docs/embedding.md) for exception handling and calling R
 
 ## Benchmarks
 
-Ratios are Sandbolt's time divided by QuickJS-ng's (below 1 is faster). On ARM64, the V8 suite is near parity while `microbench.js` is faster.
+Ratios are Sandbolt's time divided by QuickJS-ng's (below 1 is faster). On ARM64, the V8 suite is slower and `microbench.js` faster.
 
 | Benchmark | x86-64 | ARM64 |
 |---|---:|---:|
-| V8 suite v7 (geomean) | 0.964 | 1.138 |
-| `microbench.js` (geomean) | 0.798 | 0.950 |
+| V8 suite v7 (geomean) | 0.960 | 1.139 |
+| `microbench.js` (geomean) | 0.789 | 0.935 |
 
-An engine starts (`Engine::new`) in 0.080 ms on x86-64 and 0.126 ms on ARM64. Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1, pinned to one core, over 10 V8 and 20 microbench rounds. See [full benchmark tables and setup](docs/benchmarks.md).
+An engine starts (`Engine::new`) in 0.065 ms on x86-64 and 0.106 ms on ARM64. Measured on AWS m8a.4xlarge (AMD EPYC 9R45) and m8g.4xlarge (Graviton4) against QuickJS-ng v0.17.0 (`-O3`) with Rust 1.97.1, pinned to one core, over 10 V8 and 20 microbench rounds. See [full benchmark tables and setup](docs/benchmarks.md).
 
 ## Build size
 

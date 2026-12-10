@@ -1,6 +1,6 @@
 # Benchmarks
 
-Each ratio is Sandbolt 0.2.0's time divided by the comparison engine's time. Below 1 is faster, and above 1 is slower. On ARM64, the V8 suite is near parity (1.138× QuickJS-ng's time) while `microbench.js` is faster (0.950×).
+Each ratio is Sandbolt 0.3.0's time divided by the comparison engine's time. Below 1 is faster, and above 1 is slower. On ARM64, the V8 suite is slower (1.139× QuickJS-ng's time) while `microbench.js` is faster (0.935×).
 
 ## V8 suite v7 (10 rounds)
 
@@ -8,42 +8,42 @@ Each ratio is Sandbolt 0.2.0's time divided by the comparison engine's time. Bel
 
 | Benchmark | vs QuickJS-ng |
 |---|---:|
-| Richards | 1.173 |
-| DeltaBlue | 1.463 |
-| Crypto | 0.527 |
-| RayTrace | 0.847 |
-| EarleyBoyer | 3.391 |
-| RegExp | 0.310 |
-| Splay | 1.877 |
+| Richards | 1.185 |
+| DeltaBlue | 1.460 |
+| Crypto | 0.532 |
+| RayTrace | 0.833 |
+| EarleyBoyer | 3.261 |
+| RegExp | 0.316 |
+| Splay | 1.832 |
 | NavierStokes | 0.501 |
-| V8 geometric mean | 0.964 |
-| `microbench.js` geometric mean | 0.798 |
+| V8 geometric mean | 0.960 |
+| `microbench.js` geometric mean | 0.789 |
 
 ### ARM64 (Graviton4 Neoverse-V2)
 
 | Benchmark | vs QuickJS-ng |
 |---|---:|
-| Richards | 1.460 |
-| DeltaBlue | 1.606 |
-| Crypto | 0.760 |
-| RayTrace | 0.697 |
-| EarleyBoyer | 3.739 |
-| RegExp | 0.314 |
-| Splay | 2.391 |
-| NavierStokes | 0.803 |
-| V8 geometric mean | 1.138 |
-| `microbench.js` geometric mean | 0.950 |
+| Richards | 1.511 |
+| DeltaBlue | 1.637 |
+| Crypto | 0.745 |
+| RayTrace | 0.702 |
+| EarleyBoyer | 3.632 |
+| RegExp | 0.316 |
+| Splay | 2.350 |
+| NavierStokes | 0.800 |
+| V8 geometric mean | 1.139 |
+| `microbench.js` geometric mean | 0.935 |
 
 ## Startup and heap (5 rounds)
 
 Cold start times engine creation using `Engine::new`. Each round gives the p50 of 50 calls in one process, and the table gives the median across rounds. Bootstrap heap is the ledger's use after creation and a collection.
 
-| Architecture | Metric | Sandbolt 0.2.0 |
+| Architecture | Metric | Sandbolt 0.3.0 |
 |---|---|---:|
-| x86-64 | Cold start (ms) | 0.080 |
-| x86-64 | Bootstrap heap (KiB) | 66.7 |
-| ARM64 | Cold start (ms) | 0.126 |
-| ARM64 | Bootstrap heap (KiB) | 66.7 |
+| x86-64 | Cold start (ms) | 0.065 |
+| x86-64 | Bootstrap heap (KiB) | 67.0 |
+| ARM64 | Cold start (ms) | 0.106 |
+| ARM64 | Bootstrap heap (KiB) | 67.0 |
 
 ## `microbench.js` (20 rounds)
 
@@ -51,72 +51,83 @@ Median time ratios across 20 rounds for every test in QuickJS-ng's `microbench.j
 
 | Test | x86 vs QuickJS-ng | ARM64 vs QuickJS-ng |
 |---|---:|---:|
-| `empty_loop` | 0.365 | 0.448 |
-| `date_now` | 1.087 | 0.991 |
-| `prop_read` | 0.796 | 0.719 |
-| `prop_write` | 0.328 | 0.966 |
-| `prop_create` | 0.471 | 0.559 |
-| `prop_delete` | 0.445 | 0.630 |
-| `array_read` | 0.400 | 0.796 |
-| `array_write` | 0.109 | 0.167 |
-| `array_prop_create` | 0.372 | 0.605 |
-| `array_length_decr` | 0.539 | 0.811 |
-| `array_hole_length_decr` | 0.438 | 0.555 |
-| `array_push` | 0.850 | 0.811 |
-| `array_pop` | 0.431 | 0.538 |
-| `typed_array_read` | 0.854 | 1.347 |
-| `typed_array_write` | 0.311 | 0.409 |
-| `global_read` | 0.857 | 0.957 |
-| `global_write` | 0.907 | 1.694 |
-| `global_write_strict` | 0.905 | 1.699 |
-| `local_destruct` | 2.032 | 2.277 |
-| `global_destruct` | 2.002 | 2.196 |
-| `global_destruct_strict` | 1.994 | 2.197 |
-| `func_call` | 3.109 | 2.746 |
-| `closure_var` | 2.502 | 2.818 |
-| `int_arith` | 0.538 | 0.794 |
-| `float_arith` | 0.426 | 0.687 |
-| `map_set` | 1.170 | 1.192 |
-| `map_delete` | 1.223 | 1.239 |
-| `weak_map_set` | 0.510 | 0.483 |
-| `weak_map_delete` | 0.956 | 1.090 |
-| `array_for` | 0.519 | 0.876 |
-| `array_for_in` | 0.850 | 1.143 |
-| `array_for_of` | 0.922 | 1.128 |
-| `math_min` | 0.836 | 0.766 |
-| `object_null` | 1.022 | 1.000 |
-| `regexp_ascii` | 0.665 | 0.620 |
-| `regexp_utf16` | 0.628 | 0.594 |
-| `string_build1` | 0.965 | 1.102 |
-| `string_build2` | 1.116 | 1.147 |
-| `string_concat0` | 1.228 | 1.196 |
-| `string_concat1` | 1.608 | 1.721 |
-| `string_concat2` | 0.759 | 1.337 |
-| `string_concat3` | 0.599 | 1.057 |
-| `string_slice1` | 0.532 | 0.594 |
-| `string_slice2` | 0.833 | 0.783 |
-| `string_slice3` | 1.241 | 1.309 |
-| `sort_bench` | 2.952 | 3.734 |
-| `int_to_string` | 1.466 | 1.472 |
-| `int_toString` | 0.956 | 0.882 |
-| `float_to_string` | 0.596 | 0.637 |
-| `float_toString` | 0.604 | 0.595 |
-| `float_toFixed` | 1.308 | 1.264 |
-| `float_toPrecision` | 1.348 | 1.186 |
-| `float_toExponential` | 1.246 | 1.152 |
-| `string_to_int` | 0.532 | 0.446 |
-| `string_to_float` | 0.211 | 0.209 |
-| `bigint64_arith` | 1.194 | 1.639 |
-| `bigint256_arith` | 1.269 | 1.612 |
-| `total` | 0.782 | 1.002 |
-| `geomean (57)` | 0.798 | 0.950 |
+| `empty_loop` | 0.356 | 0.473 |
+| `date_now` | 1.093 | 0.984 |
+| `prop_read` | 0.813 | 0.725 |
+| `prop_write` | 0.347 | 0.956 |
+| `prop_create` | 0.424 | 0.510 |
+| `prop_delete` | 0.397 | 0.644 |
+| `array_read` | 0.397 | 0.807 |
+| `array_write` | 0.105 | 0.170 |
+| `array_prop_create` | 0.381 | 0.615 |
+| `array_length_decr` | 0.531 | 0.909 |
+| `array_hole_length_decr` | 0.431 | 0.626 |
+| `array_push` | 0.843 | 0.825 |
+| `array_pop` | 0.455 | 0.537 |
+| `typed_array_read` | 0.925 | 1.359 |
+| `typed_array_write` | 0.314 | 0.411 |
+| `global_read` | 0.863 | 0.974 |
+| `global_write` | 0.941 | 1.586 |
+| `global_write_strict` | 0.938 | 1.575 |
+| `local_destruct` | 2.005 | 2.119 |
+| `global_destruct` | 1.964 | 2.032 |
+| `global_destruct_strict` | 1.958 | 2.031 |
+| `func_call` | 3.056 | 2.563 |
+| `closure_var` | 2.587 | 2.786 |
+| `int_arith` | 0.520 | 0.849 |
+| `float_arith` | 0.404 | 0.707 |
+| `map_set` | 1.174 | 1.233 |
+| `map_delete` | 1.257 | 1.281 |
+| `weak_map_set` | 0.535 | 0.504 |
+| `weak_map_delete` | 0.953 | 1.025 |
+| `array_for` | 0.501 | 0.867 |
+| `array_for_in` | 0.945 | 1.118 |
+| `array_for_of` | 0.897 | 1.033 |
+| `math_min` | 0.958 | 0.738 |
+| `object_null` | 1.058 | 1.005 |
+| `regexp_ascii` | 0.654 | 0.619 |
+| `regexp_utf16` | 0.629 | 0.596 |
+| `string_build1` | 1.001 | 1.026 |
+| `string_build2` | 1.188 | 1.078 |
+| `string_concat0` | 1.259 | 1.173 |
+| `string_concat1` | 1.697 | 1.702 |
+| `string_concat2` | 0.620 | 1.083 |
+| `string_concat3` | 0.380 | 0.732 |
+| `string_slice1` | 0.551 | 0.596 |
+| `string_slice2` | 0.830 | 0.790 |
+| `string_slice3` | 1.205 | 1.318 |
+| `sort_bench` | 2.823 | 3.574 |
+| `int_to_string` | 1.387 | 1.476 |
+| `int_toString` | 0.915 | 0.875 |
+| `float_to_string` | 0.603 | 0.630 |
+| `float_toString` | 0.585 | 0.583 |
+| `float_toFixed` | 1.303 | 1.237 |
+| `float_toPrecision` | 1.324 | 1.152 |
+| `float_toExponential` | 1.225 | 1.121 |
+| `string_to_int` | 0.523 | 0.432 |
+| `string_to_float` | 0.211 | 0.218 |
+| `bigint64_arith` | 1.172 | 1.635 |
+| `bigint256_arith` | 1.214 | 1.788 |
+| `total` | 0.699 | 0.878 |
+| `geomean (57)` | 0.789 | 0.935 |
+
+## Changes from 0.2.0
+
+Sandbolt 0.3.0's time divided by 0.2.0's, measured in the same rounds as the tables above.
+
+| Metric | x86-64 | ARM64 |
+|---|---:|---:|
+| V8 geometric mean | 0.987 | 0.999 |
+| `microbench.js` geometric mean | 0.985 | 0.983 |
+| Cold start | 0.802 | 0.848 |
 
 ## Setup
 
-Tests run on AWS `m8a.4xlarge` (AMD EPYC 9R45, x86-64) and `m8g.4xlarge` (Graviton4 Neoverse-V2, ARM64). Sandbolt is a Rust 1.97.1 release build of `sandbolt-runtime` without Intl or custom code alignment.
+Tests run on on-demand AWS `m8a.4xlarge` (AMD EPYC 9R45, x86-64, us-west-2) and `m8g.4xlarge` (Graviton4 Neoverse-V2, ARM64, us-east-1) with Ubuntu 26.04.1 and kernel 7.0.0-1021-aws, measured on 2026-12-10. Sandbolt is a Rust 1.97.1 release build of `sandbolt-runtime` without Intl or custom code alignment. The V8 suite v7 (tag 4.5.1) runs through Sandbolt's `v8bench` example and `microbench.js` through its `bench` example, and QuickJS-ng runs both with `qjs --script`.
 
 | Engine | Revision | Build |
 |---|---|---|
+| Sandbolt 0.3.0 | `2b2f3e06` | Rust 1.97.1 release, no Intl |
 | Sandbolt 0.2.0 | `v0.2.0` | Rust 1.97.1 release, no Intl |
 | QuickJS-ng v0.17.0 | `6d46d07` | Clang 21.1.8, CMake Release (`-O3`) |
 
