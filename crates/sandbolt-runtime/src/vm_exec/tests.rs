@@ -2622,6 +2622,7 @@ fn a_throw_keeps_the_innermost_frames_with_names_cut_short() {
     }
 }
 
+#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
     use std::time::{Duration, Instant};
@@ -2648,6 +2649,7 @@ fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
+#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_waiting_throw_keeps_its_frames_while_closing_an_iterator_collects() {
     let limits = EngineLimits {

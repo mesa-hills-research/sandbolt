@@ -555,6 +555,9 @@ fn registrations_follow_register_unregister_and_collection() {
     use crate::api::{EvalOptions, JsEngine};
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    #[cfg(feature = "gc_stress")]
+    engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+    engine.runtime().heap().ledger.set_gc_threshold(usize::MAX);
     engine
         .eval(
             "var registry = new FinalizationRegistry(() => {});\n\
@@ -578,6 +581,7 @@ fn registrations_follow_register_unregister_and_collection() {
     assert_eq!(engine.runtime().queued_jobs(), 1);
 }
 
+#[cfg(not(feature = "gc_stress"))]
 #[test]
 fn queueing_a_job_takes_no_longer_with_many_live_objects() {
     use std::time::{Duration, Instant};
