@@ -155,7 +155,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn hoist(&mut self, body: &[StmtId], top: bool) -> Result {
-        let mut initialized = std::collections::HashSet::new();
+        let mut initialized = self.hash.set();
         for &id in body {
             let node = self.declaration_node(id);
             if let Stmt::Function(function) = &node.kind {

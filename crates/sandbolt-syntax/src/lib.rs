@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 
 mod ast;
+#[doc(hidden)]
+pub mod hash;
 mod lexer;
 mod parser;
 mod source;
@@ -61,6 +63,11 @@ pub struct ParseOptions<'a> {
     /// except on wasm, where there is no helper-thread fallback and the parse
     /// stops with the depth error.
     pub native_stack: usize,
+    /// The seed the parser and compiler hash names under, so a source that
+    /// can't learn it can't choose names that all collide. Unless set, each
+    /// parse and each compile draws one from the standard library's hash
+    /// keys, which wasm32-unknown-unknown fixes, so there they're predictable.
+    pub hash_seed: Option<u64>,
 }
 
 impl Default for ParseOptions<'_> {
@@ -73,6 +80,7 @@ impl Default for ParseOptions<'_> {
             max_depth: 512,
             max_bytes: 32 * 1024 * 1024,
             native_stack: DEFAULT_NATIVE_STACK,
+            hash_seed: None,
         }
     }
 }
@@ -111,6 +119,17 @@ impl<'a> ParseOptions<'a> {
     pub fn with_native_stack(mut self, bytes: usize) -> Self {
         self.native_stack = bytes;
         self
+    }
+
+    pub fn with_hash_seed(mut self, seed: u64) -> Self {
+        self.hash_seed = Some(seed);
+        self
+    }
+
+    /// The hasher of the seed set, or of one drawn now.
+    #[doc(hidden)]
+    pub fn hash_state(&self) -> hash::SeededState {
+        hash::SeededState::new(self.hash_seed)
     }
 }
 
@@ -263,6 +282,8 @@ fn parse_inner(
     dynamic: Option<DynamicFunction>,
     stack: &StackLimit,
 ) -> Result<ParsedProgram, ParseError> {
+    // One seed for the whole parse, the checks of RegExp literals included.
+    let opts = opts.with_hash_seed(opts.hash_state().seed());
     let parser = parser::Parser::new(source, opts, stack)?;
     let program = match dynamic {
         Some(parts) => parser.dynamic_function(parts)?,

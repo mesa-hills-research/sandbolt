@@ -6,6 +6,7 @@ use crate::source::push_encoded;
 struct Budget {
     bytes: usize,
     stack_bytes: usize,
+    hash_seed: u64,
 }
 
 impl RegExpHost for Budget {
@@ -27,6 +28,10 @@ impl RegExpHost for Budget {
 
     fn check_stack(&mut self, depth_bytes: usize) -> bool {
         depth_bytes <= self.stack_bytes
+    }
+
+    fn hash_seed(&mut self) -> u64 {
+        self.hash_seed
     }
 }
 
@@ -58,6 +63,7 @@ impl Parser<'_> {
                 .max_depth
                 .saturating_sub(self.depth)
                 .saturating_mul(64),
+            hash_seed: self.opts.hash_state().seed(),
         };
         if budget.charge(reserve).is_err() || pattern.try_reserve_exact(reserve).is_err() {
             return Err(self.oom());

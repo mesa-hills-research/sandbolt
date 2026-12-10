@@ -1143,6 +1143,7 @@ pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOp
                 .saturating_sub(runtime.heap().ledger.used_bytes()),
         )
         .with_native_stack(runtime.vm.native_room())
+        .with_hash_seed(runtime.heap().ledger.table_seed())
 }
 
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {

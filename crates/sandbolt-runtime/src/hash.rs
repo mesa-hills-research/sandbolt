@@ -19,14 +19,7 @@ pub(crate) fn default_seed() -> u64 {
     }
 }
 
-/// splitmix64's finalizer. Every bit of the result depends on every bit of
-/// `word`.
-#[inline]
-pub(crate) fn mix64(word: u64) -> u64 {
-    let word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    let word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    word ^ (word >> 31)
-}
+pub(crate) use sandbolt_syntax::hash::mix64;
 
 /// The hash of a string's code units under a seed, fed a run of units at a
 /// time. It packs four units into each word it mixes in. Where the runs
@@ -189,6 +182,19 @@ mod tests {
         eval(&mut engine, &script);
         let probes = INDEX_PROBES.with(std::cell::Cell::get);
         assert!(probes < 10 * keys.len(), "{probes}");
+    }
+
+    #[test]
+    fn compiles_in_an_engine_hash_under_seeds_from_its_hash_seed() {
+        let seeds = |seed| {
+            let engine = engine(Some(seed));
+            let options = EvalOptions::default();
+            [0; 3].map(|_| crate::api::parse_options(engine.runtime(), &options).hash_seed)
+        };
+        let first = seeds(7);
+        assert_eq!(seeds(7), first);
+        assert_ne!(seeds(8), first);
+        assert!(first[0].is_some() && first[0] != first[1] && first[1] != first[2]);
     }
 
     #[test]
