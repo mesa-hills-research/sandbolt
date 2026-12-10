@@ -288,6 +288,19 @@ pub(crate) struct FastProgram {
     pub sites: TrackedVec<super::fixed_ctor::Site>,
 }
 
+impl FastProgram {
+    /// Empties every cache, whose ids may name slots a collection is about to recycle.
+    pub(crate) fn forget_cells(&self) {
+        for cache in self.caches.iter() {
+            cache.set(InlineCache::Empty);
+        }
+        #[cfg(feature = "ctor-templates")]
+        for site in self.sites.iter() {
+            site.forget();
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct MidInsn {
     pc: u32,

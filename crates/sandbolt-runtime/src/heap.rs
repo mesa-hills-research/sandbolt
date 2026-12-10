@@ -141,6 +141,17 @@ impl HeapId {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Relaxed))
     }
+
+    /// The id with a slot's recycle count in the top byte, which ids leave clear until the
+    /// process has made 2^56 heaps.
+    pub(crate) fn with_count(self, recycled: u8) -> u64 {
+        self.0 | (u64::from(recycled) << 56)
+    }
+
+    /// The recycle count in `word` if it holds this id.
+    pub(crate) fn count_in(self, word: u64) -> Option<u8> {
+        (word & ((1 << 56) - 1) == self.0).then_some((word >> 56) as u8)
+    }
 }
 
 /// A heap's allocation account and collection schedule. Heaps may share the
@@ -376,6 +387,21 @@ impl Heap {
             | ValueKind::Empty
             | ValueKind::ShortBigInt(_)
             | ValueKind::CatchOffset(_) => true,
+        }
+    }
+
+    /// How many times the slot of the cell `value` names came back from retirement.
+    pub(crate) fn recycled(&self, value: Value) -> u8 {
+        match value.decode() {
+            ValueKind::Object(id) => self.objects.recycled(id),
+            ValueKind::String(id) => self.strings.recycled(id),
+            ValueKind::Symbol(id) => self.symbols.recycled(id),
+            ValueKind::BigInt(id) => self.bigints.recycled(id),
+            ValueKind::Bytecode(id) => self.bytecode.recycled(id),
+            ValueKind::Module(id) => self.modules.recycled(id),
+            ValueKind::VarRef(id) => self.var_refs.recycled(id),
+            ValueKind::Accessor(id) => self.accessors.recycled(id),
+            _ => 0,
         }
     }
 

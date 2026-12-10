@@ -121,6 +121,19 @@ impl Site {
         state == FILLED || state < MAX_FAILURES
     }
 
+    /// Drops the template, whose ids may name slots a collection is about to
+    /// recycle. A site that gave up stays given up.
+    pub(crate) fn forget(&self) {
+        if self.template.take().is_some() {
+            self.state.set(0);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn filled(&self) -> bool {
+        self.state.get() == FILLED
+    }
+
     /// Runs `f` on the template without copying it out of its cell. Nothing
     /// `f` calls can reach this site again.
     fn with<R>(&self, f: impl FnOnce(&Template) -> R) -> Option<R> {

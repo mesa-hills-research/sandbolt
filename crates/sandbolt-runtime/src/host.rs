@@ -76,7 +76,6 @@ use crate::atom::{Atom, PropKey};
 use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::gc::{Trace, Tracer};
-use crate::heap::HeapId;
 use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
@@ -179,14 +178,16 @@ impl Trace for HostClass {
 #[derive(Clone, Copy)]
 pub struct Stored {
     value: Value,
-    heap: HeapId,
+    /// The engine's heap id, with how many times the value's slot had been recycled in the top
+    /// byte. A slot recycled since then holds another value, even at the same generation.
+    owner: u64,
     _not_sync: PhantomData<Cell<()>>,
 }
 
 impl Stored {
     /// Marks this value while its host data is being traced.
     pub fn trace(&self, tracer: &Tracer<'_>) {
-        if tracer.heap_id() == self.heap {
+        if tracer.heap_id().count_in(self.owner).is_some() {
             self.value.trace(tracer);
         }
     }
@@ -935,9 +936,10 @@ impl<'s> ExecCtx<'_, 's> {
 
     /// `value`, to keep in host data.
     pub fn store(&self, value: Handle<'s>) -> Stored {
+        let value = self.get(value);
         Stored {
-            value: self.get(value),
-            heap: self.heap().id,
+            value,
+            owner: self.heap().id.with_count(self.heap().recycled(value)),
             _not_sync: PhantomData,
         }
     }
@@ -945,10 +947,10 @@ impl<'s> ExecCtx<'_, 's> {
     /// The value `stored` holds, or a TypeError when it has been collected
     /// or belongs to another engine.
     pub fn load(&mut self, stored: Stored) -> JsResult<Handle<'s>> {
-        if stored.heap != self.heap().id {
+        let Some(recycled) = self.heap().id.count_in(stored.owner) else {
             return Err(self.throw_type_error("the value belongs to another engine"));
-        }
-        if !self.heap().holds(stored.value) {
+        };
+        if !self.heap().holds(stored.value) || self.heap().recycled(stored.value) != recycled {
             return Err(self.throw_type_error("the value has been collected"));
         }
         self.root(stored.value)

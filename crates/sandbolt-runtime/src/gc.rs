@@ -458,6 +458,7 @@ impl Runtime {
         heap.shapes.sweep_live_mut(&collecting, |shape, shapes| {
             shape.retain_transitions(shapes)
         });
+        heap.recycle_retired_slots();
 
         let mut slack = 0;
         macro_rules! shrink_all {
@@ -477,6 +478,34 @@ impl Runtime {
 
     pub fn clear_kept_objects(&mut self) {
         self.heap.kept_objects.clear();
+    }
+}
+
+impl Heap {
+    /// Gives retired slots back to their arenas. A slot freed at its last generation retires,
+    /// since an id that outlived its cell would match the slot's next cell once the generation
+    /// wrapped. The collection has just dropped every dead id from the holders it prunes, and the
+    /// caches that keep ids without tracing them forget theirs here. `Stored` also keeps the
+    /// slot's recycle count, and an id of a persistent root lives only in the token that
+    /// releasing it consumes.
+    fn recycle_retired_slots(&mut self) {
+        let mut recyclable = false;
+        macro_rules! any_recyclable {
+            ($($arena:ident),+ $(,)?) => { $( recyclable |= self.$arena.has_recyclable(); )+ };
+        }
+        heap_arenas!(any_recyclable);
+        if recyclable {
+            for (_, code) in self.bytecode.iter() {
+                if let Some(fast) = code.compiled.as_ref().and_then(|f| f.fast.as_deref()) {
+                    fast.forget_cells();
+                }
+            }
+            macro_rules! recycle_all {
+                ($($arena:ident),+ $(,)?) => { $( self.$arena.recycle(); )+ };
+            }
+            heap_arenas!(recycle_all);
+        }
+        self.persistent_roots.recycle();
     }
 }
 
@@ -509,6 +538,7 @@ mod tests {
     use super::*;
     use crate::EngineLimits;
     use crate::api::{EvalOptions, JsEngine};
+    use crate::arena::test_limits::GenerationLimit;
     use crate::embed::{ModuleLoader, ModuleSource};
     use crate::ledger::AllocError;
     use crate::ops::weak::{new_weak_map, weak_map_set};
@@ -590,6 +620,153 @@ mod tests {
         let scans = counts::take(&counts::MODULE_SCANS);
         assert!(scans <= 2, "{scans} scans");
         assert!(engine.runtime().modules.len() >= 10);
+    }
+
+    #[test]
+    fn churn_that_retires_slots_leaves_allocation_working() {
+        let _limit = GenerationLimit::set(3);
+        let mut engine = JsEngine::new(EngineLimits {
+            heap_bytes: 4 << 20,
+            ..Default::default()
+        })
+        .unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(1000);
+        let before = engine.runtime().heap.collections;
+        run(
+            &mut engine,
+            "for (var i = 0; i < 1000000; i++) { var o = {i: i}; }",
+        );
+        assert!(engine.runtime().heap.collections - before > 20);
+        let check = "var kept = []; for (var i = 0; i < 1000; i++) kept.push({i: i}); kept.length";
+        assert_eq!(run(&mut engine, check), "1000");
+    }
+
+    /// The caches of every compiled function that still name a cell, and the template sites
+    /// that hold a template.
+    fn caches_in_use(engine: &JsEngine) -> (usize, usize) {
+        let mut caches = 0;
+        let mut sites = 0;
+        for (_, code) in engine.runtime().heap.bytecode.iter() {
+            if let Some(fast) = code.compiled.as_ref().and_then(|f| f.fast.as_deref()) {
+                caches += fast
+                    .caches
+                    .iter()
+                    .filter(|cache| !matches!(cache.get(), crate::vm::InlineCache::Empty))
+                    .count();
+                sites += fast.sites.iter().filter(|site| site.filled()).count();
+            }
+        }
+        (caches, sites)
+    }
+
+    #[test]
+    fn a_collection_that_recycles_slots_empties_the_caches_that_name_them() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        run(
+            &mut engine,
+            "function getY(o) { return o.y; }
+            function Point(x, y) { this.x = x; this.y = y; }
+            var made = [];
+            for (var i = 0; i < 100; i++) {
+                var o = {}; o.x = i; o.y = -i;
+                getY(o);
+                made.push(new Point(i, i));
+            }
+            made = null;",
+        );
+        let (caches, sites) = caches_in_use(&engine);
+        assert!(caches > 0 && sites > 0, "{caches} caches, {sites} sites");
+        // Every slot freed in this collection retires, and the collection recycles it.
+        {
+            let _limit = GenerationLimit::set(0);
+            engine.collect_garbage();
+        }
+        assert_eq!(caches_in_use(&engine), (0, 0));
+        let check =
+            "var o = {}; o.y = 5; o.x = 6; var p = new Point(1, 2); [getY(o), p.x, p.y].join()";
+        assert_eq!(run(&mut engine, check), "5,1,2");
+    }
+
+    struct Held(crate::host::Stored);
+
+    impl crate::host::HostData for Held {
+        fn trace(&self, tracer: &Tracer<'_>) {
+            self.0.trace(tracer);
+        }
+    }
+
+    /// Allocates objects until one takes the slot at `index`, and gives its id. `check` sees the
+    /// heap while that object lives. The objects die with the scope.
+    fn take_slot(
+        engine: &mut JsEngine,
+        index: u32,
+        check: impl FnOnce(&mut crate::root::ExecCtx<'_, '_>, ObjId),
+    ) -> ObjId {
+        let realm = engine.default_realm();
+        engine.runtime_mut().with_scope(realm, |ctx| {
+            for _ in 0..100_000 {
+                let object = ctx.new_object().unwrap();
+                let id = ctx.object_id(object).unwrap();
+                if id.index() == index {
+                    check(ctx, id);
+                    return id;
+                }
+            }
+            panic!("no object took slot {index}");
+        })
+    }
+
+    #[test]
+    fn stored_values_load_across_recycling_and_dead_ones_keep_throwing() {
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        #[cfg(feature = "gc_stress")]
+        engine.runtime_mut().set_gc_stress_interval(usize::MAX);
+        let realm = engine.default_realm();
+        let (kept, dead, kept_value, dead_id) = engine.runtime_mut().with_scope(realm, |ctx| {
+            let kept = ctx.new_object().unwrap();
+            let dead = ctx.new_object().unwrap();
+            let dead_id = ctx.object_id(dead).unwrap();
+            (ctx.store(kept), ctx.store(dead), ctx.get(kept), dead_id)
+        });
+        engine.set_state(Held(kept));
+        // A throw's error object dies once the exception is taken, so it can't keep a slot.
+        let load = |engine: &mut JsEngine, stored| {
+            engine.runtime_mut().with_scope(realm, |ctx| {
+                let loaded = ctx.load(stored).map(|value| ctx.get(value));
+                ctx.take_exception();
+                loaded
+            })
+        };
+        engine.collect_garbage();
+        assert!(load(&mut engine, dead).is_err());
+        engine.collect_garbage();
+        // An object in the dead one's slot dies in a collection where every freed slot retires,
+        // and the slot comes back at generation 0.
+        take_slot(&mut engine, dead_id.index(), |_, _| {});
+        {
+            let _limit = GenerationLimit::set(0);
+            engine.collect_garbage();
+        }
+        // The slot's objects climb back to the dead object's exact id.
+        loop {
+            let id = take_slot(&mut engine, dead_id.index(), |ctx, id| {
+                if id == dead_id {
+                    assert!(ctx.heap().holds(Value::object(dead_id)));
+                    assert!(ctx.load(dead).is_err());
+                    ctx.take_exception();
+                }
+            });
+            assert!(id.generation() <= dead_id.generation());
+            engine.collect_garbage();
+            if id == dead_id {
+                break;
+            }
+        }
+        assert!(load(&mut engine, dead).is_err());
+        assert_eq!(load(&mut engine, kept), Ok(kept_value));
     }
 
     #[test]
