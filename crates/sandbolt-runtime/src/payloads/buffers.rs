@@ -44,14 +44,20 @@ impl Drop for BackingCharge {
 }
 
 impl SharedArrayBufferData {
-    pub(crate) fn new(ledger: &HeapLedger, len: usize, max: Option<usize>) -> AllocResult<Self> {
+    /// A buffer of `len` bytes that can grow to `max`, with its memory
+    /// charged and reserved. It holds no bytes until [`Self::clear_more`]
+    /// clears them.
+    pub(crate) fn reserve(
+        ledger: &HeapLedger,
+        len: usize,
+        max: Option<usize>,
+    ) -> AllocResult<Self> {
         let capacity = max.unwrap_or(len);
         let charge = BackingCharge::new(ledger, SharedBufferBacking::allocation_size(capacity)?)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(capacity)
             .map_err(|_| AllocError::Allocator)?;
-        bytes.resize_with(capacity, || AtomicU8::new(0));
         Ok(Self {
             backing: Arc::new(SharedBufferBacking {
                 bytes,
@@ -62,6 +68,19 @@ impl SharedArrayBufferData {
             }),
             _charge: charge,
         })
+    }
+
+    /// Clears up to `step` more bytes of a buffer [`Self::reserve`] made,
+    /// and gives how many, 0 once it holds them all. No other buffer shares
+    /// its bytes before then.
+    pub(crate) fn clear_more(&mut self, step: usize) -> usize {
+        let backing = Arc::get_mut(&mut self.backing).expect("a buffer being cleared is unshared");
+        let capacity = backing.max.unwrap_or(*backing.len.get_mut());
+        let n = (capacity - backing.bytes.len()).min(step);
+        backing
+            .bytes
+            .extend(std::iter::repeat_with(|| AtomicU8::new(0)).take(n));
+        n
     }
 
     #[cfg(any(test, feature = "internal"))]

@@ -1063,3 +1063,24 @@ fn typed_array_loops_poll_in_proportion_to_their_work() {
     .collect::<Vec<_>>();
     assert!(short.is_empty(), "{short:#?}");
 }
+
+/// A new or grown buffer clears its bytes a block at a time, ticking the
+/// interrupt counter once per 64 bytes, so 16 MiB make 256 polls.
+#[test]
+fn buffers_clear_their_bytes_in_proportion_to_their_size() {
+    let short = [
+        "new ArrayBuffer(2 ** 24)",
+        "new SharedArrayBuffer(2 ** 24)",
+        "new SharedArrayBuffer(0, {maxByteLength: 2 ** 24})",
+        "new ArrayBuffer(8, {maxByteLength: 2 ** 24}).resize(2 ** 24)",
+        "new ArrayBuffer(8).transfer(2 ** 24)",
+        "new Float64Array(2 ** 21)",
+    ]
+    .into_iter()
+    .filter_map(|code| {
+        let polls = polls_during("", code);
+        (polls < 100).then(|| format!("{code}: {polls} polls"))
+    })
+    .collect::<Vec<_>>();
+    assert!(short.is_empty(), "{short:#?}");
+}
