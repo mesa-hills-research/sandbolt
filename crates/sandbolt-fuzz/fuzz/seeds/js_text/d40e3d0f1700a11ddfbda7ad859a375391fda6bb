@@ -1,0 +1,32 @@
+try { var v0 = [1, 2, 3, 4, 5, 6, 7, 8]; } catch (e) {}
+try { var v1 = [1.5, -0, 'x', {}, , NaN, 7]; } catch (e) {}
+try { var v2 = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]); } catch (e) {}
+try { var v3 = new ArrayBuffer(16, {maxByteLength: 64}); } catch (e) {}
+try { var v4 = new Float64Array(v3); } catch (e) {}
+try { var v5 = new DataView(v3); } catch (e) {}
+try { var v6 = 'abc\uD800def'; } catch (e) {}
+try { var v7 = {a: 1, b: 'x', 0: 2, length: 3}; } catch (e) {}
+try { var v8 = function f(a, b) { return a + b; }; } catch (e) {}
+try { var v9 = new Map([[1, 2], ['k', {}]]); } catch (e) {}
+try { var v10 = new Set([1, 'a', 2.5]); } catch (e) {}
+try { var v11 = /(a+)|(?<n>b)/g; } catch (e) {}
+try { var v12 = new Proxy({x: 1}, {}); } catch (e) {}
+try { var v13 = Promise.resolve(7); } catch (e) {}
+try { var v14 = new Date(0); } catch (e) {}
+try { var v15 = 12345678901234567890n; } catch (e) {}
+try { var v16 = Symbol('s'); } catch (e) {}
+try { var v17 = 1.5; } catch (e) {}
+try { var v18 = new Error('e', {cause: v0}); } catch (e) {}
+try { var v19 = [1, 2, 3].values(); } catch (e) {}
+try { var v20 = new Int32Array(new SharedArrayBuffer(16)); } catch (e) {}
+try { var v21 = new WeakMap(); } catch (e) {}
+try { var v22 = new Intl.NumberFormat('en'); } catch (e) {}
+try { var v23 = new Intl.DateTimeFormat('en', {timeZone: 'UTC'}); } catch (e) {}
+try { var v24 = Temporal.PlainDate.from('2020-02-29'); } catch (e) {}
+try { var v25 = Temporal.Duration.from('P1Y2M3DT4H5M6.007S'); } catch (e) {}
+try { var v26 = new (class extends Array {})(1, 2, 3); } catch (e) {}
+try { var v27 = new Intl.Collator('de'); } catch (e) {}
+try { var v28 = new Intl.Segmenter('en', {granularity: 'word'}); } catch (e) {}
+try { var v29 = Temporal.ZonedDateTime.from('2020-03-08T01:30-08:00[America/Los_Angeles]'); } catch (e) {}
+try { (v5.getInt8((64))); } catch (e) {}
+try { Object.freeze(Array.prototype); } catch (e) {}
