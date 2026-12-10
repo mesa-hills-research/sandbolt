@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -90,20 +90,31 @@ pub struct SharedBufferBacking {
 /// Numbers every wait on every buffer in the order the waits began.
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
 
-/// The buffer's waiters in the order they began. One that stopped waiting
-/// stays until a notify passes it, or until those that stopped outnumber
-/// those still waiting, when the list sheds them all.
+/// No slot, at either end of a queue.
+const NONE: u32 = u32::MAX;
+
+/// The buffer's waiters, each at a slot while it waits. Each location keeps
+/// its waiters in a queue, the oldest first, so a notify takes the ones it
+/// wakes off the front, and a waiter that stops leaves its queue at once.
 #[derive(Debug, Default)]
 struct SharedState {
-    waiters: Vec<Waiter>,
-    /// How many of `waiters` have stopped waiting.
-    gone: usize,
+    slots: Vec<Option<Waiter>>,
+    /// The slots no waiter holds.
+    free: Vec<u32>,
+    queues: Queues,
+    waiting: usize,
+    /// The waiters notifies have looked at, for tests that count the work.
+    #[cfg(test)]
+    looked_at: usize,
 }
 
 #[derive(Debug)]
 struct Waiter {
-    offset: usize,
     ticket: Arc<Ticket>,
+    offset: usize,
+    /// The slots before and after it in its location's queue.
+    before: u32,
+    after: u32,
 }
 
 const WAITING: u8 = 0;
@@ -115,6 +126,8 @@ const GONE: u8 = 3;
 #[derive(Debug)]
 struct Ticket {
     state: AtomicU8,
+    /// The waiter's slot while it waits, changed under the buffer's lock.
+    slot: AtomicU32,
     /// For an `Atomics.waitAsync` an engine holds, where a notify reports
     /// it: the engine's wakes and the wait's slot in that engine. Read and
     /// changed under the buffer's lock, which is taken before this one.
@@ -212,15 +225,41 @@ impl Drop for AsyncWait {
 impl SharedState {
     fn push(&mut self, offset: usize) -> (u64, Arc<Ticket>) {
         let id = NEXT_WAITER.fetch_add(1, SeqCst);
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(None);
+            (self.slots.len() - 1) as u32
+        });
         let ticket = Arc::new(Ticket {
             state: AtomicU8::new(WAITING),
+            slot: AtomicU32::new(slot),
             reports: Mutex::new(None),
         });
-        self.waiters.push(Waiter {
-            offset,
+        let before = match self.queues.get_mut(offset) {
+            Some(queue) => std::mem::replace(&mut queue.last, slot),
+            None => {
+                self.queues.insert(Queue {
+                    offset,
+                    first: slot,
+                    last: slot,
+                });
+                NONE
+            }
+        };
+        if before != NONE {
+            self.waiter_mut(before).after = slot;
+        }
+        self.slots[slot as usize] = Some(Waiter {
             ticket: ticket.clone(),
+            offset,
+            before,
+            after: NONE,
         });
+        self.waiting += 1;
         (id, ticket)
+    }
+
+    fn waiter_mut(&mut self, slot: u32) -> &mut Waiter {
+        self.slots[slot as usize].as_mut().unwrap()
     }
 
     /// Ends a wait that is still waiting as `end`, and forgets where it
@@ -228,33 +267,194 @@ impl SharedState {
     fn stop(&mut self, ticket: &Ticket, end: u8) {
         if ticket.state() == WAITING {
             ticket.state.store(end, SeqCst);
-            self.left(1);
+            self.unlink(ticket.slot.load(SeqCst));
         }
         ticket.reports.lock().unwrap().take();
     }
 
-    /// Counts `count` more waiters that stopped waiting, and sheds them all
-    /// once they outnumber those still waiting. The list then holds at most
-    /// twice as many waiters as are waiting, and its buffer at most four
-    /// times as many as it holds.
-    fn left(&mut self, count: usize) {
-        self.gone += count;
-        if self.gone * 2 > self.waiters.len() {
-            self.waiters
-                .retain(|waiter| waiter.ticket.state() == WAITING);
-            self.gone = 0;
-            if self.waiters.capacity() > 4 * self.waiters.len() {
-                self.waiters.shrink_to(2 * self.waiters.len());
+    /// Takes the waiter at `slot` out of its queue and frees the slot.
+    fn unlink(&mut self, slot: u32) -> Waiter {
+        let waiter = self.slots[slot as usize].take().unwrap();
+        let (before, after) = (waiter.before, waiter.after);
+        if before == NONE && after == NONE {
+            self.queues.remove(waiter.offset);
+        } else {
+            match before {
+                NONE => self.queues.get_mut(waiter.offset).unwrap().first = after,
+                before => self.waiter_mut(before).after = after,
             }
+            match after {
+                NONE => self.queues.get_mut(waiter.offset).unwrap().last = before,
+                after => self.waiter_mut(after).before = before,
+            }
+        }
+        self.free.push(slot);
+        self.waiting -= 1;
+        self.tidy();
+        waiter
+    }
+
+    /// Frees everything once no one waits, and numbers the slots again from
+    /// zero once they pass twice the waiters. The slots and the free list
+    /// then have room for at most four times the waiters, since the slots
+    /// grow only while every slot is taken.
+    fn tidy(&mut self) {
+        if self.waiting == 0 {
+            self.slots = Vec::new();
+            self.free = Vec::new();
+            self.queues.clear();
+            return;
+        }
+        if self.slots.len() <= 2 * self.waiting {
+            return;
+        }
+        let old = std::mem::take(&mut self.slots);
+        let mut renumber = vec![NONE; old.len()];
+        let mut next = 0;
+        for (number, waiter) in renumber.iter_mut().zip(&old) {
+            if waiter.is_some() {
+                *number = next;
+                next += 1;
+            }
+        }
+        let new = |slot: u32| match slot {
+            NONE => NONE,
+            slot => renumber[slot as usize],
+        };
+        let mut slots = Vec::with_capacity(2 * self.waiting);
+        for mut waiter in old.into_iter().flatten() {
+            waiter.ticket.slot.store(slots.len() as u32, SeqCst);
+            waiter.before = new(waiter.before);
+            waiter.after = new(waiter.after);
+            slots.push(Some(waiter));
+        }
+        self.queues.renumber(new);
+        self.slots = slots;
+        self.free = Vec::new();
+    }
+}
+
+/// A location's queue: its first and last waiters' slots.
+#[derive(Clone, Copy, Debug)]
+struct Queue {
+    offset: usize,
+    first: u32,
+    last: u32,
+}
+
+/// The queues by location, in a table of a power-of-two size with open
+/// addressing, at most half full and, past its smallest size of four, at
+/// least a quarter full, so it has room for at most four times the queues.
+#[derive(Debug)]
+struct Queues {
+    table: Vec<Option<Queue>>,
+    len: usize,
+    seed: u64,
+}
+
+impl Default for Queues {
+    fn default() -> Self {
+        Self {
+            table: Vec::new(),
+            len: 0,
+            seed: super::collections::collection_seed(),
         }
     }
 }
 
-/// What a waiter costs while it waits: by the bounds in [`SharedState::left`],
-/// eight places in its buffer's list, and two tickets for itself and one that
-/// stopped waiting but hasn't been shed.
-const WAITER_BYTES: usize =
-    8 * size_of::<Waiter>() + 2 * (size_of::<Ticket>() + 2 * size_of::<usize>());
+impl Queues {
+    fn home(&self, offset: usize) -> usize {
+        super::collections::mix64(offset as u64 ^ self.seed) as usize & (self.table.len() - 1)
+    }
+
+    fn find(&self, offset: usize) -> Option<usize> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let mut place = self.home(offset);
+        loop {
+            match self.table[place] {
+                None => return None,
+                Some(queue) if queue.offset == offset => return Some(place),
+                Some(_) => place = (place + 1) & (self.table.len() - 1),
+            }
+        }
+    }
+
+    fn first(&self, offset: usize) -> Option<u32> {
+        self.find(offset)
+            .map(|place| self.table[place].unwrap().first)
+    }
+
+    fn get_mut(&mut self, offset: usize) -> Option<&mut Queue> {
+        let place = self.find(offset)?;
+        self.table[place].as_mut()
+    }
+
+    fn insert(&mut self, queue: Queue) {
+        if (self.len + 1) * 2 > self.table.len() {
+            self.resize((self.table.len() * 2).max(4));
+        }
+        self.place(queue);
+        self.len += 1;
+    }
+
+    fn place(&mut self, queue: Queue) {
+        let mut place = self.home(queue.offset);
+        while self.table[place].is_some() {
+            place = (place + 1) & (self.table.len() - 1);
+        }
+        self.table[place] = Some(queue);
+    }
+
+    fn remove(&mut self, offset: usize) {
+        let mask = self.table.len() - 1;
+        let mut hole = self.find(offset).unwrap();
+        self.table[hole] = None;
+        self.len -= 1;
+        // Moves back each queue after the hole that the hole is on the way to.
+        let mut next = (hole + 1) & mask;
+        while let Some(queue) = self.table[next] {
+            let home = self.home(queue.offset);
+            if (hole.wrapping_sub(home) & mask) < (next.wrapping_sub(home) & mask) {
+                self.table[hole] = self.table[next].take();
+                hole = next;
+            }
+            next = (next + 1) & mask;
+        }
+        if self.len * 4 < self.table.len() && self.table.len() > 4 {
+            self.resize((self.len * 2).next_power_of_two().max(4));
+        }
+    }
+
+    fn resize(&mut self, size: usize) {
+        let old = std::mem::replace(&mut self.table, vec![None; size]);
+        for queue in old.into_iter().flatten() {
+            self.place(queue);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.table = Vec::new();
+        self.len = 0;
+    }
+
+    fn renumber(&mut self, new: impl Fn(u32) -> u32) {
+        for queue in self.table.iter_mut().flatten() {
+            queue.first = new(queue.first);
+            queue.last = new(queue.last);
+        }
+    }
+}
+
+/// What a waiter costs while it waits: by the bounds in
+/// [`SharedState::tidy`] and [`Queues`], four slots, four free-list places
+/// and four table places, and its ticket.
+const WAITER_BYTES: usize = 4 * size_of::<Option<Waiter>>()
+    + 4 * size_of::<u32>()
+    + 4 * size_of::<Option<Queue>>()
+    + size_of::<Ticket>()
+    + 2 * size_of::<usize>();
 
 fn charge_waiter(ledger: &HeapLedger) -> AllocResult<BackingCharge> {
     BackingCharge::new(ledger, WAITER_BYTES)
@@ -346,13 +546,18 @@ impl SharedBufferBacking {
         u64::from_le_bytes(bytes)
     }
 
-    /// How many waiters are waiting, how many the list holds and how many it
-    /// has room for.
+    /// How many waiters are waiting, how many slots there are and how many
+    /// the slots have room for.
     #[cfg(test)]
     pub(crate) fn waiter_room(&self) -> (usize, usize, usize) {
         let state = self.state.lock().unwrap();
-        let held = state.waiters.len();
-        (held - state.gone, held, state.waiters.capacity())
+        (state.waiting, state.slots.len(), state.slots.capacity())
+    }
+
+    /// How many waiters notifies have looked at.
+    #[cfg(test)]
+    pub(crate) fn waiters_looked_at(&self) -> usize {
+        self.state.lock().unwrap().looked_at
     }
 
     /// Wakes up to `count` of the waiters at `offset`, the earliest first,
@@ -360,19 +565,21 @@ impl SharedBufferBacking {
     pub(crate) fn notify(&self, offset: usize, count: usize) -> usize {
         let mut state = self.state.lock().unwrap();
         let mut n = 0;
-        for waiter in &state.waiters {
-            if n == count {
+        while n < count {
+            let Some(first) = state.queues.first(offset) else {
                 break;
+            };
+            #[cfg(test)]
+            {
+                state.looked_at += 1;
             }
-            if waiter.offset == offset && waiter.ticket.state() == WAITING {
-                waiter.ticket.state.store(NOTIFIED, SeqCst);
-                if let Some((wakes, slot)) = waiter.ticket.reports.lock().unwrap().take() {
-                    wakes.push(slot);
-                }
-                n += 1;
+            let waiter = state.unlink(first);
+            waiter.ticket.state.store(NOTIFIED, SeqCst);
+            if let Some((wakes, slot)) = waiter.ticket.reports.lock().unwrap().take() {
+                wakes.push(slot);
             }
+            n += 1;
         }
-        state.left(n);
         if n != 0 {
             self.changed.notify_all();
         }

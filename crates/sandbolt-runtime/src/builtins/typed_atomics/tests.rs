@@ -137,9 +137,9 @@ fn a_buffer_sheds_the_waiters_that_stopped_waiting() {
         })
     };
     let bounded = |backing: &SharedBufferBacking| {
-        let (waiting, held, room) = backing.waiter_room();
-        assert!(held <= 2 * waiting, "{held} held for {waiting} waiting");
-        assert!(room <= 8 * waiting, "room for {room} for {waiting} waiting");
+        let (waiting, slots, room) = backing.waiter_room();
+        assert!(slots <= 2 * waiting, "{slots} slots for {waiting} waiting");
+        assert!(room <= 4 * waiting, "room for {room} for {waiting} waiting");
         waiting
     };
     assert_eq!(bounded(&backing), 1000);
@@ -152,6 +152,41 @@ fn a_buffer_sheds_the_waiters_that_stopped_waiting() {
     assert_eq!(backing.waiter_room(), (0, 0, 0));
     engine.run_jobs().unwrap();
     assert!(!engine.runtime().has_pending_async_waits());
+}
+
+/// A notify looks only at the waiters it wakes, however many woke before
+/// it and whatever waits at other locations.
+#[test]
+fn notifying_waiters_one_at_a_time_looks_at_each_once() {
+    use crate::object::SharedArrayBufferData;
+    let ledger = HeapLedger::new(1 << 22, 64).unwrap();
+    for locations in [1, 3] {
+        let buffer = SharedArrayBufferData::new(&ledger, 16, None).unwrap();
+        let backing = buffer.backing.clone();
+        let waits: Vec<_> = (0..300)
+            .map(|i| {
+                let offset = 4 * (i % locations);
+                backing
+                    .wait_async(&ledger, offset, 4, 0, None, None)
+                    .unwrap()
+                    .ok()
+                    .unwrap()
+            })
+            .collect();
+        let mut woken = 0;
+        while backing.notify(0, 1) == 1 {
+            woken += 1;
+        }
+        assert_eq!(woken, 300 / locations);
+        assert_eq!(backing.waiters_looked_at(), woken);
+        assert_eq!(backing.waiter_room().0, 300 - woken);
+        for offset in (4..4 * locations).step_by(4) {
+            assert_eq!(backing.notify(offset, usize::MAX), 100);
+        }
+        assert_eq!(backing.waiters_looked_at(), 300);
+        assert_eq!(backing.waiter_room(), (0, 0, 0));
+        drop(waits);
+    }
 }
 
 #[test]
