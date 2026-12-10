@@ -77,6 +77,8 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
 fn line<'s>(scope: &mut Scope<'s>, args: Args<'s>) -> JsResult<ChargedText> {
     let mut line = ChargedText::default();
     for (index, arg) in args.iter().enumerate() {
+        // Each argument counts toward a poll, also one that adds no text.
+        scope.0.tick_interrupt(1).map_err(JsError)?;
         if index != 0 {
             line.push_str(&mut scope.0, " ").map_err(JsError)?;
         }

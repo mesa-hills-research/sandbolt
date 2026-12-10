@@ -2215,6 +2215,55 @@ fn copying_a_console_line_polls() {
     );
 }
 
+/// A console line of many arguments polls as it goes, also when they add
+/// little or no text each.
+#[test]
+fn a_console_line_of_many_short_arguments_polls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    // Each line's length, with the polls so far when it reached the sink.
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let mut engine = Engine::builder()
+        .console({
+            let polls = polls.clone();
+            let lines = lines.clone();
+            move |_: ConsoleLevel, line: &str| {
+                let polls = polls.load(Ordering::Relaxed);
+                lines.lock().unwrap().push((line.len(), polls));
+            }
+        })
+        .build()
+        .unwrap();
+    engine.set_interrupt_handler({
+        let polls = polls.clone();
+        move || {
+            polls.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    });
+    // The first argument logs an empty line as it converts, which marks
+    // where the line's other 20,000 arguments start.
+    engine
+        .run(
+            "var mark = { toString() { console.log(); return '' } };
+             var rest = Array.from({ length: 20000 }, (_, i) => i % 2 ? '' : Symbol.iterator);
+             console.log.apply(null, [mark].concat(rest))",
+        )
+        .unwrap();
+    let lines = lines.lock().unwrap();
+    let [(0, start), (len, end)] = lines[..] else {
+        panic!("{lines:?}")
+    };
+    assert_eq!(len, 20_000 + 10_000 * "Symbol(Symbol.iterator)".len());
+    let polls = end - start;
+    assert!(
+        polls >= 20_000 / crate::vm::INTERRUPT_TICKS as usize - 1,
+        "{polls} polls"
+    );
+}
+
 /// The console turns lone surrogates into U+FFFD and joins pairs, also
 /// where a pair spans two pieces of a rope.
 #[test]
