@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "dependencies": {
+    "@babel/parser": "7.29.17",
+    "protobufjs": "7.6.6"
+  }
+}

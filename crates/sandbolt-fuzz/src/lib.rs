@@ -25,6 +25,9 @@ pub struct Limits {
     /// Whether the script can catch the out-of-memory error and go on at
     /// the heap's brim, where a host that turns this on runs it.
     pub catchable_out_of_memory: bool,
+    /// Whether a rejection no handler took by the end of the call is the
+    /// call's error, as it is by default.
+    pub report_unhandled_rejections: bool,
 }
 
 impl Default for Limits {
@@ -36,6 +39,7 @@ impl Default for Limits {
             grace: Duration::from_millis(1000),
             module: false,
             catchable_out_of_memory: false,
+            report_unhandled_rejections: true,
         }
     }
 }
@@ -100,6 +104,7 @@ pub fn run_with(
         .heap_limit(limits.heap)
         .stack_limit(limits.stack)
         .catchable_out_of_memory(limits.catchable_out_of_memory)
+        .report_unhandled_rejections(limits.report_unhandled_rejections)
         .random_seed(1)
         .time_zone("UTC")
         .console(move |_, line| print(line))

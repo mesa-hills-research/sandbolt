@@ -73,7 +73,10 @@ fn each_ending_has_its_status() {
         ("for (;;) {}", 4),
         // A rejection nothing handled is the call's error.
         ("Promise.resolve().then(() => { throw 1 }); 0", 1),
-        ("Promise.resolve().then(() => { throw 1 }).catch(() => {}); 0", 0),
+        (
+            "Promise.resolve().then(() => { throw 1 }).catch(() => {}); 0",
+            0,
+        ),
     ] {
         let output = run_file("status", source);
         assert_eq!(
@@ -83,6 +86,20 @@ fn each_ending_has_its_status() {
             stderr(&output)
         );
     }
+}
+
+#[test]
+fn quiet_rejections_end_the_call_without_error() {
+    let dir = scratch("quiet");
+    let path = dir.join("case.js");
+    fs::write(&path, "Promise.resolve().then(() => { throw 1 }); 0").unwrap();
+    let output = with_limits(&mut Command::new(shim()))
+        .env("SANDBOLT_REPRL_QUIET_REJECTIONS", "1")
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
 #[test]
