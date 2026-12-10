@@ -1202,16 +1202,20 @@ fn normalized(
         UnicodeNormalization::Nfc | UnicodeNormalization::Nfd => 4,
         _ => 18,
     };
-    let max = points
-        .iter()
-        .map(|&c| {
-            if c < 128 || (0xd800..=0xdfff).contains(&c) {
-                1
-            } else {
-                per_point
-            }
-        })
-        .sum::<usize>();
+    let mut max = 0usize;
+    for part in points.chunks(POLL_UNITS) {
+        ctx.check_interrupt()?;
+        max += part
+            .iter()
+            .map(|&c| {
+                if c < 128 || (0xd800..=0xdfff).contains(&c) {
+                    1
+                } else {
+                    per_point
+                }
+            })
+            .sum::<usize>();
+    }
     let bytes = max
         .checked_mul(2 * size_of::<u32>())
         .ok_or_else(|| ctx.throw_oom())?;
@@ -1244,7 +1248,15 @@ fn normalize_string<'s>(
             _ => return Err(ctx.throw_range_error("invalid normalization form")),
         }
     };
-    if input.iter().all(|&u| u < 128) {
+    let mut ascii = true;
+    for part in input.chunks(POLL_UNITS) {
+        ctx.check_interrupt()?;
+        if !part.iter().all(|&u| u < 128) {
+            ascii = false;
+            break;
+        }
+    }
+    if ascii {
         return Ok(ctx.get(s));
     }
     let (points, _charge) = normalized(ctx, input, form)?;

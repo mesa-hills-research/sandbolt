@@ -264,6 +264,7 @@ fn sort_cc(
 ) -> Result<Result<(), UnicodeError>, Stopped> {
     let mut i = 0;
     while i < buf.len() {
+        poll.work(1)?;
         let class = ccc(buf[i]);
         if class == 0 {
             i += 1;
@@ -278,6 +279,7 @@ fn sort_cc(
             }
             marks.push((class, buf[i]));
             i += 1;
+            poll.work(1)?;
             class = buf.get(i).map_or(0, |&c| ccc(c));
         }
         let run = &mut buf[start..i];
@@ -415,9 +417,27 @@ pub fn normalize_polled(
     let mut poll = Poll { poll, work: 0 };
     let mut buf = Vec::new();
     buf.try_reserve_exact(src.len())?;
-    if form == Nfc && src.iter().all(|&c| c < 0x100) {
-        buf.extend_from_slice(src);
-        return Ok(Some(buf));
+    if form == Nfc {
+        // Latin-1 text is already in NFC. Checking and copying it polls too.
+        let mut latin1 = true;
+        for part in src.chunks(POLL_WORK) {
+            if !part.iter().all(|&c| c < 0x100) {
+                latin1 = false;
+                break;
+            }
+            if poll.work(part.len()).is_err() {
+                return Ok(None);
+            }
+        }
+        if latin1 {
+            for part in src.chunks(POLL_WORK) {
+                buf.extend_from_slice(part);
+                if poll.work(part.len()).is_err() {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(buf));
+        }
     }
     for part in src.chunks(POLL_WORK) {
         decompose(&mut buf, part, matches!(form, Nfkc | Nfkd))?;

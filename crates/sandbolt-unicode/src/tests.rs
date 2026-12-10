@@ -406,6 +406,45 @@ fn normalization_polls_and_stops() {
     assert_eq!(polls, 3);
 }
 
+/// No more than a few polls' worth of work runs between two polls, in the
+/// Latin-1 shortcut, the sort of a long run of marks, or composing.
+#[test]
+fn normalization_polls_between_bounded_work() {
+    use UnicodeNormalization::{Nfc, Nfd};
+    let interval = 1 << 16;
+    let n = 3 * interval;
+    let latin1 = vec![0x61; n];
+    let mut marks = vec![0x61];
+    marks.extend((0..n).map(|i| if i % 2 == 0 { 0x301 } else { 0x316 }));
+    let mut starters = Vec::new();
+    for i in 0..n {
+        starters.push(if i % 2 == 0 { 0x61 } else { 0x316 });
+    }
+    for (src, form) in [
+        (&latin1, Nfc),
+        (&marks, Nfd),
+        (&marks, Nfc),
+        (&starters, Nfc),
+    ] {
+        let lookups = || crate::normalize::CCC_LOOKUPS.with(std::cell::Cell::get);
+        let (mut last, mut most, mut polls) = (lookups(), 0, 0);
+        let normalized = normalize_polled(src, form, &mut || {
+            let now = lookups();
+            most = most.max(now - last);
+            last = now;
+            polls += 1;
+            false
+        });
+        assert!(normalized.unwrap().is_some());
+        most = most.max(lookups() - last);
+        assert!(
+            most <= 4 * interval,
+            "{form:?}: {most} lookups between polls"
+        );
+        assert!(polls >= src.len() / interval - 1, "{form:?}: {polls} polls");
+    }
+}
+
 #[test]
 fn normalization_round_trips_modern_hangul() {
     use UnicodeNormalization::{Nfc, Nfd, Nfkc, Nfkd};
