@@ -92,6 +92,7 @@ impl Tracer<'_> {
     }
 
     /// Traces the values whose keys are marked, and makes the other rows wait for their keys.
+    #[inline(never)]
     fn weak_map(&self, map: ObjId, entries: &WeakEntries<(WeakKey, Value)>) {
         let held = NonZeroU32::new(map.index() + 1).unwrap();
         for (row, &(key, value)) in entries.iter().enumerate() {
@@ -319,6 +320,7 @@ impl Runtime {
                 key.value().trace(&tracer);
             }
 
+            #[inline(always)]
             fn drain<T: ArenaItem + Trace>(arena: &Arena<T>, tracer: &Tracer<'_>) -> bool {
                 let mut advanced = false;
                 while let Some((_, value)) = arena.pop_gray() {
