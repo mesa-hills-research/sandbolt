@@ -76,6 +76,12 @@ impl<'a> Budget<'a> {
         Ok(())
     }
 
+    /// The bytes charged and not yet released.
+    #[cfg(test)]
+    pub(crate) fn charged(&self) -> usize {
+        self.charged
+    }
+
     pub(crate) fn release(&mut self, bytes: usize) {
         if bytes != 0 {
             self.host.release(bytes);
