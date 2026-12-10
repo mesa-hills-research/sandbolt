@@ -127,7 +127,9 @@ pub enum EngineError {
     Thrown(Exception),
     /// An allocation could not fit in the heap or in the available memory.
     OutOfMemory {
-        /// Where the script ran out.
+        /// Where the script ran out. Where scripts can catch the error, it's
+        /// where the error was last thrown and not caught, which a script
+        /// that caught it and threw it again moves.
         frames: Vec<Frame>,
     },
     /// The stack budget ran out, and the script didn't catch the RangeError
