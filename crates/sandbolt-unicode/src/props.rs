@@ -205,6 +205,50 @@ fn script_ranges(out: &mut CharRange, idx: u8) -> Result<(), UnicodeError> {
     Ok(())
 }
 
+/// Whether [`unicode_script`] knows the script `name`, found without
+/// building its ranges.
+pub fn is_unicode_script(name: &str) -> bool {
+    matches!(name, "Unknown" | "Zzzz")
+        || find_name(&tables::UNICODE_SCRIPT_NAME_TABLE, name).is_ok()
+}
+
+/// Whether [`unicode_general_category`] knows the category `name`.
+pub fn is_unicode_general_category(name: &str) -> bool {
+    find_name(&tables::UNICODE_GC_NAME_TABLE, name).is_ok()
+}
+
+/// The binary properties that [`unicode_prop`] derives from others, past
+/// the ones its table holds.
+const DERIVED_PROPS: [usize; 19] = [
+    prop::ASCII,
+    prop::ANY,
+    prop::ASSIGNED,
+    prop::MATH,
+    prop::LOWERCASE,
+    prop::UPPERCASE,
+    prop::CASED,
+    prop::ALPHABETIC,
+    prop::GRAPHEME_BASE,
+    prop::GRAPHEME_EXTEND,
+    prop::XID_START,
+    prop::XID_CONTINUE,
+    prop::CHANGES_WHEN_UPPERCASED,
+    prop::CHANGES_WHEN_LOWERCASED,
+    prop::CHANGES_WHEN_CASEMAPPED,
+    prop::CHANGES_WHEN_TITLECASED,
+    prop::CHANGES_WHEN_CASEFOLDED,
+    prop::CHANGES_WHEN_NFKC_CASEFOLDED,
+    prop::ID_CONTINUE,
+];
+
+/// Whether [`unicode_prop`] knows the binary property `name`.
+pub fn is_unicode_prop(name: &str) -> bool {
+    find_name(&tables::UNICODE_PROP_NAME_TABLE, name).is_ok_and(|index| {
+        let idx = prop::ASCII_HEX_DIGIT + index;
+        idx < tables::UNICODE_PROP_TABLE.len() || DERIVED_PROPS.contains(&idx)
+    })
+}
+
 /// Fill an empty range with the named script or script extensions.
 pub fn unicode_script(cr: &mut CharRange, name: &str, is_ext: bool) -> Result<(), UnicodeError> {
     let idx = match name {

@@ -302,7 +302,9 @@ impl<'p> Compiler<'p, '_> {
                             "negated character class with strings in regular expression debugger eval code",
                         ));
                     }
-                    frame.set.invert(&mut self.budget)?;
+                    if !self.check {
+                        frame.set.invert(&mut self.budget)?;
+                    }
                 }
                 if let Some(parent) = stack.last_mut() {
                     self.apply_operand(parent, frame.set)?;
@@ -332,8 +334,7 @@ impl<'p> Compiler<'p, '_> {
                 let atom = match atom {
                     Atom::Char(c) => {
                         let mut set = Set::default();
-                        let c = self.fold(c);
-                        set.interval(&mut self.budget, c, c)?;
+                        self.add_char(&mut set, c)?;
                         set
                     }
                     Atom::Set(set, _) => set,
@@ -353,16 +354,7 @@ impl<'p> Compiler<'p, '_> {
                             if low > high {
                                 return Err(syntax("invalid class range"));
                             }
-                            if self.ignore_case() {
-                                let unicode = self.unicode();
-                                let mut range = Set::default();
-                                self.budget
-                                    .extend(&mut range.chars.points, &[low, high + 1])?;
-                                range.canonicalize_chars(&mut self.budget, unicode)?;
-                                frame.set.op(&mut self.budget, range, CharRangeOp::Union)?;
-                            } else {
-                                frame.set.interval(&mut self.budget, low, high)?;
-                            }
+                            self.add_range(&mut frame.set, low, high)?;
                             frame.mode = Mode::Union;
                             continue;
                         }
@@ -380,12 +372,34 @@ impl<'p> Compiler<'p, '_> {
             }
             match atom {
                 Atom::Char(c) => {
-                    let c = self.fold(c);
-                    frame.set.interval(&mut self.budget, c, c)?;
+                    self.add_char(&mut frame.set, c)?;
                     self.after_operand(frame);
                 }
                 Atom::Set(set, _) => self.apply_operand(frame, set)?,
             }
+        }
+    }
+
+    fn add_char(&mut self, set: &mut Set, c: u32) -> Result<()> {
+        if self.check {
+            return Ok(());
+        }
+        let c = self.fold(c);
+        set.interval(&mut self.budget, c, c)
+    }
+
+    fn add_range(&mut self, set: &mut Set, low: u32, high: u32) -> Result<()> {
+        if self.check {
+            Ok(())
+        } else if self.ignore_case() {
+            let unicode = self.unicode();
+            let mut range = Set::default();
+            self.budget
+                .extend(&mut range.chars.points, &[low, high + 1])?;
+            range.canonicalize_chars(&mut self.budget, unicode)?;
+            set.op(&mut self.budget, range, CharRangeOp::Union)
+        } else {
+            set.interval(&mut self.budget, low, high)
         }
     }
 
@@ -426,7 +440,11 @@ impl<'p> Compiler<'p, '_> {
             Mode::Inter => (CharRangeOp::Inter, may && set.may_contain_strings),
             Mode::Sub => (CharRangeOp::Sub, may),
         };
-        frame.set.op(&mut self.budget, set, op)?;
+        if self.check {
+            set.free(&mut self.budget);
+        } else {
+            frame.set.op(&mut self.budget, set, op)?;
+        }
         frame.set.may_contain_strings = strings;
         self.after_operand(frame);
         Ok(())
@@ -456,9 +474,11 @@ impl<'p> Compiler<'p, '_> {
                     if !in_class && escaped.eq_ignore_ascii_case(&b's') {
                         return Ok(Atom::Set(set, Some(escaped)));
                     }
-                    self.budget.extend(&mut set.chars.points, range)?;
-                    if escaped.is_ascii_uppercase() {
-                        set.invert(&mut self.budget)?;
+                    if !self.check {
+                        self.budget.extend(&mut set.chars.points, range)?;
+                        if escaped.is_ascii_uppercase() {
+                            set.invert(&mut self.budget)?;
+                        }
                     }
                     return Ok(Atom::Set(set, None));
                 }
@@ -547,6 +567,9 @@ impl<'p> Compiler<'p, '_> {
             ""
         };
         self.expect(b'}')?;
+        if self.check {
+            return self.check_property(name, value, invert);
+        }
         let mut set = Set::default();
         let mut error = "unknown unicode property name";
         let result = match name {
@@ -601,6 +624,36 @@ impl<'p> Compiler<'p, '_> {
         self.finish_property(set, result, error, invert)
     }
 
+    /// Finds the property `name`, with `value`, as [`Self::property`] does,
+    /// without building its set.
+    fn check_property(&mut self, name: &str, value: &str, invert: bool) -> Result<Set> {
+        use sandbolt_unicode::{
+            is_unicode_general_category, is_unicode_prop, is_unicode_script,
+            is_unicode_sequence_prop,
+        };
+        let mut set = Set::default();
+        let (known, error) = match name {
+            "Script" | "sc" | "Script_Extensions" | "scx" => {
+                (is_unicode_script(value), "unknown unicode script")
+            }
+            "General_Category" | "gc" => (
+                is_unicode_general_category(value),
+                "unknown unicode general category",
+            ),
+            _ if value.is_empty() => {
+                let chars = is_unicode_general_category(name) || is_unicode_prop(name);
+                set.may_contain_strings =
+                    !chars && !invert && self.sets() && is_unicode_sequence_prop(name);
+                (
+                    chars || set.may_contain_strings,
+                    "unknown unicode property name",
+                )
+            }
+            _ => (false, "unknown unicode property name"),
+        };
+        if known { Ok(set) } else { Err(syntax(error)) }
+    }
+
     fn finish_property(
         &mut self,
         mut set: Set,
@@ -644,21 +697,27 @@ impl<'p> Compiler<'p, '_> {
         let mut seq = Vec::new();
         loop {
             seq.clear();
+            let mut len = 0;
             while !matches!(self.at(0), b'}' | b'|') {
                 let Atom::Char(c) = self.atom(true, false)? else {
                     unreachable!()
                 };
-                self.budget.push(&mut seq, c)?;
+                len += 1;
+                if !self.check {
+                    self.budget.push(&mut seq, c)?;
+                }
             }
-            set.may_contain_strings |= seq.len() != 1;
-            set.add(&mut self.budget, &seq)?;
+            set.may_contain_strings |= len != 1;
+            if !self.check {
+                set.add(&mut self.budget, &seq)?;
+            }
             if self.eat(b'}') {
                 break;
             }
             self.pos += 1;
         }
         self.budget.free(seq);
-        if self.ignore_case() {
+        if self.ignore_case() && !self.check {
             set.canonicalize(&mut self.budget, true)?;
         }
         Ok(set)

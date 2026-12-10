@@ -729,3 +729,58 @@ fn bytes_budget() {
     let source = SourceText::from_utf8("sample.js", "let a = 1;");
     assert!(parse(&source, options).is_ok());
 }
+
+#[test]
+fn regexp_literals_report_early_errors_with_u_and_v() {
+    valid(&[
+        r"/[\p{RGI_Emoji}--\q{a|bc}]/v",
+        r"/[^\q{a|b}]/v",
+        r"/[^a--\p{RGI_Emoji}]/v",
+        r"/[^\p{RGI_Emoji}&&a]/v",
+        r"/\p{Script=Greek}\p{gc=Lu}\P{Ll}/u",
+        r"/(?<x>a)|(?<x>b)\k<x>/u",
+        r"/\k<x>(?<x>a)/u",
+        r"/[\p{L}--[a-z]]/vi",
+        r"/(?:a{2,3}){4}/u",
+    ]);
+    invalid(&[
+        r"/[^\p{RGI_Emoji}]/v",
+        r"/[^\q{ab}]/v",
+        r"/[^[\p{RGI_Emoji}--\p{RGI_Emoji}]]/v",
+        r"/[^\q{ab}--\q{ab}]/v",
+        r"/\P{RGI_Emoji}/v",
+        r"/\p{RGI_Emoji}/u",
+        r"/\p{Nope}/u",
+        r"/\p{Script=Nope}/u",
+        r"/\p{gc=Nope}/u",
+        r"/[a-\d]/u",
+        r"/[z-a]/v",
+        r"/[a&&&b]/v",
+        r"/[a--]/v",
+        r"/[(]/v",
+        r"/\k<x>/u",
+        r"/(?<x>a)(?<x>b)/u",
+        r"/\2(a)/u",
+        r"/a{2,1}/u",
+        r"/(?=a)*/u",
+        r"/\q{a}/v",
+        r"/\c/u",
+        r"/(?ii:a)/",
+    ]);
+}
+
+#[test]
+fn regexp_literals_are_checked_without_building_their_sets() {
+    // The engine builds a literal's sets when it loads the code. A parse
+    // reads the pattern once, so it fits a budget far smaller than the
+    // 3,700 strings of RGI_Emoji.
+    let text = r"/[\p{RGI_Emoji}--\p{RGI_Emoji}][\p{L}--\p{Lu}]\p{RGI_Emoji}/vi";
+    let parsed = parse(
+        &SourceText::from_utf8("test.js", text),
+        ParseOptions {
+            max_bytes: 64 * 1024,
+            ..ParseOptions::default()
+        },
+    );
+    assert!(parsed.is_ok(), "{parsed:?}");
+}

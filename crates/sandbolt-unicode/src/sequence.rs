@@ -151,6 +151,11 @@ fn emit(idx: usize, cb: &mut impl FnMut(&[u32]), cr: &mut CharRange) -> Result<(
     Ok(())
 }
 
+/// Whether [`unicode_sequence_prop`] knows the property of strings `name`.
+pub fn is_unicode_sequence_prop(name: &str) -> bool {
+    find_name(&UNICODE_SEQUENCE_PROP_NAME_TABLE, name).is_ok()
+}
+
 /// Emit each sequence in the named property. Pass an empty `cr` for scratch space.
 pub fn unicode_sequence_prop<F>(
     name: &str,

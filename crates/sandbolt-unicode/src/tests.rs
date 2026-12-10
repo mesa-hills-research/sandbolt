@@ -374,3 +374,57 @@ fn normalization_round_trips_modern_hangul() {
     }
     assert_eq!(normalize(&[0x1100, 0x1161, 0x11a7], Nfc).unwrap(), [0xac00]);
 }
+
+/// Every name and alias in a name table, and some that no table holds.
+fn names(table: &[u8]) -> Vec<String> {
+    table
+        .split(|&b| b == 0)
+        .take_while(|group| !group.is_empty())
+        .flat_map(|group| group.split(|&b| b == b','))
+        .map(|name| String::from_utf8(name.to_vec()).unwrap())
+        .chain(
+            [
+                "",
+                "Unknown",
+                "Zzzz",
+                "L",
+                "Any",
+                "RGI_Emoji",
+                "Emoji",
+                "Latn",
+                "Nope",
+            ]
+            .map(String::from),
+        )
+        .collect()
+}
+
+#[test]
+fn name_checks_agree_with_the_properties_they_name() {
+    use crate::tables::{
+        UNICODE_GC_NAME_TABLE, UNICODE_PROP_NAME_TABLE, UNICODE_SCRIPT_NAME_TABLE,
+        UNICODE_SEQUENCE_PROP_NAME_TABLE,
+    };
+    for name in names(&UNICODE_SCRIPT_NAME_TABLE) {
+        let known = unicode_script(&mut CharRange::new(), &name, false).is_ok();
+        assert_eq!(is_unicode_script(&name), known, "script {name}");
+        let known = unicode_script(&mut CharRange::new(), &name, true).is_ok();
+        assert_eq!(is_unicode_script(&name), known, "script extension {name}");
+    }
+    for name in names(&UNICODE_GC_NAME_TABLE) {
+        let known = unicode_general_category(&mut CharRange::new(), &name).is_ok();
+        assert_eq!(is_unicode_general_category(&name), known, "category {name}");
+    }
+    for name in names(&UNICODE_PROP_NAME_TABLE) {
+        let known = unicode_prop(&mut CharRange::new(), &name).is_ok();
+        assert_eq!(is_unicode_prop(&name), known, "property {name}");
+    }
+    for name in names(&UNICODE_SEQUENCE_PROP_NAME_TABLE) {
+        let known = unicode_sequence_prop(&name, &mut |_| {}, &mut CharRange::new()).is_ok();
+        assert_eq!(
+            is_unicode_sequence_prop(&name),
+            known,
+            "sequence property {name}"
+        );
+    }
+}

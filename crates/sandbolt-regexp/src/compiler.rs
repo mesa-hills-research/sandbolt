@@ -33,6 +33,8 @@ pub(crate) struct Compiler<'p, 'h> {
     flags: RegExpFlags,
     mods: u16,
     group_depth: usize,
+    /// Whether this only checks the pattern, with no code and no sets.
+    pub(crate) check: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -68,28 +70,64 @@ struct Frame {
     group: Group,
 }
 
+impl<'p, 'h> Compiler<'p, 'h> {
+    fn new(
+        pattern: &'p [u8],
+        flags: RegExpFlags,
+        host: &'h mut dyn RegExpHost,
+        check: bool,
+    ) -> Self {
+        let flags = RegExpFlags(flags.0 & !RegExpFlags::NAMED_GROUPS);
+        Self {
+            pattern,
+            pos: 0,
+            budget: Budget::new(host),
+            code: Vec::new(),
+            names: Vec::new(),
+            name_index: NameIndex::default(),
+            pattern_names: None,
+            captures: 1,
+            name_table_scope: 0,
+            total: None,
+            named: false,
+            flags,
+            mods: flags.0,
+            group_depth: 0,
+            check,
+        }
+    }
+
+    /// Parses the whole pattern, then frees the name tables.
+    fn parse_all(&mut self) -> Result<()> {
+        self.parse()?;
+        self.name_index.free(&mut self.budget);
+        if let Some(names) = self.pattern_names.take() {
+            names.free(&mut self.budget);
+        }
+        Ok(())
+    }
+}
+
+/// Checks a pattern for the errors the specification reports early. It
+/// builds no code and no character sets, so it passes a pattern that
+/// compiling refuses for a limit of this engine's: counted repeats nested
+/// past 255, a class of 65,535 ranges or more, or code past the size limit.
+pub(crate) fn check(pattern: &[u8], flags: RegExpFlags, host: &mut dyn RegExpHost) -> Result<()> {
+    let mut c = Compiler::new(pattern, flags, host, true);
+    c.parse_all()?;
+    if c.at(0) != 0 {
+        return Err(syntax("extraneous characters at the end"));
+    }
+    Ok(())
+}
+
 pub(crate) fn compile(
     pattern: &[u8],
     flags: RegExpFlags,
     host: &mut dyn RegExpHost,
 ) -> Result<CompiledRegExp> {
-    let flags = RegExpFlags(flags.0 & !RegExpFlags::NAMED_GROUPS);
-    let mut c = Compiler {
-        pattern,
-        pos: 0,
-        budget: Budget::new(host),
-        code: Vec::new(),
-        names: Vec::new(),
-        name_index: NameIndex::default(),
-        pattern_names: None,
-        captures: 1,
-        name_table_scope: 0,
-        total: None,
-        named: false,
-        flags,
-        mods: flags.0,
-        group_depth: 0,
-    };
+    let mut c = Compiler::new(pattern, flags, host, false);
+    let flags = c.flags;
     c.emit(&[0; HEADER])?;
     if !flags.contains(RegExpFlags::STICKY) {
         let loop_at = c.code.len();
@@ -99,11 +137,7 @@ pub(crate) fn compile(
         c.patch(split, c.code.len());
     }
     c.save(Op::SaveStart, 0)?;
-    c.parse()?;
-    c.name_index.free(&mut c.budget);
-    if let Some(names) = c.pattern_names.take() {
-        names.free(&mut c.budget);
-    }
+    c.parse_all()?;
     c.save(Op::SaveEnd, 0)?;
     c.op(Op::Match)?;
     if c.at(0) != 0 {
@@ -331,6 +365,9 @@ impl Compiler<'_, '_> {
     }
 
     fn emit(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.check {
+            return Ok(());
+        }
         self.check_size(bytes.len())?;
         self.budget.extend(&mut self.code, bytes)
     }
@@ -344,6 +381,9 @@ impl Compiler<'_, '_> {
     }
 
     fn insert(&mut self, pos: usize, bytes: &[u8]) -> Result<()> {
+        if self.check {
+            return Ok(());
+        }
         self.check_size(bytes.len())?;
         let old = self.code.len();
         self.budget.moved(old - pos)?;
@@ -386,6 +426,9 @@ impl Compiler<'_, '_> {
     }
 
     fn patch(&mut self, operand: usize, target: usize) {
+        if self.check {
+            return;
+        }
         let rel = (target as u32).wrapping_sub(operand as u32 + 4);
         self.code[operand..operand + 4].copy_from_slice(&rel.to_ne_bytes());
     }
@@ -458,6 +501,10 @@ impl Compiler<'_, '_> {
     }
 
     fn emit_set(&mut self, set: Set) -> Result<()> {
+        if self.check {
+            set.free(&mut self.budget);
+            return Ok(());
+        }
         if set.strings.is_empty() {
             self.range(&set.chars.points)?;
         } else {
@@ -610,7 +657,7 @@ impl Compiler<'_, '_> {
         if let Some(term) = term {
             self.quantifier(term)?;
         }
-        if frame.backward {
+        if frame.backward && !self.check {
             let len = self.code.len() - start;
             self.budget.moved(self.code.len() - frame.alt)?;
             self.code[frame.alt..].rotate_right(len);
@@ -885,12 +932,53 @@ impl Compiler<'_, '_> {
 
     /// Adds the numbers of the groups named `name` to `refs`, in order.
     fn named_refs(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
+        if self.check {
+            return self.named_ref_exists(name, refs);
+        }
         // The groups before the reference, as parsed.
         for capture in self.name_index.all(&self.names, name) {
             self.budget.step()?;
             self.budget.push(refs, capture)?;
         }
         // And those after it, which a lookbehind sets before it reads them.
+        self.scan_names()?;
+        let later = self.pattern_names.as_ref().expect("scanned names");
+        for capture in later.index.all(&later.names, name) {
+            self.budget.step()?;
+            if capture >= self.captures {
+                self.budget.push(refs, capture)?;
+            }
+        }
+        // libregexp lists them in order.
+        refs.sort_unstable();
+        Ok(())
+    }
+
+    /// Adds one group named `name` to `refs` if the pattern has one that a
+    /// reference here can read, which is all a check needs to know. The
+    /// latest group with a name has the highest number.
+    fn named_ref_exists(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
+        let mut found = self
+            .name_index
+            .latest(&self.names, name)
+            .map(|group| group.capture);
+        if found.is_none() {
+            self.scan_names()?;
+            let later = self.pattern_names.as_ref().expect("scanned names");
+            found = later
+                .index
+                .latest(&later.names, name)
+                .map(|group| group.capture)
+                .filter(|&capture| capture >= self.captures);
+        }
+        if let Some(capture) = found {
+            self.budget.push(refs, capture)?;
+        }
+        Ok(())
+    }
+
+    /// Finds the named groups of the whole pattern, once.
+    fn scan_names(&mut self) -> Result<()> {
         if self.pattern_names.is_none() {
             let mut names = PatternNames::default();
             let scanned = scan_captures(self.pattern, &mut self.budget, Some(&mut names));
@@ -901,15 +989,6 @@ impl Compiler<'_, '_> {
             self.total = scanned.ok();
             self.pattern_names = Some(names);
         }
-        let later = self.pattern_names.as_ref().expect("scanned names");
-        for capture in later.index.all(&later.names, name) {
-            self.budget.step()?;
-            if capture >= self.captures {
-                self.budget.push(refs, capture)?;
-            }
-        }
-        // libregexp lists them in order.
-        refs.sort_unstable();
         Ok(())
     }
 
@@ -1028,6 +1107,9 @@ impl Compiler<'_, '_> {
             return Ok(());
         };
         let greedy = !self.eat(b'?');
+        if self.check {
+            return Ok(());
+        }
         let mut start = term.start;
         let (mut check, reset_each) = atom_effects(&self.code[start..], &mut self.budget)?;
         let has_captures = term.capture != self.captures;
