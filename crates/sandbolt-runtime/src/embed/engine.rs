@@ -509,7 +509,7 @@ impl EngineBuilder {
                     .into(),
             ));
         }
-        let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
+        let mut engine = api::JsEngine::with_clock(self.limits, self.clock, None)?;
         engine.set_out_of_memory_stops(!self.catchable_out_of_memory);
         if let Some(bytes) = self.native_stack {
             engine.set_native_stack_limit(bytes);
