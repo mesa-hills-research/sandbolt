@@ -45,6 +45,10 @@
 - An async function that throws, a throw inside a `.then` callback and `Promise.reject` with no handler fail the call. They used to return success, so a script's error was lost.
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
 - Rounding to days relative to a `ZonedDateTime` panicked with a division by zero when one of the two whole-day results it rounded between fell in a calendar day the time zone skipped, such as 2011-12-30 in `Pacific/Apia`, and resolved onto the other, which wasn't the end. It throws `RangeError` now, as [Open edge cases](docs/differences.md#open-edge-cases) explains.
+- A chain of class expressions, each the heritage of the next (`class extends class extends …`), nested without counting toward the depth limit, so a few thousand of them overflowed the native stack and aborted the host, even inside `eval`. Such a chain now ends in a RangeError.
+- In an unoptimized build, recursion through a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, overflowed a 1 MiB or 2 MiB thread and aborted the process, and so did 250 nested computed class keys on the parse thread. Both end in a RangeError now, within the native stack budget.
+- On wasm32, where no parse thread can start, ordinary code failed with `EngineError::OutOfMemory`, such as a string concatenation of 40 terms, 30 `else if`s or a `then` chain of 25 links. Source now parses and compiles on the caller's stack within the native stack budget, to the same depth as elsewhere for most forms in an optimized build, and past the budget gets a RangeError instead of trapping.
+- A sum, a string concatenation, a chain of `&&`, `||` or `??`, or an `else if` chain of more than about 510 links got a RangeError. Their length is no longer limited.
 
 ## 0.2.0 (2026-12-02)
 
