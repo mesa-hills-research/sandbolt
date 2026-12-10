@@ -1,5 +1,5 @@
 use sandbolt_unicode::{
-    CaseConv, UnicodeNormalization, case_conv, is_case_ignorable, is_cased, normalize,
+    CaseConv, UnicodeNormalization, case_conv, is_case_ignorable, is_cased, normalize_polled,
 };
 
 #[cfg(feature = "intl-segmenter")]
@@ -1185,9 +1185,13 @@ fn normalized(
         .checked_mul(2 * size_of::<u32>())
         .ok_or_else(|| ctx.throw_oom())?;
     let charge = Charge::new(ctx, bytes.max(4 * size_of::<u32>()))?;
-    let result = normalize(&points, form).map_err(|_| ctx.throw_oom())?;
-    ctx.check_interrupt()?;
-    Ok((result, charge))
+    let interrupts = &mut ctx.runtime.vm.interrupts;
+    let result = normalize_polled(&points, form, &mut || interrupts.poll());
+    match result {
+        Ok(Some(result)) => Ok((result, charge)),
+        Ok(None) => Err(ctx.throw_alloc_error(crate::ledger::AllocError::Interrupted)),
+        Err(_) => Err(ctx.throw_oom()),
+    }
 }
 
 fn normalize_string<'s>(
@@ -1548,6 +1552,40 @@ mod tests {
                 .unwrap(),
             "0,9,37,2147483647,-2147483648,Infinity|hit|true|object|37|Symbol(key)|38|39"
         );
+    }
+
+    /// Normalizing polls for a stop as it works, and a long run of
+    /// combining marks in alternating classes takes work in proportion to
+    /// its length.
+    #[test]
+    fn normalizing_polls_as_it_works() {
+        use crate::tests::Shared;
+
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let options = EvalOptions::default();
+        engine
+            .eval(
+                "var text = 'a' + '\\u0301\\u0316'.repeat(1 << 17);",
+                options.clone(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        for (form, length) in [("NFD", 1 << 18), ("NFC", (1 << 18) - 1)] {
+            polls.set(0);
+            let script = format!("text.normalize('{form}').length");
+            assert_eq!(
+                engine.eval_to_string(&script, options.clone()).unwrap(),
+                (length + 1).to_string()
+            );
+            assert!(polls.get() >= 4, "{form}: {} polls", polls.get());
+        }
     }
 
     #[test]

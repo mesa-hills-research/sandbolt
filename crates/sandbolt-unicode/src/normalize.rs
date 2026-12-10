@@ -195,8 +195,16 @@ pub fn canonical_decompose<E>(c: u32, mut emit: impl FnMut(u32) -> Result<(), E>
     visit(c, &mut emit)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`ccc`] ran on this thread.
+    pub(crate) static CCC_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Returns the canonical combining class of a code point.
 pub fn ccc(c: u32) -> u32 {
+    #[cfg(test)]
+    CCC_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
     let Some((mut start, pos)) = indexed_offset(c, &UNICODE_CC_INDEX) else {
         return 0;
     };
@@ -222,31 +230,84 @@ pub fn ccc(c: u32) -> u32 {
     }
 }
 
-fn sort_cc(buf: &mut [u32]) {
+/// The work between two calls of a caller's poll.
+const POLL_WORK: usize = 1 << 16;
+
+/// Counts work toward the caller's poll and stops once it says to.
+struct Poll<'a> {
+    poll: &'a mut dyn FnMut() -> bool,
+    work: usize,
+}
+
+/// The caller's poll said stop.
+struct Stopped;
+
+impl Poll<'_> {
+    fn work(&mut self, units: usize) -> Result<(), Stopped> {
+        self.work += units;
+        if self.work >= POLL_WORK {
+            self.work = 0;
+            if (self.poll)() {
+                return Err(Stopped);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Puts each run of combining marks in canonical order: a stable sort by
+/// combining class, reading each mark's class once.
+fn sort_cc(
+    buf: &mut [u32],
+    marks: &mut Vec<(u32, u32)>,
+    poll: &mut Poll<'_>,
+) -> Result<Result<(), UnicodeError>, Stopped> {
     let mut i = 0;
     while i < buf.len() {
-        if ccc(buf[i]) == 0 {
+        let class = ccc(buf[i]);
+        if class == 0 {
             i += 1;
             continue;
         }
+        marks.clear();
         let start = i;
-        i += 1;
-        while i < buf.len() {
-            let c = buf[i];
-            let class = ccc(c);
-            if class == 0 {
-                break;
+        let mut class = class;
+        while class != 0 {
+            if let Err(error) = marks.try_reserve(1) {
+                return Ok(Err(error.into()));
             }
-            let mut j = i;
-            while j > start && class < ccc(buf[j - 1]) {
-                buf[j] = buf[j - 1];
-                j -= 1;
-            }
-            buf[j] = c;
+            marks.push((class, buf[i]));
             i += 1;
+            class = buf.get(i).map_or(0, |&c| ccc(c));
         }
-        i += 1;
+        let run = &mut buf[start..i];
+        if marks.len() <= 32 {
+            marks.sort_by_key(|&(class, _)| class);
+            for (slot, &(_, c)) in run.iter_mut().zip(marks.iter()) {
+                *slot = c;
+            }
+            poll.work(marks.len())?;
+        } else {
+            // A counting sort, stable and linear, polling as it goes.
+            let mut starts = [0usize; 256];
+            for &(class, _) in marks.iter() {
+                starts[class as usize] += 1;
+                poll.work(1)?;
+            }
+            let mut next = 0;
+            for start in &mut starts {
+                let count = *start;
+                *start = next;
+                next += count;
+            }
+            for &(class, c) in marks.iter() {
+                run[starts[class as usize]] = c;
+                starts[class as usize] += 1;
+                poll.work(1)?;
+            }
+        }
     }
+    Ok(Ok(()))
 }
 
 fn decompose(buf: &mut Vec<u32>, src: &[u32], compat: bool) -> Result<(), UnicodeError> {
@@ -308,12 +369,14 @@ fn compose_pair(c0: u32, c1: u32) -> Option<u32> {
     composed
 }
 
-fn compose(buf: &mut Vec<u32>) {
+fn compose(buf: &mut Vec<u32>, poll: &mut Poll<'_>) -> Result<(), Stopped> {
     let mut out_len = 1;
     'next: for i in 1..buf.len() {
+        poll.work(1)?;
         let c = buf[i];
         let mut last_class = ccc(c);
         for j in (0..out_len).rev() {
+            poll.work(1)?;
             let class = ccc(buf[j]);
             if class == 0 {
                 if let Some(composed) = compose_pair(buf[j], c) {
@@ -331,21 +394,45 @@ fn compose(buf: &mut Vec<u32>) {
         out_len += 1;
     }
     buf.truncate(out_len);
+    Ok(())
 }
 
 /// Normalize code points, preserving values such as unpaired UTF-16 surrogates.
 pub fn normalize(src: &[u32], form: UnicodeNormalization) -> Result<Vec<u32>, UnicodeError> {
+    Ok(normalize_polled(src, form, &mut || false)?.expect("a poll that never stops"))
+}
+
+/// Normalizes code points as [`normalize`] does, calling `poll` once for
+/// every 64 K or so steps of work, and gives `None` once `poll` returns
+/// true. The work grows as the input does times the log of its longest run
+/// of combining marks.
+pub fn normalize_polled(
+    src: &[u32],
+    form: UnicodeNormalization,
+    poll: &mut dyn FnMut() -> bool,
+) -> Result<Option<Vec<u32>>, UnicodeError> {
     use UnicodeNormalization::{Nfc, Nfd, Nfkc, Nfkd};
+    let mut poll = Poll { poll, work: 0 };
     let mut buf = Vec::new();
     buf.try_reserve_exact(src.len())?;
     if form == Nfc && src.iter().all(|&c| c < 0x100) {
         buf.extend_from_slice(src);
-        return Ok(buf);
+        return Ok(Some(buf));
     }
-    decompose(&mut buf, src, matches!(form, Nfkc | Nfkd))?;
-    sort_cc(&mut buf);
-    if buf.len() > 1 && !matches!(form, Nfd | Nfkd) {
-        compose(&mut buf);
+    for part in src.chunks(POLL_WORK) {
+        decompose(&mut buf, part, matches!(form, Nfkc | Nfkd))?;
+        if poll.work(part.len()).is_err() {
+            return Ok(None);
+        }
     }
-    Ok(buf)
+    let mut marks = Vec::new();
+    match sort_cc(&mut buf, &mut marks, &mut poll) {
+        Ok(result) => result?,
+        Err(Stopped) => return Ok(None),
+    }
+    drop(marks);
+    if buf.len() > 1 && !matches!(form, Nfd | Nfkd) && compose(&mut buf, &mut poll).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(buf))
 }
