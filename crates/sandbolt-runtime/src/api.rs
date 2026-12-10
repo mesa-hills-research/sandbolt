@@ -1165,18 +1165,16 @@ pub(crate) fn compile_script(
     source: &str,
     options: &EvalOptions,
 ) -> Result<(ProgramImage, SourceText), EngineError> {
-    let parse = ParseOptions {
-        goal: if options.module {
+    let parse = ParseOptions::default()
+        .with_goal(if options.module {
             ParseGoal::Module
         } else {
             ParseGoal::Script
-        },
-        strict: options.strict,
-        annex_b: options.annex_b,
-        enclosing_private_names: &[],
-        max_depth: (EngineLimits::default().stack_bytes / 1024).clamp(1, 512),
-        max_bytes: usize::MAX,
-    };
+        })
+        .with_strict(options.strict)
+        .with_annex_b(options.annex_b)
+        .with_max_depth((EngineLimits::default().stack_bytes / 1024).clamp(1, 512))
+        .with_max_bytes(usize::MAX);
     let source = SourceText::from_utf8(options.filename.clone(), source);
     match sandbolt_compiler::compile_source(&source, parse) {
         Ok(image) => Ok((image, source)),
@@ -1185,22 +1183,22 @@ pub(crate) fn compile_script(
 }
 
 pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOptions<'static> {
-    ParseOptions {
-        goal: if options.module {
+    ParseOptions::default()
+        .with_goal(if options.module {
             ParseGoal::Module
         } else {
             ParseGoal::Script
-        },
-        strict: options.strict,
-        annex_b: options.annex_b,
-        enclosing_private_names: &[],
-        max_depth: (runtime.vm.limits.stack_bytes / 1024).clamp(1, 512),
-        max_bytes: runtime
-            .heap()
-            .ledger
-            .limit_bytes()
-            .saturating_sub(runtime.heap().ledger.used_bytes()),
-    }
+        })
+        .with_strict(options.strict)
+        .with_annex_b(options.annex_b)
+        .with_max_depth((runtime.vm.limits.stack_bytes / 1024).clamp(1, 512))
+        .with_max_bytes(
+            runtime
+                .heap()
+                .ledger
+                .limit_bytes()
+                .saturating_sub(runtime.heap().ledger.used_bytes()),
+        )
 }
 
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
