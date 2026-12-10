@@ -212,6 +212,12 @@ impl JsEngine {
         self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
+    /// Caps the native stack the engine's own recursion may use below a
+    /// call from the host.
+    pub fn set_native_stack_limit(&mut self, bytes: usize) {
+        self.runtime.vm.native_stack = bytes;
+    }
+
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
         Self::with_clock(limits, None)
@@ -1094,18 +1100,16 @@ pub(crate) fn compile_script(
     if source.len() > max_bytes {
         return Err(EngineError::out_of_memory());
     }
-    let parse = ParseOptions {
-        goal: if options.module {
+    let parse = ParseOptions::default()
+        .with_goal(if options.module {
             ParseGoal::Module
         } else {
             ParseGoal::Script
-        },
-        strict: options.strict,
-        annex_b: options.annex_b,
-        enclosing_private_names: &[],
-        max_depth: (EngineLimits::default().stack_bytes / 1024).clamp(1, 512),
-        max_bytes,
-    };
+        })
+        .with_strict(options.strict)
+        .with_annex_b(options.annex_b)
+        .with_max_depth((EngineLimits::default().stack_bytes / 1024).clamp(1, 512))
+        .with_max_bytes(max_bytes);
     let source = SourceText::from_utf8(options.filename.clone(), source);
     match sandbolt_compiler::compile_source(&source, parse) {
         Ok(image) => Ok((image, source)),
@@ -1114,22 +1118,23 @@ pub(crate) fn compile_script(
 }
 
 pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOptions<'static> {
-    ParseOptions {
-        goal: if options.module {
+    ParseOptions::default()
+        .with_goal(if options.module {
             ParseGoal::Module
         } else {
             ParseGoal::Script
-        },
-        strict: options.strict,
-        annex_b: options.annex_b,
-        enclosing_private_names: &[],
-        max_depth: (runtime.vm.limits.stack_bytes / 1024).clamp(1, 512),
-        max_bytes: runtime
-            .heap()
-            .ledger
-            .limit_bytes()
-            .saturating_sub(runtime.heap().ledger.used_bytes()),
-    }
+        })
+        .with_strict(options.strict)
+        .with_annex_b(options.annex_b)
+        .with_max_depth((runtime.vm.limits.stack_bytes / 1024).clamp(1, 512))
+        .with_max_bytes(
+            runtime
+                .heap()
+                .ledger
+                .limit_bytes()
+                .saturating_sub(runtime.heap().ledger.used_bytes()),
+        )
+        .with_native_stack(runtime.vm.native_room())
 }
 
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {

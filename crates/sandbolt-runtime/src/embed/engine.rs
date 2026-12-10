@@ -293,6 +293,7 @@ impl Engine {
 #[derive(Default)]
 pub struct EngineBuilder {
     limits: EngineLimits,
+    native_stack: Option<usize>,
     clock: Option<Box<dyn Clock>>,
     random: Option<Random>,
     catchable_out_of_memory: bool,
@@ -316,6 +317,7 @@ impl std::fmt::Debug for EngineBuilder {
         f.debug_struct("EngineBuilder")
             .field("heap_limit", &self.limits.heap_bytes)
             .field("stack_limit", &self.limits.stack_bytes)
+            .field("native_stack_limit", &self.native_stack)
             .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
@@ -344,6 +346,31 @@ impl EngineBuilder {
     /// [`Engine::out_of_memory_count`] still tells the host it happened.
     pub fn catchable_out_of_memory(mut self, catchable: bool) -> Self {
         self.catchable_out_of_memory = catchable;
+        self
+    }
+
+    /// Caps the native stack the engine's own recursion may use below the
+    /// host's call into it: built-ins calling back into script, such as a
+    /// getter or an array callback, and the parsing and compiling of nested
+    /// source. Callbacks past it get a RangeError instead of overflowing the
+    /// thread. Source that nests deeper than it allows is parsed again on a
+    /// helper thread with its own stack, up to the depth limit, except on
+    /// wasm, where there is no helper-thread fallback and the source gets the
+    /// RangeError. The default is 768 KiB, or 576 KiB on wasm with debug
+    /// assertions on.
+    ///
+    /// Size it to the stack that is left where the host calls the engine,
+    /// with room for the host's own frames. The default suits a call near the
+    /// top of a 1 MiB stack, such as wasm32's default, or of a 2 MiB thread.
+    /// Lower it when less is left, and raise it when more is, for deeper
+    /// nesting. A level takes more stack in an unoptimized build, so callbacks
+    /// and nested source stop sooner there. One x86-64 debug build stopped a
+    /// recursion through `Array.prototype.map` 35 deep at the default, where
+    /// an optimized build reaches the limit of 64. [`Self::stack_limit`] is a
+    /// different budget, of the engine's own stacks for script calls, and
+    /// doesn't measure the native stack.
+    pub fn native_stack_limit(mut self, bytes: usize) -> Self {
+        self.native_stack = Some(bytes);
         self
     }
 
@@ -484,6 +511,9 @@ impl EngineBuilder {
         }
         let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
         engine.set_out_of_memory_stops(!self.catchable_out_of_memory);
+        if let Some(bytes) = self.native_stack {
+            engine.set_native_stack_limit(bytes);
+        }
         match self.random {
             Some(Random::Seed(seed)) => engine.seed_random(seed),
             Some(Random::Source(source)) => engine.set_random_source(Some(source)),
@@ -547,5 +577,22 @@ mod tests {
             if exception.to_string() == "2" && exception.frames.is_empty()),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn the_native_stack_limit_bounds_callbacks_into_script() {
+        let depth = |engine: &mut Engine| -> usize {
+            let script =
+                "var d = 0; function f() { d++; return [0].map(f) } try { f() } catch (e) {} d";
+            let depth = engine.eval_to_string(script);
+            depth.unwrap().parse().unwrap()
+        };
+        let mut small = Engine::builder()
+            .native_stack_limit(32 * 1024)
+            .build()
+            .unwrap();
+        let shallow = depth(&mut small);
+        assert!(shallow < 32, "{shallow}");
+        assert!(depth(&mut Engine::new().unwrap()) > shallow);
     }
 }

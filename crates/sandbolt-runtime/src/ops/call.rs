@@ -86,6 +86,10 @@ fn invoke<'s>(
     {
         return Err(ctx.stack_overflow());
     }
+    let outermost = ctx.runtime.vm.native_base.is_none();
+    if outermost {
+        ctx.runtime.vm.native_base = Some(sandbolt_syntax::stack_address());
+    }
     ctx.runtime.vm.reentry_depth += reentry;
     let result = (|| {
         ctx.reserve_stack(args.len() + 2)?;
@@ -105,6 +109,9 @@ fn invoke<'s>(
     }
     ctx.runtime.vm.stack.truncate(base);
     ctx.runtime.vm.reentry_depth -= reentry;
+    if outermost {
+        ctx.runtime.vm.native_base = None;
+    }
     ctx.realm = caller;
     result
 }

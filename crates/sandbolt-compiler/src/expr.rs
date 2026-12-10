@@ -557,7 +557,54 @@ impl Emitter<'_> {
             self.plain(PrivateIn);
             return Ok(());
         }
+        if !self.chains_left(left) {
+            self.expression(left)?;
+            return self.binary_rest(op, right, tail);
+        }
+        // Operators chained to the left, such as `a + b + c`, compile in a
+        // loop, so that a long chain doesn't nest.
+        let mut chain = Vec::new();
+        chain
+            .try_reserve(4)
+            .map_err(|_| CompileError::OutOfMemory)?;
+        chain.push((op, right, tail));
+        let mut left = left;
+        while self.chains_left(left) {
+            let node = self.ast().expr(left);
+            let Expr::Binary {
+                op,
+                left: inner,
+                right,
+            } = &node.kind
+            else {
+                unreachable!()
+            };
+            self.source_loc(node.span);
+            chain
+                .try_reserve(1)
+                .map_err(|_| CompileError::OutOfMemory)?;
+            chain.push((*op, *right, false));
+            left = *inner;
+        }
         self.expression(left)?;
+        for (op, right, tail) in chain.into_iter().rev() {
+            self.binary_rest(op, right, tail)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `id` is an operator that compiles as a link of a chain to its
+    /// right, which is any but `#x in y`.
+    fn chains_left(&self, id: ExprId) -> bool {
+        matches!(&self.ast().expr(id).kind, Expr::Binary { op, left, .. }
+            if !(*op == BinaryOp::In
+                && matches!(self.ast().expr(*left).kind, Expr::PrivateIdentifier(_))))
+    }
+
+    /// Compiles an operator and its right operand, with the left's value on
+    /// the stack.
+    fn binary_rest(&mut self, op: BinaryOp, right: ExprId, tail: bool) -> Result {
+        use Opcode::*;
         match op {
             BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish => {
                 let done = self.label();

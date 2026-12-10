@@ -96,11 +96,7 @@ fn visit(path: &Path, skip: &HashSet<&str>, counts: &mut Counts) -> std::io::Res
             };
             let result = parse(
                 &source,
-                ParseOptions {
-                    goal,
-                    strict,
-                    ..ParseOptions::default()
-                },
+                ParseOptions::default().with_goal(goal).with_strict(strict),
             );
             let suffix = if module {
                 "module"

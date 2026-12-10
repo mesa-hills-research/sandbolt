@@ -2,7 +2,7 @@ use sandbolt_bytecode::{
     ConstEntry, ExportEntry, FunctionKind, Instruction, Opcode, Operands, ProgramImage,
     verify_image,
 };
-use sandbolt_compiler::{CompileError, compile_source};
+use sandbolt_compiler::{CompileError, compile_program, compile_source};
 use sandbolt_syntax::{ParseGoal, ParseOptions, SourceText};
 
 fn script(text: &str) -> ProgramImage {
@@ -107,10 +107,7 @@ fn scopes_after_u16_max_keep_their_bindings_and_parent() {
         "{;}".repeat(66_000),
     );
     let source = SourceText::from_utf8("example.js", &text);
-    let options = ParseOptions {
-        max_bytes: 128 * 1024 * 1024,
-        ..ParseOptions::default()
-    };
+    let options = ParseOptions::default().with_max_bytes(128 * 1024 * 1024);
     let image = compile_source(&source, options).unwrap();
     verify_image(&image).unwrap();
     let function = &image.functions[1];
@@ -561,10 +558,7 @@ fn module_imports_exports_and_top_level_await() {
     );
     let image = compile_source(
         &source,
-        ParseOptions {
-            goal: ParseGoal::Module,
-            ..ParseOptions::default()
-        },
+        ParseOptions::default().with_goal(ParseGoal::Module),
     )
     .unwrap();
     verify_image(&image).unwrap();
@@ -622,23 +616,11 @@ fn source_map_and_compilation_limits() {
         b"function /* name */ (a, b = 2) { return a; }"
     );
     assert!(matches!(
-        compile_source(
-            &source,
-            ParseOptions {
-                max_bytes: 1,
-                ..ParseOptions::default()
-            }
-        ),
+        compile_source(&source, ParseOptions::default().with_max_bytes(1)),
         Err(CompileError::OutOfMemory)
     ));
     assert!(matches!(
-        compile_source(
-            &source,
-            ParseOptions {
-                max_depth: 1,
-                ..ParseOptions::default()
-            }
-        ),
+        compile_source(&source, ParseOptions::default().with_max_depth(1)),
         Err(CompileError::StackOverflow)
     ));
 }
@@ -823,11 +805,9 @@ fn generated_eval_code_reuses_short_lived_temps() {
     };
     let image = compile_source(
         &source,
-        ParseOptions {
-            goal,
-            max_bytes: usize::MAX,
-            ..ParseOptions::default()
-        },
+        ParseOptions::default()
+            .with_goal(goal)
+            .with_max_bytes(usize::MAX),
     )
     .unwrap();
     verify_image(&image).unwrap();
@@ -984,4 +964,75 @@ fn module_requests_compile_in_linear_time() {
     let small = time(1000);
     let large = time(16000);
     assert!(large < small * 48, "{small:?} then {large:?}");
+}
+
+#[test]
+fn nested_function_declarations_count_toward_the_depth_limit() {
+    let text = "function f(){".repeat(64) + &"}".repeat(64);
+    let source = SourceText::from_utf8("example.js", &text);
+    let program = sandbolt_syntax::parse(&source, ParseOptions::default()).unwrap();
+    let shallow = ParseOptions::default().with_max_depth(32);
+    assert!(matches!(
+        compile_program(&source, &program, shallow),
+        Err(CompileError::StackOverflow)
+    ));
+    assert!(compile_program(&source, &program, ParseOptions::default()).is_ok());
+}
+
+#[test]
+fn a_compile_too_deep_for_the_callers_stack_runs_on_a_thread() {
+    let nest = |open: &str, middle: &str, close: &str, n: usize| {
+        format!("x={}{middle}{}", open.repeat(n), close.repeat(n))
+    };
+    let small = ParseOptions::default().with_native_stack(16 * 1024);
+    for text in [nest("(", "1", ")", 400), nest("", "1", "+1", 400)] {
+        let source = SourceText::from_utf8("example.js", &text);
+        verify_image(&compile_source(&source, small).unwrap()).unwrap();
+    }
+    // The thread has room for each level of the costliest forms, optimized
+    // or not, up to the depth limit.
+    let opts = ParseOptions::default().with_max_depth(256);
+    for (open, close) in [("{[", "]:1}"), ("class{f=", "}"), ("`${", "}`")] {
+        let source = SourceText::from_utf8("example.js", &nest(open, "1", close, 250));
+        assert!(compile_source(&source, opts).is_ok(), "{open}");
+        let source = SourceText::from_utf8("example.js", &nest(open, "1", close, 300));
+        assert!(
+            matches!(
+                compile_source(&source, opts),
+                Err(CompileError::StackOverflow)
+            ),
+            "{open}"
+        );
+    }
+}
+
+#[test]
+fn chains_to_the_left_and_else_ifs_compile_at_any_length() {
+    let options = ParseOptions::default().with_max_depth(16);
+    for text in [
+        format!("x=1{}", "+1".repeat(5000)),
+        format!("x=a{}", "&&a||a".repeat(5000)),
+        format!("x=a{}", "??a".repeat(5000)),
+        format!("x='a'{}", "+x".repeat(5000)),
+        format!("if(a){{}}{}else{{}}", "else if(a){}".repeat(5000)),
+        format!(
+            "if(a)var v0;{}",
+            (1..5000)
+                .map(|i| format!("else if(a)var v{i};"))
+                .collect::<String>()
+        ),
+        format!(
+            "'use strict'; function f(a) {{ return a{} }}",
+            "&&a(a)||a(a)".repeat(5000)
+        ),
+        format!(
+            "class C {{ #x; m(o) {{ return #x in o{} }} }}",
+            "&&#x in o".repeat(5000)
+        ),
+    ] {
+        let source = SourceText::from_utf8("example.js", &text);
+        let image =
+            compile_source(&source, options).unwrap_or_else(|e| panic!("{}: {e}", &text[..20]));
+        verify_image(&image).unwrap();
+    }
 }

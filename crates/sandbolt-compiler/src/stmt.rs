@@ -24,9 +24,24 @@ impl<'a> Emitter<'a> {
                     alternate,
                     ..
                 } => {
+                    // An `else if` chain is scanned in a loop.
                     e.scan_var(*consequent, scope)?;
-                    if let Some(stmt) = alternate {
-                        e.scan_var(*stmt, scope)?;
+                    let mut next = *alternate;
+                    while let Some(stmt) = next {
+                        match &e.ast().stmt(stmt).kind {
+                            Stmt::If {
+                                consequent,
+                                alternate,
+                                ..
+                            } => {
+                                e.scan_var(*consequent, scope)?;
+                                next = *alternate;
+                            }
+                            _ => {
+                                e.scan_var(stmt, scope)?;
+                                next = None;
+                            }
+                        }
                     }
                 }
                 Stmt::For { init, body, .. } => {
@@ -165,7 +180,7 @@ impl<'a> Emitter<'a> {
                     self.annex_mirror(name, scope)?;
                 }
                 self.source_loc(node.span);
-                self.function(function, display, false, false, None)?;
+                self.descent(|e| e.function(function, display, false, false, None))?;
                 if self.declaration_slot(scope, name) == Some(Slot::Global(name)) {
                     let Some(IrOp::Resolved(Instruction {
                         operands: Operands::Constant(i),
@@ -376,23 +391,49 @@ impl<'a> Emitter<'a> {
                 )?;
                 self.ir(IrOp::ScopePutVarInit(self.scoped(name)));
             }
-            Stmt::If {
-                test,
-                consequent,
-                alternate,
-            } => {
-                self.completion_reset();
-                let otherwise = self.label();
-                let done = self.label();
-                self.expression(*test)?;
-                self.if_false(otherwise);
-                self.single_statement(*consequent)?;
-                self.jump(done);
-                self.mark(otherwise);
-                if let Some(stmt) = alternate {
-                    self.single_statement(*stmt)?;
+            Stmt::If { .. } => {
+                // An `else if` chain compiles in a loop, so that its length
+                // doesn't nest. Each `if` ends where the ones after it do.
+                let mut node = node;
+                let mut outer_ends = Vec::new();
+                loop {
+                    let Stmt::If {
+                        test,
+                        consequent,
+                        alternate,
+                    } = &node.kind
+                    else {
+                        unreachable!()
+                    };
+                    self.completion_reset();
+                    let otherwise = self.label();
+                    let done = self.label();
+                    self.expression(*test)?;
+                    self.if_false(otherwise);
+                    self.single_statement(*consequent)?;
+                    self.jump(done);
+                    self.mark(otherwise);
+                    match *alternate {
+                        Some(stmt) if matches!(self.ast().stmt(stmt).kind, Stmt::If { .. }) => {
+                            outer_ends
+                                .try_reserve(1)
+                                .map_err(|_| CompileError::OutOfMemory)?;
+                            outer_ends.push(done);
+                            node = self.ast().stmt(stmt);
+                            self.source_loc(node.span);
+                        }
+                        alternate => {
+                            if let Some(stmt) = alternate {
+                                self.single_statement(stmt)?;
+                            }
+                            self.mark(done);
+                            break;
+                        }
+                    }
                 }
-                self.mark(done);
+                for done in outer_ends.into_iter().rev() {
+                    self.mark(done);
+                }
             }
             Stmt::While { test, body } => self.while_loop(*test, *body, false, labels)?,
             Stmt::DoWhile { body, test } => self.while_loop(*test, *body, true, labels)?,

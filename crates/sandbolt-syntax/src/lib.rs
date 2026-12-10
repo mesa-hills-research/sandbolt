@@ -6,6 +6,7 @@ mod ast;
 mod lexer;
 mod parser;
 mod source;
+mod stack;
 mod validate;
 
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod tests;
 pub use ast::*;
 pub use lexer::{Lexer, LexicalGoal, Token, TokenKind};
 pub use source::{SourceText, Span};
+pub use stack::{DEFAULT_NATIVE_STACK, StackLimit, run_deep, stack_address};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseGoal {
@@ -41,7 +43,10 @@ pub enum PrivateNameKind {
     Accessor,
 }
 
+/// How to parse and compile a source. Start from `ParseOptions::default()`
+/// and change what differs with the `with_*` setters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseOptions<'a> {
     pub goal: ParseGoal,
     pub strict: bool,
@@ -50,6 +55,12 @@ pub struct ParseOptions<'a> {
     pub enclosing_private_names: &'a [(String, PrivateNameKind)],
     pub max_depth: usize,
     pub max_bytes: usize,
+    /// The bytes of the caller's native stack that parsing and compiling may
+    /// use, [`DEFAULT_NATIVE_STACK`] unless set. Where a source nests deeper
+    /// than that allows, it is parsed again on a thread with its own stack,
+    /// except on wasm, where there is no helper-thread fallback and the parse
+    /// stops with the depth error.
+    pub native_stack: usize,
 }
 
 impl Default for ParseOptions<'_> {
@@ -61,7 +72,45 @@ impl Default for ParseOptions<'_> {
             enclosing_private_names: &[],
             max_depth: 512,
             max_bytes: 32 * 1024 * 1024,
+            native_stack: DEFAULT_NATIVE_STACK,
         }
+    }
+}
+
+impl<'a> ParseOptions<'a> {
+    pub fn with_goal(mut self, goal: ParseGoal) -> Self {
+        self.goal = goal;
+        self
+    }
+
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub fn with_annex_b(mut self, annex_b: bool) -> Self {
+        self.annex_b = annex_b;
+        self
+    }
+
+    pub fn with_enclosing_private_names(mut self, names: &'a [(String, PrivateNameKind)]) -> Self {
+        self.enclosing_private_names = names;
+        self
+    }
+
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    pub fn with_native_stack(mut self, bytes: usize) -> Self {
+        self.native_stack = bytes;
+        self
     }
 }
 
@@ -171,38 +220,19 @@ fn parse_with(
     opts: ParseOptions,
     dynamic: Option<DynamicFunction>,
 ) -> Result<ParsedProgram, ParseError> {
-    const INLINE_DEPTH: usize = 48;
-    let inline = ParseOptions {
-        max_depth: opts.max_depth.min(INLINE_DEPTH),
-        ..opts
-    };
-    match parse_inner(source, inline, dynamic) {
-        Err(e) if e.kind == ParseErrorKind::StackOverflow && opts.max_depth > INLINE_DEPTH => (),
-        result => return result,
-    }
-
-    // Deep trees need more stack than the caller's thread may have.
     let depth = opts
         .max_depth
         .min(source.as_bytes().len().saturating_add(1));
-    let stack_size = depth
-        .saturating_mul(32 * 1024)
-        .saturating_add(2 * 1024 * 1024);
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new()
-            .stack_size(stack_size)
-            .spawn_scoped(scope, move || parse_inner(source, opts, dynamic))
-            .map_err(|_| {
-                ParseError::new(
-                    source,
-                    ParseErrorKind::OutOfMemory,
-                    Span::default(),
-                    "Could not allocate the parser stack",
-                )
-            })?;
-        thread
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    run_deep(depth, opts.native_stack, |stack| {
+        parse_inner(source, opts, dynamic, stack)
+    })
+    .unwrap_or_else(|| {
+        Err(ParseError::new(
+            source,
+            ParseErrorKind::OutOfMemory,
+            Span::default(),
+            "Could not allocate the parser stack",
+        ))
     })
 }
 
@@ -210,12 +240,13 @@ fn parse_inner(
     source: &SourceText,
     opts: ParseOptions,
     dynamic: Option<DynamicFunction>,
+    stack: &StackLimit,
 ) -> Result<ParsedProgram, ParseError> {
-    let parser = parser::Parser::new(source, opts)?;
+    let parser = parser::Parser::new(source, opts, stack)?;
     let program = match dynamic {
         Some(parts) => parser.dynamic_function(parts)?,
         None => parser.program()?,
     };
-    validate::validate(source, opts, &program)?;
+    validate::validate(source, opts, &program, stack)?;
     Ok(program)
 }

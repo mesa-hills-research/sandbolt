@@ -161,9 +161,16 @@ impl Script {
     /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it.
     ///
     /// Compiling needs no engine, so no deadline or interrupt can stop it,
-    /// and only [`Source::max_bytes`] budgets its work. A host that compiles
-    /// untrusted source bounds the text's size and sets that budget to what
-    /// it will spend.
+    /// and only [`Source::max_bytes`] budgets its memory. A host that
+    /// compiles untrusted source bounds the text's size and sets that budget
+    /// to what it will spend.
+    ///
+    /// Without an engine, no [`EngineBuilder`](super::EngineBuilder) setting
+    /// applies either. Parsing and compiling take the default native stack
+    /// budget on the calling thread, 768 KiB, or 576 KiB on wasm with debug
+    /// assertions on. A host on a smaller stack compiles on a thread with
+    /// room for that, or runs the source through an engine built with
+    /// [`native_stack_limit`](super::EngineBuilder::native_stack_limit).
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};

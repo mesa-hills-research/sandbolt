@@ -726,14 +726,9 @@ fn a_compiled_image_reaches_the_family() {
         "image.js",
         "globalThis.result = typeof new CallSite.PlainTime().round;",
     );
-    let options = sandbolt_syntax::ParseOptions {
-        goal: sandbolt_syntax::ParseGoal::Script,
-        strict: false,
-        annex_b: true,
-        enclosing_private_names: &[],
-        max_depth: 256,
-        max_bytes: usize::MAX,
-    };
+    let options = sandbolt_syntax::ParseOptions::default()
+        .with_max_depth(256)
+        .with_max_bytes(usize::MAX);
     let image = sandbolt_compiler::compile_source(&source, options).unwrap();
     engine.execute_image(&image, None).unwrap();
     assert_eq!(eval(&mut engine, "result"), "function");

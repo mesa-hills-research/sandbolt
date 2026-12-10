@@ -1,5 +1,5 @@
 use sandbolt_bytecode::{BuiltinAtom, Opcode, ProgramImage, ScopeLink, UnitAtom, VarDef, VarKind};
-use sandbolt_syntax::{ParseGoal, ParseOptions, PrivateNameKind, SourceText};
+use sandbolt_syntax::{ParseGoal, PrivateNameKind, SourceText};
 
 use crate::api::{EvalOptions, parse_options};
 use crate::atom::{AtomTable, KeyKind, PropKey};
@@ -37,16 +37,14 @@ pub(crate) fn compile_indirect(
     ctx: &mut ExecCtx<'_, '_>,
     string: StrId,
 ) -> JsResult<(SourceText, ProgramImage)> {
-    let mut parse = ParseOptions {
-        goal: ParseGoal::DirectEval {
+    let mut parse =
+        parse_options(ctx.runtime, &EvalOptions::default()).with_goal(ParseGoal::DirectEval {
             allow_new_target: false,
             allow_super_property: false,
             allow_super_call: false,
             in_class_field_init: false,
             in_with: false,
-        },
-        ..parse_options(ctx.runtime, &EvalOptions::default())
-    };
+        });
     let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
     crate::api::within_budget(ctx, &mut parse, |_, parse| {
         Ok((bytes <= parse.max_bytes).then_some(()))
@@ -112,10 +110,7 @@ pub(super) fn execute(
             .iter()
             .any(|binding| matches!(binding, EvalBinding::Object { with: true, .. })),
     };
-    let mut parse = ParseOptions {
-        goal,
-        ..parse_options(ctx.runtime, &options)
-    };
+    let mut parse = parse_options(ctx.runtime, &options).with_goal(goal);
     let names_bytes = private_names_bytes(ctx.heap(), &environment);
     let bytes = (ctx.heap().string(string).len() as usize).saturating_mul(3);
     crate::api::within_budget(ctx, &mut parse, |_, parse| {

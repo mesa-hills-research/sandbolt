@@ -120,12 +120,14 @@ pub(crate) struct Emitter<'a> {
     /// The request and name each named import binding reads, by its
     /// closure variable.
     pub(crate) named_imports: HashMap<u16, (u32, UnitAtom)>,
+    stack: &'a StackLimit,
 }
 
 pub(crate) fn compile(
     source: &SourceText,
     program: &ParsedProgram,
     options: ParseOptions,
+    stack: &StackLimit,
 ) -> Result<ProgramImage> {
     let mut emitter = Emitter {
         source,
@@ -145,6 +147,7 @@ pub(crate) fn compile(
         eval_calls: Vec::new(),
         requests: HashMap::new(),
         named_imports: HashMap::new(),
+        stack,
     };
     emitter.charge(source.as_bytes().len())?;
     if emitter.may_eval {
@@ -225,7 +228,7 @@ impl<'a> Emitter<'a> {
         if self.oom {
             return Err(CompileError::OutOfMemory);
         }
-        if self.depth >= self.options.max_depth {
+        if self.depth >= self.options.max_depth || !self.stack.has_room() {
             return Err(CompileError::StackOverflow);
         }
         self.depth += 1;

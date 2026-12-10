@@ -37,3 +37,11 @@ jobs:
         run: cargo build --locked -p sandbolt-wasm-check --target wasm32-unknown-unknown --no-default-features
       - name: Check without Intl
         run: node crates/sandbolt-wasm-check/check.mjs target/wasm32-unknown-unknown/debug/sandbolt_wasm_check.wasm
+      - name: Build optimized with Intl
+        run: cargo build --locked --release -p sandbolt-wasm-check --target wasm32-unknown-unknown
+      - name: Check optimized with Intl
+        run: node crates/sandbolt-wasm-check/check.mjs target/wasm32-unknown-unknown/release/sandbolt_wasm_check.wasm
+      - name: Build optimized without Intl
+        run: cargo build --locked --release -p sandbolt-wasm-check --target wasm32-unknown-unknown --no-default-features
+      - name: Check optimized without Intl
+        run: node crates/sandbolt-wasm-check/check.mjs target/wasm32-unknown-unknown/release/sandbolt_wasm_check.wasm

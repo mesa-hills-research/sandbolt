@@ -160,6 +160,7 @@ pub(crate) struct RootScope<'rt> {
     key_roots: usize,
     frames: usize,
     reentry_depth: usize,
+    native_base: Option<usize>,
     realm: RealmId,
 }
 
@@ -170,6 +171,7 @@ impl<'rt> RootScope<'rt> {
             key_roots: runtime.vm.key_roots.len(),
             frames: runtime.vm.frames.len(),
             reentry_depth: runtime.vm.reentry_depth,
+            native_base: runtime.vm.native_base,
             runtime,
             realm,
         }
@@ -216,6 +218,7 @@ impl Drop for RootScope<'_> {
         self.runtime.vm.key_roots.truncate(self.key_roots);
         self.runtime.vm.frames.truncate(self.frames);
         self.runtime.vm.reentry_depth = self.reentry_depth;
+        self.runtime.vm.native_base = self.native_base;
     }
 }
 

@@ -30,10 +30,15 @@ pub(crate) struct Parser<'a> {
     ctx: Context,
     allow_in_arrow: bool,
     arena: Arena,
+    stack: &'a StackLimit,
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(source: &'a SourceText, opts: ParseOptions<'a>) -> Result<Self> {
+    pub(crate) fn new(
+        source: &'a SourceText,
+        opts: ParseOptions<'a>,
+        stack: &'a StackLimit,
+    ) -> Result<Self> {
         let module = opts.goal == ParseGoal::Module;
         let script = matches!(opts.goal, ParseGoal::Script | ParseGoal::DirectEval { .. });
         let remaining = opts
@@ -72,6 +77,7 @@ impl<'a> Parser<'a> {
                 ),
             },
             arena: Arena::default(),
+            stack,
         })
     }
 
@@ -168,7 +174,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn nest<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.depth >= self.opts.max_depth {
+        if self.depth >= self.opts.max_depth || !self.stack.has_room() {
             return Err(ParseError::new(
                 self.source,
                 ParseErrorKind::StackOverflow,

@@ -70,9 +70,15 @@ struct Validator<'a> {
     private: Vec<HashMap<&'a str, (bool, u8)>>,
     exports: HashSet<Vec<u16>>,
     local_exports: Vec<(&'a str, Span)>,
+    stack: &'a StackLimit,
 }
 
-pub(crate) fn validate(source: &SourceText, opts: ParseOptions, program: &ParsedProgram) -> Result {
+pub(crate) fn validate(
+    source: &SourceText,
+    opts: ParseOptions,
+    program: &ParsedProgram,
+    stack: &StackLimit,
+) -> Result {
     let module = opts.goal == ParseGoal::Module;
     let function = matches!(opts.goal, ParseGoal::FunctionBody { .. });
     let is_async = matches!(opts.goal, ParseGoal::FunctionBody { is_async: true, .. });
@@ -126,6 +132,7 @@ pub(crate) fn validate(source: &SourceText, opts: ParseOptions, program: &Parsed
         private: Vec::new(),
         exports: HashSet::new(),
         local_exports: Vec::new(),
+        stack,
     };
     v.list(&program.body)?;
     let root = &v.scopes[0];
@@ -142,7 +149,7 @@ impl<'a> Validator<'a> {
         ParseError::new(self.source, ParseErrorKind::Syntax, span, message)
     }
     fn nest<T>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.depth >= self.opts.max_depth {
+        if self.depth >= self.opts.max_depth || !self.stack.has_room() {
             return Err(ParseError::new(
                 self.source,
                 ParseErrorKind::StackOverflow,
@@ -200,15 +207,25 @@ impl<'a> Validator<'a> {
                 }
                 self.class(class, span)?;
             }
-            Stmt::If {
-                test,
-                consequent,
-                alternate,
-            } => {
-                self.expression(*test)?;
-                self.branch(*consequent)?;
-                if let Some(other) = alternate {
-                    self.branch(*other)?;
+            Stmt::If { .. } => {
+                // An `else if` chain is walked in a loop, so that its length
+                // doesn't nest.
+                let mut node = node;
+                while let Stmt::If {
+                    test,
+                    consequent,
+                    alternate,
+                } = &node.kind
+                {
+                    self.expression(*test)?;
+                    self.branch(*consequent)?;
+                    let Some(other) = *alternate else {
+                        break;
+                    };
+                    node = self.arena.stmt(other);
+                    if !matches!(node.kind, Stmt::If { .. }) {
+                        self.branch(other)?;
+                    }
                 }
             }
             Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
@@ -713,14 +730,19 @@ impl<'a> Validator<'a> {
             }
             Expr::Update { argument, .. } => self.reference(*argument, true)?,
             Expr::Binary { op, left, right } => {
-                if *op == BinaryOp::In
-                    && let Expr::PrivateIdentifier(private) = &self.arena.expr(*left).kind
-                {
-                    self.private_name(private)?;
+                let left_node = self.arena.expr(*left);
+                if matches!(left_node.kind, Expr::Binary { .. }) {
+                    self.binary_chain(node)?;
                 } else {
-                    self.expression(*left)?;
+                    if *op == BinaryOp::In
+                        && let Expr::PrivateIdentifier(private) = &left_node.kind
+                    {
+                        self.private_name(private)?;
+                    } else {
+                        self.expression(*left)?;
+                    }
+                    self.expression(*right)?;
                 }
-                self.expression(*right)?;
             }
             Expr::Conditional {
                 test,
@@ -796,6 +818,42 @@ impl<'a> Validator<'a> {
                     self.expression(*argument)?;
                 }
             }
+        }
+        Ok(())
+    }
+    /// Validates a chain of operators to the left, such as `a + b + c`, in
+    /// a loop, so that a long chain doesn't nest.
+    fn binary_chain(&mut self, node: &'a Node<Expr>) -> Result {
+        let mut rights = Vec::new();
+        let mut operand = node;
+        let leftmost = loop {
+            let Expr::Binary { op, left, right } = &operand.kind else {
+                unreachable!()
+            };
+            rights.try_reserve(1).map_err(|_| {
+                ParseError::new(
+                    self.source,
+                    ParseErrorKind::OutOfMemory,
+                    node.span,
+                    "Syntax tree exceeds the memory limit",
+                )
+            })?;
+            rights.push(*right);
+            operand = self.arena.expr(*left);
+            match &operand.kind {
+                Expr::PrivateIdentifier(private) if *op == BinaryOp::In => {
+                    self.private_name(private)?;
+                    break None;
+                }
+                Expr::Binary { .. } => (),
+                _ => break Some(*left),
+            }
+        };
+        if let Some(leftmost) = leftmost {
+            self.expression(leftmost)?;
+        }
+        for &right in rights.iter().rev() {
+            self.expression(right)?;
         }
         Ok(())
     }
@@ -1126,30 +1184,33 @@ impl<'a> Validator<'a> {
         self.export_name(ident.name.encode_utf16().collect(), ident.span)
     }
     fn export_pattern(&mut self, id: PatternId) -> Result {
-        match &self.arena.pattern(id).kind {
-            Pattern::Identifier(id) => self.export_ident(id)?,
-            Pattern::Object { properties, rest } => {
-                for prop in properties {
-                    self.export_pattern(prop.target)?;
+        let node = self.arena.pattern(id);
+        self.nest(node.span, |v| {
+            match &node.kind {
+                Pattern::Identifier(id) => v.export_ident(id)?,
+                Pattern::Object { properties, rest } => {
+                    for prop in properties {
+                        v.export_pattern(prop.target)?;
+                    }
+                    if let Some(id) = rest {
+                        v.export_pattern(*id)?;
+                    }
                 }
-                if let Some(id) = rest {
-                    self.export_pattern(*id)?;
+                Pattern::Array { items, rest } => {
+                    for &id in items.iter().flatten() {
+                        v.export_pattern(id)?;
+                    }
+                    if let Some(id) = rest {
+                        v.export_pattern(*id)?;
+                    }
                 }
+                Pattern::Default { target, .. } | Pattern::Rest(target) => {
+                    v.export_pattern(*target)?
+                }
+                Pattern::Reference(_) => (),
             }
-            Pattern::Array { items, rest } => {
-                for &id in items.iter().flatten() {
-                    self.export_pattern(id)?;
-                }
-                if let Some(id) = rest {
-                    self.export_pattern(*id)?;
-                }
-            }
-            Pattern::Default { target, .. } | Pattern::Rest(target) => {
-                self.export_pattern(*target)?
-            }
-            Pattern::Reference(_) => (),
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use super::*;
 
 fn script(text: &str) -> Result<ParsedProgram, ParseError> {
@@ -682,7 +684,6 @@ fn depth_budget() {
     for text in [
         format!("{}0{}", "(".repeat(2000), ")".repeat(2000)),
         "!".repeat(2000) + "0",
-        "a+".repeat(2000) + "0",
         "{".repeat(2000) + &"}".repeat(2000),
     ] {
         let source = SourceText::from_utf8("sample.js", &text);
@@ -711,6 +712,136 @@ fn depth_budget() {
         )
         .is_ok()
     );
+}
+
+fn wrap(before: &str, open: &str, middle: &str, close: &str, n: usize) -> String {
+    format!("{before}{}{middle}{}", open.repeat(n), close.repeat(n))
+}
+
+/// A form of the grammar nested `n` deep.
+type Form = fn(usize) -> String;
+
+/// Each form the parser reaches by recursion.
+const RECURSIVE_FORMS: &[(&str, Form)] = &[
+    ("parentheses", |n| wrap("x=", "(", "1", ")", n)),
+    ("comma", |n| wrap("x=", "(a,", "1", ")", n)),
+    ("array", |n| wrap("x=", "[", "1", "]", n)),
+    ("spread element", |n| wrap("x=", "[...", "a", "]", n)),
+    ("object", |n| wrap("x=", "{a:", "1", "}", n)),
+    ("computed key", |n| wrap("x=", "{[", "1", "]:1}", n)),
+    ("object method", |n| {
+        wrap("x=", "{m(){return ", "1", "}}", n)
+    }),
+    ("unary", |n| wrap("x=", "!", "1", "", n)),
+    ("await", |n| {
+        wrap("async function f(){", "await ", "1", "", n) + "}"
+    }),
+    ("exponent", |n| wrap("x=", "2**", "1", "", n)),
+    ("assignment", |n| wrap("", "a=", "1", "", n)),
+    ("conditional", |n| wrap("x=", "a?1:", "1", "", n)),
+    ("conditional middle", |n| wrap("x=", "a?", "1", ":1", n)),
+    ("arrow", |n| wrap("x=", "a=>", "1", "", n)),
+    ("arrow parameters", |n| wrap("x=", "(a)=>", "1", "", n)),
+    ("async arrow", |n| wrap("x=", "async a=>", "1", "", n)),
+    ("arrow body", |n| wrap("x=", "()=>{return ", "1", "}", n)),
+    ("yield", |n| {
+        wrap("function*g(){", "yield ", "1", "", n) + "}"
+    }),
+    ("new", |n| wrap("x=", "new ", "X", "", n)),
+    ("new arguments", |n| wrap("x=", "new X(", "1", ")", n)),
+    ("call arguments", |n| wrap("x=", "f(", "1", ")", n)),
+    ("spread argument", |n| wrap("x=", "f(...", "a", ")", n)),
+    ("computed member", |n| wrap("x=", "a[", "1", "]", n)),
+    ("optional chain", |n| wrap("x=", "a?.[", "1", "]", n)),
+    ("template", |n| wrap("x=", "`${", "1", "}`", n)),
+    ("tagged template", |n| wrap("x=", "t`${", "1", "}`", n)),
+    ("dynamic import", |n| wrap("x=", "import(", "1", ")", n)),
+    ("function", |n| {
+        wrap("x=", "function(){return ", "1", "}", n)
+    }),
+    ("async function", |n| {
+        wrap("x=", "async function(){return ", "1", "}", n)
+    }),
+    ("function declaration", |n| {
+        wrap("", "function f(){", "", "}", n)
+    }),
+    ("class heritage", |n| {
+        wrap("x=", "class extends ", "Object", "{}", n)
+    }),
+    ("class declaration heritage", |n| {
+        wrap("class A extends ", "class extends ", "Object", "{}", n) + "{}"
+    }),
+    ("class method", |n| {
+        wrap("x=", "class{m(){return ", "1", "}}", n)
+    }),
+    ("class field", |n| wrap("x=", "class{f=", "1", "}", n)),
+    ("class computed key", |n| {
+        wrap("x=", "class{[", "1", "]=1}", n)
+    }),
+    ("static block", |n| {
+        wrap("x=", "class{static{x=", "1", "}}", n)
+    }),
+    ("decorator", |n| wrap("x=", "class{@(", "1", ") m(){}}", n)),
+    ("block", |n| wrap("", "{", "", "}", n)),
+    ("if", |n| wrap("", "if(a)", ";", "", n)),
+    ("label", |n| {
+        (0..n).map(|i| format!("l{i}:")).collect::<String>() + ";"
+    }),
+    ("while", |n| wrap("", "while(a)", ";", "", n)),
+    ("do while", |n| wrap("", "do ", ";", " while(a)", n)),
+    ("for", |n| wrap("", "for(;;)", ";", "", n)),
+    ("for in", |n| wrap("", "for(a in b)", ";", "", n)),
+    ("for of", |n| wrap("", "for(a of b)", ";", "", n)),
+    ("with", |n| wrap("", "with(a)", ";", "", n)),
+    ("try", |n| wrap("", "try{", "", "}finally{}", n)),
+    ("catch", |n| wrap("", "try{}catch{", "", "}", n)),
+    ("switch", |n| wrap("", "switch(a){case 1:", "", "}", n)),
+    ("array pattern", |n| wrap("", "[", "a", "]", n) + "=1"),
+    ("object pattern", |n| wrap("(", "{a:", "a", "}", n) + "=1)"),
+    ("pattern default", |n| wrap("", "[a=", "1", "]", n) + "=1"),
+    ("rest pattern", |n| wrap("", "[...", "a", "]", n) + "=1"),
+    ("binding pattern", |n| wrap("var ", "[", "a", "]", n) + "=1"),
+    ("parameter pattern", |n| {
+        wrap("function f(", "[", "a", "]", n) + "){}"
+    }),
+    ("arrow parameter pattern", |n| {
+        wrap("x=(", "[", "a", "]", n) + ")=>1"
+    }),
+    ("regular expression", |n| {
+        wrap("x=/", "(", "a", ")", n) + "/"
+    }),
+];
+
+/// Parses without the validator, so a depth error comes from the parser.
+fn parse_only(text: &str, goal: ParseGoal, max_depth: usize) -> Result<ParsedProgram, ParseError> {
+    let source = SourceText::from_utf8("sample.js", text);
+    let opts = ParseOptions {
+        goal,
+        max_depth,
+        ..ParseOptions::default()
+    };
+    let stack = StackLimit::below_here(usize::MAX);
+    parser::Parser::new(&source, opts, &stack)?.program()
+}
+
+#[test]
+fn every_recursive_form_counts_toward_the_parse_depth() {
+    let export: Form = |n| wrap("export default ", "class extends ", "Object", "{}", n);
+    let forms = RECURSIVE_FORMS
+        .iter()
+        .map(|&(name, form)| (name, ParseGoal::Script, form))
+        .chain([("exported class heritage", ParseGoal::Module, export)]);
+    for (name, goal, form) in forms {
+        let opts = ParseOptions {
+            goal,
+            ..ParseOptions::default()
+        };
+        let shallow = form(3);
+        parse(&SourceText::from_utf8("sample.js", &shallow), opts)
+            .unwrap_or_else(|e| panic!("{name}: {shallow}\n{e}"));
+        let error = parse_only(&form(64), goal, 16).map(|_| ()).expect_err(name);
+        assert_eq!(error.kind, ParseErrorKind::StackOverflow, "{name}: {error}");
+    }
 }
 
 #[test]
@@ -781,4 +912,308 @@ fn regexp_literals_are_checked_without_building_their_sets() {
     };
     let parsed = parse(&SourceText::from_utf8("test.js", text), options);
     assert!(parsed.is_ok(), "{parsed:?}");
+}
+
+/// Blanks out comments and string and character literals, keeping lines.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let literal_end = match c {
+            '/' if chars.get(i + 1) == Some(&'/') => (i..chars.len()).find(|&j| chars[j] == '\n'),
+            '"' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != '"' {
+                    j += if chars[j] == '\\' { 2 } else { 1 };
+                }
+                Some(j + 1)
+            }
+            '\'' if chars.get(i + 1) == Some(&'\\') => (i + 3..chars.len())
+                .find(|&j| chars[j] == '\'')
+                .map(|j| j + 1),
+            '\'' if chars.get(i + 2) == Some(&'\'') => Some(i + 3),
+            _ => None,
+        };
+        match literal_end {
+            Some(end) => {
+                let end = end.min(chars.len());
+                out.extend(
+                    chars[i..end]
+                        .iter()
+                        .map(|&c| if c == '\n' { c } else { ' ' }),
+                );
+                i = end;
+            }
+            None => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Each function's name and its text, from the header to the line that
+/// closes it at the header's indentation, as rustfmt lays it out.
+fn functions(code: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = code.lines().collect();
+    let mut functions = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        let unqualified = ["pub(crate) ", "pub(super) ", "pub "]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p))
+            .unwrap_or(trimmed);
+        let Some(rest) = unqualified.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let close = format!("{indent}}}");
+        let end = if trimmed.ends_with('}') {
+            i + 1
+        } else {
+            (i..lines.len())
+                .find(|&j| lines[j] == close)
+                .map_or(lines.len(), |j| j + 1)
+        };
+        functions.push((name, lines[i..end].join("\n")));
+    }
+    functions
+}
+
+fn ident_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The calls a function's text makes to `known` functions, through `self`,
+/// `Self` or a one-letter closure parameter, each with whether it sits
+/// inside a call of `counter`.
+fn calls(text: &str, counter: &str, known: &HashSet<&str>) -> Vec<(String, bool)> {
+    let bytes = text.as_bytes();
+    let mut counted = Vec::new();
+    let call = format!(".{counter}(");
+    for (at, _) in text.match_indices(&call) {
+        let open = at + call.len() - 1;
+        let mut depth = 0;
+        let close = (open..bytes.len()).find(|&j| {
+            depth += i32::from(bytes[j] == b'(') - i32::from(bytes[j] == b')');
+            depth == 0
+        });
+        counted.push(open..close.unwrap_or(bytes.len()));
+    }
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !ident_char(bytes[i]) || (i > 0 && ident_char(bytes[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let end = (i..bytes.len())
+            .find(|&j| !ident_char(bytes[j]))
+            .unwrap_or(bytes.len());
+        let name = &text[i..end];
+        let before = &text[..i];
+        let path = before.ends_with("Self::");
+        let receiver = before.ends_with("self.")
+            || (before.ends_with('.')
+                && before.len() >= 2
+                && bytes[i - 2].is_ascii_lowercase()
+                && (i < 3 || !ident_char(bytes[i - 3])));
+        let free =
+            !before.ends_with('.') && !before.ends_with(':') && !before.trim_end().ends_with("fn");
+        let called = bytes.get(end) == Some(&b'(');
+        if known.contains(name) && name != counter && (path || called && (receiver || free)) {
+            found.push((name.to_owned(), counted.iter().any(|r| r.contains(&i))));
+        }
+        i = end;
+    }
+    found
+}
+
+/// The groups of functions that can call one another in a cycle without
+/// passing `counter`.
+fn uncounted_cycles(sources: &[String], counter: &str) -> Vec<Vec<String>> {
+    let code: Vec<String> = sources.iter().map(|s| code_only(s)).collect();
+    let functions: Vec<(String, String)> = code.iter().flat_map(|c| functions(c)).collect();
+    let known: HashSet<&str> = functions.iter().map(|(name, _)| name.as_str()).collect();
+    let mut edges: HashMap<&str, HashSet<String>> = HashMap::new();
+    for (name, text) in &functions {
+        let uncounted = calls(text, counter, &known)
+            .into_iter()
+            .filter(|(_, counted)| !counted)
+            .map(|(callee, _)| callee);
+        edges.entry(name.as_str()).or_default().extend(uncounted);
+    }
+    let reach = |from: &str| {
+        let mut seen = HashSet::new();
+        let mut next = vec![from.to_owned()];
+        while let Some(name) = next.pop() {
+            for callee in edges.get(name.as_str()).into_iter().flatten() {
+                if seen.insert(callee.clone()) {
+                    next.push(callee.clone());
+                }
+            }
+        }
+        seen
+    };
+    let reachable: HashMap<&str, HashSet<String>> =
+        known.iter().map(|&name| (name, reach(name))).collect();
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+    for &name in &known {
+        if !reachable[name].contains(name) || cycles.iter().flatten().any(|n| n == name) {
+            continue;
+        }
+        let mut cycle: Vec<String> = reachable[name]
+            .iter()
+            .filter(|other| reachable[other.as_str()].contains(name))
+            .cloned()
+            .collect();
+        cycle.sort();
+        cycles.push(cycle);
+    }
+    cycles.sort();
+    cycles
+}
+
+fn sources(paths: &[&str]) -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for path in paths {
+        let path = root.join(path);
+        if path.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(&path)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            files.extend(entries);
+        } else {
+            files.push(path);
+        }
+    }
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+/// A recursion that never passes the depth count runs as deep as its input
+/// nests and can overflow the native stack. Every cycle of calls in the
+/// parser and the validator has to pass `nest`.
+#[test]
+fn every_recursive_call_passes_a_depth_count() {
+    for paths in [&["parser"][..], &["lexer.rs"], &["validate.rs"]] {
+        assert_eq!(
+            uncounted_cycles(&sources(paths), "nest"),
+            Vec::<Vec<String>>::new(),
+            "{paths:?}"
+        );
+    }
+}
+
+#[test]
+fn a_walk_stops_where_its_stack_budget_ends() {
+    let roomy = StackLimit::below_here(usize::MAX);
+    let opts = ParseOptions::default();
+    let parse_on = |text: &str, stack| {
+        let source = SourceText::from_utf8("sample.js", text);
+        parser::Parser::new(&source, opts, stack).and_then(|p| p.program())
+    };
+    let stack = StackLimit::below_here(16 * 1024);
+    let error = parse_on(&wrap("x=", "(", "1", ")", 400), &stack).map(|_| ());
+    assert_eq!(error.unwrap_err().kind, ParseErrorKind::StackOverflow);
+    assert!(stack.reached());
+    assert!(parse_on(&wrap("x=", "(", "1", ")", 20), &roomy).is_ok());
+
+    let validate_on = |terms: usize, stack| {
+        let text = format!("x=1{}", "+1".repeat(terms));
+        let source = SourceText::from_utf8("sample.js", &text);
+        let program = parse_on(&text, &roomy).unwrap();
+        validate::validate(&source, opts, &program, stack)
+    };
+    let stack = StackLimit::below_here(16 * 1024);
+    let error = validate_on(400, &stack).unwrap_err();
+    assert_eq!(error.kind, ParseErrorKind::StackOverflow);
+    assert!(stack.reached());
+    assert!(validate_on(20, &roomy).is_ok());
+}
+
+#[test]
+fn a_source_too_deep_for_the_callers_stack_parses_on_a_thread() {
+    let small = ParseOptions::default().with_native_stack(16 * 1024);
+    for text in [
+        wrap("x=", "(", "1", ")", 400),
+        format!("x=1{}", "+1".repeat(400)),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &text);
+        assert!(parse(&source, small).is_ok());
+    }
+    // The thread has room for each level of the costliest forms, optimized
+    // or not, up to the depth limit.
+    let opts = ParseOptions::default().with_max_depth(256);
+    for (open, close) in [("class{[", "]=1}"), ("class{f=", "}"), ("{[", "]:1}")] {
+        let fits = wrap("x=", open, "1", close, 250);
+        let source = SourceText::from_utf8("sample.js", &fits);
+        assert!(parse(&source, opts).is_ok(), "{open}");
+        let deeper = wrap("x=", open, "1", close, 300);
+        let source = SourceText::from_utf8("sample.js", &deeper);
+        let error = parse(&source, opts).unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::StackOverflow, "{open}");
+    }
+}
+
+#[test]
+fn chains_to_the_left_and_else_ifs_parse_at_any_length() {
+    let options = ParseOptions::default().with_max_depth(16);
+    for text in [
+        format!("x=1{}", "+1".repeat(5000)),
+        format!("x=a{}", "&&a||a".repeat(5000)),
+        format!("x=a{}", "??a".repeat(5000)),
+        format!("x='a'{}", "+x".repeat(5000)),
+        format!("x=a{}", " instanceof b".repeat(5000)),
+        format!("x=(1{})", ",1".repeat(5000)),
+        format!("if(a){{}}{}else{{}}", "else if(a){}".repeat(5000)),
+        format!(
+            "class C {{ #x; m(o) {{ return #x in o{} }} }}",
+            "&&#x in o".repeat(5000)
+        ),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &text);
+        parse(&source, options).unwrap_or_else(|e| panic!("{}: {e}", &text[..20]));
+    }
+    // Each `else if` is the alternate of the `if` before it, and spans to
+    // the end of the chain.
+    let text = format!("if(a);{}else;", "else if(a);".repeat(5000));
+    let source = SourceText::from_utf8("sample.js", &text);
+    let program = parse(&source, options).unwrap();
+    let mut next = Some(program.body[0]);
+    let mut ifs = 0;
+    while let Some(id) = next {
+        let node = program.arena.stmt(id);
+        next = match node.kind {
+            Stmt::If { alternate, .. } => {
+                assert_eq!(node.span.end as usize, text.len());
+                ifs += 1;
+                alternate
+            }
+            _ => None,
+        };
+    }
+    assert_eq!(ifs, 5001);
+    for invalid in [
+        format!("x=1{}+#x", "+1".repeat(5000)),
+        format!("class C {{ #x; m() {{ return #x{} }} }}", "+1".repeat(5000)),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &invalid);
+        assert_eq!(
+            parse(&source, options).unwrap_err().kind,
+            ParseErrorKind::Syntax
+        );
+    }
 }

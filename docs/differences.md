@@ -72,8 +72,8 @@ The [V8 runner](../crates/sandbolt/tests/v8_conformance/README.md) runs V8's Int
 | V8 suite | Passing files |
 |---|---:|
 | Intl | 278 |
-| mjsunit | 2,591 |
-| Mozilla | 1,493 |
+| mjsunit | 2,593 |
+| Mozilla | 1,497 |
 | WebKit | 467 |
 
 ### ICU and differential tests

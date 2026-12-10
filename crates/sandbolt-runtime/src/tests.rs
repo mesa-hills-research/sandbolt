@@ -1406,3 +1406,156 @@ fn an_embedder_table_over_the_limit_is_refused() {
     let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
     runtime.set_native_dispatch(&OVERSIZED_HOST_TABLE);
 }
+
+/// Scripts that recurse through built-ins calling back into script.
+const CALLBACK_RECURSION: &[&str] = &[
+    "var o = { get x() { return this.x } }; o.x",
+    "var o = { toString() { return String(this) } }; '' + o",
+    "var p = new Proxy({}, { get(t, k, r) { return r[k] } }); p.x",
+    "function f() { return [0].map(f) } f()",
+    "function g() { return [3, 2, 1].sort(g) } g()",
+    "function h() { return 'a'.replace(/a/, h) } h()",
+    "function j() { return JSON.parse('[1]', j) } j()",
+    "function m() { return eval('m()') } m()",
+    "function n() { return new Function('return n()')() } n()",
+];
+
+fn outcome(engine: &mut crate::api::JsEngine, script: &str) -> String {
+    let guarded = format!(
+        "try {{ {script}; 'finished' }} catch (e) {{ e instanceof RangeError ? 'RangeError' : String(e) }}"
+    );
+    engine
+        .eval_to_string(&guarded, crate::api::EvalOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn callbacks_into_script_stop_within_the_native_stack_budget() {
+    let depth = |engine: &mut crate::api::JsEngine| -> usize {
+        let script =
+            "var d = 0; function f() { d++; return [0].map(f) } try { f() } catch (e) {} d";
+        engine
+            .eval_to_string(script, crate::api::EvalOptions::default())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+    if !cfg!(debug_assertions) {
+        assert_eq!(depth(&mut engine), crate::vm::MAX_REENTRY_DEPTH + 1);
+    }
+    engine.runtime_mut().vm.native_stack = 32 * 1024;
+    assert!(depth(&mut engine) < crate::vm::MAX_REENTRY_DEPTH / 2);
+    assert_eq!(engine.runtime().vm.native_base, None);
+    for script in CALLBACK_RECURSION {
+        assert_eq!(outcome(&mut engine, script), "RangeError", "{script}");
+    }
+    // On a host's small stack the default budget holds, optimized or not.
+    for size in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn(|| {
+                let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+                for script in CALLBACK_RECURSION {
+                    assert_eq!(outcome(&mut engine, script), "RangeError", "{script}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+#[test]
+fn eval_inside_callbacks_parses_within_the_stack_they_leave() {
+    let script = |parse: &str, levels: usize, callbacks: usize| {
+        format!(
+            "var text = '('.repeat({levels}) + '1' + ')'.repeat({levels}); \
+             function f(n) {{ return n ? [0].map(() => f(n - 1))[0] : {parse} }} f({callbacks})"
+        )
+    };
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+            for parse in ["eval('x=' + text)", "new Function('return ' + text)()"] {
+                for callbacks in [0, 8, 16, 24, 30, 63] {
+                    let deep = script(parse, 5000, callbacks);
+                    assert_eq!(
+                        outcome(&mut engine, &deep),
+                        "RangeError",
+                        "{parse} {callbacks}"
+                    );
+                }
+                for callbacks in [0, 8] {
+                    let fits = script(parse, 300, callbacks);
+                    assert_eq!(
+                        outcome(&mut engine, &fits),
+                        "finished",
+                        "{parse} {callbacks}"
+                    );
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn panics<'s>(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Args<'s>) -> JsResult<Value> {
+    panic!("example host panic");
+}
+static PANICS_NATIVE: [NativeFn; 1] = [panics];
+
+#[test]
+fn a_panic_in_host_code_leaves_no_native_stack_base() {
+    let mut runtime = Runtime::new(EngineLimits::default()).unwrap();
+    runtime.set_native_dispatch(&PANICS_NATIVE);
+    let realm = runtime.default_realm();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.with_scope(realm, |ctx| {
+            let native = ctx.new_native(NativeFnId(0), false).unwrap();
+            let _ = call::call(ctx, native, native, Args::empty());
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(runtime.vm.native_base, None);
+}
+
+#[test]
+fn chains_to_the_left_and_else_ifs_run_at_any_length() {
+    let branches: String = (0..5000)
+        .map(|i| format!(" else if (n == {i}) r = {i};"))
+        .collect();
+    let cases = [
+        (format!("1{}", "+1".repeat(5000)), "5001".to_owned()),
+        (
+            format!("var b = 'b'; ('a'{}).length", "+b".repeat(5000)),
+            "5001".to_owned(),
+        ),
+        (
+            format!("var u; u{} ?? 7", " ?? u".repeat(5000)),
+            "7".to_owned(),
+        ),
+        (
+            format!("var t = 1, f = 0; t{} && f || 'last'", " && t".repeat(5000)),
+            "last".to_owned(),
+        ),
+        (
+            format!("var n = 4321, r; if (n < 0) r = -1;{branches} else r = 'none'; r"),
+            "4321".to_owned(),
+        ),
+    ];
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut engine = crate::api::JsEngine::new(EngineLimits::default()).unwrap();
+            for (script, expected) in cases {
+                let result = engine.eval_to_string(&script, crate::api::EvalOptions::default());
+                assert_eq!(result.unwrap(), expected, "{}", &script[..30]);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

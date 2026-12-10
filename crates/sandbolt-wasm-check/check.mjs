@@ -147,6 +147,55 @@ check("a deadline on the host's clock ends a loop", () => {
   assert.throws(() => run("1 + 1"), /DeadlineExceeded/);
 });
 
+/** Runs `body` and says whether it finished or threw a RangeError. */
+function outcome(body) {
+  const { start, run } = instance();
+  start();
+  return run(`try { ${body}; 'finished' } catch (e) { e instanceof RangeError ? 'RangeError' : 'threw ' + e }`);
+}
+const nested = (open, middle, close, n) => open.repeat(n) + middle + close.repeat(n);
+
+check("ordinary code nests well within the stack in any build", () => {
+  const { start, run, jobs } = instance();
+  start();
+  assert.equal(run("1" + "+1".repeat(30)), "31");
+  assert.equal(run("var b = 'b'; 'a'" + "+b".repeat(39)), "a" + "b".repeat(39));
+  const branches = Array.from({ length: 30 }, (_, i) => ` else if (n == ${i}) r = ${i};`);
+  assert.equal(run(`var n = 29, r; if (n < 0) r = -1;${branches.join("")} r`), "29");
+  assert.equal(run(nested("{", "var depth = 24;", "}", 24) + " depth"), "24");
+  assert.equal(run(`JSON.stringify(${nested("{a:", "24", "}", 24)}).length`), "146");
+  run("var settled; Promise.resolve(0)" + ".then(x => x + 1)".repeat(25) + ".then(x => { settled = x })");
+  jobs();
+  assert.equal(run("settled"), "25");
+});
+
+check("nesting past what the stack holds throws a RangeError", () => {
+  const deep = "'('.repeat(5000) + '1' + ')'.repeat(5000)";
+  const callbacks = (parse) => `function f(n) { return n ? [0].map(() => f(n - 1))[0] : ${parse} } f(63)`;
+  for (const body of [
+    "eval('x=' + 'class extends '.repeat(3000) + 'Object' + '{}'.repeat(3000))",
+    `eval('x=' + ${deep})`,
+    "var o = { get x() { return this.x } }; o.x",
+    "function f() { return [0].map(f) } f()",
+    callbacks(`eval('x=' + ${deep})`),
+    callbacks(`new Function('return ' + ${deep})()`),
+  ]) {
+    assert.equal(outcome(body), "RangeError", body);
+  }
+});
+
+const optimized = instance().wasm.optimized() === 1;
+if (optimized) {
+  check("an optimized build nests to the depth limit, as native builds do", () => {
+    const blocks = (n) => outcome(`eval(${JSON.stringify(nested("{", "", "}", n))})`);
+    assert.equal(blocks(512), "finished");
+    assert.equal(blocks(513), "RangeError");
+    const parens = (n) => outcome(`eval('x=' + '('.repeat(${n}) + '1' + ')'.repeat(${n}))`);
+    assert.equal(parens(509), "finished");
+    assert.equal(parens(510), "RangeError");
+  });
+}
+
 const intl = instance().wasm.has_intl() === 1;
 if (intl) {
   check("Intl formats the host's time", () => {
@@ -167,5 +216,7 @@ for (const [name, body] of checks) {
     console.log(`FAIL  ${name}\n      ${error.message}`);
   }
 }
-console.log(`${checks.length - failed} passed, ${failed} failed, Intl ${intl ? "on" : "off"}`);
+console.log(
+  `${checks.length - failed} passed, ${failed} failed, Intl ${intl ? "on" : "off"}, ${optimized ? "optimized" : "unoptimized"}`,
+);
 process.exitCode = failed === 0 ? 0 : 1;

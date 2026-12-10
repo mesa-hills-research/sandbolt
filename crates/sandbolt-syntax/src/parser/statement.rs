@@ -101,19 +101,8 @@ impl Parser<'_> {
             let declaration = self.declaration(decl, true)?;
             self.asi()?;
             Stmt::Declaration(declaration)
-        } else if self.eat_word("if")? {
-            let test = self.paren_expression()?;
-            let consequent = self.statement(Position::Branch)?;
-            let alternate = if self.eat_word("else")? {
-                Some(self.statement(Position::Branch)?)
-            } else {
-                None
-            };
-            Stmt::If {
-                test,
-                consequent,
-                alternate,
-            }
+        } else if self.word("if") {
+            return self.if_statement(start);
         } else if self.eat_word("while")? {
             let test = self.paren_expression()?;
             let body = self.statement(Position::Embedded)?;
@@ -257,6 +246,46 @@ impl Parser<'_> {
             Stmt::Expression(expr)
         };
         self.stmt(start, kind)
+    }
+
+    /// An `if` statement and the `else if`s that follow it, parsed in a
+    /// loop so that a long chain doesn't nest. Each `else if` is an `if`
+    /// statement that is the alternate of the one before.
+    fn if_statement(&mut self, start: u32) -> Result<StmtId> {
+        // The `if`s before the one being read, kept apart from it so that a
+        // lone `if` allocates nothing.
+        let mut outer = Vec::new();
+        let mut start = start;
+        loop {
+            self.expect_word("if")?;
+            let test = self.paren_expression()?;
+            let consequent = self.statement(Position::Branch)?;
+            let alternate = if !self.eat_word("else")? {
+                None
+            } else if self.word("if") {
+                outer.try_reserve(1).map_err(|_| self.oom())?;
+                outer.push((start, test, consequent));
+                start = self.start();
+                continue;
+            } else {
+                Some(self.statement(Position::Branch)?)
+            };
+            let kind = Stmt::If {
+                test,
+                consequent,
+                alternate,
+            };
+            let mut id = self.stmt(start, kind)?;
+            while let Some((start, test, consequent)) = outer.pop() {
+                let kind = Stmt::If {
+                    test,
+                    consequent,
+                    alternate: Some(id),
+                };
+                id = self.stmt(start, kind)?;
+            }
+            return Ok(id);
+        }
     }
 
     fn block_statement(&mut self) -> Result<StmtId> {
@@ -503,7 +532,7 @@ impl Parser<'_> {
             None
         };
         let extends = if self.eat_word("extends")? {
-            let heritage = self.left_hand_side(true)?;
+            let heritage = self.nest(|p| p.left_hand_side(true))?;
             if self.is_arrow(heritage) {
                 return Err(self.error_at(
                     self.arena.expr(heritage).span,
