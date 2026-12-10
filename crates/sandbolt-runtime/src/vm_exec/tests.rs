@@ -3520,6 +3520,51 @@ fn string_comparisons_and_hashes_count_toward_polls() {
     }
 }
 
+/// Reading a long string as a number or a date polls for a stop every
+/// 64 K units.
+#[test]
+fn parsing_long_strings_as_numbers_polls() {
+    use crate::tests::Shared;
+
+    let units = 4_000_000;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            &format!("var text = ' '.repeat({units}) + '12';"),
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = Shared::new(0usize);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    for (code, result) in [
+        ("Number(text)", "12"),
+        ("+text", "12"),
+        ("parseFloat(text)", "12"),
+        ("parseInt(text)", "12"),
+        ("BigInt(text)", "12"),
+        ("typeof Date.parse(text)", "number"),
+    ] {
+        polls.set(0);
+        assert_eq!(
+            engine
+                .eval_to_string(&format!("String({code})"), EvalOptions::default())
+                .unwrap(),
+            result
+        );
+        assert!(
+            polls.get() >= units / crate::string::POLL_UNITS,
+            "{code}: {} polls",
+            polls.get()
+        );
+    }
+}
+
 /// A long property key is hashed with a poll for a stop every 64 K units,
 /// and finds the same property whether it is flat or a rope.
 #[test]

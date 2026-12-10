@@ -4,7 +4,7 @@ use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::*;
 use crate::realm::{NativeFn, NativeFnId};
 use crate::root::{Args, ExecCtx, Handle};
-use crate::string::JsString;
+use crate::string::{Chunk, JsString, for_each_run};
 use crate::symbol::{SymbolDescription, WellKnown};
 use crate::value::*;
 
@@ -189,14 +189,29 @@ pub(crate) fn string_to_number(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult
     }
     let mut first = None;
     let mut end = 0;
-    for (i, unit) in ctx.heap().string_units(id).enumerate() {
+    let mut i = 0;
+    let mut wide = false;
+    let mut scan = |unit: u16| {
         if !space(unit) {
-            if unit > 127 {
-                return Ok(f64::NAN);
-            }
+            wide |= unit > 127;
             first.get_or_insert(i);
             end = i + 1;
         }
+        i += 1;
+    };
+    let runtime = &mut *ctx.runtime;
+    for_each_run(
+        &runtime.heap.strings,
+        &mut runtime.vm.interrupts,
+        id,
+        |run| match run {
+            Chunk::Latin1(bytes) => bytes.iter().for_each(|&b| scan(u16::from(b))),
+            Chunk::Utf16(units) => units.iter().for_each(|&u| scan(u)),
+        },
+    )
+    .map_err(|error| ctx.throw_alloc_error(error))?;
+    if wide {
+        return Ok(f64::NAN);
     }
     let Some(first) = first else {
         return Ok(0.0);
@@ -215,18 +230,32 @@ pub(crate) fn string_to_number(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult
         }
         return Ok(parse_number(bytes));
     }
-    ctx.allocate(|runtime| {
-        let heap = &runtime.heap;
-        let mut long = TrackedVec::new();
-        long.try_reserve_exact(&heap.ledger, end - first)?;
-        for unit in heap.string_units(id).skip(first).take(end - first) {
-            if unit > 127 {
-                return Ok(f64::NAN);
-            }
+    let mut long = TrackedVec::new();
+    ctx.allocate(|runtime| long.try_reserve_exact(&runtime.heap.ledger, end - first))?;
+    let mut i = 0;
+    let mut wide = false;
+    let mut copy = |unit: u16| {
+        if (first..end).contains(&i) {
+            wide |= unit > 127;
             long.push_reserved(unit as u8);
         }
-        Ok(parse_number(&long))
-    })
+        i += 1;
+    };
+    let runtime = &mut *ctx.runtime;
+    for_each_run(
+        &runtime.heap.strings,
+        &mut runtime.vm.interrupts,
+        id,
+        |run| match run {
+            Chunk::Latin1(bytes) => bytes.iter().for_each(|&b| copy(u16::from(b))),
+            Chunk::Utf16(units) => units.iter().for_each(|&u| copy(u)),
+        },
+    )
+    .map_err(|error| ctx.throw_alloc_error(error))?;
+    if wide {
+        return Ok(f64::NAN);
+    }
+    Ok(parse_number(&long))
 }
 
 fn parse_number(bytes: &[u8]) -> f64 {

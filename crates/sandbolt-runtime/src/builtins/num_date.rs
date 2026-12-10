@@ -18,6 +18,7 @@ use crate::ops::convert::{
 use crate::realm::NativeFnId;
 use crate::root::{Args, ExecCtx, Handle};
 use crate::shape::PropFlags;
+use crate::string::{Chunk, for_each_run};
 use crate::symbol::WellKnown;
 use crate::value::{JsResult, ObjId, StrId, Value, ValueKind};
 
@@ -369,20 +370,27 @@ fn string_id(value: Value) -> StrId {
 // These grammars use ASCII after normalizing ECMAScript whitespace. Keep a
 // non-ASCII unit as a delimiter that cannot be read as a digit in any radix.
 fn ascii_text(ctx: &mut ExecCtx<'_, '_>, id: StrId, date: bool) -> JsResult<TrackedVec<u8>> {
-    ctx.allocate(|rt| {
-        let heap = &rt.heap;
-        let mut out = TrackedVec::new();
-        out.try_reserve_exact(&heap.ledger, heap.string(id).len() as usize)?;
-        for unit in heap.string_units(id) {
-            out.push_reserved(match unit {
-                u if sandbolt_unicode::is_space(u.into()) => b' ',
-                0x2212 if date => b'-',
-                0..=127 => unit as u8,
-                _ => b'?',
-            });
-        }
-        Ok(out)
-    })
+    let len = ctx.heap().string(id).len() as usize;
+    let mut out = TrackedVec::new();
+    ctx.allocate(|rt| out.try_reserve_exact(&rt.heap.ledger, len))?;
+    let ascii = |unit: u16| match unit {
+        u if sandbolt_unicode::is_space(u.into()) => b' ',
+        0x2212 if date => b'-',
+        0..=127 => unit as u8,
+        _ => b'?',
+    };
+    let runtime = &mut *ctx.runtime;
+    for_each_run(
+        &runtime.heap.strings,
+        &mut runtime.vm.interrupts,
+        id,
+        |run| match run {
+            Chunk::Latin1(bytes) => out.extend_reserved(bytes.iter().map(|&b| ascii(u16::from(b)))),
+            Chunk::Utf16(units) => out.extend_reserved(units.iter().map(|&u| ascii(u))),
+        },
+    )
+    .map_err(|error| ctx.throw_alloc_error(error))?;
+    Ok(out)
 }
 
 fn text_ref(bytes: &[u8]) -> &str {
