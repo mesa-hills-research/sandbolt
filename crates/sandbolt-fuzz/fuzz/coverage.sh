@@ -39,7 +39,7 @@ lcov_lines() {
 }
 
 crate_of() {
-    sed -E 's|.*/crates/([^/]+)/.*|\1|'
+    sed -E 's|^crates/([^/]+)/.*|\1|'
 }
 
 # Writes OUT's lcov export, per-file summary and report from its profile.
@@ -86,18 +86,6 @@ report() {
     } | tee "$out/report.txt"
 }
 
-host=$(rustc -vV | sed -n 's/^host: //p')
-tools="$(rustc --print sysroot)/lib/rustlib/$host/bin"
-if [ ! -x "$tools/llvm-profdata" ]; then
-    echo "coverage.sh: no llvm-profdata in $tools; run rustup component add llvm-tools" >&2
-    exit 1
-fi
-
-if [ "${1:-}" = report ]; then
-    [ "$#" -eq 2 ] || { echo 'usage: coverage.sh report OUT' >&2; exit 64; }
-    report "$2"
-    exit 0
-fi
 
 if [ "${1:-}" = diff ]; then
     [ "$#" -eq 3 ] || { echo 'usage: coverage.sh diff OUT_A OUT_B' >&2; exit 64; }
@@ -130,6 +118,19 @@ if [ "${1:-}" = diff ]; then
         cut -f1 "$tmp/only-$side" | LC_ALL=C sort | uniq -c | sort -rn | head -15 |
             awk '{ printf "%8d  %s\n", $1, $2 }'
     done
+    exit 0
+fi
+
+host=$(rustc -vV | sed -n 's/^host: //p')
+tools="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+if [ ! -x "$tools/llvm-profdata" ]; then
+    echo "coverage.sh: no llvm-profdata in $tools; run rustup component add llvm-tools" >&2
+    exit 1
+fi
+
+if [ "${1:-}" = report ]; then
+    [ "$#" -eq 2 ] || { echo 'usage: coverage.sh report OUT' >&2; exit 64; }
+    report "$2"
     exit 0
 fi
 
@@ -179,19 +180,37 @@ echo "coverage.sh: $total files, $jobs at a time" >&2
 cat > "$work/batch.sh" <<'EOF'
 #!/bin/sh
 batch=$(mktemp -u "$WORK/profiles/XXXXXXXX")
+# sandbolt-run exits 0, 2 or 101 for how the scripts ended, and anything
+# below 124 means it couldn't run them.
 LLVM_PROFILE_FILE="$batch-%p.profraw" timeout 900 "$RUN" --quiet --deadline-ms 1000 $OPTIONS "$@" \
     >/dev/null 2>>"$batch.log"
-if [ $? -ge 124 ]; then
-    for file in "$@"; do
-        LLVM_PROFILE_FILE="$batch-%p.profraw" timeout 60 "$RUN" --quiet --deadline-ms 1000 $OPTIONS \
-            "$file" >/dev/null 2>>"$batch.log"
-        if [ $? -ge 124 ]; then printf '%s\0' "$file" >> "$batch.lost"; fi
-    done
-fi
+status=$?
+case $status in
+    0 | 2 | 101) ;;
+    12[4-9] | 1[3-9][0-9] | 2[0-9][0-9])
+        for file in "$@"; do
+            LLVM_PROFILE_FILE="$batch-%p.profraw" timeout 60 "$RUN" --quiet --deadline-ms 1000 \
+                $OPTIONS "$file" >/dev/null 2>>"$batch.log"
+            single=$?
+            case $single in
+                0 | 2 | 101) ;;
+                12[4-9] | 1[3-9][0-9] | 2[0-9][0-9]) printf '%s\0' "$file" >> "$batch.lost" ;;
+                *) echo "sandbolt-run exited $single" >> "$batch.error" ;;
+            esac
+        done
+        ;;
+    *) echo "sandbolt-run exited $status" >> "$batch.error" ;;
+esac
 exit 0
 EOF
 chmod +x "$work/batch.sh"
 WORK=$work RUN=$run OPTIONS=$options xargs -0 -P "$jobs" -n 50 "$work/batch.sh" < "$work/files"
+if cat "$work"/profiles/*.error > "$work/errors" 2>/dev/null; then
+    echo "coverage.sh: sandbolt-run couldn't run some files:" >&2
+    sort "$work/errors" | uniq -c >&2
+    cat "$work"/profiles/*.log >&2
+    exit 1
+fi
 cat "$work"/profiles/*.lost 2>/dev/null | tr '\0' '\n' > "$out/unmeasured.txt" || true
 lost=$(cat "$work"/profiles/*.lost 2>/dev/null | tr -cd '\0' | wc -c)
 cat "$work"/profiles/*.log > "$out/outcomes.log" 2>/dev/null || true
