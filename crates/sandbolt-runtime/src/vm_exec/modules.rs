@@ -652,7 +652,7 @@ fn link(ctx: &mut ExecCtx<'_, '_>, root: ModId) -> JsResult<()> {
         if result.is_err() {
             module.dependencies.clear();
             module.namespace_bindings.clear();
-            module.namespace_index = KeyIndex::default();
+            module.namespace_index = None;
             let code = module.code;
             for index in 0..module.imports.len() {
                 let slot = module.imports[index].slot;
@@ -889,7 +889,7 @@ fn index_exports(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         return Ok(());
     }
     let mut index = ExportIndex {
-        names: KeyIndex::default(),
+        names: KeyIndex::new(&ctx.heap().ledger),
         stars: TrackedVec::new(),
     };
     for row in 0..record(ctx, id).export_bindings.len() {
@@ -950,7 +950,8 @@ fn require_export(
     name: Option<PropKey>,
     phase: ImportPhase,
 ) -> JsResult<VarRefId> {
-    match resolve_import(ctx, id, name, phase, &mut KeySet::new())? {
+    let mut visited = KeySet::new(&ctx.heap().ledger);
+    match resolve_import(ctx, id, name, phase, &mut visited)? {
         Resolution::Binding(id) => Ok(id),
         error => {
             let name = atom_text(ctx, name.unwrap())?;
@@ -1022,14 +1023,15 @@ fn export_names(
 }
 
 fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
-    let mut names = KeySet::new();
+    let mut names = KeySet::new(&ctx.heap().ledger);
     export_names(ctx, id, &mut names, &mut TrackedVec::new(), false)?;
     let names = names.into_keys();
     let mut sorted = TrackedVec::new();
     ctx.allocate(|rt| sorted.try_reserve_exact(&rt.heap.ledger, names.len()))?;
     for &name in names.iter() {
         ctx.tick_interrupt(1)?;
-        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut KeySet::new())? {
+        let mut visited = KeySet::new(&ctx.heap().ledger);
+        if let Resolution::Binding(binding) = resolve_export(ctx, id, name, &mut visited)? {
             let key = convert::key_value(ctx, name)?;
             let ValueKind::String(key) = ctx.get(key).decode() else {
                 unreachable!()
@@ -1040,7 +1042,7 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
     sorted.sort_unstable_by(|&(a, _, _), &(b, _, _)| {
         ctx.heap().string_units(a).cmp(ctx.heap().string_units(b))
     });
-    let mut index = KeyIndex::default();
+    let mut index = KeyIndex::new(&ctx.heap().ledger);
     for (row, &(_, key, _)) in sorted.iter().enumerate() {
         ctx.tick_interrupt(1)?;
         ctx.allocate(|rt| index.insert(&rt.heap.ledger, key, row))?;
@@ -1053,7 +1055,7 @@ fn link_namespace(ctx: &mut ExecCtx<'_, '_>, id: ModId) -> JsResult<()> {
         }
         Ok(())
     })?;
-    record_mut(ctx, id).namespace_index = index;
+    record_mut(ctx, id).namespace_index = Some(index);
     Ok(())
 }
 

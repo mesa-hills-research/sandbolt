@@ -545,7 +545,8 @@ impl Emitter<'_> {
             };
             let original = std::mem::take(&mut self.fm().ir);
             let globals = std::mem::take(&mut self.fm().globals);
-            let annex = std::mem::take(&mut self.fm().annex_eval_vars);
+            let empty = self.hash.set();
+            let annex = std::mem::replace(&mut self.fm().annex_eval_vars, empty);
             let flags = |atom, kind, function| {
                 (if kind == VarKind::Var { 0 } else { 128 })
                     | (if function { 64 } else { 0 })

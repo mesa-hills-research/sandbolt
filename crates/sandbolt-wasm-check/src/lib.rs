@@ -9,6 +9,7 @@
 #![allow(unsafe_code)]
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sandbolt::{Clock, Engine, EngineError};
@@ -136,6 +137,40 @@ pub extern "C" fn start(seed: u64, with_clock: u32) -> u32 {
         String::new()
     });
     finish(result)
+}
+
+/// The calls a source that [`start_hashed`] gave the engine has had.
+static DRAWS: AtomicU32 = AtomicU32::new(0);
+
+/// Starts a new engine with the host's clock and a hash seed the way `how`
+/// says: 0 sets neither a hash seed nor a `Math.random` source, 1 sets the
+/// hash seed `seed` as well as a source, and 2 sets only a source, which
+/// gives `seed` and then counts up from it. The output is how many times the
+/// source was called as the engine started.
+#[unsafe(no_mangle)]
+pub extern "C" fn start_hashed(how: u32, seed: u64) -> u32 {
+    state().engine = None;
+    DRAWS.store(0, Ordering::SeqCst);
+    let mut builder = Engine::builder().clock(HostClock);
+    if how == 1 {
+        builder = builder.hash_seed(seed);
+    }
+    if how != 0 {
+        builder = builder
+            .random(move || seed.wrapping_add(u64::from(DRAWS.fetch_add(1, Ordering::SeqCst))));
+    }
+    let built = builder.build();
+    let result = built.map(|engine| {
+        state().engine = Some(engine);
+        DRAWS.load(Ordering::SeqCst).to_string()
+    });
+    finish(result)
+}
+
+/// The engine's hash seed, or 0 without an engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn hash_seed() -> u64 {
+    state().engine.as_ref().map_or(0, Engine::hash_seed)
 }
 
 /// Lets `Atomics.wait` block, which this target never allows, and gives

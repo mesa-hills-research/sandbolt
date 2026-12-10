@@ -677,8 +677,7 @@ fn for_in_start<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<Va
     };
     let proto = ctx.realm().for_in_iterator_proto;
     let iterator = ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-        let mut state = ForInIteratorData::default();
-        state.target = target;
+        let state = ForInIteratorData::new(ledger, target);
         Ok(ObjectKind::ForInIterator(TrackedBox::new(ledger, state)?))
     })?;
     Ok(ctx.get(iterator))

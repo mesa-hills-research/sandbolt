@@ -8,12 +8,12 @@ use sandbolt_bytecode::{
 };
 use sandbolt_syntax::{ExportDeclaration, ImportBinding, ModuleName, ModuleRequest, Stmt, StmtId};
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash};
 
 /// Makes room for one more entry in `map`, and gives the bytes its table grew
 /// by. A table has up to 8/7 as many buckets as it holds entries, and a
 /// control byte for each, so twice the entries' size covers it.
-fn grow<K: Eq + Hash, V>(map: &mut HashMap<K, V>) -> Result<usize> {
+fn grow<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) -> Result<usize> {
     let before = map.capacity();
     map.try_reserve(1).map_err(|_| CompileError::OutOfMemory)?;
     Ok((map.capacity() - before) * 2 * (size_of::<(K, V)>() + 1))

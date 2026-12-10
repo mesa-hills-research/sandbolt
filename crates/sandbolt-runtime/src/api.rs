@@ -311,19 +311,22 @@ impl JsEngine {
 
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limits: EngineLimits) -> Result<Self, EngineError> {
-        Self::with_clock(limits, None)
+        Self::with_clock(limits, None, None)
     }
 
     /// An engine that reads `clock` from the start, or the standard
-    /// library's clocks with `None`.
+    /// library's clocks with `None`, and whose hash tables draw their seeds
+    /// from `hash_seed`, or from the target's default with `None`.
     pub fn with_clock(
         limits: EngineLimits,
         clock: Option<Box<dyn crate::embed::Clock>>,
+        hash_seed: Option<u64>,
     ) -> Result<Self, EngineError> {
         let ledger = || {
-            crate::ledger::HeapLedger::new_local(
+            crate::ledger::HeapLedger::new_seeded(
                 limits.heap_bytes,
                 (limits.heap_bytes / 32).min(4096),
+                hash_seed.unwrap_or_else(crate::hash::default_seed),
             )
         };
         Self::from_ledger(limits, ledger, clock)
@@ -507,6 +510,11 @@ impl JsEngine {
     }
     pub fn heap_bytes(&self) -> u64 {
         self.runtime.runtime().heap().ledger.used_bytes() as u64
+    }
+
+    /// The seed the heap's hash tables draw their seeds from.
+    pub fn hash_seed(&self) -> u64 {
+        self.runtime.runtime().heap().ledger.hash_seed()
     }
 
     /// How many allocations or compiles the heap cap or the system allocator
@@ -1350,6 +1358,7 @@ pub(crate) fn parse_options(runtime: &Runtime, options: &EvalOptions) -> ParseOp
                 .saturating_sub(runtime.heap().ledger.used_bytes()),
         )
         .with_native_stack(runtime.vm.native_room())
+        .with_hash_seed(runtime.heap().ledger.table_seed())
 }
 
 fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {

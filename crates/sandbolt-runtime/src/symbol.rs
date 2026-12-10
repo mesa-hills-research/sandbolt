@@ -1,10 +1,8 @@
-use std::collections::hash_map::RandomState;
-
 use crate::arena::{Arena, ArenaItem};
 use crate::atom::{END, LIVE, PropKey, content_hash, dead_numbers_to_release};
 use crate::gc::{Trace, Tracer};
 use crate::heap::HeapBudget;
-use crate::ledger::{AllocError, AllocResult, TrackedVec};
+use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::object::HashIndex;
 use crate::string::{JsString, StringUnits};
 use crate::value::{StrId, SymId};
@@ -120,12 +118,12 @@ pub struct SymbolRegistry {
     registered: TrackedVec<(StrId, SymId)>,
     /// The rows of `registered` by the content of their names.
     by_name: HashIndex,
-    seed: RandomState,
+    seed: u64,
     well_known: [Option<SymId>; WellKnown::ALL.len()],
 }
 
-impl Default for SymbolRegistry {
-    fn default() -> Self {
+impl SymbolRegistry {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             tokens: TrackedVec::new(),
             live: 0,
@@ -134,13 +132,18 @@ impl Default for SymbolRegistry {
             dead_count: 0,
             registered: TrackedVec::new(),
             by_name: HashIndex::default(),
-            seed: RandomState::new(),
+            seed: ledger.table_seed(),
             well_known: [None; WellKnown::ALL.len()],
         }
     }
 }
 
 impl SymbolRegistry {
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Vec<u32> {
+        self.by_name.layout()
+    }
+
     pub fn well_known(&self, symbol: WellKnown) -> SymId {
         self.well_known[symbol as usize].unwrap()
     }
@@ -155,7 +158,8 @@ impl SymbolRegistry {
         strings: &Arena<JsString>,
         description: StrId,
     ) -> Option<SymId> {
-        let hash = content_hash(&self.seed, StringUnits::new(strings, description));
+        let len = strings.get(description).unwrap().len();
+        let hash = content_hash(self.seed, len, StringUnits::new(strings, description));
         let row = self.by_name.find(hash, |row| {
             #[cfg(test)]
             NAME_COMPARISONS.set(NAME_COMPARISONS.get() + 1);
@@ -212,7 +216,8 @@ impl SymbolRegistry {
         }
         self.live += 1;
         if let Some(name) = name {
-            let hash = content_hash(&self.seed, StringUnits::new(strings, name));
+            let len = strings.get(name).unwrap().len();
+            let hash = content_hash(self.seed, len, StringUnits::new(strings, name));
             self.by_name.insert(hash, self.registered.len());
             self.registered.push_reserved((name, id));
         }
@@ -295,7 +300,7 @@ mod tests {
         let _limits = NumberLimits::set(INLINE_INDEX_LIMIT, 3, 1);
         let ledger = HeapBudget::new(HeapLedger::new(8192, 0).unwrap());
         let (mut symbols, strings) = (Arena::new(), Arena::new());
-        let mut registry = SymbolRegistry::default();
+        let mut registry = SymbolRegistry::new(&ledger);
         let insert = |registry: &mut SymbolRegistry, symbols: &mut Arena<_>| {
             registry.insert(
                 symbols,

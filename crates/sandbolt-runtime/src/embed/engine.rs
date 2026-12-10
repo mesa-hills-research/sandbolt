@@ -174,6 +174,24 @@ impl Engine {
         self.0.runtime().vm.limits.heap_bytes
     }
 
+    /// The seed of the engine's hashing, which [`EngineBuilder::hash_seed`]
+    /// set or the engine drew as it started. A host can log it and give it
+    /// to that method again to replay a run with the same table layouts.
+    /// Keep it secret from scripts, as a `Math.random` seed is, since a
+    /// script that knows it can choose keys that collide.
+    ///
+    /// ```
+    /// use sandbolt_runtime::embed::Engine;
+    ///
+    /// let engine = Engine::builder().hash_seed(7).build().unwrap();
+    /// assert_eq!(engine.hash_seed(), 7);
+    /// let replay = Engine::builder().hash_seed(engine.hash_seed()).build().unwrap();
+    /// assert_eq!(replay.hash_seed(), 7);
+    /// ```
+    pub fn hash_seed(&self) -> u64 {
+        self.0.hash_seed()
+    }
+
     /// Counts the times the engine ran out of memory since it started. Each
     /// allocation, large request or compile that the heap cap or the system
     /// allocator refused, and that ended in the "out of memory" error or
@@ -305,6 +323,7 @@ pub struct EngineBuilder {
     native_stack: Option<usize>,
     clock: Option<Box<dyn Clock>>,
     random: Option<Random>,
+    hash_seed: Option<u64>,
     catchable_out_of_memory: bool,
     time_zone: Option<String>,
     #[cfg(feature = "_intl")]
@@ -395,7 +414,9 @@ impl EngineBuilder {
 
     /// Seeds the engine's own `Math.random` stream, so scripts draw the same
     /// numbers on every run. Without a seed or [`Self::random`], each engine
-    /// seeds its stream from the standard library's hash keys.
+    /// seeds its stream from the standard library's hash keys. This seed
+    /// never seeds the engine's hash tables, since tests often fix it and
+    /// `Math.random`'s numbers reveal it. [`Self::hash_seed`] does that.
     pub fn random_seed(mut self, seed: u64) -> Self {
         self.random = Some(Random::Seed(seed));
         self
@@ -403,9 +424,30 @@ impl EngineBuilder {
 
     /// Sets where `Math.random` draws from. Each call takes 64 bits and keeps
     /// the top 53. The source is called on the thread running JavaScript,
-    /// and a panic in it stops the script and resumes in the host.
+    /// and a panic in it stops the script and resumes in the host. On
+    /// wasm32-unknown-unknown, [`Self::build`] also calls it once for the
+    /// hash seed, unless [`Self::hash_seed`] sets one.
     pub fn random(mut self, source: impl FnMut() -> u64 + Send + 'static) -> Self {
         self.random = Some(Random::Source(Box::new(source)));
+        self
+    }
+
+    /// Seeds the hashing of the engine's tables of keys, such as an object's
+    /// properties, Map, Set and WeakMap, the strings it keeps as property
+    /// names, and the names in the source and RegExp patterns it compiles. A
+    /// script that can't learn the seed can't choose keys that all collide,
+    /// which would make each new key search all the others. The same seed
+    /// gives the same table layouts, for a host that replays a run. The
+    /// order in which properties and entries iterate doesn't depend on it.
+    ///
+    /// Unless this sets one, native targets draw a seed from the operating
+    /// system. wasm32-unknown-unknown has no randomness of its own, so there
+    /// [`Self::build`] draws the seed once from the source [`Self::random`]
+    /// gives, before any script runs. With neither set it uses a fixed seed,
+    /// and a script can then predict the hashes and pick keys that collide.
+    /// [`Self::random_seed`] never seeds hashing.
+    pub fn hash_seed(mut self, seed: u64) -> Self {
+        self.hash_seed = Some(seed);
         self
     }
 
@@ -510,7 +552,7 @@ impl EngineBuilder {
     /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
     /// and an unknown time zone or locale gives [`EngineError::Failed`]. A
     /// panic in the engine as it starts gives [`EngineError::Internal`].
-    pub fn build(self) -> Result<Engine, EngineError> {
+    pub fn build(mut self) -> Result<Engine, EngineError> {
         #[cfg(all(target_family = "wasm", target_os = "unknown"))]
         if self.clock.is_none() {
             return Err(EngineError::Failed(
@@ -519,7 +561,15 @@ impl EngineBuilder {
                     .into(),
             ));
         }
-        let mut engine = api::JsEngine::with_clock(self.limits, self.clock)?;
+        // This target has no randomness of its own for the hash seed, so the
+        // host's generator gives it.
+        if cfg!(all(target_family = "wasm", target_os = "unknown"))
+            && self.hash_seed.is_none()
+            && let Some(Random::Source(source)) = &mut self.random
+        {
+            self.hash_seed = Some(source());
+        }
+        let mut engine = api::JsEngine::with_clock(self.limits, self.clock, self.hash_seed)?;
         engine.set_out_of_memory_stops(!self.catchable_out_of_memory);
         if let Some(bytes) = self.native_stack {
             engine.set_native_stack_limit(bytes);
@@ -610,5 +660,27 @@ mod tests {
         let shallow = depth(&mut small);
         assert!(shallow < 32, "{shallow}");
         assert!(depth(&mut Engine::new().unwrap()) > shallow);
+    }
+
+    #[test]
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    fn only_hash_seed_seeds_hashing_where_the_system_has_randomness() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        let seeded = |seed| Engine::builder().random_seed(seed).build().unwrap();
+        assert_ne!(seeded(1).hash_seed(), seeded(1).hash_seed());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let source = {
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, SeqCst);
+                4
+            }
+        };
+        let drawn = Engine::builder().random(source).build().unwrap();
+        assert_eq!(calls.load(SeqCst), 0);
+        assert_ne!(drawn.hash_seed(), 4);
+        let set = Engine::builder().random_seed(1).hash_seed(5).build();
+        assert_eq!(set.unwrap().hash_seed(), 5);
     }
 }

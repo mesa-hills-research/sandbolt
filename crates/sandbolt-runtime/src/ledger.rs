@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -407,6 +407,10 @@ struct Account {
     limit: usize,
     reserve: usize,
     counts: Counts,
+    hash_seed: u64,
+    /// The next table seed's splitmix64 state, which starts from
+    /// `hash_seed`. See [`HeapLedger::table_seed`].
+    table_seeds: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -415,14 +419,25 @@ pub struct HeapLedger(Arc<Account>);
 impl HeapLedger {
     #[cfg(any(test, feature = "internal"))]
     pub fn new(limit: usize, reserve: usize) -> AllocResult<Self> {
-        Self::new_inner(limit, reserve, false)
+        Self::new_inner(limit, reserve, false, crate::hash::default_seed())
     }
 
+    #[cfg(test)]
     pub(crate) fn new_local(limit: usize, reserve: usize) -> AllocResult<Self> {
-        Self::new_inner(limit, reserve, true)
+        Self::new_seeded(limit, reserve, crate::hash::default_seed())
     }
 
-    fn new_inner(limit: usize, reserve: usize, dedicated: bool) -> AllocResult<Self> {
+    /// A ledger for one heap, whose tables draw their seeds from `hash_seed`.
+    pub(crate) fn new_seeded(limit: usize, reserve: usize, hash_seed: u64) -> AllocResult<Self> {
+        Self::new_inner(limit, reserve, true, hash_seed)
+    }
+
+    fn new_inner(
+        limit: usize,
+        reserve: usize,
+        dedicated: bool,
+        hash_seed: u64,
+    ) -> AllocResult<Self> {
         let used = size_of::<Account>() + 2 * size_of::<usize>();
         let normal = limit.saturating_sub(reserve);
         if used > normal {
@@ -451,7 +466,28 @@ impl HeapLedger {
             limit,
             reserve,
             counts,
+            hash_seed,
+            table_seeds: AtomicU64::new(crate::hash::mix64(hash_seed)),
         })))
+    }
+
+    /// The seed every table seed comes from.
+    pub(crate) fn hash_seed(&self) -> u64 {
+        self.0.hash_seed
+    }
+
+    /// A new seed for one hash table, drawn from the heap's hash seed. The
+    /// draws are a splitmix64 stream, so no two tables share a seed, even
+    /// tables of heaps that share the account, and keys that collide in one
+    /// table collide in another only by chance.
+    pub(crate) fn table_seed(&self) -> u64 {
+        const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+        crate::hash::mix64(
+            self.0
+                .table_seeds
+                .fetch_add(GAMMA, Relaxed)
+                .wrapping_add(GAMMA),
+        )
     }
 
     #[inline]

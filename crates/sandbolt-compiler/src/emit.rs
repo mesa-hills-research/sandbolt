@@ -1,7 +1,7 @@
 use crate::CompileError;
 use sandbolt_bytecode::*;
+use sandbolt_syntax::hash::{HashMap, HashSet, SeededState};
 use sandbolt_syntax::*;
-use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 pub(crate) type Result<T = ()> = std::result::Result<T, CompileError>;
@@ -14,7 +14,6 @@ pub(crate) enum Slot {
     Global(UnitAtom),
 }
 
-#[derive(Default)]
 pub(crate) struct Scope {
     pub(crate) info: ScopeInfo,
     pub(crate) names: HashMap<UnitAtom, Slot>,
@@ -62,7 +61,6 @@ pub(crate) const HIDDEN_LOCALS: [(&str, Opcode, Operands); 4] = [
     ),
 ];
 
-#[derive(Default)]
 pub(crate) struct Draft {
     pub(crate) bytecode: FunctionBytecode,
     pub(crate) parent: Option<(usize, u32)>,
@@ -90,6 +88,33 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    fn new(hash: SeededState, bytecode: FunctionBytecode, parent: Option<(usize, u32)>) -> Self {
+        Self {
+            bytecode,
+            parent,
+            ir: Vec::new(),
+            prologue: Vec::new(),
+            hidden_locals: [None; HIDDEN_LOCALS.len()],
+            globals: Vec::new(),
+            scopes: Vec::new(),
+            scope: 0,
+            vars_scope: 0,
+            labels: 0,
+            capture_slots: hash.map(),
+            control: Vec::new(),
+            cleanup: Vec::new(),
+            completion: None,
+            module: None,
+            module_await: false,
+            disposed: hash.map(),
+            free_temps: Vec::new(),
+            private_members: hash.map(),
+            annex_b: false,
+            annex_mirrors: hash.map(),
+            annex_eval_vars: hash.set(),
+        }
+    }
+
     pub(crate) fn scope(&self) -> &Scope {
         &self.scopes[self.scope as usize]
     }
@@ -121,6 +146,8 @@ pub(crate) struct Emitter<'a> {
     /// closure variable.
     pub(crate) named_imports: HashMap<u16, (u32, UnitAtom)>,
     stack: &'a StackLimit,
+    /// The seed every table of the compile hashes under.
+    pub(crate) hash: SeededState,
 }
 
 pub(crate) fn compile(
@@ -129,12 +156,13 @@ pub(crate) fn compile(
     options: ParseOptions,
     stack: &StackLimit,
 ) -> Result<ProgramImage> {
+    let hash = options.hash_state();
     let mut emitter = Emitter {
         source,
         program,
         options,
         atoms: Vec::new(),
-        atom_ids: HashMap::new(),
+        atom_ids: hash.map(),
         functions: Vec::new(),
         current: 0,
         depth: 0,
@@ -145,9 +173,10 @@ pub(crate) fn compile(
             text.windows(4).any(|w| w == b"eval") || text.windows(2).any(|w| w == b"\\u")
         },
         eval_calls: Vec::new(),
-        requests: HashMap::new(),
-        named_imports: HashMap::new(),
+        requests: hash.map(),
+        named_imports: hash.map(),
         stack,
+        hash,
     };
     emitter.charge(source.budget_bytes())?;
     if emitter.may_eval {
@@ -396,13 +425,19 @@ impl<'a> Emitter<'a> {
         self.charge(size_of::<Scope>())?;
         let index = u32::try_from(self.f().scopes.len()).map_err(|_| CompileError::OutOfMemory)?;
         let strict = parent.is_some_and(|p| self.f().scopes[p as usize].info.strict);
+        let names = self.hash.map();
         self.fm().scopes.push(Scope {
             info: ScopeInfo {
                 parent,
                 strict,
                 ..ScopeInfo::default()
             },
-            ..Scope::default()
+            names,
+            lexical: Vec::new(),
+            with_object: None,
+            eval_object: None,
+            parameter_end: false,
+            await_flags: None,
         });
         self.fm().scope = index;
         self.ir(IrOp::EnterScope(index));
@@ -493,22 +528,20 @@ impl<'a> Emitter<'a> {
     ) -> Result<usize> {
         self.charge(size_of::<Draft>() + self.source.filename.len())?;
         let id = self.functions.len();
-        self.functions.push(Draft {
-            bytecode: FunctionBytecode {
-                name,
-                strict,
-                debug: DebugInfo {
-                    filename: self.source.filename.clone(),
-                    source_start: span.start,
-                    source_end: span.end,
-                    pc_map: Vec::new(),
-                },
-                ..FunctionBytecode::default()
+        let bytecode = FunctionBytecode {
+            name,
+            strict,
+            debug: DebugInfo {
+                filename: self.source.filename.clone(),
+                source_start: span.start,
+                source_end: span.end,
+                pc_map: Vec::new(),
             },
-            parent,
-            annex_b: self.options.annex_b && !strict,
-            ..Draft::default()
-        });
+            ..FunctionBytecode::default()
+        };
+        let mut draft = Draft::new(self.hash, bytecode, parent);
+        draft.annex_b = self.options.annex_b && !strict;
+        self.functions.push(draft);
         self.current = id;
         Ok(id)
     }

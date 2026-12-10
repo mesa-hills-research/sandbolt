@@ -1,5 +1,4 @@
-use std::collections::{HashMap, HashSet};
-
+use crate::hash::{HashMap, HashSet, SeededState};
 use crate::*;
 
 type Result<T = ()> = std::result::Result<T, ParseError>;
@@ -24,12 +23,12 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    fn new(kind: ScopeKind) -> Self {
+    fn new(kind: ScopeKind, hash: SeededState) -> Self {
         Self {
             kind,
-            lexical: HashMap::new(),
-            var: HashSet::new(),
-            params: HashSet::new(),
+            lexical: hash.map(),
+            var: hash.set(),
+            params: hash.set(),
         }
     }
 }
@@ -71,6 +70,7 @@ struct Validator<'a> {
     exports: HashSet<Vec<u16>>,
     local_exports: Vec<(&'a str, Span)>,
     stack: &'a StackLimit,
+    hash: SeededState,
 }
 
 pub(crate) fn validate(
@@ -117,22 +117,27 @@ pub(crate) fn validate(
         ctx.super_call = allow_super_call;
         ctx.no_arguments = in_class_field_init;
     }
+    let hash = opts.hash_state();
     let mut v = Validator {
         source,
         arena: &program.arena,
         opts,
         ctx,
         depth: 0,
-        scopes: vec![Scope::new(if module {
-            ScopeKind::Module
-        } else {
-            ScopeKind::Var
-        })],
+        scopes: vec![Scope::new(
+            if module {
+                ScopeKind::Module
+            } else {
+                ScopeKind::Var
+            },
+            hash,
+        )],
         labels: Vec::new(),
         private: Vec::new(),
-        exports: HashSet::new(),
+        exports: hash.set(),
         local_exports: Vec::new(),
         stack,
+        hash,
     };
     v.list(&program.body)?;
     let root = &v.scopes[0];
@@ -163,7 +168,7 @@ impl<'a> Validator<'a> {
         result
     }
     fn scope(&mut self, kind: ScopeKind, f: impl FnOnce(&mut Self) -> Result) -> Result {
-        self.scopes.push(Scope::new(kind));
+        self.scopes.push(Scope::new(kind, self.hash));
         let result = f(self);
         self.scopes.pop();
         result
@@ -1011,7 +1016,7 @@ impl<'a> Validator<'a> {
         if let Some(extends) = class.extends {
             self.expression(extends)?;
         }
-        let mut private = HashMap::new();
+        let mut private = self.hash.map();
         let mut constructor = false;
         for element in &class.elements {
             let (key, is_static, kind) = match element {
@@ -1117,7 +1122,7 @@ impl<'a> Validator<'a> {
     }
 
     fn module_request(&self, request: &ModuleRequest, span: Span) -> Result {
-        let mut keys = HashSet::new();
+        let mut keys = self.hash.set();
         for attr in &request.attributes {
             if !keys.insert(module_units(&attr.key)) {
                 return Err(self.error(span, "Duplicate import attribute"));

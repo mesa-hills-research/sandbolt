@@ -11,6 +11,18 @@ pub(crate) const LINEAR_LOOKUP_LIMIT: usize = 8;
 pub(crate) const MAX_SHARED_SHAPE_PROPS: usize = 128;
 const LOOKUP_TOMBSTONE: u32 = u32::MAX;
 
+#[cfg(test)]
+thread_local! {
+    /// The buckets this thread's shape lookups and insertions looked at.
+    pub(crate) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_probe() {
+    #[cfg(test)]
+    PROBES.with(|probes| probes.set(probes.get() + 1));
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct PropFlags(u8);
 
@@ -98,10 +110,20 @@ struct ShapeLookup {
     buckets: TrackedVec<u32>,
     live: u32,
     tombstones: u32,
+    seed: u64,
 }
 
 impl ShapeLookup {
     fn build(ledger: &HeapLedger, props: &[ShapeProp], min_live: usize) -> AllocResult<Self> {
+        Self::build_seeded(ledger, props, min_live, ledger.table_seed())
+    }
+
+    fn build_seeded(
+        ledger: &HeapLedger,
+        props: &[ShapeProp],
+        min_live: usize,
+        seed: u64,
+    ) -> AllocResult<Self> {
         let live = props.iter().filter(|p| !p.is_deleted()).count();
         let target = live.max(min_live);
         let len = target
@@ -115,27 +137,39 @@ impl ShapeLookup {
             buckets.push_reserved(0);
         }
         let mask = len - 1;
+        let mut table = Self {
+            buckets,
+            live: live as u32,
+            tombstones: 0,
+            seed,
+        };
         for (index, prop) in props.iter().enumerate() {
             if prop.is_deleted() {
                 continue;
             }
-            let mut pos = hash(prop.key) & mask;
-            while buckets[pos] != 0 {
+            let mut pos = table.home(prop.key);
+            while table.buckets[pos] != 0 {
+                count_probe();
                 pos = (pos + 1) & mask;
             }
-            buckets[pos] = index as u32 + 1;
+            table.buckets[pos] = index as u32 + 1;
         }
-        Ok(Self {
-            buckets,
-            live: live as u32,
-            tombstones: 0,
-        })
+        Ok(table)
+    }
+
+    /// The bucket where the search for `key` starts. The hash mixes the
+    /// table's seed with every bit of the key, so keys a script picks to
+    /// share a bucket share it only by chance.
+    #[inline]
+    fn home(&self, key: PropKey) -> usize {
+        crate::hash::mix64(u64::from(key.bits()) ^ self.seed) as usize & (self.buckets.len() - 1)
     }
 
     fn insert_slot(&mut self, key: PropKey, index: usize) {
         let mask = self.buckets.len() - 1;
-        let mut pos = hash(key) & mask;
+        let mut pos = self.home(key);
         loop {
+            count_probe();
             let entry = self.buckets[pos];
             if entry == 0 {
                 self.buckets[pos] = index as u32 + 1;
@@ -163,8 +197,9 @@ impl ShapeLookup {
         let mask = self.buckets.len() - 1;
         for (index, prop) in props.iter().enumerate() {
             debug_assert!(!prop.is_deleted());
-            let mut pos = hash(prop.key) & mask;
+            let mut pos = self.home(prop.key);
             while self.buckets[pos] != 0 {
+                count_probe();
                 pos = (pos + 1) & mask;
             }
             self.buckets[pos] = index as u32 + 1;
@@ -264,8 +299,9 @@ impl Shape {
             return None;
         };
         let mask = table.buckets.len() - 1;
-        let mut pos = hash(key) & mask;
+        let mut pos = table.home(key);
         loop {
+            count_probe();
             let raw = table.buckets[pos];
             if raw == 0 {
                 return None;
@@ -422,6 +458,13 @@ impl Shape {
         self.transitions.as_deref().map_or(0, |t| t.len())
     }
 
+    /// The buckets of the shape's hash table, if it has one.
+    #[cfg(test)]
+    pub(crate) fn lookup_buckets(&self) -> Option<Vec<u32>> {
+        let table = self.lookup.as_deref()?;
+        Some(table.buckets.iter().copied().collect())
+    }
+
     /// Inserts a new property in-place into a dictionary shape and its owner's value vector.
     /// Atomic on OOM/failpoint: on error, both `self.props` and `values` remain unchanged.
     pub(crate) fn dict_insert(
@@ -526,8 +569,9 @@ impl Shape {
             return Some(true);
         };
         let mask = table.buckets.len() - 1;
-        let mut pos = hash(key) & mask;
+        let mut pos = table.home(key);
         let index = loop {
+            count_probe();
             let raw = table.buckets[pos];
             if raw == 0 {
                 return None;
@@ -606,15 +650,76 @@ impl Shape {
     }
 }
 
-fn hash(key: PropKey) -> usize {
-    let bits = key.bits();
-    ((bits ^ (bits >> 16)).wrapping_mul(0x9e37_79b9) ^ (bits >> 8)) as usize
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::object::{JsObject, ObjectFlags, ObjectKind, PropSlots};
+
+    /// The first `count` index keys that `home` sends to bucket 0.
+    fn colliding_keys(count: usize, home: impl Fn(PropKey) -> usize) -> Vec<PropKey> {
+        (0..crate::atom::INLINE_INDEX_LIMIT)
+            .map(|i| PropKey::index(i).unwrap())
+            .filter(|&key| home(key) == 0)
+            .take(count)
+            .collect()
+    }
+
+    /// How far in all the table holds its keys from the buckets where their
+    /// searches start.
+    fn displacement(table: &ShapeLookup, props: &[ShapeProp]) -> usize {
+        let mask = table.buckets.len() - 1;
+        let held = table.buckets.iter().enumerate();
+        held.filter(|&(_, &raw)| raw != 0 && raw != LOOKUP_TOMBSTONE)
+            .map(|(pos, &raw)| pos.wrapping_sub(table.home(props[raw as usize - 1].key)) & mask)
+            .sum()
+    }
+
+    #[test]
+    fn keys_that_collide_under_one_seed_spread_under_another() {
+        let ledger = HeapLedger::new(64 << 20, 4096).unwrap();
+        let home = |seed: u64, key: PropKey| {
+            crate::hash::mix64(u64::from(key.bits()) ^ seed) as usize & 2047
+        };
+        let props: Vec<ShapeProp> = colliding_keys(1000, |key| home(1, key))
+            .into_iter()
+            .map(|key| ShapeProp {
+                key,
+                flags: PropFlags::DEFAULT_DATA,
+            })
+            .collect();
+        let picked = ShapeLookup::build_seeded(&ledger, &props, 0, 1).unwrap();
+        assert_eq!(picked.buckets.len(), 2048);
+        assert_eq!(displacement(&picked, &props), 999 * 1000 / 2);
+        for seed in [2, 3, 0x5eed, u64::MAX] {
+            let table = ShapeLookup::build_seeded(&ledger, &props, 0, seed).unwrap();
+            let moved = displacement(&table, &props);
+            assert!(moved < 2 * props.len(), "seed {seed}: {moved}");
+        }
+    }
+
+    #[test]
+    fn keys_picked_against_the_unseeded_hash_stay_fast() {
+        // The shape table's hash had no seed, and it sent these keys to one
+        // bucket of every table up to 4,096 buckets.
+        let unseeded = |key: PropKey| {
+            let bits = key.bits();
+            ((bits ^ (bits >> 16)).wrapping_mul(0x9e37_79b9) ^ (bits >> 8)) as usize & 4095
+        };
+        let keys = colliding_keys(2000, unseeded);
+        let list: Vec<String> = keys.iter().map(|key| key.bits().to_string()).collect();
+        let list = list.join(",");
+        let script = format!(
+            "const keys = [{list}]; const o = {{}}; \
+             for (const k of keys) o[k] = k; \
+             for (const k of keys) if (o[k] !== k) throw k;"
+        );
+        let limits = crate::EngineLimits::default();
+        let mut engine = crate::api::JsEngine::with_clock(limits, None, Some(1)).unwrap();
+        PROBES.with(|probes| probes.set(0));
+        engine.eval(&script, Default::default()).unwrap();
+        let probes = PROBES.with(std::cell::Cell::get);
+        assert!(probes < 20 * keys.len(), "{probes}");
+    }
 
     #[test]
     fn compact_shape_size_and_dictionary_operations() {

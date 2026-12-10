@@ -16,7 +16,7 @@ pub(crate) fn weak_map_with_target<'s>(
     new_weak_object(ctx, new_target, family::WEAK_MAP_PROTO, |ledger| {
         Ok(ObjectKind::WeakMap(TrackedBox::new(
             ledger,
-            WeakMapData::default(),
+            WeakMapData::new(ledger),
         )?))
     })
 }
@@ -119,7 +119,7 @@ pub(crate) fn weak_set_with_target<'s>(
     new_weak_object(ctx, new_target, family::WEAK_SET_PROTO, |ledger| {
         Ok(ObjectKind::WeakSet(TrackedBox::new(
             ledger,
-            WeakSetData::default(),
+            WeakSetData::new(ledger),
         )?))
     })
 }

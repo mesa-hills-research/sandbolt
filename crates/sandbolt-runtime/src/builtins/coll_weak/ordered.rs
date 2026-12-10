@@ -138,12 +138,12 @@ fn payload(ledger: &HeapLedger, is_set: bool) -> AllocResult<ObjectKind> {
     if is_set {
         Ok(ObjectKind::Set(TrackedBox::new(
             ledger,
-            SetData::default(),
+            SetData::new(ledger),
         )?))
     } else {
         Ok(ObjectKind::Map(TrackedBox::new(
             ledger,
-            MapData::default(),
+            MapData::new(ledger),
         )?))
     }
 }

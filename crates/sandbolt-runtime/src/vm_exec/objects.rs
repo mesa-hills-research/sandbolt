@@ -95,6 +95,9 @@ impl RegExpHost for BytecodeRegExpHost<'_, '_, '_> {
     fn release(&mut self, bytes: usize) {
         self.0.heap().ledger.release_bytes(bytes);
     }
+    fn hash_seed(&mut self) -> u64 {
+        self.0.heap().ledger.table_seed()
+    }
 }
 
 fn regexp_opcode<'s>(

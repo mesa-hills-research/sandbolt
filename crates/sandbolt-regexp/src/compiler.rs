@@ -5,6 +5,7 @@ use crate::bytecode::{
 };
 use crate::class::{Atom, Set};
 use crate::escape::{is_high, is_low, join_surrogates, parse_escape, wtf8};
+use crate::hash::mix64;
 use crate::{CompiledRegExp, RegExpError, RegExpFlags, RegExpHost, canonicalize};
 use std::mem::size_of;
 
@@ -78,13 +79,15 @@ impl<'p, 'h> Compiler<'p, 'h> {
         check: bool,
     ) -> Self {
         let flags = RegExpFlags(flags.0 & !RegExpFlags::NAMED_GROUPS);
+        let mut budget = Budget::new(host);
+        let name_index = NameIndex::new(budget.hash_seed());
         Self {
             pattern,
             pos: 0,
-            budget: Budget::new(host),
+            budget,
             code: Vec::new(),
             names: Vec::new(),
-            name_index: NameIndex::default(),
+            name_index,
             pattern_names: None,
             captures: 1,
             name_table_scope: 0,
@@ -184,46 +187,76 @@ struct NamedGroup {
 }
 
 /// The named groups so far, found by name in constant time. Open addressing
-/// over the distinct names holds the latest group with each name, 0 marking
-/// a free slot, and each group links to the one before it with its name.
-#[derive(Default)]
+/// over the distinct names holds the latest group with each name and its
+/// name's hash, a capture of 0 marking a free slot, and each group links to
+/// the one before it with its name.
 struct NameIndex {
-    slots: Vec<u16>,
+    slots: Vec<(u32, u16)>,
     distinct: usize,
     /// By capture number, with the capture of the previous group of the
     /// same name, 0 for none.
     groups: Vec<(NamedGroup, u16)>,
+    seed: u64,
 }
 
 impl NameIndex {
-    fn start(&self, name: &[u8]) -> usize {
-        // FNV-1a.
-        let hash = name.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
-            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        hash as usize & (self.slots.len() - 1)
+    fn new(seed: u64) -> Self {
+        Self {
+            slots: Vec::new(),
+            distinct: 0,
+            groups: Vec::new(),
+            seed,
+        }
+    }
+
+    /// The hash of `name` under the compile's seed. It mixes the name eight
+    /// bytes at a time, with the length in the top byte of the last word,
+    /// which the name's last bytes never reach, so a name of seven bytes or
+    /// fewer takes one mix.
+    fn hash(&self, name: &[u8]) -> u32 {
+        let mut state = self.seed;
+        let (words, tail) = name.as_chunks::<8>();
+        for word in words {
+            state = mix64(state ^ u64::from_le_bytes(*word));
+        }
+        let last = tail
+            .iter()
+            .rev()
+            .fold(0, |word, &b| (word << 8) | u64::from(b));
+        let length = (name.len() as u64) << 56;
+        (mix64(state ^ last ^ length) >> 32) as u32
     }
 
     fn name<'a>(&self, names: &'a [u8], capture: u16) -> &'a [u8] {
         name_at(names, self.groups[usize::from(capture)].0.name as usize)
     }
 
-    /// The slot that holds `name`, or the free slot where it would go.
-    fn slot(&self, names: &[u8], name: &[u8]) -> usize {
+    /// The slot that holds `name`, whose hash is `hash`, or the free slot
+    /// where it would go.
+    fn slot(&self, names: &[u8], name: &[u8], hash: u32) -> usize {
         let mask = self.slots.len() - 1;
-        let mut i = self.start(name);
-        while self.slots[i] != 0 && self.name(names, self.slots[i]) != name {
+        let mut i = hash as usize & mask;
+        loop {
+            let (held, capture) = self.slots[i];
+            if capture == 0 || (held == hash && self.name(names, capture) == name) {
+                return i;
+            }
+            crate::hash::count_probe();
             i = (i + 1) & mask;
         }
-        i
     }
 
     /// The latest group named `name`.
     fn latest(&self, names: &[u8], name: &[u8]) -> Option<NamedGroup> {
+        self.latest_hashed(names, name, self.hash(name))
+    }
+
+    /// The latest group named `name`, whose hash is `hash`.
+    fn latest_hashed(&self, names: &[u8], name: &[u8], hash: u32) -> Option<NamedGroup> {
         if self.slots.is_empty() {
             return None;
         }
-        let capture = self.slots[self.slot(names, name)];
+        let capture = self.slots[self.slot(names, name, hash)].1;
         (capture != 0).then(|| self.groups[usize::from(capture)].0)
     }
 
@@ -238,6 +271,18 @@ impl NameIndex {
     }
 
     fn insert(&mut self, budget: &mut Budget<'_>, names: &[u8], group: NamedGroup) -> Result<()> {
+        let hash = self.hash(name_at(names, group.name as usize));
+        self.insert_hashed(budget, names, group, hash)
+    }
+
+    /// Adds `group`, whose name's hash is `hash`.
+    fn insert_hashed(
+        &mut self,
+        budget: &mut Budget<'_>,
+        names: &[u8],
+        group: NamedGroup,
+        hash: u32,
+    ) -> Result<()> {
         let capture = usize::from(group.capture);
         if self.groups.len() <= capture {
             let more = capture + 1 - self.groups.len();
@@ -248,21 +293,25 @@ impl NameIndex {
             let mut slots = Vec::new();
             let size = (self.slots.len() * 2).max(16);
             budget.reserve(&mut slots, size)?;
-            slots.resize(size, 0);
+            slots.resize(size, (0, 0));
             let old = std::mem::replace(&mut self.slots, slots);
-            for &latest in old.iter().filter(|&&latest| latest != 0) {
-                let i = self.slot(names, self.name(names, latest));
-                self.slots[i] = latest;
+            let mask = size - 1;
+            for &(hash, latest) in old.iter().filter(|&&(_, latest)| latest != 0) {
+                let mut i = hash as usize & mask;
+                while self.slots[i].1 != 0 {
+                    i = (i + 1) & mask;
+                }
+                self.slots[i] = (hash, latest);
             }
             budget.free(old);
         }
-        let i = self.slot(names, name_at(names, group.name as usize));
-        let previous = self.slots[i];
+        let i = self.slot(names, name_at(names, group.name as usize), hash);
+        let previous = self.slots[i].1;
         if previous == 0 {
             self.distinct += 1;
         }
         self.groups[capture] = (group, previous);
-        self.slots[i] = group.capture;
+        self.slots[i] = (hash, group.capture);
         Ok(())
     }
 
@@ -273,7 +322,6 @@ impl NameIndex {
 }
 
 /// The named groups of the whole pattern, as a scan finds them.
-#[derive(Default)]
 struct PatternNames {
     /// Each name, followed by a zero byte.
     names: Vec<u8>,
@@ -281,6 +329,13 @@ struct PatternNames {
 }
 
 impl PatternNames {
+    fn new(seed: u64) -> Self {
+        Self {
+            names: Vec::new(),
+            index: NameIndex::new(seed),
+        }
+    }
+
     fn free(mut self, budget: &mut Budget<'_>) {
         self.index.free(budget);
         budget.free(self.names);
@@ -669,6 +724,7 @@ impl Compiler<'_, '_> {
     fn group(&mut self, term: Term, frames: &[Frame]) -> Result<(Group, bool)> {
         let backward = frames.last().expect("group frame").backward;
         let mut name = [0; 128];
+        let mut name_hash = 0;
         let mut position = 0;
         let len = if !self.eat(b'?') {
             0
@@ -708,9 +764,10 @@ impl Compiler<'_, '_> {
                     // contains the earlier name in a different alternative. The
                     // earlier groups with this name are exclusive with each other,
                     // so if the latest is exclusive with this one, all of them are.
+                    name_hash = self.name_index.hash(&name[..len]);
                     let overlaps = self
                         .name_index
-                        .latest(&self.names, &name[..len])
+                        .latest_hashed(&self.names, &name[..len], name_hash)
                         .is_some_and(|latest| {
                             !frames.iter().any(|frame| {
                                 (frame.pattern_start..frame.alternative_start)
@@ -737,7 +794,7 @@ impl Compiler<'_, '_> {
         let scope = if len != 0 { self.name_table_scope } else { 0 };
         self.budget.extend(&mut self.names, &[0, scope])?;
         if len != 0 {
-            self.name_index.insert(
+            self.name_index.insert_hashed(
                 &mut self.budget,
                 &self.names,
                 NamedGroup {
@@ -745,6 +802,7 @@ impl Compiler<'_, '_> {
                     name: offset as u32,
                     position,
                 },
+                name_hash,
             )?;
         }
         self.save(
@@ -981,7 +1039,7 @@ impl Compiler<'_, '_> {
     /// Finds the named groups of the whole pattern, once.
     fn scan_names(&mut self) -> Result<()> {
         if self.pattern_names.is_none() {
-            let mut names = PatternNames::default();
+            let mut names = PatternNames::new(self.budget.hash_seed());
             let scanned = scan_captures(self.pattern, &mut self.budget, Some(&mut names));
             if let Err(error) = scanned {
                 names.free(&mut self.budget);

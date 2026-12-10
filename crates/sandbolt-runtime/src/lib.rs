@@ -21,6 +21,7 @@ mod builtins;
 pub mod ctor_count;
 pub mod embed;
 mod gc;
+mod hash;
 mod heap;
 mod host;
 #[cfg(feature = "internal")]

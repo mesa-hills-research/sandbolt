@@ -62,7 +62,7 @@ impl SharedArrayBufferData {
                 bytes,
                 len: AtomicUsize::new(len),
                 max,
-                state: Mutex::default(),
+                state: Mutex::new(SharedState::new(ledger)),
                 changed: Condvar::new(),
             }),
             _charge: charge,
@@ -139,7 +139,7 @@ static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
 /// No slot, at either end of a queue.
 const NONE: u32 = u32::MAX;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SharedState {
     /// Each waiter at its slot.
     slots: Charged<Option<Waiter>>,
@@ -273,6 +273,21 @@ impl Drop for AsyncWait {
 }
 
 impl SharedState {
+    /// The waiter state of a new buffer, whose table of locations draws its
+    /// seed from `ledger`.
+    fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            slots: Charged::default(),
+            free: Charged::default(),
+            queues: Queues::new(ledger),
+            waiting: 0,
+            #[cfg(test)]
+            looked_at: 0,
+            #[cfg(test)]
+            resized: 0,
+        }
+    }
+
     /// Starts a wait at `offset`. All that can fail comes first, so a
     /// failure leaves the waiters as they were.
     fn push(&mut self, ledger: &HeapLedger, offset: usize) -> AllocResult<(u64, Arc<Ticket>)> {
@@ -456,19 +471,17 @@ struct Queues {
     seed: u64,
 }
 
-impl Default for Queues {
-    fn default() -> Self {
+impl Queues {
+    fn new(ledger: &HeapLedger) -> Self {
         Self {
             table: Charged::default(),
             len: 0,
-            seed: super::collections::collection_seed(),
+            seed: ledger.table_seed(),
         }
     }
-}
 
-impl Queues {
     fn home(&self, offset: usize) -> usize {
-        super::collections::mix64(offset as u64 ^ self.seed) as usize & (self.table.len() - 1)
+        crate::hash::mix64(offset as u64 ^ self.seed) as usize & (self.table.len() - 1)
     }
 
     fn find(&self, offset: usize) -> Option<usize> {

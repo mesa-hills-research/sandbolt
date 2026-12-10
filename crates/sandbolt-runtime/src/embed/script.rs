@@ -173,6 +173,13 @@ impl Script {
     /// room for that, or runs the source through an engine built with
     /// [`native_stack_limit`](super::EngineBuilder::native_stack_limit).
     ///
+    /// The compile's tables of names hash under a seed it draws from the
+    /// standard library's hash keys, not under an engine's
+    /// [`hash_seed`](super::EngineBuilder::hash_seed). wasm32-unknown-unknown
+    /// gives every process the same keys, so there a source can choose
+    /// names that collide and slow the compile, and a host that compiles
+    /// untrusted source runs it through an engine instead.
+    ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
     ///

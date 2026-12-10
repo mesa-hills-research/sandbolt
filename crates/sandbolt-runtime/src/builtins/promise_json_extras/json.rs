@@ -741,6 +741,9 @@ struct Parser {
     raw: bool,
     nodes: u32,
     key_cache_epoch: usize,
+    /// One entry for each hash of a key's text, and a key that finds another
+    /// key's entry there is a miss, so keys a script picks to collide cost
+    /// no more than keys the cache never held, and the hash needs no seed.
     key_cache: [KeyCacheEntry; KEY_CACHE_SIZE],
 }
 
@@ -1724,7 +1727,7 @@ fn replacer_keys<'s>(
 ) -> JsResult<TrackedVec<PropKey>> {
     let length = get(ctx, replacer, LENGTH)?;
     let length = to_length(ctx, length)?;
-    let mut keys = KeySet::new();
+    let mut keys = KeySet::new(&ctx.heap().ledger);
     for index in 0..length {
         ctx.check_interrupt()?;
         let replacer = ctx.get(replacer);

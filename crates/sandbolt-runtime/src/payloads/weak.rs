@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
-use super::collections::{HashIndex, collection_seed, mix64};
+use super::collections::HashIndex;
 use crate::gc::{Trace, Tracer};
+use crate::hash::mix64;
 use crate::ledger::{AllocResult, HeapLedger, TrackedVec};
 use crate::value::{ObjId, RealmId, SymId, Value};
 
@@ -53,18 +54,16 @@ pub(crate) struct WeakEntries<T> {
     seed: u64,
 }
 
-impl<T> Default for WeakEntries<T> {
-    fn default() -> Self {
+impl<T: WeakEntry> WeakEntries<T> {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
         Self {
             rows: TrackedVec::new(),
             links: TrackedVec::new(),
             index: HashIndex::default(),
-            seed: collection_seed(),
+            seed: ledger.table_seed(),
         }
     }
-}
 
-impl<T: WeakEntry> WeakEntries<T> {
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
         self.rows.iter()
     }
@@ -168,17 +167,33 @@ impl WeakEntries<(WeakKey, Value)> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WeakMapData {
     pub(crate) entries: WeakEntries<(WeakKey, Value)>,
+}
+
+impl WeakMapData {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            entries: WeakEntries::new(ledger),
+        }
+    }
 }
 impl Trace for WeakMapData {
     fn trace(&self, _: &Tracer<'_>) {}
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WeakSetData {
     pub(crate) entries: WeakEntries<WeakKey>,
+}
+
+impl WeakSetData {
+    pub(crate) fn new(ledger: &HeapLedger) -> Self {
+        Self {
+            entries: WeakEntries::new(ledger),
+        }
+    }
 }
 impl Trace for WeakSetData {
     fn trace(&self, _: &Tracer<'_>) {}
@@ -227,7 +242,7 @@ mod tests {
     #[test]
     fn a_weak_map_adds_rows_only_where_the_collector_has_links_for_them() {
         let ledger = HeapLedger::new(1 << 20, 0).unwrap();
-        let mut entries = WeakEntries::<(WeakKey, Value)>::default();
+        let mut entries = WeakEntries::<(WeakKey, Value)>::new(&ledger);
         // The rows grow, and then the links can't.
         ledger.fail_after(Some(1));
         let entry = (key(0), Value::int32(0));

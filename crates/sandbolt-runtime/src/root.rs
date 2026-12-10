@@ -1175,7 +1175,8 @@ impl<'s> ExecCtx<'_, 's> {
     /// with a poll for a stop every 64 K units.
     fn atom_hash(&mut self, id: StrId) -> JsResult<u64> {
         let runtime = &mut *self.runtime;
-        let mut hasher = runtime.heap.atoms.content_hasher();
+        let len = runtime.heap.string(id).len();
+        let mut hasher = runtime.heap.atoms.content_hasher(len);
         for_each_run(
             &runtime.heap.strings,
             &mut runtime.vm.interrupts,

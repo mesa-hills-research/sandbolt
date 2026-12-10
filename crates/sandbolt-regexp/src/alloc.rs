@@ -9,6 +9,7 @@ pub(crate) struct Budget<'a> {
     pub(crate) host: &'a mut dyn RegExpHost,
     charged: usize,
     steps: u32,
+    hash_seed: Option<u64>,
 }
 
 impl<'a> Budget<'a> {
@@ -17,7 +18,19 @@ impl<'a> Budget<'a> {
             host,
             charged: 0,
             steps: 0,
+            hash_seed: None,
         }
+    }
+
+    /// The seed of this compile's tables, which the host gives the first
+    /// time one is needed.
+    pub(crate) fn hash_seed(&mut self) -> u64 {
+        if let Some(seed) = self.hash_seed {
+            return seed;
+        }
+        let seed = self.host.hash_seed();
+        self.hash_seed = Some(seed);
+        seed
     }
 
     /// Counts one step of work that grows with the pattern, and asks the host
@@ -61,6 +74,12 @@ impl<'a> Budget<'a> {
         }
         self.charged = total;
         Ok(())
+    }
+
+    /// The bytes charged and not yet released.
+    #[cfg(test)]
+    pub(crate) fn charged(&self) -> usize {
+        self.charged
     }
 
     pub(crate) fn release(&mut self, bytes: usize) {
