@@ -485,3 +485,31 @@ fn a_module_the_loader_built_drops_as_host_code() {
         engine.eval_module("main.js", "import { value } from 'host:bomb';")
     });
 }
+
+/// Host state that counts its drops.
+struct Kept(Arc<AtomicUsize>);
+
+impl crate::embed::HostData for Kept {}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn a_poisoned_engine_keeps_what_it_holds() {
+    let old = Arc::new(AtomicUsize::new(0));
+    let new = Arc::new(AtomicUsize::new(0));
+    let mut engine = Engine::new().unwrap();
+    engine.set_state(Kept(old.clone()));
+    panic_at(Some(PanicPoint::Call));
+    assert!(engine.run("1").is_err());
+    engine.set_state(Kept(new.clone()));
+    engine.set_interrupt_handler(|| true);
+    engine.set_random(|| 0);
+    engine.set_can_block(false);
+    assert_eq!((old.load(Relaxed), new.load(Relaxed)), (0, 1));
+    drop(engine);
+    assert_eq!(old.load(Relaxed), 1);
+}

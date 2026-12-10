@@ -215,6 +215,9 @@ impl JsEngine {
 
     /// Restores the platform time zone.
     pub fn clear_time_zone(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.time_zone = None;
         self.runtime.clear_local_zone_names();
     }
@@ -230,17 +233,26 @@ impl JsEngine {
     /// Sets where `Math.random` draws from, or the engine's own stream again
     /// with `None`.
     pub fn set_random_source(&mut self, source: Option<RandomSource>) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.random_source = source;
     }
 
     /// Seeds the engine's own `Math.random` stream.
     pub fn seed_random(&mut self, seed: u64) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.random = crate::builtins::num_date::math::RandomStream::from_seed(seed);
     }
 
     /// Caps the native stack the engine's own recursion may use below a
     /// call from the host.
     pub fn set_native_stack_limit(&mut self, bytes: usize) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.native_stack = bytes;
     }
 
@@ -340,6 +352,9 @@ impl JsEngine {
     /// Restores the platform's default locale.
     #[cfg(feature = "_intl")]
     pub fn clear_locale(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.locale = None;
         self.runtime.clear_local_zone_names();
     }
@@ -356,6 +371,9 @@ impl JsEngine {
     }
 
     pub fn set_interrupt_handler(&mut self, handler: Option<InterruptHandler>) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.set_interrupt_handler(handler);
     }
 
@@ -375,12 +393,18 @@ impl JsEngine {
     /// Drops a standing interrupt request, so the next call runs, and
     /// disarms every [`InterruptHandle`] made before.
     pub fn clear_interrupt(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.interrupts.clear_requests();
     }
 
     /// Sets whether running out of memory ends the call, which no script can
     /// catch, rather than throwing the out-of-memory error.
     pub fn set_out_of_memory_stops(&mut self, stops: bool) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.oom_stops = stops;
     }
 
@@ -390,6 +414,9 @@ impl JsEngine {
     }
 
     pub fn clear_deadline(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.interrupts.clear_deadline();
     }
 
@@ -471,10 +498,16 @@ impl JsEngine {
     }
 
     pub fn set_module_loader(&mut self, loader: Arc<dyn ModuleLoader>) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.vm.module_loader = Some(loader);
     }
 
     pub fn set_can_block(&mut self, can_block: bool) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.set_can_block(can_block);
     }
     pub fn can_block(&self) -> bool {
@@ -899,6 +932,9 @@ impl JsEngine {
     /// Keep rejected promises without handlers for the harness to check.
     #[cfg(feature = "internal")]
     pub fn track_promise_rejections(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime
             .unhandled_rejections
             .get_or_insert_with(Default::default);
@@ -938,6 +974,9 @@ impl JsEngine {
     /// The collector traces it at every collection, and it drops with the
     /// engine.
     pub fn set_state<T: HostData>(&mut self, state: T) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.heap.state.set(state);
     }
 

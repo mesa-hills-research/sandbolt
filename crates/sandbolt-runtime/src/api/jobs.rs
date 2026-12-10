@@ -17,12 +17,18 @@ impl JsEngine {
     /// Sets whether each host call ends by running the jobs it left, as
     /// `run_jobs` would.
     pub fn set_auto_jobs(&mut self, auto: bool) {
+        if self.poisoned.is_some() {
+            return;
+        }
         self.runtime.auto_jobs = auto;
     }
 
     /// Sets whether the jobs running dry report a rejected promise that
     /// nothing handled, as the error of the call that ran them.
     pub fn set_report_unhandled_rejections(&mut self, report: bool) {
+        if self.poisoned.is_some() {
+            return;
+        }
         if report {
             self.runtime
                 .unhandled_rejections
