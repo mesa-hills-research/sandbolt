@@ -1,7 +1,8 @@
 use super::*;
+use crate::ledger::AllocError;
 use crate::ledger::TrackedVec;
 use crate::object::ErrorKind;
-use crate::string::StringUnits;
+use crate::string::PolledUnits;
 use crate::value::{StrId, ValueKind};
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -96,7 +97,7 @@ pub(super) fn dispatch<'s>(
         if writing_string {
             return encode(ctx, view, length, base64, url, omit);
         }
-        let result = decode_into(ctx, input.unwrap(), view, length, base64, url, last);
+        let result = decode_into(ctx, input.unwrap(), view, length, base64, url, last)?;
         let (read, written) = result.ok_or_else(|| syntax(ctx, base64))?;
         let result = ctx.new_object()?;
         put(ctx, result, "read", number(read), PropFlags::DEFAULT_DATA)?;
@@ -111,19 +112,16 @@ pub(super) fn dispatch<'s>(
     } else {
         let input = input.unwrap();
         let len = ctx.heap().string(input).len() as usize;
-        let (_, n) = decode(
-            ctx.heap().string_units(input),
-            len,
-            usize::MAX,
-            base64,
-            url,
-            last,
-            |_, _| {},
-        )
-        .ok_or_else(|| syntax(ctx, base64))?;
+        let runtime = &mut *ctx.runtime;
+        let mut units = PolledUnits::new(&runtime.heap.strings, &mut runtime.vm.interrupts, input);
+        let counted = decode(&mut units, len, usize::MAX, base64, url, last, |_, _| {});
+        if units.stopped() {
+            return Err(ctx.throw_alloc_error(AllocError::Interrupted));
+        }
+        let (_, n) = counted.ok_or_else(|| syntax(ctx, base64))?;
         let result = typed::intrinsic(ctx, TypedArrayKind::Uint8, n)?;
         let view = typed::data(ctx.heap(), ctx.get(result).as_object().unwrap()).unwrap();
-        decode_into(ctx, input, view, n, base64, url, last);
+        decode_into(ctx, input, view, n, base64, url, last)?;
         Ok(ctx.get(result))
     }
 }
@@ -213,21 +211,34 @@ fn decode_into(
     base64: bool,
     url: bool,
     last: Last,
-) -> Option<(usize, usize)> {
-    let heap = &mut ctx.runtime.heap;
+) -> JsResult<Option<(usize, usize)>> {
+    let runtime = &mut *ctx.runtime;
+    let heap = &mut runtime.heap;
     let str_len = heap.strings.get(input).unwrap().len() as usize;
-    let units = StringUnits::new(&heap.strings, input);
+    let mut units = PolledUnits::new(&heap.strings, &mut runtime.vm.interrupts, input);
     let obj = heap.objects.write(view.buffer).unwrap();
-    decode(units, str_len, len, base64, url, last, |offset, bytes| {
-        let offset = view.byte_offset + offset;
-        match &mut obj.data {
-            ObjectData::ArrayBuffer(data) => {
-                data.bytes[offset..][..bytes.len()].copy_from_slice(bytes)
+    let decoded = decode(
+        &mut units,
+        str_len,
+        len,
+        base64,
+        url,
+        last,
+        |offset, bytes| {
+            let offset = view.byte_offset + offset;
+            match &mut obj.data {
+                ObjectData::ArrayBuffer(data) => {
+                    data.bytes[offset..][..bytes.len()].copy_from_slice(bytes)
+                }
+                ObjectData::SharedArrayBuffer(data) => data.backing.write(offset, bytes),
+                _ => unreachable!(),
             }
-            ObjectData::SharedArrayBuffer(data) => data.backing.write(offset, bytes),
-            _ => unreachable!(),
-        }
-    })
+        },
+    );
+    if units.stopped() {
+        return Err(ctx.throw_alloc_error(AllocError::Interrupted));
+    }
+    Ok(decoded)
 }
 
 fn decode(

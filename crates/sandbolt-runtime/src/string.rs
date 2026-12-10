@@ -745,6 +745,52 @@ pub(crate) fn for_each_run(
     })
 }
 
+/// A string's units that poll for a stop every [`POLL_UNITS`] units, and
+/// end early once a poll says stop, which [`Self::stopped`] then tells.
+pub(crate) struct PolledUnits<'a> {
+    units: StringUnits<'a>,
+    interrupts: &'a mut Interrupts,
+    until_poll: usize,
+    stopped: bool,
+}
+
+impl<'a> PolledUnits<'a> {
+    pub(crate) fn new(
+        arena: &'a Arena<JsString>,
+        interrupts: &'a mut Interrupts,
+        id: StrId,
+    ) -> Self {
+        Self {
+            units: StringUnits::new(arena, id),
+            interrupts,
+            until_poll: POLL_UNITS,
+            stopped: false,
+        }
+    }
+
+    /// Whether a poll said stop, so the units ended early.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+impl Iterator for PolledUnits<'_> {
+    type Item = u16;
+    fn next(&mut self) -> Option<u16> {
+        if self.until_poll == 0 {
+            self.until_poll = POLL_UNITS;
+            if self.interrupts.poll() {
+                self.stopped = true;
+            }
+        }
+        if self.stopped {
+            return None;
+        }
+        self.until_poll -= 1;
+        self.units.next()
+    }
+}
+
 pub struct StringUnits<'a> {
     chunks: StringChunks<'a>,
     leaf: Leaf<'a>,
