@@ -4,7 +4,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AllocError {
@@ -119,6 +119,44 @@ impl PlainCounts {
         Ok(())
     }
 
+    /// Charges idle counts that still hold `pending` released bytes, which
+    /// stay for the next entry to fold.
+    fn charge_with_pending(
+        &self,
+        bytes: usize,
+        limit: usize,
+        emergency: bool,
+        pending: usize,
+    ) -> AllocResult<()> {
+        let countdown = if emergency {
+            DISARMED
+        } else {
+            self.failpoint.get()
+        };
+        if countdown == 0 {
+            self.failpoint.set(DISARMED);
+            return Err(AllocError::Failpoint);
+        }
+        let held = self
+            .used
+            .get()
+            .saturating_sub(pending)
+            .checked_add(bytes)
+            .filter(|&n| n <= limit)
+            .ok_or(AllocError::Limit)?;
+        let used = self
+            .used
+            .get()
+            .checked_add(bytes)
+            .ok_or(AllocError::Limit)?;
+        self.used.set(used);
+        self.peak.set(self.peak.get().max(held));
+        if countdown != DISARMED {
+            self.failpoint.set(countdown - 1);
+        }
+        Ok(())
+    }
+
     #[inline]
     fn release(&self, bytes: usize) {
         self.used.set(
@@ -159,103 +197,168 @@ struct Dedicated {
 }
 
 impl Dedicated {
+    /// The account's counts while no thread has them. The lock guards plain
+    /// counters that every step writes whole, so a lock a panic poisoned
+    /// still holds counts as good as any, and it's taken as it is.
+    fn idle(&self) -> MutexGuard<'_, Idle> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Bytes released away from the thread that has the account, which the
+    /// next entry folds into its counts.
+    fn pending(&self) -> usize {
+        self.released.load(Relaxed)
+    }
+
     #[cold]
     #[inline(never)]
     fn read_idle<R>(&self, run: impl FnOnce(&PlainCounts) -> R) -> R {
-        let idle = self.idle.lock().unwrap();
-        if idle.state != CountState::Active {
-            self.fold(&idle.counts);
-        }
-        run(&idle.counts)
+        run(&self.idle().counts)
     }
 
+    /// Folds the pending releases into `counts`, the thread's while the
+    /// account is active there. It holds the ledger's one check, that an
+    /// account never releases more than it holds.
     fn fold(&self, counts: &PlainCounts) {
-        if self.released.load(Relaxed) != 0 {
+        if self.pending() != 0 {
             counts.release(self.released.swap(0, Relaxed));
         }
     }
 
+    /// Copies the account's counts into the thread's and names it there,
+    /// returning the state it was in. Nothing here can fail.
     fn activate(&self, owner: &HeapLedger) -> CountState {
-        let mut idle = self.idle.lock().unwrap();
+        let mut idle = self.idle();
         #[cfg(any(test, feature = "internal"))]
         crate::panics::reach(crate::panics::PanicPoint::LedgerActivate);
-        self.fold(&idle.counts);
         ACTIVE.with(|(id, counts)| {
-            id.set(owner.account_id());
             counts.replace(idle.counts.snapshot());
             counts.refresh_fast_limit(owner.ceiling());
+            id.set(owner.account_id());
         });
         std::mem::replace(&mut idle.state, CountState::Active)
     }
 
-    fn checkpoint(&self, state: CountState) {
-        let snapshot = ACTIVE.with(|(_, counts)| {
-            self.fold(counts);
-            counts.snapshot()
-        });
-        let mut idle = self.idle.lock().unwrap();
-        idle.counts.replace(snapshot);
+    /// Stores counts the thread held for the account, which then is in
+    /// `state`. Nothing here can fail.
+    fn store(&self, counts: Snapshot, state: CountState) {
+        let mut idle = self.idle();
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::LedgerLeave);
+        idle.counts.replace(counts);
         idle.state = state;
     }
 
+    /// Runs `run` with the account active on the thread. A guard records
+    /// how far entry got and undoes that much however `run` ends, so a
+    /// fault in entry, in `run` or in leaving leaves the thread's cells as
+    /// they were before.
     fn enter<R>(&self, owner: &HeapLedger, run: impl FnOnce() -> R) -> R {
         if owner.while_active(|_| ()).is_some() {
             return run();
         }
-        /// Puts the thread's account back as it was, however `enter` ends.
-        /// It's in place before anything that can fail, so a panic while the
-        /// account activates leaves no trace for the next engine on the
-        /// thread.
-        struct Restore<'a> {
-            active: &'a Dedicated,
-            /// What the account held before, once it has activated.
-            state: Option<CountState>,
-            previous: Option<HeapLedger>,
-        }
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                if let Some(state) = self.state {
-                    self.active.checkpoint(state);
-                }
-                if let Some(previous) = &self.previous {
-                    previous.dedicated().activate(previous);
-                } else {
-                    ACTIVE.with(|(id, _)| id.set(0));
-                }
-                ACTIVE_OWNER.with(|slot| slot.set(self.previous.take()));
-            }
-        }
+        let thread = std::thread::current().id();
         let previous = ACTIVE_OWNER.with(|slot| slot.replace(Some(owner.clone())));
         let mut restore = Restore {
-            active: self,
-            state: None,
+            account: self,
+            id: owner.account_id(),
+            stage: Stage::Owner,
             previous,
         };
         if let Some(previous) = &restore.previous {
-            // A host can still use its outer scope while it runs another engine.
-            previous
-                .dedicated()
-                .checkpoint(CountState::Parked(std::thread::current().id()));
+            // A host can still use its outer scope while it runs another
+            // engine, so the outer account parks with its counts.
+            let theirs = take_counts(previous.account_id());
+            if let Some(counts) = theirs {
+                restore.stage = Stage::Unnamed;
+                previous
+                    .dedicated()
+                    .store(counts, CountState::Parked(thread));
+                restore.stage = Stage::Parked;
+            }
         }
-        restore.state = Some(self.activate(owner));
+        let state = self.activate(owner);
+        restore.stage = Stage::Active(state);
+        ACTIVE.with(|(_, counts)| self.fold(counts));
         run()
     }
 
     fn parked_here(&self) -> bool {
-        matches!(self.idle.lock().unwrap().state, CountState::Parked(owner)
+        matches!(self.idle().state, CountState::Parked(owner)
             if owner == std::thread::current().id())
     }
 
     fn charge_idle(&self, bytes: usize, limit: usize, emergency: bool) -> AllocResult<()> {
-        let idle = self.idle.lock().unwrap();
+        let idle = self.idle();
         match idle.state {
             CountState::Idle => (),
             CountState::Parked(owner) if owner == std::thread::current().id() => (),
             _ => return Err(AllocError::Limit),
         }
-        self.fold(&idle.counts);
-        idle.counts.charge(bytes, limit, emergency)
+        idle.counts
+            .charge_with_pending(bytes, limit, emergency, self.pending())
     }
+}
+
+/// How far `Dedicated::enter` got.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// The thread's owner slot names the account.
+    Owner,
+    /// The thread's counts still hold the previous account's, unnamed.
+    Unnamed,
+    /// The previous account, if any, is parked with its counts.
+    Parked,
+    /// The account is active, and it was in this state before.
+    Active(CountState),
+}
+
+/// Undoes what `Dedicated::enter` did. It writes the thread's cells before
+/// it copies any counter, so a fault in a copy still leaves them clean.
+struct Restore<'a> {
+    account: &'a Dedicated,
+    id: usize,
+    stage: Stage,
+    previous: Option<HeapLedger>,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        let ours = match self.stage {
+            Stage::Active(state) => take_counts(self.id).map(|counts| (counts, state)),
+            _ => None,
+        };
+        if let (Stage::Unnamed, Some(previous)) = (self.stage, &previous) {
+            // The previous account's counts never left the thread.
+            ACTIVE.with(|(id, _)| id.set(previous.account_id()));
+        }
+        ACTIVE_OWNER.with(|slot| slot.set(previous.clone()));
+        if let (Stage::Parked | Stage::Active(_), Some(previous)) = (self.stage, &previous) {
+            let parked = previous.dedicated();
+            parked.activate(previous);
+            // What it released meanwhile, without the check, which no drop
+            // may fail.
+            ACTIVE.with(|(_, counts)| {
+                let released = parked.released.swap(0, Relaxed);
+                counts.used.set(counts.used.get().saturating_sub(released));
+            });
+        }
+        if let Some((counts, state)) = ours {
+            self.account.store(counts, state);
+        }
+    }
+}
+
+/// Takes the thread's counts if the account `id` is active on it, leaving
+/// none active.
+fn take_counts(id: usize) -> Option<Snapshot> {
+    ACTIVE.with(|(active, counts)| {
+        (active.get() == id).then(|| {
+            active.set(0);
+            counts.snapshot()
+        })
+    })
 }
 
 #[derive(Debug)]
@@ -401,14 +504,12 @@ impl HeapLedger {
         }
     }
 
+    /// Folds releases made on other threads into the counts of a call that
+    /// runs on this one. Otherwise they stay pending, and readers subtract
+    /// them.
     pub(crate) fn fold_releases(&self) {
-        if let Counts::Dedicated(local) = &self.0.counts
-            && self.while_active(|counts| local.fold(counts)).is_none()
-        {
-            let idle = local.idle.lock().unwrap();
-            if idle.state != CountState::Active {
-                local.fold(&idle.counts);
-            }
+        if let Counts::Dedicated(local) = &self.0.counts {
+            self.while_active(|counts| local.fold(counts));
         }
     }
 
@@ -426,7 +527,9 @@ impl HeapLedger {
     #[inline(never)]
     fn used_bytes_slow(&self) -> usize {
         match &self.0.counts {
-            Counts::Dedicated(local) => local.read_idle(|counts| counts.used.get()),
+            Counts::Dedicated(local) => local
+                .read_idle(|counts| counts.used.get())
+                .saturating_sub(local.pending()),
             Counts::Shared(shared) => shared.used.load(Relaxed),
         }
     }
@@ -1002,6 +1105,45 @@ impl<T> DerefMut for TrackedBox<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether the thread's cells name no account.
+    fn thread_is_clear() -> bool {
+        let owner = ACTIVE_OWNER.take();
+        let clear = owner.is_none() && ACTIVE.with(|(id, _)| id.get() == 0);
+        ACTIVE_OWNER.set(owner);
+        clear
+    }
+
+    #[test]
+    fn a_fault_as_an_account_leaves_still_clears_the_thread() {
+        use crate::panics::{PanicPoint, panic_at};
+        let mut engine = crate::embed::Engine::new().unwrap();
+        let mut other = crate::embed::Engine::new().unwrap();
+        panic_at(Some(PanicPoint::LedgerLeave));
+        let error = engine.run("").unwrap_err();
+        assert!(error.to_string().contains("LedgerLeave"), "{error}");
+        assert!(thread_is_clear());
+        assert_eq!(other.eval::<f64>("42"), Ok(42.0));
+        assert!(thread_is_clear());
+    }
+
+    #[test]
+    fn a_fault_as_an_outer_account_parks_gives_it_back() {
+        use crate::panics::{PanicPoint, panic_at};
+        let mut outer = crate::embed::Engine::new().unwrap();
+        let mut inner = crate::embed::Engine::new().unwrap();
+        let read = outer.scope(|scope| {
+            panic_at(Some(PanicPoint::LedgerLeave));
+            let error = inner.run("").unwrap_err();
+            assert!(error.to_string().contains("LedgerLeave"), "{error}");
+            let list = scope.new_array()?;
+            scope.set(list, 0, "x".repeat(1000))?;
+            scope.get::<String>(list, 0)
+        });
+        assert_eq!(read.map(|text| text.len()), Ok(1000));
+        assert!(thread_is_clear());
+        assert_eq!(outer.eval::<f64>("42"), Ok(42.0));
+    }
 
     #[test]
     fn growth_charges_simultaneous_buffers() {

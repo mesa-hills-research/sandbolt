@@ -187,6 +187,8 @@ pub enum PanicPoint {
     Contained,
     /// As a heap ledger's account activates for a call, holding its lock.
     LedgerActivate,
+    /// As a heap ledger's account stores its counts, holding its lock.
+    LedgerLeave,
 }
 
 #[cfg(any(test, feature = "internal"))]
