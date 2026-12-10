@@ -718,6 +718,8 @@ mod tests {
     /// that hold a template.
     fn caches_in_use(engine: &JsEngine) -> (usize, usize) {
         let mut caches = 0;
+        // Template sites exist only with the `ctor-templates` feature.
+        #[cfg_attr(not(feature = "ctor-templates"), expect(unused_mut))]
         let mut sites = 0;
         for (_, code) in engine.runtime().heap.bytecode.iter() {
             if let Some(fast) = code.compiled.as_ref().and_then(|f| f.fast.as_deref()) {
@@ -726,7 +728,10 @@ mod tests {
                     .iter()
                     .filter(|cache| !matches!(cache.get(), crate::vm::InlineCache::Empty))
                     .count();
-                sites += fast.sites.iter().filter(|site| site.filled()).count();
+                #[cfg(feature = "ctor-templates")]
+                {
+                    sites += fast.sites.iter().filter(|site| site.filled()).count();
+                }
             }
         }
         (caches, sites)
@@ -750,7 +755,11 @@ mod tests {
             made = null;",
         );
         let (caches, sites) = caches_in_use(&engine);
-        assert!(caches > 0 && sites > 0, "{caches} caches, {sites} sites");
+        let templates = cfg!(feature = "ctor-templates");
+        assert!(
+            caches > 0 && (sites > 0 || !templates),
+            "{caches} caches, {sites} sites"
+        );
         // Every slot freed in this collection retires, and the collection recycles it.
         {
             let _limit = GenerationLimit::set(0);
