@@ -55,7 +55,8 @@ pub(crate) use coroutines::resume_generator;
 pub(crate) use objects::brand_key;
 
 pub(crate) use stack::{
-    capture_frames, capture_stop, capture_throw, native_stack, saved_frames, take_thrown_frames,
+    capture_frames, capture_stop, capture_throw, host_name, native_stack, saved_frames,
+    take_thrown_frames,
 };
 
 impl<'s> ExecCtx<'_, 's> {

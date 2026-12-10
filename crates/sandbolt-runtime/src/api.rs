@@ -1139,7 +1139,7 @@ fn compile_failure(source: &SourceText, error: CompileError) -> EvalFailure {
                 name: "SyntaxError".into(),
                 message,
                 frames: vec![Frame {
-                    file: source.filename.clone(),
+                    file: exec::host_name(&source.filename),
                     function: String::new(),
                     line,
                     column: col,

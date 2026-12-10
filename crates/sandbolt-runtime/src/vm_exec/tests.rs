@@ -2616,6 +2616,21 @@ fn a_throw_keeps_the_innermost_frames_with_names_cut_short() {
     }
 }
 
+/// A parse error's frame cuts a long file name as a thrown error's does.
+#[test]
+fn a_parse_error_cuts_a_long_file_name() {
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let options = EvalOptions {
+        filename: format!("{}\u{1F600}", "a".repeat(1023)),
+        ..Default::default()
+    };
+    let Err(EngineError::Thrown(exception)) = engine.eval("(", options) else {
+        panic!("expected a syntax error");
+    };
+    assert_eq!(exception.name, "SyntaxError");
+    assert_eq!(exception.frames[0].file, "a".repeat(1023));
+}
+
 #[test]
 fn a_throw_caught_deep_in_the_stack_takes_no_longer_than_near_the_top() {
     use std::time::{Duration, Instant};

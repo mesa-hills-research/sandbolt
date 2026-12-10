@@ -485,6 +485,11 @@ fn host_frame(heap: &Heap, frame: &ErrorFrame) -> Option<crate::Frame> {
     })
 }
 
+/// A file or function name for a host's frame, cut as [`host_text`] cuts.
+pub(crate) fn host_name(name: &str) -> String {
+    host_text(name.encode_utf16())
+}
+
 /// Text for a host's frame, cut to [`HOST_NAME_UNITS`] without splitting a
 /// surrogate pair. A lone surrogate becomes U+FFFD.
 fn host_text(units: impl Iterator<Item = u16>) -> String {
