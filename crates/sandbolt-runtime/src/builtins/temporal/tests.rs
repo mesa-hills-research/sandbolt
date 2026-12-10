@@ -1,5 +1,6 @@
 use crate::EngineLimits;
 use crate::api::{EvalOptions, JsEngine};
+use crate::builtins::time_zone::primary_identifiers;
 
 fn eval(source: &str) -> String {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -57,4 +58,44 @@ fn whole_days_and_forward_rounding_next_to_a_skipped_day_keep_their_results() {
         eval(&source),
         "-P1D,-1,-P1D,P1D,2.0416666666666665,3,2012-01-01T00:00:00+14:00[Pacific/Apia]"
     );
+}
+
+// The last transition the time zone data lists explicitly is in 2086, in Asia/Gaza and
+// Asia/Hebron. Later ones repeat each zone's yearly rule.
+const SWEEP_END_YEAR: u32 = 2087;
+
+// Sweeps every zone `Intl.supportedValuesOf('timeZone')` lists with zone_sweep.js and returns how
+// many transitions it swept with its summary. The transitions it printed show on a failure.
+fn zone_sweep(day_jumps_only: bool) -> (usize, String) {
+    let zones: Vec<String> = primary_identifiers().map(|id| format!("'{id}'")).collect();
+    let source = format!(
+        "const zones = [{}], endYear = {SWEEP_END_YEAR}, dayJumpsOnly = {day_jumps_only};\n{}",
+        zones.join(","),
+        include_str!("zone_sweep.js"),
+    );
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine.set_print_callback(Box::new(|line| println!("{line}")));
+    let summary = engine
+        .eval_to_string(&source, EvalOptions::default())
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let swept = summary
+        .split(", ")
+        .nth(1)
+        .and_then(|part| part.split(' ').next());
+    (swept.unwrap().parse().unwrap(), summary)
+}
+
+#[test]
+fn rounding_around_each_skipped_or_repeated_day_returns_or_throws_a_range_error() {
+    let (swept, summary) = zone_sweep(true);
+    // Pacific/Apia repeated 1892-07-04 and skipped 2011-12-30.
+    assert!(swept >= 2, "{summary}");
+}
+
+#[test]
+#[ignore = "sweeps every transition, which takes minutes in a release build"]
+fn rounding_around_every_transition_returns_or_throws_a_range_error() {
+    let (swept, summary) = zone_sweep(false);
+    assert!(swept >= 2, "{summary}");
+    eprintln!("{summary}");
 }
