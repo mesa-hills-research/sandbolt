@@ -77,6 +77,26 @@ fn each_ending_has_its_status() {
     }
 }
 
+#[test]
+fn the_stats_file_counts_each_status() {
+    let dir = scratch("stats");
+    let mut command = Command::new(shim());
+    for (name, source) in [("a.js", "1"), ("b.js", "throw 1"), ("c.js", "for (;;) {}")] {
+        fs::write(dir.join(name), source).unwrap();
+        command.arg(dir.join(name));
+    }
+    let stats = dir.join("stats");
+    fs::write(&stats, "1 0 0 0 0 0\n").unwrap();
+    let output = with_limits(&mut command)
+        .env("SANDBOLT_REPRL_STATS", &stats)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    let lines = fs::read_to_string(&stats).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(lines, "1 0 0 0 0 0\n1 1 0 0 1 0\n");
+}
+
 /// Asserts that the run aborted after the class line.
 fn assert_class(output: &Output, class: &str) {
     let text = stderr(output);

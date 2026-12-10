@@ -141,6 +141,57 @@ struct Runner {
     config: Config,
     jobs: mpsc::Sender<String>,
     done: mpsc::Receiver<Outcome>,
+    counts: Counts,
+}
+
+/// How many runs ended with each status since the last report, appended as
+/// one line of six numbers to `SANDBOLT_REPRL_STATS` every 100 runs.
+struct Counts {
+    file: Option<File>,
+    statuses: [u64; 6],
+}
+
+impl Counts {
+    fn open() -> Self {
+        let file = std::env::var_os("SANDBOLT_REPRL_STATS").map(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap_or_else(|error| {
+                    eprintln!("sandbolt-reprl: can't open {}: {error}", path.display());
+                    std::process::exit(64)
+                })
+        });
+        Self {
+            file,
+            statuses: [0; 6],
+        }
+    }
+
+    fn add(&mut self, status: u8) {
+        if self.file.is_none() {
+            return;
+        }
+        self.statuses[usize::from(status)] += 1;
+        if self.statuses.iter().sum::<u64>() >= 100 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(file) = &mut self.file else {
+            return;
+        };
+        if self.statuses == [0; 6] {
+            return;
+        }
+        let [completed, thrown, heap, stack, deadline, other] = self.statuses;
+        // One write, so lines from several processes never interleave.
+        let line = format!("{completed} {thrown} {heap} {stack} {deadline} {other}\n");
+        let _ = file.write_all(line.as_bytes());
+        self.statuses = [0; 6];
+    }
 }
 
 impl Runner {
@@ -159,12 +210,17 @@ impl Runner {
                 }
             })
             .expect("the engine thread starts");
-        Self { config, jobs, done }
+        Self {
+            config,
+            jobs,
+            done,
+            counts: Counts::open(),
+        }
     }
 
     /// Runs one script and returns how it ended, or aborts if it broke the
     /// engine's promise to its host.
-    fn execute(&self, source: String) -> (u8, Outcome) {
+    fn execute(&mut self, source: String) -> (u8, Outcome) {
         reset_peak_memory();
         let started = Instant::now();
         self.jobs
@@ -210,6 +266,7 @@ impl Runner {
                 ),
             ),
         };
+        self.counts.add(status);
         (status, outcome)
     }
 }
@@ -337,7 +394,7 @@ fn check_memory(limit: usize, when: &str) {
 }
 
 /// Speaks REPRL with Fuzzilli until it closes the control pipe.
-fn reprl(runner: Runner) -> ExitCode {
+fn reprl(mut runner: Runner) -> ExitCode {
     let mut control_in = open_fd(CONTROL_IN, false);
     let mut control_out = open_fd(CONTROL_OUT, true);
     let data_in = open_fd(DATA_IN, false);
@@ -368,7 +425,10 @@ fn reprl(runner: Runner) -> ExitCode {
         let mut action = [0u8; 4];
         match control_in.read_exact(&mut action) {
             Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::UnexpectedEof => return ExitCode::SUCCESS,
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => {
+                runner.counts.flush();
+                return ExitCode::SUCCESS;
+            }
             Err(error) => protocol_error(format_args!("can't read the next action: {error}")),
         }
         if &action != b"exec" {
@@ -417,7 +477,7 @@ fn protocol_error(problem: impl Display) -> ! {
 
 /// Runs each file as one execution and says how it ended. The exit code is
 /// the last run's status.
-fn run_files(runner: Runner, files: &[String]) -> ExitCode {
+fn run_files(mut runner: Runner, files: &[String]) -> ExitCode {
     let mut last = 0;
     for path in files {
         let source = match std::fs::read(path) {
@@ -432,5 +492,6 @@ fn run_files(runner: Runner, files: &[String]) -> ExitCode {
         );
         last = status;
     }
+    runner.counts.flush();
     ExitCode::from(last)
 }
