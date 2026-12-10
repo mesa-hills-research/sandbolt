@@ -1,6 +1,7 @@
 # Group<TAB>Case<TAB>ICU result<TAB>Sandbolt result<TAB>Reason
 CollationTest_NON_IGNORABLE_SHORT.txt	205869	"<="	">"	Unicode 18 assigns U+2B81E to Extension D. ICU 78.3 sorts it as unassigned.
 calendar-arithmetic/OrdinalMonthTest.java	496	"12"	"13"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
+calendar-arithmetic/OrdinalMonthTest.java	497	"13"	"12"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
 calendar-arithmetic/caltest.cpp	5515	"M12 11"	"M11L 11"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
 calendar-arithmetic/caltest.cpp	5516	"M12 30"	"M11L 30"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
 calendar-arithmetic/caltest.cpp	5517	"M01 1"	"M12 1"	Chinese calendar dates outside 1900–2102 use a mean-sun and mean-moon approximation.
