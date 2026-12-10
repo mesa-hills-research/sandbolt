@@ -548,6 +548,31 @@ impl<'a> Iterator for StringChunks<'a> {
     }
 }
 
+/// Calls `each` with the chunks of string `id` in order, as
+/// [`StringChunks`] yields them, until `each` fails. It recurses into left
+/// sides only, so no deeper than [`MAX_ROPE_DEPTH`].
+pub(crate) fn try_for_each_chunk<'a, E>(
+    arena: &'a Arena<JsString>,
+    mut id: StrId,
+    each: &mut impl FnMut(Chunk<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    loop {
+        match arena.get(id).expect("missing string") {
+            JsString::Rope { left, right, .. } => {
+                try_for_each_chunk(arena, *left, each)?;
+                id = *right;
+            }
+            JsString::Slice {
+                base, start, len, ..
+            } => {
+                let base = arena.get(*base).expect("missing string slice base");
+                return each(StringChunks::flat(base, *start as usize, *len as usize));
+            }
+            flat => return each(StringChunks::flat(flat, 0, flat.len() as usize)),
+        }
+    }
+}
+
 /// Passes the units of string `id` to `each` in order, in runs of at most
 /// [`POLL_UNITS`], and polls `interrupts` for a stop after every
 /// [`POLL_UNITS`] units. Fails with [`AllocError::Interrupted`] once a poll
@@ -559,7 +584,12 @@ pub(crate) fn for_each_run(
     mut each: impl FnMut(Chunk<'_>),
 ) -> AllocResult<()> {
     let mut since_poll = 0;
-    for chunk in StringChunks::new(strings, id) {
+    try_for_each_chunk(strings, id, &mut |chunk| {
+        if since_poll + chunk.len() < POLL_UNITS {
+            each(chunk);
+            since_poll += chunk.len();
+            return Ok(());
+        }
         let mut rest = chunk;
         loop {
             let room = POLL_UNITS - since_poll;
@@ -584,11 +614,10 @@ pub(crate) fn for_each_run(
             }
             match more {
                 Some(more) => rest = more,
-                None => break,
+                None => return Ok(()),
             }
         }
-    }
-    Ok(())
+    })
 }
 
 pub struct StringUnits<'a> {
