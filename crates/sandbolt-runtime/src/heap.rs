@@ -372,6 +372,8 @@ impl Heap {
     pub(crate) fn drain_persistent_releases(&mut self) {
         if let Some(owner) = &self.persistent_releases {
             let mut queue = owner.lock().unwrap();
+            #[cfg(any(test, feature = "internal"))]
+            crate::panics::reach(crate::panics::PanicPoint::HeldLock);
             while let Some(id) = queue.pending.pop() {
                 self.persistent_roots.remove(id);
             }

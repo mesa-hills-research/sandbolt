@@ -263,9 +263,12 @@ impl AsyncWait {
 }
 
 impl Drop for AsyncWait {
+    /// Takes the wait out of its queue. A lock a panic poisoned leaves the
+    /// waiters suspect, and the wait stays where it is.
     fn drop(&mut self) {
-        let mut state = self.backing.state.lock().unwrap();
-        state.stop(&self.ticket, GONE);
+        if let Ok(mut state) = self.backing.state.lock() {
+            state.stop(&self.ticket, GONE);
+        }
     }
 }
 
@@ -401,7 +404,9 @@ impl SharedState {
             ticket.state.store(end, SeqCst);
             self.unlink(ticket.slot.load(SeqCst));
         }
-        ticket.reports.lock().unwrap().take();
+        if let Ok(mut reports) = ticket.reports.lock() {
+            reports.take();
+        }
     }
 
     /// Takes the waiter at `slot` out of its queue and frees the slot,
@@ -758,6 +763,8 @@ impl SharedBufferBacking {
         deadline: Option<Duration>,
     ) -> AllocResult<Result<AsyncWait, WaitResult>> {
         let mut state = self.state.lock().unwrap();
+        #[cfg(any(test, feature = "internal"))]
+        crate::panics::reach(crate::panics::PanicPoint::HeldLock);
         if self.word_locked(offset, size) != expected {
             return Ok(Err(WaitResult::NotEqual));
         }

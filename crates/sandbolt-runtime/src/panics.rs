@@ -189,6 +189,10 @@ pub enum PanicPoint {
     LedgerActivate,
     /// As a heap ledger's account stores its counts, holding its lock.
     LedgerLeave,
+    /// While a lock that handles share is held: the settlements' as the
+    /// engine applies them, the persistent roots' as a collection drains
+    /// their releases, or a shared buffer's as a wait starts.
+    HeldLock,
 }
 
 #[cfg(any(test, feature = "internal"))]

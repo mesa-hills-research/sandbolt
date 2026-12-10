@@ -545,3 +545,62 @@ fn a_fault_as_an_inner_ledger_activates_gives_the_outer_engine_its_account_back(
     assert_eq!(length, 1);
     assert_eq!(outer.eval::<f64>("[1, 2].length").unwrap(), 2.0);
 }
+
+#[test]
+fn handles_do_nothing_once_the_settlements_lock_is_poisoned() {
+    let mut engine = Engine::new().unwrap();
+    let (first, second, third, promise) = engine
+        .scope(|scope| {
+            let (_, first) = scope.new_promise()?;
+            let (_, second) = scope.new_promise()?;
+            let (_, third) = scope.new_promise()?;
+            let (promise, _) = scope.new_promise()?;
+            Ok((first, second, third, scope.persist(promise)?))
+        })
+        .unwrap();
+    let stop = engine.interrupt_handle();
+    first.resolve(1);
+    panic_at(Some(PanicPoint::HeldLock));
+    let error = engine.await_promise::<f64>(promise).wait().unwrap_err();
+    assert_eq!(error, internal(PanicPoint::HeldLock));
+    second.resolve(2);
+    drop(third);
+    stop.interrupt();
+    let _ = engine.heap_used();
+    drop(engine);
+    stop.interrupt();
+}
+
+#[test]
+fn a_persistent_drops_once_the_roots_lock_is_poisoned() {
+    let mut engine = Engine::new().unwrap();
+    let persist = |engine: &mut Engine| {
+        engine
+            .eval_with("({})", |scope, value| scope.persist(value))
+            .unwrap()
+    };
+    let (first, second) = (persist(&mut engine), persist(&mut engine));
+    drop(first);
+    panic_at(Some(PanicPoint::HeldLock));
+    let error = engine.collect_garbage().unwrap_err();
+    assert_eq!(error, internal(PanicPoint::HeldLock));
+    drop(second);
+    let _ = engine.heap_used();
+}
+
+#[test]
+fn an_engine_drops_once_a_shared_buffers_lock_is_poisoned() {
+    let mut engine = Engine::new().unwrap();
+    engine
+        .run(
+            "globalThis.cells = new Int32Array(new SharedArrayBuffer(4)); \
+             Atomics.waitAsync(cells, 0, 0, 1e6);",
+        )
+        .unwrap();
+    panic_at(Some(PanicPoint::HeldLock));
+    let error = engine
+        .run("Atomics.waitAsync(cells, 0, 0, 1e6)")
+        .unwrap_err();
+    assert_eq!(error, internal(PanicPoint::HeldLock));
+    drop(engine);
+}

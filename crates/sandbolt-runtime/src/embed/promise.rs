@@ -97,9 +97,13 @@ impl Settlements {
 
 pub(crate) type SharedSettlements = Arc<Mutex<Settlements>>;
 
-/// Takes the stored waker and wakes it, outside the lock.
+/// Takes the stored waker and wakes it, outside the lock. A lock a panic
+/// poisoned belongs to an engine that refuses every call, so nothing wakes.
 pub(crate) fn wake(settlements: &Mutex<Settlements>) {
-    let waker = settlements.lock().unwrap().waker.take();
+    let waker = settlements
+        .lock()
+        .ok()
+        .and_then(|mut shared| shared.waker.take());
     if let Some(waker) = waker {
         waker.wake();
     }
@@ -229,11 +233,14 @@ impl PromiseResolver {
             reject,
             make,
         };
-        let waker = {
-            let mut shared = settlements.lock().unwrap();
-            shared.pending.push(settlement);
-            shared.waker.take()
+        // A lock a panic poisoned belongs to an engine that refuses every
+        // call, and the settlement drops here.
+        let Ok(mut shared) = settlements.lock() else {
+            return;
         };
+        shared.pending.push(settlement);
+        let waker = shared.waker.take();
+        drop(shared);
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -245,17 +252,21 @@ impl Drop for PromiseResolver {
         let Some(settlements) = self.settlements.upgrade() else {
             return;
         };
-        let waker = {
-            let mut shared = settlements.lock().unwrap();
-            shared.live -= 1;
-            // With the last resolver gone, a waiting future may have
-            // nothing left to wait for, so it looks again.
-            if shared.live == 0 {
-                shared.waker.take()
-            } else {
-                None
-            }
+        // A lock a panic poisoned belongs to an engine that refuses every
+        // call, and there's nothing to count.
+        let Ok(mut shared) = settlements.lock() else {
+            return;
         };
+        shared.live -= 1;
+        // With the last resolver gone, a waiting future may have nothing
+        // left to wait for, so it looks again.
+        let waker = if shared.live == 0 {
+            shared.waker.take()
+        } else {
+            None
+        };
+        // The waker is the host's, so it runs outside the lock.
+        drop(shared);
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -406,7 +417,11 @@ pub(crate) fn apply_settlements(scope: &mut Scope<'_>) -> JsResult<()> {
     let Some(settlements) = scope.0.runtime.adapters.settlements.clone() else {
         return Ok(());
     };
-    let pending = std::mem::take(&mut settlements.lock().unwrap().pending);
+    let mut shared = settlements.lock().unwrap();
+    #[cfg(any(test, feature = "internal"))]
+    crate::panics::reach(crate::panics::PanicPoint::HeldLock);
+    let pending = std::mem::take(&mut shared.pending);
+    drop(shared);
     let mut pending = pending.into_iter();
     while let Some(settlement) = pending.next() {
         let applied = scope.with_scope([], |scope, []| apply(scope, settlement));
@@ -503,7 +518,10 @@ impl<T, F> Drop for PromiseFuture<'_, T, F> {
     fn drop(&mut self) {
         let settlements = self.engine.0.runtime().adapters.settlements.clone();
         if let Some(settlements) = settlements {
-            let waker = settlements.lock().unwrap().waker.take();
+            let waker = settlements
+                .lock()
+                .ok()
+                .and_then(|mut shared| shared.waker.take());
             drop(waker);
         }
     }

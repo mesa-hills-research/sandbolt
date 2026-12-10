@@ -190,9 +190,13 @@ impl Persistent {
         self.release(None);
     }
 
+    /// Queues the root for its engine to remove. A lock a panic poisoned
+    /// belongs to an engine that refuses every call, so nothing is queued.
     fn release(&mut self, pending: Option<PersistentId>) {
-        if let Some(owner) = std::mem::take(&mut self.releases).upgrade() {
-            owner.lock().unwrap().release(pending);
+        if let Some(owner) = std::mem::take(&mut self.releases).upgrade()
+            && let Ok(mut queue) = owner.lock()
+        {
+            queue.release(pending);
         }
     }
 }
