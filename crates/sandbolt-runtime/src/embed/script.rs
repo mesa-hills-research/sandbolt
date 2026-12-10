@@ -33,7 +33,8 @@ pub struct Source {
 }
 
 impl Source {
-    /// The script `text`, named `<eval>`.
+    /// The script `text`, named `<eval>`. The source keeps its own copy of
+    /// the text.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -61,10 +62,13 @@ impl Source {
         self
     }
 
-    /// Caps the bytes that [`Script::compile`] may use for the text and
-    /// what the compiler makes of it, 64 MiB unless set, a default engine's
-    /// heap. Past it, the compile fails with [`EngineError::OutOfMemory`].
-    /// An engine that runs the text bounds it by its free heap instead.
+    /// Sets the budget of [`Script::compile`], the bytes that the parser
+    /// and compiler count for the text and what they make of it, 64 MiB
+    /// unless set, a default engine's heap. Text longer than the budget
+    /// fails before it's copied, and a compile that runs past it fails, both
+    /// with [`EngineError::OutOfMemory`]. It budgets the compiler's work,
+    /// not the memory of the whole process. An engine that runs the text
+    /// budgets it by its free heap instead.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
@@ -142,8 +146,9 @@ impl Script {
     /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it.
     ///
     /// Compiling needs no engine, so no deadline or interrupt can stop it,
-    /// and only [`Source::max_bytes`] bounds the memory it uses. A host that
-    /// compiles untrusted source sets that bound to what it will spend.
+    /// and only [`Source::max_bytes`] budgets its work. A host that compiles
+    /// untrusted source bounds the text's size and sets that budget to what
+    /// it will spend.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};

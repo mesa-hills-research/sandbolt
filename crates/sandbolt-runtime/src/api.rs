@@ -1076,20 +1076,24 @@ pub(crate) fn throw_compile_error(
     }
 }
 
-/// The most bytes that compiling without an engine may use unless the host
-/// says otherwise: a default engine's heap, which bounds an engine's
-/// compile.
+/// The budget of a compile without an engine unless the host sets one: a
+/// default engine's heap, which budgets an engine's compile.
 pub(crate) const COMPILE_BYTES: usize = EngineLimits::DEFAULT_HEAP_BYTES;
 
 /// Compiles a script or module for no engine in particular. The parser's
-/// depth limit is a default engine's, and the source and what the compiler
-/// makes of it may use `max_bytes`, as an engine's free heap bounds its own
-/// compile. An engine that loads the image charges its heap for it.
+/// depth limit is a default engine's, and the parser and compiler count the
+/// source and what they make of it against a budget of `max_bytes`, as an
+/// engine's free heap budgets its own compile. An engine that loads the
+/// image charges its heap for it.
 pub(crate) fn compile_script(
     source: &str,
     options: &EvalOptions,
     max_bytes: usize,
 ) -> Result<(ProgramImage, SourceText), EngineError> {
+    // Text past the budget fails before the compiler copies it.
+    if source.len() > max_bytes {
+        return Err(EngineError::out_of_memory());
+    }
     let parse = ParseOptions {
         goal: if options.module {
             ParseGoal::Module
