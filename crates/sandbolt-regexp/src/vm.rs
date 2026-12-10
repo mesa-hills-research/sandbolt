@@ -605,6 +605,18 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    /// Counts the ticks of comparing `units` units of a literal, one per 64,
+    /// as a long literal costs as much as many instructions.
+    #[inline]
+    fn compared(&mut self, units: usize) -> Result<()> {
+        let ticks = u32::try_from(units / 64).unwrap_or(u32::MAX);
+        if ticks < self.remaining {
+            self.remaining -= ticks;
+            return Ok(());
+        }
+        self.poll()
+    }
+
     /// Asks the host whether to stop, and starts the next interval of ticks.
     #[cold]
     fn poll(&mut self) -> Result<()> {
@@ -851,16 +863,23 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let last = last.min(through);
-        let mut polled = from;
+        // Positions scanned and units compared since the last poll. A
+        // failed start can compare the whole literal.
+        let mut work = 0;
         while from <= last {
+            let start = from;
             let end = (from + SCAN_POLL_CHUNK).min(last + 1);
             match text.find_unit(from, end, literal[0]) {
                 Some(at) if text.starts_with(at, literal) => return Ok(Some(at)),
-                Some(at) => from = at + 1,
+                Some(at) => {
+                    from = at + 1;
+                    work += literal.len();
+                }
                 None => from = end,
             }
-            if from - polled >= SCAN_POLL_CHUNK {
-                polled = from;
+            work += from - start;
+            if work >= SCAN_POLL_CHUNK {
+                work = 0;
                 if self.budget.host.poll_interrupt() {
                     return Err(RegExpError::Interrupted);
                 }
@@ -956,6 +975,7 @@ impl Vm<'_, '_> {
                 },
                 Inst::Str { at, len: n } => {
                     let literal = &program.units[at as usize..(at + n) as usize];
+                    self.compared(literal.len())?;
                     if text.starts_with(pos, literal) {
                         pos += literal.len();
                         true

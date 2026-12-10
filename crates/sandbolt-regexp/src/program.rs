@@ -427,6 +427,7 @@ impl Lowering<'_> {
         let count = usize::from(read16(body, pc + 1));
         let start = self.program.ranges.len();
         budget.reserve(&mut self.program.ranges, count)?;
+        budget.steps(count)?;
         for k in 0..count {
             let (low, high) = if wide {
                 (read32(body, pc + 3 + k * 8), read32(body, pc + 7 + k * 8))

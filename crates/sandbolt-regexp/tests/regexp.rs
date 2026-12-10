@@ -1612,3 +1612,27 @@ fn a_check_works_in_proportion_to_the_pattern() {
         assert_eq!(host.bytes, 0);
     }
 }
+
+#[test]
+fn literal_searches_poll_by_the_units_they_compare() {
+    // Each start compares about 4,000 units of the literal before the final
+    // `b` fails it, 16 million in all.
+    let literal = format!("{}b", "a".repeat(4000));
+    let subject = "a".repeat(8000);
+    let input = RegExpInput::Latin1(subject.as_bytes());
+    let short: Vec<String> = [
+        literal.clone(),
+        format!("x|{literal}"),
+        format!("(?:{literal})+"),
+    ]
+    .into_iter()
+    .filter_map(|pattern| {
+        let re = compiled(pattern.as_bytes(), 0);
+        let mut host = Host::default();
+        assert_eq!(exec(&re, input, 0, &mut host), Ok(None));
+        let start: String = pattern.chars().take(12).collect();
+        (host.polls < 1000).then(|| format!("{start}: {} polls", host.polls))
+    })
+    .collect();
+    assert!(short.is_empty(), "{short:?}");
+}

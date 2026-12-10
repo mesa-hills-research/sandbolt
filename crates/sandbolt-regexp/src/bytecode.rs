@@ -354,6 +354,8 @@ pub(crate) fn validate<'a>(
                 valid
             }
             Range | RangeI | Range32 | Range32I => {
+                // A class holds up to 65,534 ranges, each a step to check.
+                budget.steps((end - pc) / 4)?;
                 check_ranges(h.body, pc + 3, end, matches!(op, Range32 | Range32I))
             }
             _ => true,
