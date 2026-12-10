@@ -43,15 +43,20 @@ fi
 "$repo/crates/sandbolt-test262/fetch-test262.sh" "$test262" >&2
 "$repo/crates/sandbolt/tests/v8_conformance/fetch-v8.sh" "$v8" >&2
 # The files must be the pinned revisions' own, with no edits or extra files.
-for check in "$test262 test harness" "$v8 test/mjsunit"; do
-    set -- $check
+require_clean() {
     dir=$1
     shift
-    if [ -n "$(git -C "$dir" status --porcelain --untracked-files=all -- "$@")" ]; then
+    if ! changes=$(git -C "$dir" status --porcelain --untracked-files=all -- "$@"); then
+        echo "suites.sh: can't read the state of $dir" >&2
+        exit 1
+    fi
+    if [ -n "$changes" ]; then
         echo "suites.sh: $dir has changed or untracked files under $*" >&2
         exit 1
     fi
-done
+}
+require_clean "$test262" test harness
+require_clean "$v8" test/mjsunit
 
 shim="$here/seeds/harness-shim.js"
 mkdir -p -- "$out"
