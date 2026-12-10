@@ -5,6 +5,7 @@ use crate::bytecode::{
 };
 use crate::class::{Atom, Set};
 use crate::escape::{is_high, is_low, join_surrogates, parse_escape, wtf8};
+use crate::hash::mix64;
 use crate::{CompiledRegExp, RegExpError, RegExpFlags, RegExpHost, canonicalize};
 use std::mem::size_of;
 
@@ -78,13 +79,15 @@ impl<'p, 'h> Compiler<'p, 'h> {
         check: bool,
     ) -> Self {
         let flags = RegExpFlags(flags.0 & !RegExpFlags::NAMED_GROUPS);
+        let mut budget = Budget::new(host);
+        let name_index = NameIndex::new(budget.hash_seed());
         Self {
             pattern,
             pos: 0,
-            budget: Budget::new(host),
+            budget,
             code: Vec::new(),
             names: Vec::new(),
-            name_index: NameIndex::default(),
+            name_index,
             pattern_names: None,
             captures: 1,
             name_table_scope: 0,
@@ -186,22 +189,38 @@ struct NamedGroup {
 /// The named groups so far, found by name in constant time. Open addressing
 /// over the distinct names holds the latest group with each name, 0 marking
 /// a free slot, and each group links to the one before it with its name.
-#[derive(Default)]
 struct NameIndex {
     slots: Vec<u16>,
     distinct: usize,
     /// By capture number, with the capture of the previous group of the
     /// same name, 0 for none.
     groups: Vec<(NamedGroup, u16)>,
+    seed: u64,
 }
 
 impl NameIndex {
+    fn new(seed: u64) -> Self {
+        Self {
+            slots: Vec::new(),
+            distinct: 0,
+            groups: Vec::new(),
+            seed,
+        }
+    }
+
+    /// The slot where the search for `name` starts. The hash takes the
+    /// name's length before its bytes, eight at a time, under the
+    /// compile's seed.
     fn start(&self, name: &[u8]) -> usize {
-        // FNV-1a.
-        let hash = name.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
-            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        hash as usize & (self.slots.len() - 1)
+        let mut state = mix64(self.seed ^ name.len() as u64);
+        let (words, tail) = name.as_chunks::<8>();
+        for word in words {
+            state = mix64(state ^ u64::from_le_bytes(*word));
+        }
+        let mut last = [0; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        state = mix64(state ^ u64::from_le_bytes(last));
+        state as usize & (self.slots.len() - 1)
     }
 
     fn name<'a>(&self, names: &'a [u8], capture: u16) -> &'a [u8] {
@@ -213,6 +232,7 @@ impl NameIndex {
         let mask = self.slots.len() - 1;
         let mut i = self.start(name);
         while self.slots[i] != 0 && self.name(names, self.slots[i]) != name {
+            crate::hash::count_probe();
             i = (i + 1) & mask;
         }
         i
@@ -273,7 +293,6 @@ impl NameIndex {
 }
 
 /// The named groups of the whole pattern, as a scan finds them.
-#[derive(Default)]
 struct PatternNames {
     /// Each name, followed by a zero byte.
     names: Vec<u8>,
@@ -281,6 +300,13 @@ struct PatternNames {
 }
 
 impl PatternNames {
+    fn new(seed: u64) -> Self {
+        Self {
+            names: Vec::new(),
+            index: NameIndex::new(seed),
+        }
+    }
+
     fn free(mut self, budget: &mut Budget<'_>) {
         self.index.free(budget);
         budget.free(self.names);
@@ -981,7 +1007,7 @@ impl Compiler<'_, '_> {
     /// Finds the named groups of the whole pattern, once.
     fn scan_names(&mut self) -> Result<()> {
         if self.pattern_names.is_none() {
-            let mut names = PatternNames::default();
+            let mut names = PatternNames::new(self.budget.hash_seed());
             let scanned = scan_captures(self.pattern, &mut self.budget, Some(&mut names));
             if let Err(error) = scanned {
                 names.free(&mut self.budget);

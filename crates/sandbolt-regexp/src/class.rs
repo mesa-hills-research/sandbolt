@@ -1,6 +1,7 @@
 use crate::alloc::Budget;
 use crate::compiler::{Compiler, Result, syntax};
 use crate::escape::{parse_escape, wtf8};
+use crate::hash::mix64;
 use crate::{RegExpError, canonicalize};
 use sandbolt_unicode::{CharRange, CharRangeOp, UnicodeError, cr_op};
 use std::mem::size_of;
@@ -91,8 +92,9 @@ impl Set {
                 }
             }
             CharRangeOp::Inter | CharRangeOp::Sub => {
+                let seed = budget.hash_seed();
                 self.strings.retain(budget, |seq| {
-                    other.strings.contains(seq) == matches!(op, CharRangeOp::Inter)
+                    other.strings.contains(seed, seq) == matches!(op, CharRangeOp::Inter)
                 })?;
             }
             CharRangeOp::Xor => unreachable!(),
@@ -151,11 +153,18 @@ pub(crate) struct Strings {
 }
 
 impl Strings {
-    fn hash(points: &[u32]) -> u32 {
-        points
-            .iter()
-            .fold(1u32, |h, &c| h.wrapping_mul(263).wrapping_add(c))
-            .wrapping_mul(0x61c88647)
+    /// The hash of `points` under the compile's `seed`, with the length
+    /// mixed in before the points.
+    fn hash(seed: u64, points: &[u32]) -> u32 {
+        let mut state = mix64(seed ^ points.len() as u64);
+        let (pairs, last) = points.as_chunks::<2>();
+        for &[a, b] in pairs {
+            state = mix64(state ^ u64::from(a) ^ (u64::from(b) << 32));
+        }
+        if let [last] = last {
+            state = mix64(state ^ u64::from(*last));
+        }
+        (state >> 32) as u32
     }
 
     fn bucket(&self, hash: u32) -> usize {
@@ -168,6 +177,7 @@ impl Strings {
         }
         let mut i = self.heads[self.bucket(hash)];
         while let Some(index) = i {
+            crate::hash::count_probe();
             let entry = &self.entries[index];
             if hash == entry.hash && points == entry.points {
                 return true;
@@ -177,13 +187,13 @@ impl Strings {
         false
     }
 
-    fn contains(&self, points: &[u32]) -> bool {
-        self.find(points, Self::hash(points))
+    fn contains(&self, seed: u64, points: &[u32]) -> bool {
+        self.find(points, Self::hash(seed, points))
     }
 
     fn add(&mut self, budget: &mut Budget<'_>, points: &[u32]) -> Result<()> {
         budget.steps(points.len() + 1)?;
-        let hash = Self::hash(points);
+        let hash = Self::hash(budget.hash_seed(), points);
         if self.find(points, hash) {
             return Ok(());
         }

@@ -9,6 +9,7 @@ mod bytecode;
 mod class;
 mod compiler;
 mod escape;
+mod hash;
 mod program;
 mod vm;
 
@@ -52,6 +53,16 @@ pub trait RegExpHost {
     fn charge(&mut self, bytes: usize) -> Result<(), RegExpError>;
     fn release(&mut self, bytes: usize);
     fn check_stack(&mut self, depth_bytes: usize) -> bool;
+
+    /// The seed a compile hashes its tables of group names and class
+    /// strings under, asked for once a compile. A pattern that can't learn
+    /// it can't choose names or strings that all collide. The default draws
+    /// one from the standard library's hash keys, which on
+    /// wasm32-unknown-unknown are the same in every process, so a host there
+    /// gives a seed of its own.
+    fn hash_seed(&mut self) -> u64 {
+        hash::random_seed()
+    }
 }
 
 /// Default unlimited host for standalone tests.

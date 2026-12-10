@@ -392,6 +392,10 @@ impl RegExpHost for Host<'_, '_, '_> {
             .vm
             .check_budget(bytes.div_ceil(size_of::<Value>()), 0, 0)
     }
+
+    fn hash_seed(&mut self) -> u64 {
+        self.0.heap().ledger.table_seed()
+    }
 }
 
 fn re_error(ctx: &mut ExecCtx<'_, '_>, error: RegExpError) -> crate::Abrupt {
@@ -685,6 +689,10 @@ impl RegExpHost for DirectHost<'_> {
     fn check_stack(&mut self, bytes: usize) -> bool {
         self.vm
             .check_budget(bytes.div_ceil(size_of::<Value>()), 0, 0)
+    }
+
+    fn hash_seed(&mut self) -> u64 {
+        self.ledger.table_seed()
     }
 }
 
