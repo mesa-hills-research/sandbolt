@@ -332,10 +332,10 @@ fn forwarding_keeps_allocation_failpoints_and_interrupt_checks() {
         polls += 1;
         polls == 3
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval("for (;;) wrapper.call(receiver);", options),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(HITS.get(), warm);
 }
 
@@ -391,17 +391,25 @@ fn interrupt_during_stack_preparation_escapes_javascript_handlers() {
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let interrupt = Shared::new(false);
-    engine.set_print_callback(Box::new({
-        let interrupt = interrupt.clone();
-        move |_| interrupt.set(true)
-    }));
+    let realm = engine.default_realm();
+    engine
+        .runtime_mut()
+        .with_scope(realm, |ctx| {
+            let interrupt = interrupt.clone();
+            let signal = ctx.new_function("signal", 0, move |ctx, _| {
+                interrupt.set(true);
+                ctx.root(crate::value::Value::UNDEFINED)
+            })?;
+            ctx.define_global("signal", signal)
+        })
+        .unwrap();
     engine.set_interrupt_handler(Some(Box::new(move || interrupt.replace(false))));
     let result = engine.eval(
-        "Error.prepareStackTrace = () => { print('interrupt'); while (true) {} };
+        "Error.prepareStackTrace = () => { signal(); while (true) {} };
          try { noSuchGlobal; } catch {}",
         EvalOptions::default(),
     );
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     assert!(engine.runtime_mut().pending_exception().is_none());
 }
 
@@ -569,12 +577,14 @@ fn short_bigint_multiply_divide_remainder_and_power_keep_interrupt_checks() {
                 polls.get() == 3
             }
         })));
-        assert_eq!(
-            engine.eval(
-                &format!("try {{ a {op} b }} catch {{}}"),
-                EvalOptions::default()
+        assert!(
+            matches!(
+                engine.eval(
+                    &format!("try {{ a {op} b }} catch {{}}"),
+                    EvalOptions::default()
+                ),
+                Err(EngineError::Interrupted { .. })
             ),
-            Err(EngineError::Interrupted),
             "{op}"
         );
         assert_eq!(polls.get(), 3, "{op}");
@@ -870,10 +880,10 @@ fn a_backward_nullish_branch_keeps_interrupt_ticks() {
         polls += 1;
         polls == 4
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval("wait(null, undefined);", options),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert!((1..=4 * crate::vm::INTERRUPT_TICKS as usize).contains(&FUSED_NULLISH_HITS.get()));
 }
 
@@ -1343,13 +1353,13 @@ fn interrupts_backward_branches_without_running_finally() {
         remaining -= 1;
         remaining <= 0
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             "var ran = false; try { for (;;) {} } finally { ran = true; }",
             EvalOptions::default()
         ),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     assert_eq!(
         engine
@@ -1492,7 +1502,7 @@ fn function_sources_are_measured_before_they_are_copied() {
         Function.apply(null, args)";
     let result = engine.eval(script, EvalOptions::default());
     assert!(
-        matches!(result, Err(EngineError::OutOfMemory)),
+        matches!(result, Err(EngineError::OutOfMemory { .. })),
         "{result:?}"
     );
     assert_eq!(engine.out_of_memory_count(), 1);
@@ -1800,13 +1810,15 @@ fn promise_jobs_resume_async_functions_and_generators() {
 
 #[test]
 fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let module_type = request.module_type();
-            let source = match (specifier, module_type) {
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String> {
+            let source = match (name, module_type) {
                 ("a", None) => {
                     "import 'b'; export function f() { return 7 } globalThis.events.push('a'); await 1; globalThis.events.push('a end')"
                 }
@@ -1814,30 +1826,12 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
                     "import {f} from 'a'; globalThis.events.push(f()); await 1; globalThis.events.push('b')"
                 }
                 ("c", None) => "import 'b'; globalThis.events.push('c')",
-                ("data" | "./data", None | Some("json")) => {
-                    return Ok(ResolvedModule::Json {
-                        name: "data".into(),
-                        source: "{\"n\":42}".into(),
-                    });
-                }
-                ("text", Some("text")) => {
-                    return Ok(ResolvedModule::Text {
-                        name: "text".into(),
-                        text: "text".into(),
-                    });
-                }
-                ("bytes", Some("bytes")) => {
-                    return Ok(ResolvedModule::Bytes {
-                        name: "bytes".into(),
-                        bytes: vec![255],
-                    });
-                }
-                _ => return Err(format!("unknown module {specifier}")),
+                ("data", None | Some("json")) => return Ok(ModuleSource::json("{\"n\":42}")),
+                ("text", Some("text")) => return Ok(ModuleSource::text("text")),
+                ("bytes", Some("bytes")) => return Ok(ModuleSource::bytes([255])),
+                _ => return Err(format!("unknown module {name}")),
             };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+            Ok(ModuleSource::js(source))
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
@@ -1879,17 +1873,17 @@ fn module_graph_links_live_bindings_and_waits_for_cycle_roots() {
 
 #[test]
 fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
+    use crate::embed::{ModuleLoader, ModuleSource};
     struct Loader;
     impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            match specifier {
-                "source" | "./source" => Ok(ResolvedModule::SourceObject {
-                    name: "source".into(),
-                    class_name: "ExampleModule".into(),
-                }),
-                _ => Err(format!("unknown module {specifier}")),
+        fn resolve(&self, specifier: &str, _: &str) -> Result<String, String> {
+            Ok(specifier.trim_start_matches("./").into())
+        }
+
+        fn load(&self, name: &str, _: Option<&str>) -> Result<ModuleSource, String> {
+            match name {
+                "source" => Ok(ModuleSource::source_object("ExampleModule")),
+                _ => Err(format!("unknown module {name}")),
             }
         }
     }
@@ -1924,24 +1918,20 @@ fn source_imports_reuse_the_host_object_across_static_and_dynamic_imports() {
 
 #[test]
 fn deferred_imports_share_a_namespace_without_running_its_body() {
-    use crate::api::{ModuleLoader, ModuleRequest, ResolvedModule};
-    struct Loader;
-    impl ModuleLoader for Loader {
-        fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-            let specifier = request.specifier();
-            let source = match specifier {
-                "leaf" => "events.push('start'); await 0; events.push('end');",
-                "root" => "import 'leaf'; events.push('root'); export let value = 42;",
-                _ => return Err(format!("unknown module {specifier}")),
-            };
-            Ok(ResolvedModule::Source {
-                name: specifier.into(),
-                source: source.into(),
-            })
+    use crate::embed::ModuleSource;
+    fn modules(name: &str) -> Result<ModuleSource, String> {
+        match name {
+            "leaf" => Ok(ModuleSource::js(
+                "events.push('start'); await 0; events.push('end');",
+            )),
+            "root" => Ok(ModuleSource::js(
+                "import 'leaf'; events.push('root'); export let value = 42;",
+            )),
+            _ => Err(format!("unknown module {name}")),
         }
     }
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(std::sync::Arc::new(Loader));
+    engine.set_module_loader(std::sync::Arc::new(modules));
     let script = EvalOptions::default();
     engine.eval("var events = []", script.clone()).unwrap();
     engine
@@ -2655,7 +2645,8 @@ fn rethrow_keeps_error_creation_frames() {
             },
         )
         .unwrap();
-    let Err(EngineError::Thrown(exception)) = engine.call_global("rethrow", "") else {
+    let Err(EngineError::Thrown(exception)) = engine.eval("rethrow()", EvalOptions::default())
+    else {
         panic!("expected a throw");
     };
     assert_eq!(exception.to_string(), "Error: origin");
@@ -2796,13 +2787,13 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
             polls.get() == 3
         }
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval(
             "try { outer(); } finally { reached = -1; }",
             options.clone()
         ),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     assert_eq!(polls.get(), 3);
     engine.set_interrupt_handler(None);
     let reached: u32 = engine
@@ -2854,10 +2845,10 @@ fn bytecode_oom_is_catchable_but_host_classifies_uncaught_oom() {
     .unwrap();
     let options = EvalOptions::default();
     assert_eq!(engine.eval_to_string("var text; try { new Array(1000000000).fill(1); } catch (e) { text = e.message; } text", options.clone()).unwrap(), "out of memory");
-    assert_eq!(
+    assert!(matches!(
         engine.eval("new Array(1000000000).fill(1);", options),
-        Err(EngineError::OutOfMemory)
-    );
+        Err(EngineError::OutOfMemory { .. })
+    ));
 }
 
 #[test]
@@ -2870,7 +2861,10 @@ fn interrupt_during_async_resume_does_not_run_handlers() {
         remaining -= 1;
         remaining <= 0
     })));
-    assert_eq!(engine.run_jobs(), Err(EngineError::Interrupted));
+    assert!(matches!(
+        engine.run_jobs(),
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.set_interrupt_handler(None);
     engine.run_jobs().unwrap();
     assert_eq!(engine.eval_to_string("handled", options).unwrap(), "false");
@@ -2943,151 +2937,17 @@ fn regexp_literals_share_code_but_not_last_index() {
 }
 
 #[test]
-fn host_bridge_and_print_are_opt_in() {
+fn scripts_get_no_host_globals_by_default() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let opts = EvalOptions::default();
     assert_eq!(
         engine
-            .eval_to_string("typeof print + ':' + typeof __host", opts.clone())
+            .eval_to_string(
+                "typeof print + ':' + typeof __host + ':' + typeof console",
+                opts
+            )
             .unwrap(),
-        "undefined:undefined"
-    );
-    engine
-        .install_host_bridge(Box::new(|text| format!("echo {text}")))
-        .unwrap();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
-    engine.eval("print(__host('text'), 42)", opts).unwrap();
-    assert_eq!(&*lines.lock().unwrap(), &["echo text 42"]);
-}
-
-/// The text print and the host bridge pass to the host counts toward the
-/// heap cap until the callback returns, so one string printed many times
-/// runs out of memory instead of growing the process past the cap. Copying
-/// it polls for a stop.
-#[cfg(not(feature = "gc_stress"))]
-#[test]
-fn print_and_the_host_bridge_charge_their_text() {
-    use crate::ledger::HeapLedger;
-    use crate::tests::Shared;
-
-    let limits = EngineLimits {
-        heap_bytes: 32 << 20,
-        ..EngineLimits::default()
-    };
-    let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
-    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
-    let opts = EvalOptions::default();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.len())));
-    engine
-        .install_host_bridge(Box::new(|text| text.len().to_string()))
-        .unwrap();
-    // One 100,000-unit string printed 1,000 times would be 100 MB of text.
-    let result = engine.eval(
-        "var s = 'a'.repeat(1e5); print.apply(null, new Array(1000).fill(s))",
-        opts.clone(),
-    );
-    assert!(
-        matches!(result, Err(EngineError::OutOfMemory)),
-        "{result:?}"
-    );
-    assert_eq!(engine.out_of_memory_count(), 1);
-    assert!(lines.lock().unwrap().is_empty());
-
-    let units = 4_000_000;
-    engine
-        .eval(
-            &format!("var s = 'é' + 'x'.repeat({units}); s.length"),
-            opts.clone(),
-        )
-        .unwrap();
-    engine.collect_garbage();
-    let used = ledger.used_bytes();
-    let polls = Shared::new(0usize);
-    engine.set_interrupt_handler(Some(Box::new({
-        let polls = polls.clone();
-        move || {
-            polls.set(polls.get() + 1);
-            false
-        }
-    })));
-    assert_eq!(
-        engine
-            .eval_to_string("print(s, s); __host(s)", opts)
-            .unwrap(),
-        (units + 2).to_string()
-    );
-    assert_eq!(&*lines.lock().unwrap(), &[2 * (units + 2) + 1]);
-    assert!(ledger.peak_bytes() >= used + 2 * units);
-    assert!(
-        polls.get() >= 5 * units / crate::string::POLL_UNITS,
-        "{} polls",
-        polls.get()
-    );
-}
-
-/// Near the heap cap, print's text grows as a heap buffer does, doubling
-/// and then taking the room left beside it, and fails at once when even
-/// that is too little. It never grows by one argument at a time, which
-/// would copy the text and collect for each one.
-#[cfg(not(feature = "gc_stress"))]
-#[test]
-fn print_text_grows_as_heap_buffers_do_near_the_cap() {
-    use crate::ledger::{HeapCharge, HeapLedger};
-
-    let limits = EngineLimits {
-        heap_bytes: 16 << 20,
-        ..EngineLimits::default()
-    };
-    let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
-    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.len())));
-    let opts = EvalOptions::default();
-    engine
-        .eval(
-            "var pieces = new Array(1000).fill('a'.repeat(299));",
-            opts.clone(),
-        )
-        .unwrap();
-    // The line takes 299,999 bytes, and a buffer grown past 262,144 bytes
-    // needs room for both buffers while it copies.
-    for (room, fits) in [(700_000, true), (400_000, false)] {
-        engine.collect_garbage();
-        let filler =
-            HeapCharge::new(&ledger, ledger.limit_bytes() - ledger.used_bytes() - room).unwrap();
-        let before = engine.runtime().heap().collection_count();
-        let result = engine.eval("print.apply(null, pieces)", opts.clone());
-        let collections = engine.runtime().heap().collection_count() - before;
-        assert_eq!(result.is_ok(), fits, "{room}: {result:?}");
-        assert!(collections <= 2, "{room}: {collections} collections");
-        drop(filler);
-    }
-    assert_eq!(&*lines.lock().unwrap(), &[299_999]);
-}
-
-/// print turns lone surrogates into U+FFFD and joins pairs, also where a
-/// pair spans two pieces of a rope.
-#[test]
-fn print_writes_lone_surrogates_as_replacement_characters() {
-    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let copy = lines.clone();
-    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.to_owned())));
-    engine
-        .eval(
-            r"var high = '\uD83D', low = '\uDE00';
-              print('a\uD800b', high + low, 'é\uDC00', 'x' + high, high + 'y', 1)",
-            EvalOptions::default(),
-        )
-        .unwrap();
-    assert_eq!(
-        &*lines.lock().unwrap(),
-        &["a\u{FFFD}b \u{1F600} \u{e9}\u{FFFD} x\u{FFFD} \u{FFFD}y 1"]
+        "undefined:undefined:undefined"
     );
 }
 
@@ -3619,7 +3479,10 @@ fn a_stop_ends_a_loop_within_a_bound() {
             .and_then(|()| engine.run_jobs());
         let ended = Instant::now();
         let set = setter.join().unwrap();
-        assert_eq!(result, Err(EngineError::Interrupted), "{code}");
+        assert!(
+            matches!(result, Err(EngineError::Interrupted { .. })),
+            "{code}"
+        );
         let latency = ended.saturating_duration_since(set);
         assert!(
             latency < BOUND,
@@ -3690,9 +3553,9 @@ fn collections_after_arming(
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
-            let arm = scope.new_function("arm", 0, {
+            let arm = scope.new_raw_function("arm", 0, {
                 let (traced, at, armed) = (traced.clone(), at.clone(), armed.clone());
                 move |scope, _| {
                     let now = traced.load(Relaxed);
@@ -3748,7 +3611,7 @@ fn a_stop_requested_during_a_collection_ends_the_script_before_the_next() {
         for through_handle in [false, true] {
             let (result, ran) =
                 collections_after_arming(1 << 20, setup, script, Some(through_handle));
-            assert_eq!(result, Err(EngineError::Interrupted));
+            assert!(matches!(result, Err(EngineError::Interrupted { .. })));
             assert_eq!(
                 ran,
                 3,
@@ -3808,10 +3671,10 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
     };
     engine
         .scope_public(|scope| {
-            let trigger = scope.new_host_object(None, trigger)?;
+            let trigger = scope.new_host_object(trigger)?;
             scope.define_global("trigger", trigger)?;
             // Asks for a stop during the collection at the next allocation.
-            let arm = scope.new_function("arm", 0, move |scope, _| {
+            let arm = scope.new_raw_function("arm", 0, move |scope, _| {
                 at.store(traced.load(Relaxed) + 1, Relaxed);
                 scope.0.heap().ledger.set_gc_threshold(0);
                 scope.undefined()
@@ -3819,10 +3682,10 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
             scope.define_global("arm", arm)
         })
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         engine.eval_to_string("arm(); [{}, {}, {}].length", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
 }
 
 /// The host call is what reports a stop: one raised while it ran ends it as
@@ -3834,7 +3697,7 @@ fn a_host_call_that_raised_a_stop_returns_interrupted() {
         scope.0.runtime.vm.interrupts.raise();
         Ok(())
     });
-    assert_eq!(result, Err(EngineError::Interrupted));
+    assert!(matches!(result, Err(EngineError::Interrupted { .. })));
     assert_eq!(
         engine.eval_to_string("1 + 1", EvalOptions::default()),
         Ok("2".into())
@@ -3894,7 +3757,7 @@ fn a_realm_s_limit_errors_keep_their_meaning_once_it_is_unrooted() {
                 "{result:?}"
             );
         } else {
-            assert_eq!(result, Err(EngineError::OutOfMemory));
+            assert!(matches!(result, Err(EngineError::OutOfMemory { .. })));
         }
     }
 }

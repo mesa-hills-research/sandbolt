@@ -2,31 +2,24 @@
 
 use std::sync::Arc;
 
-use sandbolt::{ModuleLoader, ModuleRequest, ResolvedModule};
+use sandbolt::ModuleSource;
 use sandbolt_runtime::internal::EngineLimits;
 use sandbolt_runtime::internal::api::{EvalOptions, JsEngine};
 
-struct Loader;
-
-impl ModuleLoader for Loader {
-    fn resolve(&self, request: ModuleRequest<'_>) -> Result<ResolvedModule, String> {
-        let source = match request.specifier() {
-            "waits" => "await Promise.resolve();",
-            "throws" => "throw new Error('throws');",
-            // It waits for "waits", then fails synchronously in "throws".
-            "parent" => "import 'waits'; import 'throws';",
-            other => return Err(format!("unknown module {other}")),
-        };
-        Ok(ResolvedModule::Source {
-            name: request.specifier().into(),
-            source: source.into(),
-        })
-    }
+fn modules(name: &str) -> Result<ModuleSource, String> {
+    let source = match name {
+        "waits" => "await Promise.resolve();",
+        "throws" => "throw new Error('throws');",
+        // It waits for "waits", then fails synchronously in "throws".
+        "parent" => "import 'waits'; import 'throws';",
+        other => return Err(format!("unknown module {other}")),
+    };
+    Ok(ModuleSource::js(source))
 }
 
 fn run(script: &str) -> JsEngine {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    engine.set_module_loader(Arc::new(Loader));
+    engine.set_module_loader(Arc::new(modules));
     engine.track_promise_rejections();
     engine.eval(script, EvalOptions::default()).unwrap();
     engine.run_jobs().unwrap();

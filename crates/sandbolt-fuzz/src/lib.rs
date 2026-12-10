@@ -4,11 +4,9 @@
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
-use sandbolt::{Engine, EngineError, EvalOptions};
+use sandbolt::{Engine, EngineError, Source};
 
 /// The limits one run gets.
 #[derive(Clone, Copy, Debug)]
@@ -17,13 +15,16 @@ pub struct Limits {
     pub heap: usize,
     /// The stack budget in bytes.
     pub stack: usize,
-    /// How long the script may run before the watchdog asks it to stop.
+    /// How long the script may run before the engine's deadline stops it.
     pub deadline: Duration,
-    /// How long after the stop request the engine has to return. A run
-    /// that takes longer ignored its deadline.
+    /// How long after the deadline the engine has to return. A run that
+    /// takes longer ignored its deadline.
     pub grace: Duration,
     /// Whether the source is a module.
     pub module: bool,
+    /// Whether the script can catch the out-of-memory error and go on at
+    /// the heap's brim, where a host that turns this on runs it.
+    pub catchable_out_of_memory: bool,
 }
 
 impl Default for Limits {
@@ -34,6 +35,7 @@ impl Default for Limits {
             deadline: Duration::from_millis(500),
             grace: Duration::from_millis(1000),
             module: false,
+            catchable_out_of_memory: false,
         }
     }
 }
@@ -47,7 +49,7 @@ pub enum Outcome {
     Stopped(EngineError),
     /// The engine panicked. A host without `catch_unwind` dies here.
     Panicked(String),
-    /// The engine returned, but only this long after the stop request.
+    /// The engine returned, but only this long after its deadline.
     Late(Duration),
 }
 
@@ -62,21 +64,28 @@ impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Completed => f.write_str("completed"),
-            Self::Stopped(error) => write!(f, "stopped: {error:?}"),
+            Self::Stopped(EngineError::Thrown(exception)) => write!(f, "stopped: {exception}"),
+            Self::Stopped(EngineError::OutOfMemory { .. }) => f.write_str("stopped: OutOfMemory"),
+            Self::Stopped(EngineError::StackOverflow { .. }) => {
+                f.write_str("stopped: StackOverflow")
+            }
+            Self::Stopped(EngineError::DeadlineExceeded { .. }) => {
+                f.write_str("stopped: DeadlineExceeded")
+            }
+            Self::Stopped(EngineError::Interrupted { .. }) => f.write_str("stopped: Interrupted"),
+            Self::Stopped(error) => write!(f, "stopped: {error}"),
             Self::Panicked(message) => write!(f, "PANIC: {message}"),
-            Self::Late(by) => write!(f, "LATE: returned {by:?} after the stop request"),
+            Self::Late(by) => write!(f, "LATE: returned {by:?} after the deadline"),
         }
     }
 }
 
-/// Runs `source` in a new engine under `limits`. `print` receives the
-/// script's `print` output. A run that never returns is left to the
-/// caller's own timeout, since nothing in the process can end it.
+/// Runs `source` in a new engine under `limits`. `print` receives each
+/// line the script logs through `console` or `print`. A run that never
+/// returns is left to the caller's own timeout, since nothing in the
+/// process can end it.
 pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'static) -> Outcome {
-    run_with(source, limits, |engine| {
-        engine.set_print_callback(Box::new(print));
-        Ok(())
-    })
+    run_with(source, limits, print, |_| Ok(()))
 }
 
 /// Runs `source` like [`run`], in an engine that `setup` prepares first,
@@ -84,65 +93,57 @@ pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'stati
 pub fn run_with(
     source: &str,
     limits: Limits,
+    mut print: impl FnMut(&str) + Send + 'static,
     setup: impl FnOnce(&mut Engine) -> Result<(), EngineError>,
 ) -> Outcome {
     let built = Engine::builder()
         .heap_limit(limits.heap)
         .stack_limit(limits.stack)
+        .catchable_out_of_memory(limits.catchable_out_of_memory)
         .random_seed(1)
         .time_zone("UTC")
+        .console(move |_, line| print(line))
         .build();
     let mut engine = match built {
         Ok(engine) => engine,
         Err(error) => return Outcome::Stopped(error),
     };
-    if let Err(error) = setup(&mut engine) {
+    // Test suites and fuzzers' seeds call `print`.
+    let prepared = engine
+        .run("globalThis.print = (...values) => console.log(...values);")
+        .and_then(|()| setup(&mut engine));
+    if let Err(error) = prepared {
         return Outcome::Stopped(error);
     }
-    let stop = engine.interrupt_handle();
-    let (done, finished) = mpsc::channel::<()>();
-    let deadline = limits.deadline;
-    let watchdog = thread::spawn(move || {
-        if finished.recv_timeout(deadline).is_err() {
-            stop.interrupt();
-            Some(Instant::now())
-        } else {
-            None
-        }
-    });
-    let options = EvalOptions::default()
-        .with_filename("fuzz.js")
-        .with_module(limits.module);
+    engine.set_deadline(limits.deadline);
+    let due = Instant::now() + limits.deadline;
     let result = catch_unwind(AssertUnwindSafe(|| {
-        engine.eval(source, options)?;
-        engine.run_jobs()
+        if limits.module {
+            engine.eval_module("fuzz.js", source)
+        } else {
+            engine.run(Source::new(source).name("fuzz.js"))
+        }
     }));
-    let returned = Instant::now();
-    drop(done);
-    let asked = watchdog.join().ok().flatten();
+    let late = Instant::now().saturating_duration_since(due);
     let outcome = match result {
         Err(payload) => Outcome::Panicked(panic_message(&*payload)),
-        Ok(result) => match asked {
-            Some(asked) if returned.saturating_duration_since(asked) > limits.grace => {
-                Outcome::Late(returned.saturating_duration_since(asked))
-            }
-            _ => match result {
-                Ok(()) => Outcome::Completed,
-                Err(error) => Outcome::Stopped(error),
-            },
-        },
+        Ok(_) if late > limits.grace => Outcome::Late(late),
+        Ok(Ok(())) => Outcome::Completed,
+        Ok(Err(error)) => Outcome::Stopped(error),
     };
     if matches!(outcome, Outcome::Panicked(_)) {
         // A panic leaves the engine in no promised state. A host drops it.
         drop(engine);
         return outcome;
     }
-    // However the run ended, the host may go on using the engine.
+    // However the run ended, the host may go on using the engine. The
+    // script's pending jobs may never end, so the deadline stays short.
     let aftermath = catch_unwind(AssertUnwindSafe(|| {
         engine.clear_interrupt();
-        // The script's pending jobs stay queued, since they may never end.
-        let _ = engine.eval_to_string("[typeof Object, 1 + 1].join()", EvalOptions::default());
-        engine.collect_garbage();
+        engine.set_deadline(Duration::from_millis(50));
+        let _ = engine.eval_to_string("[typeof Object, 1 + 1].join()");
+        let _ = engine.collect_garbage();
+        engine.clear_deadline();
         engine.heap_used()
     }));
     // The engine drops outside catch_unwind on purpose, as a host's would.

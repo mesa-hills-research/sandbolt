@@ -714,6 +714,8 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
         ..EngineLimits::default()
     })
     .unwrap();
+    // Each way catches its out-of-memory error and the next goes on.
+    engine.set_out_of_memory_stops(false);
     let script = r#"
         const side = 65536;
         const long = 'p'.repeat(side), under = 'q'.repeat(side - 1);

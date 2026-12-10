@@ -520,8 +520,18 @@ impl<'s> ExecCtx<'_, 's> {
     /// Throws the realm's out-of-memory error for an allocation the heap cap
     /// or the system allocator refused, and counts it toward
     /// [`crate::api::JsEngine::out_of_memory_count`].
+    /// Where the engine ends calls on running out of memory, this raises
+    /// that stop instead, which no script can catch.
     pub fn throw_oom(&mut self) -> Abrupt {
         self.runtime.vm.count_oom();
+        if self.runtime.vm.oom_stops && self.runtime.vm.interrupts.running() {
+            self.runtime
+                .vm
+                .interrupts
+                .raise_for(crate::vm::Stop::OutOfMemory);
+            self.take_exception();
+            return Abrupt::Interrupted;
+        }
         self.rethrow_oom()
     }
 

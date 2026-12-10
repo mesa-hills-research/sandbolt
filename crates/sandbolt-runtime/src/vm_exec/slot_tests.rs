@@ -395,10 +395,10 @@ fn a_stop_request_ends_a_loop_with_the_same_polls() {
             seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == 5
         })));
         RUNS.set(0);
-        assert_eq!(
+        assert!(matches!(
             engine.eval("spin([1, 2, 3, 4]);", EvalOptions::default()),
-            Err(crate::EngineError::Interrupted)
-        );
+            Err(crate::EngineError::Interrupted { .. })
+        ));
         assert_eq!(polls.load(std::sync::atomic::Ordering::Relaxed), 5);
         assert_eq!(RUNS.get() > 0, tier);
         OFF.set(false);
