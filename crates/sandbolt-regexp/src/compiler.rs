@@ -219,10 +219,12 @@ impl NameIndex {
         for word in words {
             state = mix64(state ^ u64::from_le_bytes(*word));
         }
-        let mut last = [0; 8];
-        last[..tail.len()].copy_from_slice(tail);
-        last[7] = name.len() as u8;
-        (mix64(state ^ u64::from_le_bytes(last)) >> 32) as u32
+        let last = tail
+            .iter()
+            .rev()
+            .fold(0, |word, &b| (word << 8) | u64::from(b));
+        let length = (name.len() as u64) << 56;
+        (mix64(state ^ last ^ length) >> 32) as u32
     }
 
     fn name<'a>(&self, names: &'a [u8], capture: u16) -> &'a [u8] {
@@ -246,10 +248,15 @@ impl NameIndex {
 
     /// The latest group named `name`.
     fn latest(&self, names: &[u8], name: &[u8]) -> Option<NamedGroup> {
+        self.latest_hashed(names, name, self.hash(name))
+    }
+
+    /// The latest group named `name`, whose hash is `hash`.
+    fn latest_hashed(&self, names: &[u8], name: &[u8], hash: u32) -> Option<NamedGroup> {
         if self.slots.is_empty() {
             return None;
         }
-        let capture = self.slots[self.slot(names, name, self.hash(name))].1;
+        let capture = self.slots[self.slot(names, name, hash)].1;
         (capture != 0).then(|| self.groups[usize::from(capture)].0)
     }
 
@@ -264,6 +271,18 @@ impl NameIndex {
     }
 
     fn insert(&mut self, budget: &mut Budget<'_>, names: &[u8], group: NamedGroup) -> Result<()> {
+        let hash = self.hash(name_at(names, group.name as usize));
+        self.insert_hashed(budget, names, group, hash)
+    }
+
+    /// Adds `group`, whose name's hash is `hash`.
+    fn insert_hashed(
+        &mut self,
+        budget: &mut Budget<'_>,
+        names: &[u8],
+        group: NamedGroup,
+        hash: u32,
+    ) -> Result<()> {
         let capture = usize::from(group.capture);
         if self.groups.len() <= capture {
             let more = capture + 1 - self.groups.len();
@@ -286,9 +305,7 @@ impl NameIndex {
             }
             budget.free(old);
         }
-        let name = name_at(names, group.name as usize);
-        let hash = self.hash(name);
-        let i = self.slot(names, name, hash);
+        let i = self.slot(names, name_at(names, group.name as usize), hash);
         let previous = self.slots[i].1;
         if previous == 0 {
             self.distinct += 1;
@@ -707,6 +724,7 @@ impl Compiler<'_, '_> {
     fn group(&mut self, term: Term, frames: &[Frame]) -> Result<(Group, bool)> {
         let backward = frames.last().expect("group frame").backward;
         let mut name = [0; 128];
+        let mut name_hash = 0;
         let mut position = 0;
         let len = if !self.eat(b'?') {
             0
@@ -746,9 +764,10 @@ impl Compiler<'_, '_> {
                     // contains the earlier name in a different alternative. The
                     // earlier groups with this name are exclusive with each other,
                     // so if the latest is exclusive with this one, all of them are.
+                    name_hash = self.name_index.hash(&name[..len]);
                     let overlaps = self
                         .name_index
-                        .latest(&self.names, &name[..len])
+                        .latest_hashed(&self.names, &name[..len], name_hash)
                         .is_some_and(|latest| {
                             !frames.iter().any(|frame| {
                                 (frame.pattern_start..frame.alternative_start)
@@ -775,7 +794,7 @@ impl Compiler<'_, '_> {
         let scope = if len != 0 { self.name_table_scope } else { 0 };
         self.budget.extend(&mut self.names, &[0, scope])?;
         if len != 0 {
-            self.name_index.insert(
+            self.name_index.insert_hashed(
                 &mut self.budget,
                 &self.names,
                 NamedGroup {
@@ -783,6 +802,7 @@ impl Compiler<'_, '_> {
                     name: offset as u32,
                     position,
                 },
+                name_hash,
             )?;
         }
         self.save(

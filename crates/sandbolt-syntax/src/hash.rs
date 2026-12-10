@@ -64,10 +64,12 @@ impl Hasher for SeededHasher {
         for word in words {
             self.0 = mix64(self.0 ^ u64::from_le_bytes(*word));
         }
-        let mut last = [0; 8];
-        last[..tail.len()].copy_from_slice(tail);
+        let last = tail
+            .iter()
+            .rev()
+            .fold(0, |word, &b| (word << 8) | u64::from(b));
         // The tail holds at most seven bytes, so its count fits in the top byte.
-        self.0 = mix64(self.0 ^ u64::from_le_bytes(last) ^ ((tail.len() as u64) << 56));
+        self.0 = mix64(self.0 ^ last ^ ((tail.len() as u64) << 56));
     }
 
     fn write_u8(&mut self, n: u8) {
