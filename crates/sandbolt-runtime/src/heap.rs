@@ -460,9 +460,11 @@ impl Heap {
     pub fn collection_count(&self) -> usize {
         self.collections
     }
+    #[inline]
     pub fn object(&self, id: ObjId) -> &JsObject {
         self.objects.get(id).expect("missing object")
     }
+    #[inline]
     pub fn string(&self, id: StrId) -> &JsString {
         self.strings.get(id).expect("missing string")
     }
