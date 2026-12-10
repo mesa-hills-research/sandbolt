@@ -153,7 +153,7 @@ impl<T: HostData> ClassBuilder<T> {
                 move |scope, call| {
                     let this = scope.engine_frame().host_data::<T>(call.this);
                     let this = this.map_err(JsError)?;
-                    let ran = crate::panics::host(|| returned::Parts::parts(getter(this)));
+                    let ran = crate::panics::host(|| returned::Parts::ran(getter(this)));
                     returned::<R>(scope, ran, Token(()))
                 },
                 0,
@@ -186,7 +186,7 @@ impl<T: HostData> ClassBuilder<T> {
                     let value: A = scope.arg_raw(call.args, 0)?;
                     let this = scope.engine_frame().host_data_mut::<T>(call.this);
                     let this = this.map_err(JsError)?;
-                    let ran = crate::panics::host(|| returned::Parts::parts(setter(this, value)));
+                    let ran = crate::panics::host(|| returned::Parts::ran(setter(this, value)));
                     returned::<R>(scope, ran, Token(()))?;
                     let undefined = scope.engine_frame().root(Value::UNDEFINED);
                     undefined.map_err(JsError)
@@ -683,7 +683,7 @@ macro_rules! arities {
                 $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
                 let this = scope.engine_frame().host_data_mut::<T>(call.this);
                 let this = this.map_err(JsError)?;
-                let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
+                let ran = crate::panics::host(|| returned::Parts::ran(self(this, $($arg),*)));
                 returned::<R>(scope, ran, token)
             }
         }
@@ -725,7 +725,7 @@ macro_rules! arities {
                 $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
                 let this = scope.engine_frame().host_data::<T>(call.this);
                 let this = this.map_err(JsError)?;
-                let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
+                let ran = crate::panics::host(|| returned::Parts::ran(self(this, $($arg),*)));
                 returned::<R>(scope, ran, token)
             }
         }

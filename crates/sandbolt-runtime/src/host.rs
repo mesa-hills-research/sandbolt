@@ -728,14 +728,19 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
         // A host's function is one host call, and the engine's own makes its
         // host calls itself.
         let returned = if engine {
-            Ok(callback.run(scope, call))
+            callback.run(scope, call)
         } else {
-            crate::panics::host(|| callback.run(scope, call))
+            let ran = crate::panics::host(|| callback.run(scope, call));
+            scope.engine_frame().runtime.vm.interrupts.keep(ran)?
         };
         let ctx = scope.engine_frame();
-        // A panic is kept, and a callback that went on after an engine
-        // fault ends here however it returned.
-        match ctx.runtime.vm.interrupts.keep(returned)? {
+        // A callback that went on after an engine fault ends here however
+        // it returned. What it returned is a handle or an error, whose drop
+        // runs no host code.
+        if ctx.runtime.vm.interrupts.faulted() {
+            return Err(Abrupt::Interrupted);
+        }
+        match returned {
             Ok(value) => {
                 // A throw the closure caught and dropped ends with it.
                 ctx.discard_exception();

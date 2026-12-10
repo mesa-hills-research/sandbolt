@@ -45,26 +45,47 @@ pub(crate) mod returned {
     use super::*;
 
     /// What a closure returned, as the value to convert or the text of the
-    /// error to throw. Making the text runs the host's `Display`.
+    /// error to throw. Making the text runs the host's `Display`, so the
+    /// host call that runs the closure makes it too.
     pub trait Parts {
         type Value: for<'s> IntoJs<'s>;
+        /// What the host call hands back: the value, or for a `Result` the
+        /// value or the error's text.
+        type Ran;
 
-        fn parts(self) -> Result<Self::Value, String>;
+        /// Makes what the host call hands back, under that host call.
+        fn ran(self) -> Self::Ran;
+
+        /// The value to convert, or the text of the error to throw.
+        fn parts(ran: Self::Ran) -> Result<Self::Value, String>;
     }
 
     impl<T: for<'s> IntoJs<'s>> Parts for T {
         type Value = T;
+        type Ran = T;
 
-        fn parts(self) -> Result<T, String> {
-            Ok(self)
+        #[inline]
+        fn ran(self) -> T {
+            self
+        }
+
+        #[inline]
+        fn parts(ran: T) -> Result<T, String> {
+            Ok(ran)
         }
     }
 
     impl<T: for<'s> IntoJs<'s>, E: Display> Parts for Result<T, E> {
         type Value = T;
+        type Ran = Result<T, String>;
 
-        fn parts(self) -> Result<T, String> {
+        fn ran(self) -> Result<T, String> {
             self.map_err(|error| error.to_string())
+        }
+
+        #[inline]
+        fn parts(ran: Result<T, String>) -> Result<T, String> {
+            ran
         }
     }
 }
@@ -97,10 +118,10 @@ impl<T: for<'s> IntoJs<'s>, E: Display> HostReturn for Result<T, E> {
 /// of Sandbolt's own conversions, as engine code, or the error thrown.
 pub(crate) fn returned<'s, R: HostReturn>(
     scope: &mut Scope<'s>,
-    ran: std::thread::Result<Result<R::Value, String>>,
+    ran: std::thread::Result<<R as returned::Parts>::Ran>,
     token: Token,
 ) -> JsResult<Handle<'s>> {
-    match scope.keep(ran)? {
+    match <R as returned::Parts>::parts(scope.keep(ran)?) {
         Ok(value) => IntoJs::raw(value, scope.engine_frame(), token).map_err(JsError),
         Err(message) => Err(throw_message(scope, &message)),
     }
@@ -228,7 +249,7 @@ macro_rules! arities {
                 token: Token,
             ) -> JsResult<Handle<'s>> {
                 $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
-                let ran = crate::panics::host(|| returned::Parts::parts(self($($arg),*)));
+                let ran = crate::panics::host(|| returned::Parts::ran(self($($arg),*)));
                 returned::<R>(scope, ran, token)
             }
         }
