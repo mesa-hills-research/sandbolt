@@ -5,7 +5,7 @@ use crate::arena::Arena;
 use crate::gc::{Trace, Tracer};
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::object::HashIndex;
-use crate::string::{JsString, StringUnits};
+use crate::string::{Chunk, JsString, StringChunks, StringUnits, strings_equal};
 use crate::value::StrId;
 
 pub const INLINE_INDEX_LIMIT: u32 = 1 << 30;
@@ -85,6 +85,50 @@ pub(crate) const FIRST_SYMBOL_ATOM: u32 = 228;
 const BUILTIN_LOOKUP_SIZE: usize = 512;
 const BUILTIN_LOOKUP: [u16; BUILTIN_LOOKUP_SIZE] = builtin_lookup();
 const FNV_OFFSET: u32 = 2166136261;
+
+/// The most units in a built-in atom's name.
+const LONGEST_BUILTIN: usize = {
+    let mut longest = 0;
+    let mut i = 0;
+    while i < BUILTIN_ATOMS.len() {
+        if BUILTIN_ATOMS[i].len() > longest {
+            longest = BUILTIN_ATOMS[i].len();
+        }
+        i += 1;
+    }
+    longest
+};
+
+/// A string's content hash for the atom table, fed a unit or a piece at a
+/// time. Where the pieces break doesn't change it.
+pub(crate) struct ContentHasher {
+    hasher: std::hash::DefaultHasher,
+    run: [u8; 128],
+    filled: usize,
+}
+
+impl ContentHasher {
+    fn unit(&mut self, unit: u16) {
+        self.run[self.filled..self.filled + 2].copy_from_slice(&unit.to_ne_bytes());
+        self.filled += 2;
+        if self.filled == self.run.len() {
+            self.hasher.write(&self.run);
+            self.filled = 0;
+        }
+    }
+
+    pub(crate) fn chunk(&mut self, chunk: Chunk<'_>) {
+        match chunk {
+            Chunk::Latin1(bytes) => bytes.iter().for_each(|&byte| self.unit(u16::from(byte))),
+            Chunk::Utf16(units) => units.iter().for_each(|&unit| self.unit(unit)),
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> u64 {
+        self.hasher.write(&self.run[..self.filled]);
+        self.hasher.finish()
+    }
+}
 
 const fn hash_unit(hash: u32, unit: u16) -> u32 {
     (hash ^ unit as u32).wrapping_mul(16777619)
@@ -209,6 +253,23 @@ impl AtomTable {
         hasher.finish()
     }
 
+    /// A hasher of a string's content, fed a piece at a time, that gives
+    /// what [`Self::find`] and [`Self::insert`] compute.
+    pub(crate) fn content_hasher(&self) -> ContentHasher {
+        ContentHasher {
+            hasher: self.seed.build_hasher(),
+            run: [0; 128],
+            filled: 0,
+        }
+    }
+
+    /// The content hash of string `id`, read a piece at a time.
+    fn string_hash(&self, strings: &Arena<JsString>, id: StrId) -> u64 {
+        let mut hasher = self.content_hasher();
+        StringChunks::new(strings, id).for_each(|chunk| hasher.chunk(chunk));
+        hasher.finish()
+    }
+
     pub(crate) fn find_str(&self, strings: &Arena<JsString>, text: &str) -> Option<PropKey> {
         let units = || text.encode_utf16();
         if let Some(key) =
@@ -234,7 +295,30 @@ impl AtomTable {
     }
 
     pub(crate) fn find(&self, strings: &Arena<JsString>, id: StrId) -> Option<PropKey> {
-        if let Some(bytes) = strings.get(id).unwrap().as_latin1() {
+        self.find_hashed(strings, id, None)
+    }
+
+    /// Finds string `id`'s key as [`Self::find`] does, given its content
+    /// hash when the caller has it. A string longer than any built-in name
+    /// is read only to hash it, when no hash is given, and to compare it
+    /// with a key of the same hash.
+    pub(crate) fn find_hashed(
+        &self,
+        strings: &Arena<JsString>,
+        id: StrId,
+        content: Option<u64>,
+    ) -> Option<PropKey> {
+        let string = strings.get(id).unwrap();
+        if string.len() as usize > LONGEST_BUILTIN {
+            // Index keys are ten digits at most, so a long key is a name.
+            let hash = content.unwrap_or_else(|| self.string_hash(strings, id));
+            let row = self.by_content.find(hash, |row| {
+                let other = self.dynamic[row].id;
+                strings_equal(strings, id, other)
+            })?;
+            return Some(PropKey::atom(self.dynamic[row].atom));
+        }
+        if let Some(bytes) = string.as_latin1() {
             if !bytes.is_empty()
                 && bytes[0].is_ascii_digit()
                 && let Some(index) =
@@ -295,12 +379,24 @@ impl AtomTable {
         strings: &Arena<JsString>,
         id: StrId,
     ) -> AllocResult<PropKey> {
+        self.insert_hashed(ledger, strings, id, None)
+    }
+
+    /// Adds string `id`'s key as [`Self::insert`] does, given its
+    /// content hash when the caller has it.
+    pub(crate) fn insert_hashed(
+        &mut self,
+        ledger: &HeapLedger,
+        strings: &Arena<JsString>,
+        id: StrId,
+        content: Option<u64>,
+    ) -> AllocResult<PropKey> {
         let atom = FIRST_DYNAMIC_ATOM + self.issued;
         if atom >= INLINE_INDEX_LIMIT {
             return Err(AllocError::Limit);
         }
         let atom = Atom(atom);
-        let hash = self.content_hash(StringUnits::new(strings, id));
+        let hash = content.unwrap_or_else(|| self.string_hash(strings, id));
         self.dynamic.try_reserve(ledger, 1)?;
         self.by_content.reserve(ledger)?;
         self.by_content.insert(hash, self.dynamic.len());

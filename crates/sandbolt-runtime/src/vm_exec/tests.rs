@@ -3520,6 +3520,44 @@ fn string_comparisons_and_hashes_count_toward_polls() {
     }
 }
 
+/// A long property key is hashed with a poll for a stop every 64 K units,
+/// and finds the same property whether it is flat or a rope.
+#[test]
+fn long_property_keys_poll_as_they_are_hashed() {
+    use crate::tests::Shared;
+
+    let units = 4_000_000;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    engine
+        .eval(
+            &format!("var key = 'k'.repeat({units}); var rope = 'k' + key.slice(1); var o = {{}};"),
+            EvalOptions::default(),
+        )
+        .unwrap();
+    let polls = Shared::new(0usize);
+    engine.set_interrupt_handler(Some(Box::new({
+        let polls = polls.clone();
+        move || {
+            polls.set(polls.get() + 1);
+            false
+        }
+    })));
+    assert_eq!(
+        engine
+            .eval_to_string(
+                "o[key] = 1; [o[rope], rope in o].join()",
+                EvalOptions::default()
+            )
+            .unwrap(),
+        "1,true"
+    );
+    assert!(
+        polls.get() >= 3 * units / crate::string::POLL_UNITS,
+        "{} polls",
+        polls.get()
+    );
+}
+
 /// A stop set from another thread ends a running loop within a bound,
 /// whether the loop is plain, allocates, calls, iterates an array or a
 /// generator, or runs in an async function before or after an `await`.

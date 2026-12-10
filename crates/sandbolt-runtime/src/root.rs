@@ -1027,7 +1027,14 @@ impl<'s> ExecCtx<'_, 's> {
             return Err(self.throw_type_error("expected a string"));
         };
         let heap = self.heap();
-        if let Some(key) = heap.atoms.find(&heap.strings, id) {
+        // A long key is hashed here, where reading it can poll for a stop.
+        let hash = if heap.string(id).len() as usize > crate::string::POLL_UNITS {
+            Some(self.atom_hash(id)?)
+        } else {
+            None
+        };
+        let heap = self.heap();
+        if let Some(key) = heap.atoms.find_hashed(&heap.strings, id, hash) {
             if let Some(backing) = heap.dynamic_key_value(key) {
                 self.root(backing)?;
             }
@@ -1035,8 +1042,24 @@ impl<'s> ExecCtx<'_, 's> {
         }
         self.allocate(|runtime| {
             let heap = &mut runtime.heap;
-            heap.atoms.insert(&heap.ledger, &heap.strings, id)
+            heap.atoms
+                .insert_hashed(&heap.ledger, &heap.strings, id, hash)
         })
+    }
+
+    /// String `id`'s content hash in the atom table, read a run at a time
+    /// with a poll for a stop every 64 K units.
+    fn atom_hash(&mut self, id: StrId) -> JsResult<u64> {
+        let runtime = &mut *self.runtime;
+        let mut hasher = runtime.heap.atoms.content_hasher();
+        for_each_run(
+            &runtime.heap.strings,
+            &mut runtime.vm.interrupts,
+            id,
+            |run| hasher.chunk(run),
+        )
+        .map_err(|error| self.throw_alloc_error(error))?;
+        Ok(hasher.finish())
     }
 
     pub fn intern_str(&mut self, text: &str) -> JsResult<PropKey> {
