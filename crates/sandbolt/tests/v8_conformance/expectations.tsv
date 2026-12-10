@@ -207,7 +207,6 @@ test/mjsunit/harmony/private-reference-logical-assignment-short-circuit.js	skip	
 test/mjsunit/harmony/regexp-property-binary.js	fail	The regular expression uses a Unicode property name Sandbolt rejects.
 test/mjsunit/harmony/regress-auto-accessor-tostring.js	fail	The computed auto-accessor's getter string includes its name in Sandbolt. V8 expects an anonymous native function.
 test/mjsunit/harmony/regress-for-using-closure-assignment.js	skip	compares V8-specific exception message wording
-test/mjsunit/harmony/regress/regress-369010108.js	fail	The test crosses Sandbolt’s stack limit before all assertions run.
 test/mjsunit/harmony/regress/regress-418103036.js	skip	requires d8.serializer to exercise the rejection
 test/mjsunit/harmony/regress/regress-463528051.js	skip	compares V8-specific exception message wording
 test/mjsunit/harmony/regress/regress-511329274.js	skip	Sandbolt has no WebAssembly runtime
