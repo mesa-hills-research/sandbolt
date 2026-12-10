@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 pub mod alloc;
+pub mod api;
 pub mod ast;
 pub mod thread;
 

@@ -44,3 +44,10 @@ path = "fuzz_targets/js_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "api_calls"
+path = "fuzz_targets/api_calls.rs"
+test = false
+doc = false
+bench = false
