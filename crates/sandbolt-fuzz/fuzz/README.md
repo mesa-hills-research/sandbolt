@@ -66,6 +66,16 @@ workers that go on past failures, and `-max_total_time=SECONDS` to stop. The
 `-timeout` leaves room for the deadline, the one-second grace and a loaded
 machine.
 
+Fork mode drops each worker's output, so a `crash-…` artifact alone doesn't
+say what failed. With `SANDBOLT_FUZZ_FAILURES=FILE` set, each panic, late
+return and memory failure appends one line to FILE, with the target, the
+input's SHA-1 (the artifact's name), its length, the class, how long the
+input had run, a detail (a panic's location, how late, what the run held)
+and the message. A native stack overflow leaves a `crash-…` with no line,
+and a hang a `timeout-…`. `campaign.sh` runs the three targets this way, with
+the lines in `DIR/<target>/failures`, and `campaign.sh status DIR` counts
+them by class and message.
+
 `seeds/` holds a small seed corpus per target. For a larger one from the
 suites the repository runs:
 

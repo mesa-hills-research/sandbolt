@@ -9,9 +9,11 @@
 # background with N workers (2 unless given) for SECONDS (3600 unless
 # given), from this folder's seeds and, for js_text, from --seeds too. DIR
 # gets a folder per target with corpus/, artifacts/ (the inputs that
-# failed), log and pid. A campaign that is started again in the same DIR
-# goes on from its corpus. status prints each target's last progress line
-# and its failures. stop ends the targets.
+# failed), failures (a line per failure with its reason, see
+# src/failures.rs), log and pid. A campaign that is started again in the
+# same DIR goes on from its corpus. status prints each target's last
+# progress line and its failures, counted by class and message. stop ends
+# the targets.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,7 +75,8 @@ start)
         esac
         # A session of its own outlives the shell that started it. The
         # subshell becomes the target, so its pid is the target's.
-        (cd "$run" && exec setsid nohup nice -n 10 ./target "${flags[@]}" "${inputs[@]}" \
+        (cd "$run" && export SANDBOLT_FUZZ_FAILURES="$run/failures" &&
+            exec setsid nohup nice -n 10 ./target "${flags[@]}" "${inputs[@]}" \
             >>log 2>&1 </dev/null) &
         echo $! >"$run/pid"
         echo "campaign.sh: $target runs as process $(cat "$run/pid")"
@@ -89,6 +92,16 @@ status)
             "failures $(find "$run/artifacts" -type f 2>/dev/null | wc -l)"
         find "$run/artifacts" -type f -printf '  %f\n' 2>/dev/null | sed 's/-[0-9a-f]\{40\}$//' |
             sort | uniq -c
+        # Each line: target, input SHA-1, length, class, wall time, detail,
+        # message. A panic's detail is its location, which tells panics apart.
+        if [ -s "$run/failures" ]; then
+            echo "  reasons ($run/failures):"
+            awk '{
+                key = $4; if ($4 == "panic") key = key " " $6
+                $1 = $2 = $3 = $4 = $5 = $6 = ""; sub(/^ +/, "")
+                print key ": " $0
+            }' "$run/failures" | sort | uniq -c | sort -rn | sed 's/^/  /'
+        fi
     done
     ;;
 stop)

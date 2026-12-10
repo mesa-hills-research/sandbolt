@@ -9,10 +9,11 @@
 
 use libfuzzer_sys::fuzz_target;
 use sandbolt_fuzz_targets::{
-    ast, catchable_out_of_memory, check_script, export, script_limits, verbose,
+    ast, catchable_out_of_memory, check_script, export, failures, script_limits, verbose,
 };
 
 fuzz_target!(|data: &[u8]| {
+    failures::begin("js_ast", data);
     let catchable = catchable_out_of_memory(data);
     let mut source = String::new();
     if catchable {

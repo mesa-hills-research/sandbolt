@@ -12,6 +12,7 @@
 pub mod alloc;
 pub mod api;
 pub mod ast;
+pub mod failures;
 pub mod thread;
 
 use std::sync::OnceLock;
@@ -73,6 +74,9 @@ pub fn check_script(source: &str, limits: Limits) {
             usage.peak >> 10,
             usage.largest >> 10
         );
+    }
+    if let Outcome::Late(by) = outcome {
+        failures::late(by);
     }
     if outcome.is_failure() {
         panic!("{outcome}");
