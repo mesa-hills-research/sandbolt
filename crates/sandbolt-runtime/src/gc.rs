@@ -157,6 +157,10 @@ impl Tracer<'_> {
         self.heap.id
     }
 
+    pub(crate) fn heap(&self) -> &Heap {
+        self.heap
+    }
+
     pub(crate) fn keep_panic(&self, payload: Box<dyn Any + Send>) {
         let first = self.panic.take().unwrap_or(payload);
         self.panic.set(Some(first));
@@ -717,11 +721,13 @@ mod tests {
         assert_eq!(run(&mut engine, check), "5,1,2");
     }
 
-    struct Held(crate::host::Stored);
+    struct Held(Vec<crate::host::Stored>);
 
     impl crate::host::HostData for Held {
         fn trace(&self, tracer: &Tracer<'_>) {
-            self.0.trace(tracer);
+            for stored in &self.0 {
+                stored.trace(tracer);
+            }
         }
     }
 
@@ -758,7 +764,7 @@ mod tests {
             let dead_id = ctx.object_id(dead).unwrap();
             (ctx.store(kept), ctx.store(dead), ctx.get(kept), dead_id)
         });
-        engine.set_state(Held(kept));
+        engine.set_state(Held(vec![kept]));
         // A throw's error object dies once the exception is taken, so it can't keep a slot.
         let load = |engine: &mut JsEngine, stored| {
             engine.runtime_mut().with_scope(realm, |ctx| {
@@ -769,7 +775,10 @@ mod tests {
         };
         engine.collect_garbage();
         assert!(load(&mut engine, dead).is_err());
+        // From here host data traces the dead value's Stored too, which must keep nothing alive.
+        engine.set_state(Held(vec![kept, dead]));
         engine.collect_garbage();
+        assert!(load(&mut engine, dead).is_err());
         // An object in the dead one's slot dies in a collection where every freed slot retires,
         // and the slot comes back at generation 0.
         take_slot(&mut engine, dead_id.index(), |_, _| {});
@@ -792,6 +801,8 @@ mod tests {
                 break;
             }
         }
+        // Nothing but the dead value's Stored names the object that took its id.
+        assert!(engine.runtime().heap.objects.get_weak(dead_id).is_none());
         assert!(load(&mut engine, dead).is_err());
         assert_eq!(load(&mut engine, kept), Ok(kept_value));
     }

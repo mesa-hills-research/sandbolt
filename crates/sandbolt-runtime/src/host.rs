@@ -185,9 +185,12 @@ pub struct Stored {
 }
 
 impl Stored {
-    /// Marks this value while its host data is being traced.
+    /// Marks this value while its host data is being traced. A value that already died marks
+    /// nothing, not even a newer cell that took its slot.
     pub fn trace(&self, tracer: &Tracer<'_>) {
-        if tracer.heap_id().count_in(self.owner).is_some() {
+        if let Some(recycled) = tracer.heap_id().count_in(self.owner)
+            && tracer.heap().still_holds(self.value, recycled)
+        {
             self.value.trace(tracer);
         }
     }
@@ -950,7 +953,7 @@ impl<'s> ExecCtx<'_, 's> {
         let Some(recycled) = self.heap().id.count_in(stored.owner) else {
             return Err(self.throw_type_error("the value belongs to another engine"));
         };
-        if !self.heap().holds(stored.value) || self.heap().recycled(stored.value) != recycled {
+        if !self.heap().still_holds(stored.value, recycled) {
             return Err(self.throw_type_error("the value has been collected"));
         }
         self.root(stored.value)

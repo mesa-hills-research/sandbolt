@@ -390,6 +390,12 @@ impl Heap {
         }
     }
 
+    /// Whether `value` still names the cell it named when its slot had been recycled `recycled`
+    /// times. A dead cell's id fails on its generation, and a recycled slot on its count.
+    pub(crate) fn still_holds(&self, value: Value, recycled: u8) -> bool {
+        self.holds(value) && self.recycled(value) == recycled
+    }
+
     /// How many times the slot of the cell `value` names came back from retirement.
     pub(crate) fn recycled(&self, value: Value) -> u8 {
         match value.decode() {
