@@ -6,6 +6,16 @@ use super::*;
 /// while it runs, and its namespace.
 type Started = (Option<Persistent>, Persistent);
 
+/// A module compiled for the host. Compiling runs no JavaScript, so the
+/// call ends at no checkpoint, and the jobs wait for the module's body.
+struct Compiled(Result<(ProgramImage, SourceText), EvalFailure>);
+
+impl Outcome for Compiled {
+    fn stopped(self, error: EngineError) -> Self {
+        Self(self.0.stopped(error))
+    }
+}
+
 impl JsEngine {
     /// Refuses to run a module under a name the engine holds, which would
     /// otherwise hand back the module it holds and run nothing.
@@ -39,12 +49,14 @@ impl JsEngine {
             module: true,
             ..EvalOptions::default()
         };
-        self.entry(|engine| {
-            engine.begin_eval()?;
-            engine.refuse_held_module(name)?;
-            engine.compile_within_cap(source, &options)
-        })
-        .map_err(|failure| failure.error)
+        let compiled = self.entry(|engine| {
+            Compiled((|| {
+                engine.begin_eval()?;
+                engine.refuse_held_module(name)?;
+                engine.compile_within_cap(source, &options)
+            })())
+        });
+        compiled.0.map_err(|failure| failure.error)
     }
 
     /// Runs a compiled module under the name it compiled with, unless the

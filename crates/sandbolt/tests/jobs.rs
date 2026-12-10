@@ -194,3 +194,23 @@ fn collecting_garbage_runs_the_finalizers_it_queues() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_module_body_runs_before_the_jobs_left_from_earlier() {
+    let mut engine = Engine::new().unwrap();
+    let resolver = engine
+        .scope(|scope| {
+            let (promise, resolver) = scope.new_promise()?;
+            scope.define_global("input", promise)?;
+            Ok(resolver)
+        })
+        .unwrap();
+    run(&mut engine, "globalThis.n = 0; input.then(() => n++);").unwrap();
+    resolver.resolve(1);
+    let initial =
+        engine.eval_module_with("main.js", "export const initial = n;", |scope, exports| {
+            scope.get::<u32>(exports, "initial")
+        });
+    assert_eq!(initial, Ok(0));
+    assert_eq!(read(&mut engine, "n"), "1");
+}
