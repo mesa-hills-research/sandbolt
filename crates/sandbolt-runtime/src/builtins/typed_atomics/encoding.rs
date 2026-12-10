@@ -115,7 +115,8 @@ pub(super) fn dispatch<'s>(
         let runtime = &mut *ctx.runtime;
         let units = polled_units(
             runtime.heap.string_units(input),
-            1,
+            64,
+            64,
             &mut runtime.vm.interrupts,
             &mut stopped,
         );
@@ -232,7 +233,8 @@ fn decode_into(
     let heap = &mut runtime.heap;
     let str_len = heap.strings.get(input).unwrap().len() as usize;
     let units = StringUnits::new(&heap.strings, input);
-    let units = polled_units(units, 1, &mut runtime.vm.interrupts, &mut stopped);
+    // Each unit decoded is a tick, counted 64 at a time.
+    let units = polled_units(units, 64, 64, &mut runtime.vm.interrupts, &mut stopped);
     let obj = heap.objects.write(view.buffer).unwrap();
     let decoded = decode(units, str_len, len, base64, url, last, |offset, bytes| {
         let offset = view.byte_offset + offset;

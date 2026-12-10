@@ -463,7 +463,7 @@ fn append_units(
     let mut stopped = false;
     let runtime = &mut *ctx.runtime;
     let units = runtime.heap.string_units(str);
-    for unit in polled_units(units, 32, &mut runtime.vm.interrupts, &mut stopped) {
+    for unit in polled_units(units, 32, 1, &mut runtime.vm.interrupts, &mut stopped) {
         to.push_reserved(unit);
     }
     if stopped {
@@ -645,7 +645,8 @@ fn sort<'s>(
     } else {
         let mut scratch = TrackedVec::new();
         ctx.allocate(|rt| scratch.try_reserve_exact(&rt.heap.ledger, n))?;
-        let zeros = [0; BLOCK / size_of::<u64>()];
+        static ZEROS: [u64; BLOCK / size_of::<u64>()] = [0; BLOCK / size_of::<u64>()];
+        let zeros = &ZEROS;
         while scratch.len() < n {
             let count = (n - scratch.len()).min(zeros.len());
             scratch.extend_from_slice_reserved(&zeros[..count]);
