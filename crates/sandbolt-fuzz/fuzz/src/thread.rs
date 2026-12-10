@@ -14,8 +14,12 @@ use std::sync::mpsc;
 use std::sync::{Mutex, Once, OnceLock};
 use std::thread;
 
-/// Native stack of the script thread, the default on wasm32.
-pub const STACK: usize = 1 << 20;
+/// Native stack of the script thread, the default on wasm32 unless
+/// `SANDBOLT_FUZZ_THREAD_STACK` sets it in bytes.
+pub fn stack() -> usize {
+    static STACK: OnceLock<usize> = OnceLock::new();
+    *STACK.get_or_init(|| crate::from_env("SANDBOLT_FUZZ_THREAD_STACK", 1 << 20))
+}
 const SIGNAL_STACK: usize = 256 << 10;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -27,7 +31,7 @@ pub fn run<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
         let (send, receive) = mpsc::channel::<Job>();
         thread::Builder::new()
             .name("sandbolt-script".to_owned())
-            .stack_size(STACK)
+            .stack_size(stack())
             .spawn(move || {
                 handle_overflow_on_this_thread();
                 for job in receive {

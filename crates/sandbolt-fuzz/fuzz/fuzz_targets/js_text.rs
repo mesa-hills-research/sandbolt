@@ -6,9 +6,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use sandbolt_fuzz_targets::{catchable_out_of_memory, check_script, script_limits};
+use sandbolt_fuzz_targets::{catchable_out_of_memory, check_script, failures, script_limits};
 
 fuzz_target!(|data: &[u8]| {
+    failures::begin("js_text", data);
     let source = String::from_utf8_lossy(data);
     check_script(&source, script_limits(catchable_out_of_memory(data)));
 });

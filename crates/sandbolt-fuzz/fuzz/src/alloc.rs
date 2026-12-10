@@ -38,6 +38,7 @@ fn grew(by: usize, size: usize) {
                 "sandbolt-fuzz: host memory past the limit: {held} bytes live in this run, \
                  an allocation of {size} bytes, limit {limit} bytes"
             );
+            crate::failures::memory(held, LARGEST.load(Relaxed), limit);
             std::process::abort();
         }
     }

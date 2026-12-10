@@ -6,9 +6,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use sandbolt_fuzz_targets::{alloc, api, thread};
+use sandbolt_fuzz_targets::{alloc, api, failures, thread};
 
 fuzz_target!(|data: &[u8]| {
+    failures::begin("api_calls", data);
     let data = data.to_vec();
     thread::run(move || {
         alloc::begin(api::MEMORY_LIMIT);

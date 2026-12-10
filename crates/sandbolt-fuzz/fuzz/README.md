@@ -66,6 +66,23 @@ workers that go on past failures, and `-max_total_time=SECONDS` to stop. The
 `-timeout` leaves room for the deadline, the one-second grace and a loaded
 machine.
 
+Fork mode drops each worker's output, so a `crash-…` artifact alone doesn't
+say what failed. With `SANDBOLT_FUZZ_FAILURES=FILE` set, each panic, late
+return and memory failure appends one line to FILE, with the target, the
+input's SHA-1 (the artifact's name), its length, the class, how long the
+input had run, a detail (a panic's location, how late, what the run held)
+and the message. A native stack overflow leaves a `crash-…` with no line,
+and a hang a `timeout-…`. `campaign.sh` runs the three targets this way, with
+the lines in `DIR/<target>/failures`, and `campaign.sh status DIR` counts
+them by class and message.
+
+The script targets take their limits from the environment when it sets
+them, read once at start: `SANDBOLT_FUZZ_HEAP` and `SANDBOLT_FUZZ_STACK` in
+bytes, `SANDBOLT_FUZZ_DEADLINE_MS`, `SANDBOLT_FUZZ_GRACE_MS`, and
+`SANDBOLT_FUZZ_THREAD_STACK` for the native stack of the thread scripts run
+on, which `api_calls` reads too. Keep `-timeout` above the deadline and the
+grace.
+
 `seeds/` holds a small seed corpus per target. For a larger one from the
 suites the repository runs:
 
@@ -77,6 +94,26 @@ $T/js_text -merge=1 -max_len=4096 corpus/js_text /data/suites/js_text
 `suites.sh` writes `test262/` and `mjsunit/`, one runnable file per test with
 its harness, and `js_text/`, each test after a short stand-in for the
 harness.
+
+## Collect at every allocation
+
+`build.sh --gc-stress` builds the engine with its `gc_stress` feature, into
+`target/<host triple>/fuzz-gc/`. The engine then collects garbage at every
+allocation point and reports a value used after a collection freed it.
+Scripts run about fifty times slower, so the js_ast prelude alone takes
+about 0.2 s instead of 4 ms. In a minute of js_ast from 30 seeds on a
+loaded 16-thread machine, with a 2 s deadline, it ran 168 inputs and grew
+from 17,249 to 22,195 coverage edges. An hour's campaign:
+
+```sh
+SANDBOLT_FUZZ_DEADLINE_MS=2000 SANDBOLT_FUZZ_GRACE_MS=5000 \
+    ./campaign.sh start DIR --gc-stress --timeout 30
+```
+
+Most seed programs finish in 0.16 to 0.63 s there, and the few that loop stop
+at the 2 s deadline instead of running on. The 5 s grace keeps a slow
+collection from counting as a late return, and `--timeout 30` leaves room
+for both. The 934 js_ast seeds take several minutes to load at this speed.
 
 ## Reproduce
 

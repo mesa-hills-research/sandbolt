@@ -3,7 +3,8 @@
 //!
 //! Each script runs in a new engine on a thread with 1 MiB of native stack,
 //! as on wasm32, under a 16 MiB heap cap, a 256 KiB stack budget and a
-//! 200 ms deadline. A run fails when the engine panics, returns more than a
+//! 200 ms deadline, unless the environment sets them (see [`script_limits`]).
+//! A run fails when the engine panics, returns more than a
 //! second after its deadline, or holds far more host memory than its heap
 //! cap. A run that never returns is left to libFuzzer's `-timeout`.
 
@@ -12,6 +13,7 @@
 pub mod alloc;
 pub mod api;
 pub mod ast;
+pub mod failures;
 pub mod thread;
 
 use std::sync::OnceLock;
@@ -24,14 +26,31 @@ static ALLOCATOR: alloc::Counting = alloc::Counting;
 
 /// The limits a fuzzed script runs under. With `catchable_out_of_memory`
 /// the script may catch running out of memory and go on at the heap's brim.
+/// The environment may set the others, read once: `SANDBOLT_FUZZ_HEAP` and
+/// `SANDBOLT_FUZZ_STACK` in bytes, `SANDBOLT_FUZZ_DEADLINE_MS` and
+/// `SANDBOLT_FUZZ_GRACE_MS`, and the script thread's native stack with
+/// `SANDBOLT_FUZZ_THREAD_STACK`.
 pub fn script_limits(catchable_out_of_memory: bool) -> Limits {
-    Limits {
-        heap: 16 << 20,
-        stack: 256 << 10,
-        deadline: Duration::from_millis(200),
-        grace: Duration::from_millis(1000),
-        catchable_out_of_memory,
+    static LIMITS: OnceLock<Limits> = OnceLock::new();
+    let limits = LIMITS.get_or_init(|| Limits {
+        heap: from_env("SANDBOLT_FUZZ_HEAP", 16 << 20),
+        stack: from_env("SANDBOLT_FUZZ_STACK", 256 << 10),
+        deadline: Duration::from_millis(from_env("SANDBOLT_FUZZ_DEADLINE_MS", 200)),
+        grace: Duration::from_millis(from_env("SANDBOLT_FUZZ_GRACE_MS", 1000)),
         ..Limits::default()
+    });
+    Limits { catchable_out_of_memory, ..*limits }
+}
+
+/// The whole number in the environment variable `name`, or `default` when
+/// it's unset or empty.
+pub(crate) fn from_env<T: std::str::FromStr>(name: &str, default: T) -> T {
+    match std::env::var(name) {
+        Ok(text) if !text.trim().is_empty() => text
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} must be a whole number, not {text:?}")),
+        _ => default,
     }
 }
 
@@ -73,6 +92,9 @@ pub fn check_script(source: &str, limits: Limits) {
             usage.peak >> 10,
             usage.largest >> 10
         );
+    }
+    if let Outcome::Late(by) = outcome {
+        failures::late(by);
     }
     if outcome.is_failure() {
         panic!("{outcome}");
