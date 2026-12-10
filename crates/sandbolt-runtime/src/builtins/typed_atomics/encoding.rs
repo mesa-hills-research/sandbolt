@@ -113,8 +113,9 @@ pub(super) fn dispatch<'s>(
         let len = ctx.heap().string(input).len() as usize;
         let mut stopped = false;
         let runtime = &mut *ctx.runtime;
-        let units = polled(
+        let units = polled_units(
             runtime.heap.string_units(input),
+            1,
             &mut runtime.vm.interrupts,
             &mut stopped,
         );
@@ -231,7 +232,7 @@ fn decode_into(
     let heap = &mut runtime.heap;
     let str_len = heap.strings.get(input).unwrap().len() as usize;
     let units = StringUnits::new(&heap.strings, input);
-    let units = polled(units, &mut runtime.vm.interrupts, &mut stopped);
+    let units = polled_units(units, 1, &mut runtime.vm.interrupts, &mut stopped);
     let obj = heap.objects.write(view.buffer).unwrap();
     let decoded = decode(units, str_len, len, base64, url, last, |offset, bytes| {
         let offset = view.byte_offset + offset;
@@ -247,27 +248,6 @@ fn decode_into(
         return Err(interrupted(ctx));
     }
     Ok(decoded)
-}
-
-/// The units of a string, each a tick of the interrupt counter, ending
-/// early once a poll says stop, which `stopped` then records.
-fn polled<'a>(
-    units: impl Iterator<Item = u16> + 'a,
-    interrupts: &'a mut crate::vm::Interrupts,
-    stopped: &'a mut bool,
-) -> impl Iterator<Item = u16> + 'a {
-    units.map_while(move |unit| {
-        if interrupts.tick(1) {
-            *stopped = true;
-            return None;
-        }
-        Some(unit)
-    })
-}
-
-fn interrupted(ctx: &mut ExecCtx<'_, '_>) -> crate::Abrupt {
-    ctx.take_exception();
-    crate::Abrupt::Interrupted
 }
 
 fn decode(

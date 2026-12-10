@@ -458,11 +458,18 @@ fn append_units(
 ) -> JsResult<()> {
     let len = ctx.heap().string(str).len() as usize;
     reserve_units(ctx, to, len)?;
-    for c in ctx.heap().string_units(str) {
-        to.push_reserved(c);
+    // A separator can be as long as the heap allows, so the copy ticks as it
+    // goes, once per 32 units as raw bytes do per 64.
+    let mut stopped = false;
+    let runtime = &mut *ctx.runtime;
+    let units = runtime.heap.string_units(str);
+    for unit in polled_units(units, 32, &mut runtime.vm.interrupts, &mut stopped) {
+        to.push_reserved(unit);
     }
-    // A separator as long as the heap allows is copied once per element.
-    tick_bytes(ctx, len * size_of::<u16>())
+    if stopped {
+        return Err(interrupted(ctx));
+    }
+    Ok(())
 }
 
 /// Makes room for `additional` more units of a string that can't pass

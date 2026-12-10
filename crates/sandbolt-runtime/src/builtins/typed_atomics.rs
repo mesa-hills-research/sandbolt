@@ -61,6 +61,30 @@ fn tick_element(ctx: &mut ExecCtx<'_, '_>, index: usize) -> JsResult<()> {
     }
 }
 
+/// The units of a string, counting a tick of the interrupt counter for
+/// every `per` units and ending early once a poll says stop, which
+/// `stopped` then records.
+fn polled_units<'a>(
+    units: impl Iterator<Item = u16> + 'a,
+    per: usize,
+    interrupts: &'a mut crate::vm::Interrupts,
+    stopped: &'a mut bool,
+) -> impl Iterator<Item = u16> + 'a {
+    units.enumerate().map_while(move |(i, unit)| {
+        if i % per == 0 && interrupts.tick(1) {
+            *stopped = true;
+            return None;
+        }
+        Some(unit)
+    })
+}
+
+/// The stop a [`polled_units`] iterator found.
+fn interrupted(ctx: &mut ExecCtx<'_, '_>) -> crate::Abrupt {
+    ctx.take_exception();
+    crate::Abrupt::Interrupted
+}
+
 fn method_flags() -> PropFlags {
     PropFlags::WRITABLE | PropFlags::CONFIGURABLE
 }

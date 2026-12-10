@@ -1029,7 +1029,7 @@ fn typed_array_loops_poll_in_proportion_to_their_work() {
     // 800,000 bytes 12.
     let setup = "var n = 100000; var u8 = new Uint8Array(n); var f64 = new Float64Array(n);
                  var hex = '00'.repeat(n); var base64 = 'AAAA'.repeat(n / 4);
-                 var sorted = new Float64Array(20000);";
+                 var sorted = new Float64Array(20000); var separator = 'x'.repeat(2 ** 18);";
     let short = [
         ("u8.indexOf(1)", 40),
         ("u8.lastIndexOf(1)", 40),
@@ -1041,6 +1041,7 @@ fn typed_array_loops_poll_in_proportion_to_their_work() {
         ("new Float32Array(n).set(u8)", 40),
         ("u8.join()", 40),
         ("u8.subarray(0, 1000).join('x'.repeat(5000))", 40),
+        ("u8.subarray(0, 2).join(separator)", 4),
         ("f64.fill(1)", 5),
         ("f64.reverse()", 5),
         ("f64.toReversed()", 5),
