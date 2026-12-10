@@ -151,7 +151,8 @@ pub fn run_with(
         engine.set_deadline(Duration::from_millis(50));
         let read = engine.eval_to_string("[typeof Object, 1 + 1].join()");
         let collected = engine.collect_garbage();
-        engine.clear_deadline();
+        // The engine drops next, so its deadline needs no clearing, and the
+        // last call is one whose result is read.
         engine.heap_used();
         [read.err(), collected.err()]
             .into_iter()

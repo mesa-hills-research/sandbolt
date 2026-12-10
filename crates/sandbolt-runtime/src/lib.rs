@@ -166,21 +166,24 @@ pub enum EngineError {
     /// error again and runs nothing. The only promise left is that the
     /// engine can be dropped. Host code that was running at the time, such
     /// as a host function whose [`Scope::call`] ran into the panic, gets the
-    /// interrupted error from the [`Scope`] method, and the call returns
-    /// this error once that host code returns.
+    /// interrupted error from the [`Scope`] method, and so does every
+    /// fallible `Scope` method it calls after that. [`Scope::with_scope`]
+    /// can't fail, so it still runs its closure. The call returns this error
+    /// once that host code returns.
     ///
     /// A panic in the host's own code, such as a host function, a
     /// conversion of the host's type, the clock, a module loader or a
     /// `Drop` of a host value, isn't this error. It resumes in the host with
-    /// its own payload and leaves the engine usable.
+    /// its own payload, and the engine stays usable unless the engine
+    /// panicked in the same call too.
     ///
     /// Some panics can't become this error:
     ///
     /// - A panic in a [`Scope`] method that can't fail, such as
     ///   [`Scope::as_f64`], unwinds into the host code that called it, as
     ///   the host's own.
-    /// - A `Drop` that panics while its thread is already unwinding aborts
-    ///   the process, as Rust defines.
+    /// - A panic that escapes a `Drop` while its thread is already
+    ///   unwinding aborts the process, as Rust defines.
     /// - A build with `panic = "abort"` aborts at the panic, and so does
     ///   WebAssembly without unwinding, such as wasm32-unknown-unknown,
     ///   where a panic traps.
@@ -188,6 +191,7 @@ pub enum EngineError {
     /// [`Engine`]: crate::embed::Engine
     /// [`Scope`]: crate::embed::Scope
     /// [`Scope::call`]: crate::embed::Scope::call
+    /// [`Scope::with_scope`]: crate::embed::Scope::with_scope
     /// [`Scope::as_f64`]: crate::embed::Scope::as_f64
     Internal {
         /// The panic's message.

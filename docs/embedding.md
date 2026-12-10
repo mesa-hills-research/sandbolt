@@ -179,11 +179,11 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Host code that was running at the time, such as a host function whose `Scope::call` ran into the panic, gets the interrupted error from the `Scope` method, and anything more it asks of the engine fails the same way. The call returns `EngineError::Internal` once that host code returns.
+Host code that was running at the time, such as a host function whose `Scope::call` ran into the panic, gets the interrupted error from the `Scope` method, and so does every fallible `Scope` method it calls after that. `Scope::with_scope` can't fail, so it still runs its closure, and methods that can't fail, such as `as_f64`, still read. The call returns `EngineError::Internal` once that host code returns.
 
-A panic in the host's own code is the host's. That covers a host function, a conversion of the host's own type, the clock, a module loader, the console sink and the `Drop` of a host value. It resumes in the host with its own payload once the engine has unwound, so the host's own `catch_unwind` sees what it threw, and the engine stays usable.
+A panic in the host's own code is the host's. That covers a host function, a conversion of the host's own type, the clock, a module loader, the console sink and the `Drop` of a host value. It resumes in the host with its own payload once the engine has unwound, so the host's own `catch_unwind` sees what it threw. The engine stays usable, unless it panicked in the same call too.
 
-Some panics can't become the error. A `Scope` method that can't fail, such as `as_f64`, has nowhere to return it, so a panic in one unwinds into the host code that called it. A `Drop` that panics while its thread is already unwinding aborts, as Rust defines. A build with `panic = "abort"` aborts at the panic, and WebAssembly without unwinding traps.
+Some panics can't become the error. A `Scope` method that can't fail, such as `as_f64`, has nowhere to return it, so a panic in one unwinds into the host code that called it. A panic that escapes a `Drop` while its thread is already unwinding aborts the process, as Rust defines. A build with `panic = "abort"` aborts at the panic, and WebAssembly without unwinding traps.
 
 ## Calling Rust from JavaScript
 

@@ -20,7 +20,8 @@ use crate::embed::ModuleLoader;
 /// host code that called it. The setters do nothing on a poisoned engine,
 /// so it keeps the state, clock and callbacks it had, and the only promise
 /// left is that it can be dropped. A panic in host code still resumes in
-/// the host with its own payload and leaves the engine usable.
+/// the host with its own payload, and the engine stays usable unless it
+/// panicked in the same call too.
 pub struct Engine(pub(crate) api::JsEngine);
 
 impl Engine {
