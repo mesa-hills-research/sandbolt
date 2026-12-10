@@ -1032,7 +1032,7 @@ impl<'s> ExecCtx<'_, 's> {
         let heap = self.heap();
         // A long key is hashed here, where reading it can poll for a stop.
         let hash = if heap.string(id).len() as usize > crate::string::POLL_UNITS {
-            Some(self.atom_hash(id)?)
+            Some(self.long_string_hash(id)?)
         } else {
             None
         };
@@ -1048,6 +1048,21 @@ impl<'s> ExecCtx<'_, 's> {
             heap.atoms
                 .insert_hashed(&heap.ledger, &heap.strings, id, hash)
         })
+    }
+
+    /// Long string `id`'s content hash, as `Heap::long_string_hash` keeps
+    /// it, read a run at a time with a poll for a stop every 64 K units the
+    /// first time.
+    pub(crate) fn long_string_hash(&mut self, id: StrId) -> JsResult<u64> {
+        if let Some(hash) = self.heap().long_hashes.borrow().get(id) {
+            return Ok(hash);
+        }
+        let hash = self.atom_hash(id)?;
+        #[cfg(test)]
+        crate::heap::LONG_HASH_UNITS
+            .with(|units| units.set(units.get() + self.heap().string(id).len() as usize));
+        self.heap().remember_long_hash(id, hash);
+        Ok(hash)
     }
 
     /// String `id`'s content hash in the atom table, read a run at a time

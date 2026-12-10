@@ -329,7 +329,7 @@ impl AtomTable {
     }
 
     /// The content hash of string `id`, read a piece at a time.
-    fn string_hash(&self, strings: &Arena<JsString>, id: StrId) -> u64 {
+    pub(crate) fn string_hash(&self, strings: &Arena<JsString>, id: StrId) -> u64 {
         let mut hasher = self.content_hasher();
         StringChunks::new(strings, id).for_each(|chunk| hasher.chunk(chunk));
         hasher.finish()

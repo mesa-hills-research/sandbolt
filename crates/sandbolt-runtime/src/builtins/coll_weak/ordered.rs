@@ -275,6 +275,13 @@ pub(super) fn method<'s>(
         }
         _ => {
             let raw = args.get(0).map_or(Value::UNDEFINED, |key| ctx.get(key));
+            // A long key's hash is kept once computed, and computing it here
+            // polls for a stop.
+            if let crate::value::ValueKind::String(key) = raw.decode()
+                && ctx.heap().string(key).len() as usize > crate::string::POLL_UNITS
+            {
+                ctx.long_string_hash(key)?;
+            }
             match op {
                 MAP_GET => Ok(fast_map_get(ctx, id, raw)),
                 MAP_HAS | SET_HAS => Ok(Value::bool(fast_map_has(ctx, id, raw))),

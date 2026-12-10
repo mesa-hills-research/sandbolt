@@ -9,7 +9,7 @@ use crate::gc::{Trace, Tracer};
 use crate::heap::Heap;
 use crate::ledger::{AllocError, AllocResult, HeapLedger, TrackedVec};
 use crate::ops::compare::same_value_raw;
-use crate::string::{Chunk, StringChunks, flat_chunk};
+use crate::string::{Chunk, POLL_UNITS, StringChunks, flat_chunk};
 use crate::value::{ModId, ObjId, Value, ValueKind};
 
 payloads!(
@@ -320,8 +320,13 @@ impl OrderedCollection {
             ValueKind::Float64(n) => mix64(self.seed ^ if n == 0.0 { 0 } else { n.to_bits() }),
             ValueKind::String(id) => {
                 let string = heap.string(id);
-                heap.note_reads(string.len() as usize);
                 let state = self.seed ^ 0x9e37_79b9_7f4a_7c15 ^ u64::from(string.len());
+                // A long string's content hash is kept once computed, so
+                // looking it up again costs nothing more.
+                if string.len() as usize > POLL_UNITS {
+                    return mix64(state ^ heap.long_string_hash(id));
+                }
+                heap.note_reads(string.len() as usize);
                 let mut hash = UnitHash::new(state);
                 let mut add = |chunk| match chunk {
                     Chunk::Latin1(bytes) => hash.run(bytes, u64::from),

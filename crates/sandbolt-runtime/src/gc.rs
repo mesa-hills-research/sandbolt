@@ -407,6 +407,7 @@ impl Runtime {
         // The module cache keeps records for a live realm but doesn't root the realm itself.
         self.modules.retain(|id| heap.modules.is_marked(*id));
         heap.atoms.prune(&heap.strings);
+        heap.long_hashes.get_mut().prune(&heap.strings);
         heap.symbol_registry.prune(&heap.symbols);
         heap.prune_empty_shapes();
         for object in heap.objects.linked(finalizers) {

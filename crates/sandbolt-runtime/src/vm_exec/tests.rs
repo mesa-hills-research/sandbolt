@@ -4097,6 +4097,45 @@ fn strings_read_as_numbers_by_their_trimmed_text() {
     );
 }
 
+/// A long string's content hash is kept once computed, so repeated lookups
+/// of the same string in Maps, Sets and objects read its units once, and
+/// a copy of it with the same units finds the same entries. The collector
+/// keeps the hashes of live strings.
+#[test]
+fn long_string_hashes_are_computed_once() {
+    use crate::heap::LONG_HASH_UNITS;
+
+    let units = 1 << 20;
+    let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+    let opts = EvalOptions::default();
+    engine
+        .eval(
+            &format!(
+                "var key = 'k'.repeat({units}), copy = 'k' + key.slice(1);
+                 var set = new Set([key]), map = new Map([[key, 1]]), o = {{ [key]: 2 }};
+                 var has = Set.prototype.has;"
+            ),
+            opts.clone(),
+        )
+        .unwrap();
+    LONG_HASH_UNITS.with(|hashed| hashed.set(0));
+    let script = "var found = 0;
+        for (let i = 0; i < 100; i++) {
+            found += set.has(key) + has.call(set, key) + map.get(key) + (o[key] === 2) + (key in o);
+        }
+        found";
+    assert_eq!(engine.eval_to_string(script, opts.clone()).unwrap(), "500");
+    assert_eq!(LONG_HASH_UNITS.with(std::cell::Cell::get), 0);
+    engine.collect_garbage();
+    let script = "[set.has(copy), map.get(copy), o[copy], set.has(key)].join()";
+    assert_eq!(
+        engine.eval_to_string(script, opts).unwrap(),
+        "true,1,2,true"
+    );
+    // The copy is hashed once, and the key not again.
+    assert_eq!(LONG_HASH_UNITS.with(std::cell::Cell::get), units);
+}
+
 /// A long property key is hashed with a poll for a stop every 64 K units,
 /// and finds the same property whether it is flat or a rope.
 #[test]
@@ -4129,7 +4168,7 @@ fn long_property_keys_poll_as_they_are_hashed() {
         "1,true"
     );
     assert!(
-        polls.get() >= 3 * units / crate::string::POLL_UNITS,
+        polls.get() >= 2 * units / crate::string::POLL_UNITS,
         "{} polls",
         polls.get()
     );

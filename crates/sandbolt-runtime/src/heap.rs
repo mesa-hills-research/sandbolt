@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::ops::Deref;
@@ -265,6 +265,8 @@ pub struct Heap {
     /// Code units that comparisons and hashes read since the last tick
     /// toward a poll for a stop, which counts them as work.
     read_units: Cell<usize>,
+    /// The content hashes of long strings, once computed.
+    pub(crate) long_hashes: RefCell<LongHashes>,
     /// The host's state, set through `JsEngine::set_state`.
     pub(crate) state: crate::host::EngineState,
 }
@@ -327,6 +329,7 @@ impl Heap {
             rope_joins: [None; 2],
             building_shapes: false,
             read_units: Cell::new(0),
+            long_hashes: RefCell::default(),
             state: Default::default(),
         };
         for symbol in WellKnown::ALL {
@@ -472,6 +475,29 @@ impl Heap {
     pub fn realm(&self, id: RealmId) -> &Realm {
         self.realms.get(id).expect("missing realm")
     }
+    /// The atom table's content hash of string `id`, which is longer than
+    /// [`crate::string::POLL_UNITS`] units. Once computed it is kept, so
+    /// every later hash of the same string is a lookup. Computing it here
+    /// reads the string with no poll, so code that can poll computes it first
+    /// with `ExecCtx::long_string_hash`.
+    pub(crate) fn long_string_hash(&self, id: StrId) -> u64 {
+        if let Some(hash) = self.long_hashes.borrow().get(id) {
+            return hash;
+        }
+        self.note_reads(self.string(id).len() as usize);
+        #[cfg(test)]
+        LONG_HASH_UNITS.with(|units| units.set(units.get() + self.string(id).len() as usize));
+        let hash = self.atoms.string_hash(&self.strings, id);
+        self.remember_long_hash(id, hash);
+        hash
+    }
+
+    /// Keeps `hash` as long string `id`'s content hash. Where the heap has
+    /// no room for it, it is computed again next time.
+    pub(crate) fn remember_long_hash(&self, id: StrId, hash: u64) {
+        let _ = self.long_hashes.borrow_mut().insert(&self.ledger, id, hash);
+    }
+
     /// Counts `units` that a comparison or a hash read toward the next poll
     /// for a stop.
     pub(crate) fn note_reads(&self, units: usize) {
@@ -617,6 +643,64 @@ impl Heap {
             KeyKind::String(atom) => self.atoms.dynamic_string(atom).map(Value::string),
             KeyKind::Symbol(token) => self.symbol_registry.lookup_token(token).map(Value::symbol),
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The units of long strings this thread hashed for [`LongHashes`].
+    pub(crate) static LONG_HASH_UNITS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The content hashes of strings longer than [`crate::string::POLL_UNITS`]
+/// units, kept by string id once computed. The collector drops the entries
+/// of the strings that died.
+#[derive(Debug, Default)]
+pub(crate) struct LongHashes {
+    entries: TrackedVec<(StrId, u64)>,
+    index: HashIndex,
+}
+
+impl LongHashes {
+    fn key(id: StrId) -> u64 {
+        let bits = (u64::from(id.index()) << 16) | u64::from(id.generation());
+        let bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bits ^ (bits >> 31)
+    }
+
+    pub(crate) fn get(&self, id: StrId) -> Option<u64> {
+        self.index
+            .find(Self::key(id), |row| self.entries[row].0 == id)
+            .map(|row| self.entries[row].1)
+    }
+
+    fn insert(&mut self, ledger: &HeapLedger, id: StrId, hash: u64) -> AllocResult<()> {
+        self.entries.try_reserve(ledger, 1)?;
+        self.index.reserve(ledger)?;
+        let row = self.entries.len();
+        self.entries.push_reserved((id, hash));
+        self.index.insert(Self::key(id), row);
+        Ok(())
+    }
+
+    /// Drops the entries of the strings the collector didn't mark.
+    pub(crate) fn prune(&mut self, strings: &Arena<JsString>) {
+        let mut to = 0;
+        for from in 0..self.entries.len() {
+            let entry = self.entries[from];
+            let key = Self::key(entry.0);
+            if strings.is_marked(entry.0) {
+                if from != to {
+                    self.index.relocate(key, from, to);
+                    self.entries[to] = entry;
+                }
+                to += 1;
+            } else {
+                self.index.remove(key, |row| row == from);
+            }
+        }
+        self.entries.truncate(to);
     }
 }
 
