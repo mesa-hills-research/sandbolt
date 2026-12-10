@@ -1,8 +1,8 @@
-use sandbolt_runtime::embed::{Engine, EngineError, EvalOptions};
+use sandbolt_runtime::embed::{Engine, EngineError};
 
 fn eval_error(source: &str) -> String {
     let mut engine = Engine::new().expect("engine");
-    match engine.eval(source, EvalOptions::default()) {
+    match engine.run(source) {
         Err(EngineError::Thrown(exception)) => exception.to_string(),
         Ok(value) => panic!("expected error for `{source}`, got value `{value:?}`"),
         Err(other) => panic!("expected thrown error for `{source}`, got `{other:?}`"),
@@ -63,12 +63,8 @@ fn undeclared_and_tdz_bindings_name_the_identifier() {
 #[test]
 fn global_redeclaration_and_constant_writes_name_the_binding() {
     let mut engine = Engine::new().expect("engine");
-    engine
-        .eval("let taken = 1;", EvalOptions::default())
-        .expect("initial script");
-    let err = engine
-        .eval("let taken = 2;", EvalOptions::default())
-        .unwrap_err();
+    engine.run("let taken = 1;").expect("initial script");
+    let err = engine.run("let taken = 2;").unwrap_err();
     match err {
         EngineError::Thrown(exception) => {
             assert_eq!(
@@ -339,39 +335,39 @@ fn syntax_and_validation_errors_name_the_offending_token_or_binding() {
 #[test]
 fn a_stack_overflow_is_a_limit_unless_the_script_catches_it() {
     let mut engine = Engine::new().expect("engine");
-    let options = EvalOptions::default;
-    let error = engine.eval("function f() {\n  f();\n}\nf();", options());
+    let error = engine.run("function f() {\n  f();\n}\nf();");
     let Err(EngineError::StackOverflow { frames }) = error else {
         panic!("{error:?}");
     };
     // Error.stackTraceLimit keeps ten frames, innermost first.
     assert_eq!(frames.len(), 10);
     assert_eq!((frames[0].function.as_str(), frames[0].line), ("f", 2));
-    // A limit of 0 keeps none, for an overflow and for an error alike.
-    let error = engine.eval(
-        "Error.stackTraceLimit = 0; function h() { h(); } h();",
-        options(),
+    // The engine, not the script, decides how many frames the limit keeps,
+    // while an error keeps what Error.stackTraceLimit says.
+    let error = engine.run("Error.stackTraceLimit = 0; function h() { h(); } h();");
+    assert!(
+        matches!(error, Err(EngineError::StackOverflow { ref frames }) if frames.len() == 10),
+        "{error:?}"
     );
-    assert_eq!(
-        error,
-        Err(EngineError::StackOverflow { frames: Vec::new() })
+    // A script that catches the overflow still sees the stack it asked for,
+    // with no frames.
+    let stack = engine.eval_to_string(
+        "function k() { k(); } try { k(); } catch (e) { e.stack.includes(' at ') }",
     );
-    let error = engine.eval("throw new Error('x')", options());
+    assert_eq!(stack, Ok("false".into()));
+    let error = engine.run("throw new Error('x')");
     assert!(
         matches!(error, Err(EngineError::Thrown(ref exception)) if exception.frames.is_empty()),
         "{error:?}"
     );
     // A thrown value that isn't an error still names where it was thrown.
-    let error = engine.eval("Error.stackTraceLimit = 10;\nthrow 1;", options());
+    let error = engine.run("Error.stackTraceLimit = 10;\nthrow 1;");
     assert!(
         matches!(error, Err(EngineError::Thrown(ref exception)) if exception.frames.first().is_some_and(|frame| frame.line == 2)),
         "{error:?}"
     );
     assert_eq!(
-        engine.eval_to_string(
-            "function g() { g(); } try { g(); } catch (e) { String(e) }",
-            options()
-        ),
+        engine.eval_to_string("function g() { g(); } try { g(); } catch (e) { String(e) }"),
         Ok("RangeError: Maximum call stack size exceeded".into())
     );
     assert_eq!(

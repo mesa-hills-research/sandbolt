@@ -356,7 +356,7 @@ fn interpret(
                     actual == nanos
                         || match_minutes
                             && !has_seconds
-                            && Mode::HalfExpand.round(actual, MINUTE) == nanos
+                            && Mode::HalfExpand.round(actual, MINUTE) == Some(nanos)
                 },
                 &mut || zone::poll(ctx),
             );
@@ -713,10 +713,13 @@ fn round_zoned<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) 
         let (start, end) = base.day_bounds(ctx)?;
         // A backward shift across midnight can put the instant after the next day's first start.
         let progress = base.ns.min(end - 1) - start;
-        start + mode.round(progress, end - start)
+        let rounded = mode.round(progress, end - start);
+        start + rounded.ok_or_else(|| range(ctx))?
     } else {
         let local = base.local();
-        let rounded = mode.round(i128::from(local.time.0), unit.nanos().unwrap() * inc);
+        let rounded = mode
+            .round(i128::from(local.time.0), unit.nanos().unwrap() * inc)
+            .ok_or_else(|| range(ctx))?;
         let wall = DateTime::from_nanos(i128::from(local.date.days()) * DAY + rounded).unwrap();
         let given = Some(Offset::Numeric {
             nanos: base.zone.offset(base.ns) as i64,
@@ -757,12 +760,16 @@ fn to_string<'s, const OPTIONS: bool>(
         return Err(range(ctx));
     }
     let precision = Precision::from_options(smallest, digits);
-    let ns = epoch::round_as_positive(mode, base.ns, precision.increment());
+    let ns =
+        epoch::round_as_positive(mode, base.ns, precision.increment()).ok_or_else(|| range(ctx))?;
     let zone_offset = base.zone.offset(ns);
     let mut text = Text::new();
     format_date_time(&mut text, ns + zone_offset, precision);
     if offset {
-        write_offset(&mut text, Mode::HalfExpand.round(zone_offset, MINUTE)).unwrap();
+        let offset = Mode::HalfExpand
+            .round(zone_offset, MINUTE)
+            .ok_or_else(|| range(ctx))?;
+        write_offset(&mut text, offset).unwrap();
     }
     if let Some(flag) = zone {
         text.push(format_args!("[{flag}{}]", base.zone.id().as_str()));
@@ -839,7 +846,9 @@ pub(super) fn difference_relative(
     mode: Mode,
 ) -> JsResult<Duration> {
     if largest >= Unit::Hour {
-        let diff = mode.round(to - from.ns, smallest.nanos().unwrap() * inc);
+        let diff = mode
+            .round(to - from.ns, smallest.nanos().unwrap() * inc)
+            .ok_or_else(|| range(ctx))?;
         return Ok(Duration::from_time(diff, largest));
     }
     let weeks = largest == Unit::Week || smallest == Unit::Week;
@@ -853,7 +862,8 @@ pub(super) fn difference_relative(
         if let Some(farther) = farther {
             let width = (farther - nearer).abs();
             let index = fields.0[smallest as usize] / inc;
-            if mode.round(index * width + to - nearer, width) / width != index {
+            let rounded = mode.round(index * width + to - nearer, width);
+            if rounded.ok_or_else(|| range(ctx))? / width != index {
                 if largest != smallest {
                     return Ok(unrounded(ctx, from, farther, largest, weeks)?.0);
                 }
@@ -868,10 +878,11 @@ pub(super) fn difference_relative(
     next_fields.0[3] += sign;
     let next = from.add(ctx, next_fields, true)?;
     let quantum = smallest.nanos().unwrap() * inc;
-    let rounded = mode.round(to - anchor, quantum);
+    let rounded = mode.round(to - anchor, quantum).ok_or_else(|| range(ctx))?;
     let beyond = rounded - (next - anchor);
     if beyond.signum() != -sign {
-        let end = epoch::check(ctx, next + mode.round(beyond, quantum))?;
+        let beyond = mode.round(beyond, quantum).ok_or_else(|| range(ctx))?;
+        let end = epoch::check(ctx, next + beyond)?;
         return Ok(unrounded(ctx, from, end, largest, weeks)?.0);
     }
     fields.0[4..].copy_from_slice(&Duration::from_time(rounded, Unit::Hour).0[4..]);
@@ -923,7 +934,7 @@ pub(super) fn total_relative(
     unit: Unit,
 ) -> JsResult<f64> {
     if unit >= Unit::Hour {
-        return Ok(duration::ratio(to - from.ns, unit.nanos().unwrap()));
+        return duration::ratio(to - from.ns, unit.nanos().unwrap()).ok_or_else(|| range(ctx));
     }
     let (fields, _) = unrounded(ctx, from, to, unit, unit == Unit::Week)?;
     let (low, nearer, farther) = rounding_window(ctx, from, to, fields, unit, 1)?;
@@ -932,7 +943,7 @@ pub(super) fn total_relative(
         return Ok(index as f64);
     };
     let width = (farther - nearer).abs();
-    Ok(duration::ratio(index * width + to - nearer, width))
+    duration::ratio(index * width + to - nearer, width).ok_or_else(|| range(ctx))
 }
 
 fn rounding_window(
@@ -950,5 +961,16 @@ fn rounding_window(
     let mut farther = fields;
     farther.0[smallest as usize] += direction * inc;
     let farther = from.add(ctx, farther, true)?;
-    Ok((fields, nearer, (to != nearer).then_some(farther)))
+    if to == nearer {
+        return Ok((fields, nearer, None));
+    }
+    // Going back from just after a skipped calendar day, the far end falls in the skipped day and
+    // resolves forward onto the near end. The specification asserts the two ends differ, and
+    // tc39/proposal-temporal#3310 is open on what to return instead, so an empty window throws.
+    if farther == nearer {
+        return Err(
+            ctx.throw_range_error("Can't round across a calendar day the time zone skipped")
+        );
+    }
+    Ok((fields, nearer, Some(farther)))
 }

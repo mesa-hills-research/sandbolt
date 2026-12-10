@@ -343,10 +343,10 @@ fn a_stop_request_ends_a_construction_loop() {
         }
         false
     })));
-    assert_eq!(
+    assert!(matches!(
         engine.eval("spin();", EvalOptions::default()),
-        Err(EngineError::Interrupted)
-    );
+        Err(EngineError::Interrupted { .. })
+    ));
     engine.clear_interrupt();
     engine.set_interrupt_handler(None);
     let made: u32 = engine

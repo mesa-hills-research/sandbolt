@@ -389,13 +389,11 @@ fn round_duration<'s>(
             let end = destination(ctx, start, duration)?;
             date_difference(ctx, start, end, largest, smallest, inc, mode)?
         }
-        None if duration.largest() >= Unit::Day && largest >= Unit::Day => Duration::from_time(
-            mode.round(
-                duration.fixed_nanos(Unit::Day),
-                smallest.nanos().unwrap() * inc,
-            ),
-            largest,
-        ),
+        None if duration.largest() >= Unit::Day && largest >= Unit::Day => {
+            let quantum = smallest.nanos().unwrap() * inc;
+            let rounded = mode.round(duration.fixed_nanos(Unit::Day), quantum);
+            Duration::from_time(rounded.ok_or_else(|| range(ctx))?, largest)
+        }
         None => return Err(ctx.throw_range_error("Calendar units need relativeTo")),
     };
     make_duration(ctx, None, result)
@@ -442,13 +440,18 @@ fn total<'s>(ctx: &mut ExecCtx<'_, 's>, this: Handle<'s>, args: Args<'s>) -> JsR
             .ok_or_else(|| ctx.throw_range_error("Calendar units need relativeTo"))?;
         (duration.fixed_nanos(Unit::Day), scale)
     };
-    Ok(Value::number(ratio(numerator, denominator)))
+    let total = ratio(numerator, denominator).ok_or_else(|| range(ctx))?;
+    Ok(Value::number(total))
 }
 
-// Scale to a 53-bit significand and round the integer ratio once.
-pub(super) fn ratio(num: i128, den: i128) -> f64 {
+// Scale to a 53-bit significand and round the integer ratio once. None when the denominator
+// isn't positive, such as the length of a window whose ends meet.
+pub(super) fn ratio(num: i128, den: i128) -> Option<f64> {
+    if den <= 0 {
+        return None;
+    }
     if num == 0 {
-        return 0.0;
+        return Some(0.0);
     }
     let n = num.abs();
     let mut exponent = den.leading_zeros() as i32 - n.leading_zeros() as i32;
@@ -468,7 +471,7 @@ pub(super) fn ratio(num: i128, den: i128) -> f64 {
     let q = n / d;
     let rem = n % d;
     let extra = rem > d - rem || rem == d - rem && q % 2 != 0;
-    ((q + i128::from(extra)) as f64) * 2_f64.powi(-shift) * (num.signum() as f64)
+    Some(((q + i128::from(extra)) as f64) * 2_f64.powi(-shift) * (num.signum() as f64))
 }
 
 #[cfg(feature = "intl-number")]
@@ -497,7 +500,9 @@ fn to_string<'s, const OPTIONS: bool>(
     let precision = Precision::from_options(smallest, digits);
     let increment = precision.increment();
     let duration = if increment > 1 {
-        let rounded = mode.round(duration.fixed_nanos(Unit::Day), increment);
+        let rounded = mode
+            .round(duration.fixed_nanos(Unit::Day), increment)
+            .ok_or_else(|| range(ctx))?;
         if rounded.abs() >= LIMIT {
             return Err(range(ctx));
         }
@@ -696,11 +701,10 @@ pub(super) fn date_difference(
     mode: Mode,
 ) -> JsResult<Duration> {
     if largest >= Unit::Day {
+        let quantum = smallest.nanos().unwrap() * increment;
+        let rounded = mode.round(end.nanos() - start.nanos(), quantum);
         return Ok(Duration::from_time(
-            mode.round(
-                end.nanos() - start.nanos(),
-                smallest.nanos().unwrap() * increment,
-            ),
+            rounded.ok_or_else(|| range(ctx))?,
             largest,
         ));
     }
@@ -718,7 +722,7 @@ pub(super) fn date_difference(
             let width = (farther - nearer).abs();
             let index = low.0[smallest as usize] / increment;
             let scaled = index * width + end.nanos() - nearer;
-            let rounded_index = mode.round(scaled, width) / width;
+            let rounded_index = mode.round(scaled, width).ok_or_else(|| range(ctx))? / width;
             if rounded_index != index {
                 if smallest != largest {
                     let target = DateTime::from_nanos(farther).ok_or_else(|| range(ctx))?;
@@ -736,10 +740,12 @@ pub(super) fn date_difference(
     }
     let mut raw = difference_unrounded(start, end, largest, largest == Unit::Week);
     let anchor = anchor(start, raw).ok_or_else(|| range(ctx))?;
-    let rounded = mode.round(
-        end.nanos() - anchor.nanos(),
-        smallest.nanos().unwrap() * increment,
-    );
+    let rounded = mode
+        .round(
+            end.nanos() - anchor.nanos(),
+            smallest.nanos().unwrap() * increment,
+        )
+        .ok_or_else(|| range(ctx))?;
     let fixed = Duration::from_time(rounded, Unit::Hour);
     if rounded.abs() >= DAY {
         let target = DateTime::from_nanos(anchor.nanos() + rounded).ok_or_else(|| range(ctx))?;
@@ -784,8 +790,16 @@ mod tests {
     fn a_ratio_rounds_even_at_a_tie() {
         let round_down = ratio((1_i128 << 54) + 2, 2);
         let round_up = ratio((1_i128 << 54) + 6, 2);
-        assert_eq!(round_down, (1_u64 << 53) as f64);
-        assert_eq!(round_up, ((1_u64 << 53) + 4) as f64);
-        assert_eq!(ratio(-1, 3), -1.0 / 3.0);
+        assert_eq!(round_down, Some((1_u64 << 53) as f64));
+        assert_eq!(round_up, Some(((1_u64 << 53) + 4) as f64));
+        assert_eq!(ratio(-1, 3), Some(-1.0 / 3.0));
+    }
+
+    #[test]
+    fn a_ratio_over_an_empty_or_negative_denominator_is_none() {
+        assert_eq!(ratio(5, 0), None);
+        assert_eq!(ratio(0, 0), None);
+        assert_eq!(ratio(-5, 0), None);
+        assert_eq!(ratio(5, -3), None);
     }
 }
