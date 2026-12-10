@@ -78,7 +78,7 @@ use crate::builtins::alloc_fn_name;
 use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
 use crate::gc::{Trace, Tracer};
 use crate::heap::HeapId;
-use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox};
+use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::{JsObject, ObjectData, ObjectFlags, ObjectKind, PropSlots};
 use crate::ops::property::{PropertyDescriptor, define_own_property, get_property};
 use crate::root::{Args, ExecCtx, Handle, RootScope};
@@ -107,7 +107,7 @@ pub(crate) fn install_bridge(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         let Some(callback) = ctx.runtime.adapters.bridge.as_mut() else {
             return Err(ctx.throw_type_error("host callback is not installed"));
         };
-        let answer = callback(&text.text);
+        let answer = callback(text.text());
         drop(text);
         // Poll before using the answer rather than waiting for a VM tick.
         ctx.check_interrupt()?;
@@ -131,7 +131,7 @@ pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
         }
         let result = ctx.root(Value::UNDEFINED)?;
         if let Some(callback) = ctx.runtime.adapters.print.as_mut() {
-            callback(&line.text);
+            callback(line.text());
         }
         Ok(result)
     })?;
@@ -139,57 +139,24 @@ pub(crate) fn install_print(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
 }
 
 /// Text for a host callback, charged to the heap while it lives. It grows
-/// by half its size again at least, so many short pieces copy it a few
-/// times only.
+/// as a heap buffer does, so many short pieces copy it a few times only.
 #[derive(Default)]
-struct ChargedText {
-    text: String,
-    charge: Option<HeapCharge>,
-}
+struct ChargedText(TrackedVec<u8>);
 
 impl ChargedText {
     /// Appends string `id` as UTF-8, with U+FFFD for each lone surrogate.
     fn push(&mut self, ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<()> {
         let bytes = ctx.utf8_len_bound(id)?;
-        self.reserve(ctx, bytes)?;
-        ctx.push_utf8_lossy(id, &mut self.text)
+        ctx.allocate(|runtime| self.0.try_reserve(&runtime.heap.ledger, bytes))?;
+        ctx.push_utf8_lossy(id, &mut self.0)
     }
 
     fn push_space(&mut self, ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
-        self.reserve(ctx, 1)?;
-        self.text.push(' ');
-        Ok(())
+        ctx.allocate(|runtime| self.0.push(&runtime.heap.ledger, b' '))
     }
 
-    fn reserve(&mut self, ctx: &mut ExecCtx<'_, '_>, additional: usize) -> JsResult<()> {
-        let capacity = self.text.capacity();
-        if capacity - self.text.len() >= additional {
-            return Ok(());
-        }
-        let Some(required) = self.text.len().checked_add(additional) else {
-            return Err(ctx.throw_oom());
-        };
-        let grown = required.max(capacity.saturating_add(capacity / 2));
-        let charge = match ctx
-            .runtime
-            .allocate(|runtime| HeapCharge::new(&runtime.heap.ledger, grown - capacity))
-        {
-            Err(AllocError::Limit) if grown > required => ctx.charge_bytes(required - capacity)?,
-            result => result.map_err(|error| ctx.throw_alloc_error(error))?,
-        };
-        let target = capacity + charge.bytes();
-        if self
-            .text
-            .try_reserve_exact(target - self.text.len())
-            .is_err()
-        {
-            return Err(ctx.throw_oom());
-        }
-        match &mut self.charge {
-            Some(held) => held.merge(charge),
-            None => self.charge = Some(charge),
-        }
-        Ok(())
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("text written as UTF-8")
     }
 }
 

@@ -3029,6 +3029,44 @@ fn print_and_the_host_bridge_charge_their_text() {
     );
 }
 
+/// Near the heap cap, print's text grows as a heap buffer does, doubling
+/// and then taking the room left beside it, and fails at once when even
+/// that is too little. It never grows by one argument at a time, which
+/// would copy the text and collect for each one.
+#[cfg(not(feature = "gc_stress"))]
+#[test]
+fn print_text_grows_as_heap_buffers_do_near_the_cap() {
+    use crate::ledger::{HeapCharge, HeapLedger};
+
+    let limits = EngineLimits {
+        heap_bytes: 16 << 20,
+        ..EngineLimits::default()
+    };
+    let ledger = HeapLedger::new(limits.heap_bytes, 0).unwrap();
+    let mut engine = JsEngine::new_with_ledger(limits, ledger.clone()).unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let copy = lines.clone();
+    engine.set_print_callback(Box::new(move |s| copy.lock().unwrap().push(s.len())));
+    let opts = EvalOptions::default();
+    engine
+        .eval("var pieces = new Array(1000).fill('a'.repeat(299));", opts.clone())
+        .unwrap();
+    // The line takes 299,999 bytes, and a buffer grown past 262,144 bytes
+    // needs room for both buffers while it copies.
+    for (room, fits) in [(700_000, true), (400_000, false)] {
+        engine.collect_garbage();
+        let filler =
+            HeapCharge::new(&ledger, ledger.limit_bytes() - ledger.used_bytes() - room).unwrap();
+        let before = engine.runtime().heap().collection_count();
+        let result = engine.eval("print.apply(null, pieces)", opts.clone());
+        let collections = engine.runtime().heap().collection_count() - before;
+        assert_eq!(result.is_ok(), fits, "{room}: {result:?}");
+        assert!(collections <= 2, "{room}: {collections} collections");
+        drop(filler);
+    }
+    assert_eq!(&*lines.lock().unwrap(), &[299_999]);
+}
+
 /// print turns lone surrogates into U+FFFD and joins pairs, also where a
 /// pair spans two pieces of a rope.
 #[test]
