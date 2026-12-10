@@ -372,6 +372,13 @@ impl Module {
     /// interrupt can stop it, and a host that compiles untrusted source
     /// bounds its size and sets that budget.
     ///
+    /// Without an engine, no [`EngineBuilder`](super::EngineBuilder) setting
+    /// applies either. Parsing and compiling take the default native stack
+    /// budget on the calling thread, 768 KiB, or 576 KiB on wasm with debug
+    /// assertions on. A host on a smaller stack compiles on a thread with
+    /// room for that, or runs the source through an engine built with
+    /// [`native_stack_limit`](super::EngineBuilder::native_stack_limit).
+    ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Module, Source};
     ///
