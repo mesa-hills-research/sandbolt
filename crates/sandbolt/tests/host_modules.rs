@@ -57,7 +57,8 @@ fn engines_on_two_threads_share_a_loader() {
         .map(|_| {
             let loader = loader.clone();
             thread::spawn(move || {
-                let mut engine = Engine::builder().module_loader(loader).build().unwrap();
+                let mut engine = Engine::new().unwrap();
+                engine.set_module_loader(loader);
                 run(&mut engine)
             })
         })

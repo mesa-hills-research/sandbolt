@@ -180,6 +180,13 @@ impl Engine {
         self.0.set_print_callback(callback);
     }
 
+    /// Replaces the loader that [`EngineBuilder::module_loader`] set. The
+    /// modules the engine already holds stay as they are, and only names it
+    /// doesn't hold yet go to the new loader.
+    pub fn set_module_loader(&mut self, loader: impl ModuleLoader) {
+        self.0.set_module_loader(Arc::new(loader));
+    }
+
     /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
     /// wasm32-unknown-unknown without threads nothing could wake it, so it
     /// stays off there.

@@ -157,3 +157,37 @@ fn a_closure_is_a_loader_with_the_default_names() {
     };
     assert_eq!(exception.to_string(), "ReferenceError: no module ./shop");
 }
+
+#[test]
+fn a_new_loader_supplies_only_names_the_engine_doesnt_hold() {
+    let mut engine = Engine::builder()
+        .module_loader(|name: &str| match name {
+            "first" | "both" => Ok(ModuleSource::js(format!(
+                "export default '{name} from the old loader'"
+            ))),
+            other => Err(format!("no module {other}")),
+        })
+        .build()
+        .unwrap();
+    let first = engine.eval_module_with(
+        "one.js",
+        "import a from 'first'; export { a };",
+        |scope, exports| scope.get::<String>(exports, "a"),
+    );
+    assert_eq!(first.unwrap(), "first from the old loader");
+
+    engine.set_module_loader(|name: &str| match name {
+        "second" | "both" | "first" => Ok(ModuleSource::js(format!(
+            "export default '{name} from the new loader'"
+        ))),
+        other => Err(format!("no module {other}")),
+    });
+    let source = "import a from 'first'; import b from 'second'; import c from 'both'; export const out = [a, b, c].join();";
+    let out = engine.eval_module_with("two.js", source, |scope, exports| {
+        scope.get::<String>(exports, "out")
+    });
+    assert_eq!(
+        out.unwrap(),
+        "first from the old loader,second from the new loader,both from the new loader"
+    );
+}
