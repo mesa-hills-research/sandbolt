@@ -35,6 +35,7 @@ pub(crate) use promise::{
     Settlements, SharedSettlements, apply_settlements, has_pending, take_settlements, wake,
 };
 pub use property::{IntoKey, PropertyDescriptor};
+pub(crate) use scope::load_persistent;
 pub use scope::{HeapCharge, HeapChargeError, JsError, JsResult, Kept, Scope};
 pub use script::{Code, Script, Source};
 pub use value::{FromJs, IntoJs, ValueType};

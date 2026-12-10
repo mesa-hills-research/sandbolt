@@ -1,16 +1,18 @@
 //! Arrays, `ArrayBuffer` contents and typed arrays.
 
+use crate::atom::PropKey;
 use crate::builtins::family::{self, Intrinsic};
 use crate::ledger::{TrackedBox, TrackedVec};
 use crate::object::{ArrayBufferData, ObjectData, ObjectFlags, ObjectKind};
-use crate::ops::convert;
+use crate::ops::{call, convert};
 use crate::payloads::TypedArrayKind as Kind;
-use crate::root::Handle;
-use crate::value::{ObjId, Value};
+use crate::root::{ExecCtx, Handle};
+use crate::value::{Abrupt, JsResult as RawResult, ObjId, Value};
 
-use super::property::PropertyDescriptor;
-use super::value::{FromJs, IntoJs};
-use super::{JsError, JsResult, Scope};
+use super::property::{PropertyDescriptor, define_property, get_value};
+use super::scope::{range_error, type_error};
+use super::value::{FromJs, IntoJs, expected};
+use super::{JsResult, Scope};
 
 /// The largest `ArrayBuffer` the engine makes, as for `new ArrayBuffer(n)`.
 const MAX_BUFFER_LEN: usize = i32::MAX as usize;
@@ -188,7 +190,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(length, Ok(3));
     /// ```
     pub fn new_array(&mut self) -> JsResult<Handle<'s>> {
-        self.0.new_array().map_err(JsError)
+        self.engine(|ctx| ctx.new_array())
     }
 
     /// Makes an array of the given values.
@@ -206,12 +208,13 @@ impl<'s> Scope<'s> {
     /// assert_eq!(same.unwrap(), "2");
     /// ```
     pub fn new_array_from(&mut self, values: &[Handle<'s>]) -> JsResult<Handle<'s>> {
-        let array = self.new_array()?;
-        for (index, &value) in values.iter().enumerate() {
-            let index = array_index(self, index)?;
-            self.define_property(array, index, element_descriptor(value))?;
-        }
-        Ok(array)
+        self.engine(|ctx| {
+            let array = ctx.new_array()?;
+            for (index, &value) in values.iter().enumerate() {
+                define_element(ctx, array, index, value)?;
+            }
+            Ok(array)
+        })
     }
 
     /// Whether `value` is an array, as `Array.isArray` tests, looking through
@@ -232,19 +235,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(found, Ok(vec![true, true, false]));
     /// ```
     pub fn is_array(&mut self, value: Handle<'s>) -> JsResult<bool> {
-        let Some(mut id) = self.0.get(value).as_object() else {
-            return Ok(false);
-        };
-        loop {
-            match &self.0.heap().object(id).data {
-                ObjectData::Array(_) => return Ok(true),
-                ObjectData::Proxy(proxy) => match proxy.target {
-                    Some(target) => id = target,
-                    None => return Err(self.throw_type_error("Proxy is revoked")),
-                },
-                _ => return Ok(false),
-            }
-        }
+        self.engine(|ctx| is_array(ctx, value))
     }
 
     /// Makes an `ArrayBuffer` holding a copy of `bytes`. The copy counts
@@ -263,41 +254,11 @@ impl<'s> Scope<'s> {
     /// assert_eq!(sum.unwrap(), "6");
     /// ```
     pub fn new_array_buffer(&mut self, bytes: &[u8]) -> JsResult<Handle<'s>> {
-        self.make_array_buffer(bytes.len(), |data| data.extend_from_slice_reserved(bytes))
-    }
-
-    /// Makes an `ArrayBuffer` of `len` bytes, which `fill` appends to the
-    /// reserved buffer. The heap charges the bytes before they're made, and
-    /// `fill` runs again if a collection retries the allocation.
-    fn make_array_buffer(
-        &mut self,
-        len: usize,
-        fill: impl Fn(&mut TrackedVec<u8>),
-    ) -> JsResult<Handle<'s>> {
-        if len > MAX_BUFFER_LEN {
-            return Err(self.throw_range_error("ArrayBuffer length is too large"));
-        }
-        // An intrinsic stays alive with its realm.
-        let proto = self
-            .0
-            .intrinsic(family::ARRAY_BUFFER_PROTO)
-            .map_err(JsError)?;
-        let buffer = self
-            .0
-            .make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
-                let mut bytes = TrackedVec::new();
-                bytes.try_reserve_exact(ledger, len)?;
-                fill(&mut bytes);
-                debug_assert_eq!(bytes.len(), len);
-                Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
-                    ledger,
-                    ArrayBufferData {
-                        bytes,
-                        ..Default::default()
-                    },
-                )?))
-            });
-        buffer.map_err(JsError)
+        self.engine(|ctx| {
+            make_array_buffer(ctx, bytes.len(), |data| {
+                data.extend_from_slice_reserved(bytes)
+            })
+        })
     }
 
     /// Borrows the bytes of an `ArrayBuffer`. A detached buffer has none.
@@ -316,8 +277,8 @@ impl<'s> Scope<'s> {
     /// assert_eq!(copied, Ok(b"hi".to_vec()));
     /// ```
     pub fn array_buffer_bytes(&mut self, buffer: Handle<'s>) -> JsResult<&[u8]> {
-        let id = self.array_buffer(buffer)?;
-        match &self.0.heap().object(id).data {
+        let id = self.engine(|ctx| array_buffer(ctx, buffer))?;
+        match &self.frame().heap().object(id).data {
             ObjectData::ArrayBuffer(data) => Ok(&data.bytes[..]),
             _ => unreachable!("checked ArrayBuffer"),
         }
@@ -354,9 +315,15 @@ impl<'s> Scope<'s> {
     /// assert_eq!(read.unwrap(), "7");
     /// ```
     pub fn array_buffer_bytes_mut(&mut self, buffer: Handle<'s>) -> JsResult<&mut [u8]> {
-        let id = self.array_buffer(buffer)?;
-        self.writable(id)?;
-        let object = self.0.runtime.heap.objects.write(id).expect("live buffer");
+        let id = self.engine(|ctx| {
+            let id = array_buffer(ctx, buffer)?;
+            writable(ctx, id)?;
+            Ok(id)
+        })?;
+        // The gate can't hand back a borrow, so the checked buffer is
+        // borrowed after it.
+        let heap = &mut self.engine_frame().runtime.heap;
+        let object = heap.objects.write(id).expect("live buffer");
         match &mut object.data {
             ObjectData::ArrayBuffer(data) => Ok(&mut data.bytes[..]),
             _ => unreachable!("checked ArrayBuffer"),
@@ -389,23 +356,7 @@ impl<'s> Scope<'s> {
         byte_offset: usize,
         length: Option<usize>,
     ) -> JsResult<Handle<'s>> {
-        // The constructor also takes lengths, iterables and array-likes, so
-        // anything else is refused before it can pick another overload.
-        let id = self.0.get(buffer).as_object();
-        let is_buffer = id.is_some_and(|id| {
-            matches!(
-                self.0.heap().object(id).data,
-                ObjectData::ArrayBuffer(_) | ObjectData::SharedArrayBuffer(_)
-            )
-        });
-        if !is_buffer {
-            return Err(self.expected("an ArrayBuffer or SharedArrayBuffer", buffer));
-        }
-        let constructor = self.0.intrinsic(kind.constructor()).map_err(JsError)?;
-        let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
-        let offset = self.to_js(byte_offset)?;
-        let length = self.to_js(length)?;
-        self.construct(constructor, &[buffer, offset, length])
+        self.engine(|ctx| new_typed_array(ctx, kind, buffer, byte_offset, length))
     }
 
     /// Makes a typed array holding a copy of `elements`, with its own buffer.
@@ -425,27 +376,25 @@ impl<'s> Scope<'s> {
         &mut self,
         elements: &[T],
     ) -> JsResult<Handle<'s>> {
-        // Encoded a block at a time straight into the charged buffer.
-        let buffer = self.make_array_buffer(size_of_val(elements), |data| {
-            let mut block = [0; 256];
-            for chunk in elements.chunks(block.len() / T::SIZE) {
-                let encoded = &mut block[..chunk.len() * T::SIZE];
-                for (&element, out) in chunk.iter().zip(encoded.chunks_exact_mut(T::SIZE)) {
-                    element.write(out, Token(()));
+        self.engine(|ctx| {
+            // Encoded a block at a time straight into the charged buffer.
+            let buffer = make_array_buffer(ctx, size_of_val(elements), |data| {
+                let mut block = [0; 256];
+                for chunk in elements.chunks(block.len() / T::SIZE) {
+                    let encoded = &mut block[..chunk.len() * T::SIZE];
+                    for (&element, out) in chunk.iter().zip(encoded.chunks_exact_mut(T::SIZE)) {
+                        element.write(out, Token(()));
+                    }
+                    data.extend_from_slice_reserved(encoded);
                 }
-                data.extend_from_slice_reserved(encoded);
-            }
-        })?;
-        self.new_typed_array(T::KIND, buffer, 0, None)
+            })?;
+            new_typed_array(ctx, T::KIND, buffer, 0, None)
+        })
     }
 
     /// The element type of a typed array, or `None` for any other value.
     pub fn typed_array_kind(&self, value: Handle<'s>) -> Option<TypedArrayKind> {
-        let id = self.0.get(value).as_object()?;
-        match &self.0.heap().object(id).data {
-            ObjectData::TypedArray(view) => Some(TypedArrayKind::from_internal(view.kind)),
-            _ => None,
-        }
+        typed_array_kind(self.frame(), value)
     }
 
     /// Borrows the bytes a typed array or `DataView` covers, in the engine's
@@ -466,10 +415,8 @@ impl<'s> Scope<'s> {
     /// assert_eq!(bytes, Ok(vec![8, 7]));
     /// ```
     pub fn view_bytes(&mut self, view: Handle<'s>) -> JsResult<&[u8]> {
-        let ViewBytes::Owned(buffer, range) = self.view(view)? else {
-            return Err(self.shared_bytes());
-        };
-        match &self.0.heap().object(buffer).data {
+        let (buffer, range) = self.engine(|ctx| owned_view(ctx, view))?;
+        match &self.frame().heap().object(buffer).data {
             ObjectData::ArrayBuffer(data) => Ok(&data.bytes[range]),
             _ => unreachable!("checked ArrayBuffer"),
         }
@@ -491,17 +438,15 @@ impl<'s> Scope<'s> {
     /// assert_eq!(text.unwrap(), "255,255,255,255");
     /// ```
     pub fn view_bytes_mut(&mut self, view: Handle<'s>) -> JsResult<&mut [u8]> {
-        let ViewBytes::Owned(buffer, range) = self.view(view)? else {
-            return Err(self.shared_bytes());
-        };
-        self.writable(buffer)?;
-        let object = self
-            .0
-            .runtime
-            .heap
-            .objects
-            .write(buffer)
-            .expect("live buffer");
+        let (buffer, range) = self.engine(|ctx| {
+            let (buffer, range) = owned_view(ctx, view)?;
+            writable(ctx, buffer)?;
+            Ok((buffer, range))
+        })?;
+        // The gate can't hand back a borrow, so the checked buffer is
+        // borrowed after it.
+        let heap = &mut self.engine_frame().runtime.heap;
+        let object = heap.objects.write(buffer).expect("live buffer");
         match &mut object.data {
             ObjectData::ArrayBuffer(data) => Ok(&mut data.bytes[range]),
             _ => unreachable!("checked ArrayBuffer"),
@@ -527,103 +472,206 @@ impl<'s> Scope<'s> {
         &mut self,
         array: Handle<'s>,
     ) -> JsResult<Vec<T>> {
-        let kind = self.typed_array_kind(array);
-        let matches = kind == Some(T::KIND)
-            || (kind == Some(TypedArrayKind::Uint8Clamped) && T::KIND == TypedArrayKind::Uint8);
-        if !matches {
-            let wanted = T::KIND.internal().name();
-            let article = if wanted.starts_with("Int") { "an" } else { "a" };
-            return Err(self.throw_type_error(&format!("expected {article} {wanted}")));
-        }
-        let (buffer, range, shared) = match self.view(array)? {
-            ViewBytes::Owned(buffer, range) => (buffer, range, false),
-            ViewBytes::Shared(buffer, range) => (buffer, range, true),
-        };
-        let mut copied = Vec::new();
-        let mut shared_bytes = Vec::new();
-        let reserved = copied.try_reserve_exact(range.len() / T::SIZE).is_ok()
-            && (!shared || shared_bytes.try_reserve_exact(range.len()).is_ok());
-        if !reserved {
-            return Err(JsError(self.0.throw_oom()));
-        }
-        let bytes = match &self.0.heap().object(buffer).data {
-            ObjectData::ArrayBuffer(data) => &data.bytes[range],
-            ObjectData::SharedArrayBuffer(data) => {
-                shared_bytes.resize(range.len(), 0);
-                data.backing.read(range.start, &mut shared_bytes);
-                &shared_bytes[..]
-            }
-            _ => unreachable!("a view of a buffer"),
-        };
-        copied.extend(
-            bytes
-                .chunks_exact(T::SIZE)
-                .map(|bytes| T::read(bytes, Token(()))),
-        );
-        Ok(copied)
+        self.engine(|ctx| typed_array_to_vec(ctx, array))
     }
+}
 
-    /// The `ArrayBuffer` behind `buffer`, or a TypeError.
-    fn array_buffer(&mut self, buffer: Handle<'s>) -> JsResult<ObjId> {
-        let id = self.0.get(buffer).as_object();
-        match id.map(|id| &self.0.heap().object(id).data) {
-            Some(ObjectData::ArrayBuffer(_)) => Ok(id.unwrap()),
-            Some(ObjectData::SharedArrayBuffer(_)) => Err(self.shared_bytes()),
-            _ => Err(self.throw_type_error("expected an ArrayBuffer")),
+/// Whether `value` is an array, as [`Scope::is_array`] tests.
+fn is_array<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> RawResult<bool> {
+    let Some(mut id) = ctx.get(value).as_object() else {
+        return Ok(false);
+    };
+    loop {
+        match &ctx.heap().object(id).data {
+            ObjectData::Array(_) => return Ok(true),
+            ObjectData::Proxy(proxy) => match proxy.target {
+                Some(target) => id = target,
+                None => return Err(type_error(ctx, "Proxy is revoked")),
+            },
+            _ => return Ok(false),
         }
     }
+}
 
-    /// Where a typed array's or `DataView`'s bytes are, or a TypeError.
-    fn view(&mut self, view: Handle<'s>) -> JsResult<ViewBytes> {
-        let id = self.0.get(view).as_object();
-        let heap = self.0.heap();
-        // The buffer, the offset, the fixed length in bytes if any, and the
-        // element size.
-        let (buffer, offset, fixed, size) = match id.map(|id| &heap.object(id).data) {
-            Some(ObjectData::TypedArray(view)) => {
-                let size = view.kind.size();
-                let fixed = view.length.map(|length| length.saturating_mul(size));
-                (view.buffer, view.byte_offset, fixed, size)
-            }
-            Some(ObjectData::DataView(view)) => {
-                (view.buffer, view.byte_offset, view.byte_length, 1)
-            }
-            _ => return Err(self.throw_type_error("expected a typed array or DataView")),
-        };
-        let (available, shared) = match &heap.object(buffer).data {
-            ObjectData::ArrayBuffer(data) if data.detached => (0, false),
-            ObjectData::ArrayBuffer(data) => (data.bytes.len(), false),
-            ObjectData::SharedArrayBuffer(data) => (data.backing.byte_length(), true),
-            _ => unreachable!("a view of a buffer"),
-        };
-        // A fixed view past the end, after a resize, is out of bounds and
-        // covers nothing. A length-tracking one covers whole elements.
-        let range = match (fixed, available.checked_sub(offset)) {
-            (_, None) => 0..0,
-            (Some(bytes), Some(rest)) if bytes > rest => 0..0,
-            (Some(bytes), Some(_)) => offset..offset + bytes,
-            (None, Some(rest)) => offset..offset + rest / size * size,
-        };
-        Ok(if shared {
-            ViewBytes::Shared(buffer, range)
-        } else {
-            ViewBytes::Owned(buffer, range)
-        })
+/// Makes an `ArrayBuffer` of `len` bytes, which `fill` appends to the
+/// reserved buffer. The heap charges the bytes before they're made, and
+/// `fill` runs again if a collection retries the allocation.
+fn make_array_buffer<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    len: usize,
+    fill: impl Fn(&mut TrackedVec<u8>),
+) -> RawResult<Handle<'s>> {
+    if len > MAX_BUFFER_LEN {
+        return Err(range_error(ctx, "ArrayBuffer length is too large"));
     }
+    // An intrinsic stays alive with its realm.
+    let proto = ctx.intrinsic(family::ARRAY_BUFFER_PROTO)?;
+    ctx.make_object(Some(proto), ObjectFlags::EXTENSIBLE, |ledger| {
+        let mut bytes = TrackedVec::new();
+        bytes.try_reserve_exact(ledger, len)?;
+        fill(&mut bytes);
+        debug_assert_eq!(bytes.len(), len);
+        Ok(ObjectKind::ArrayBuffer(TrackedBox::new(
+            ledger,
+            ArrayBufferData {
+                bytes,
+                ..Default::default()
+            },
+        )?))
+    })
+}
 
-    /// A TypeError unless `buffer` can be written.
-    fn writable(&mut self, buffer: ObjId) -> JsResult<()> {
-        match &self.0.heap().object(buffer).data {
-            ObjectData::ArrayBuffer(data) if data.immutable => {
-                Err(self.throw_type_error("ArrayBuffer is immutable"))
-            }
-            _ => Ok(()),
+/// A typed array of `kind` over `buffer`, as [`Scope::new_typed_array`]
+/// makes it.
+fn new_typed_array<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    kind: TypedArrayKind,
+    buffer: Handle<'s>,
+    byte_offset: usize,
+    length: Option<usize>,
+) -> RawResult<Handle<'s>> {
+    // The constructor also takes lengths, iterables and array-likes, so
+    // anything else is refused before it can pick another overload.
+    let id = ctx.get(buffer).as_object();
+    let is_buffer = id.is_some_and(|id| {
+        matches!(
+            ctx.heap().object(id).data,
+            ObjectData::ArrayBuffer(_) | ObjectData::SharedArrayBuffer(_)
+        )
+    });
+    if !is_buffer {
+        return Err(expected(ctx, "an ArrayBuffer or SharedArrayBuffer", buffer));
+    }
+    let constructor = ctx.intrinsic(kind.constructor())?;
+    let constructor = ctx.root(Value::object(constructor))?;
+    let offset = IntoJs::raw(byte_offset, ctx, Token(()))?;
+    let length = IntoJs::raw(length, ctx, Token(()))?;
+    let args = ctx.args(&[buffer, offset, length])?;
+    let value = call::construct(ctx, constructor, args, constructor)?;
+    ctx.root(value)
+}
+
+/// The element type of a typed array, or `None` for any other value.
+fn typed_array_kind<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> Option<TypedArrayKind> {
+    let id = ctx.get(value).as_object()?;
+    match &ctx.heap().object(id).data {
+        ObjectData::TypedArray(view) => Some(TypedArrayKind::from_internal(view.kind)),
+        _ => None,
+    }
+}
+
+/// A copy of a typed array's elements, as [`Scope::typed_array_to_vec`]
+/// makes it.
+fn typed_array_to_vec<'s, T: TypedArrayElement>(
+    ctx: &mut ExecCtx<'_, 's>,
+    array: Handle<'s>,
+) -> RawResult<Vec<T>> {
+    let kind = typed_array_kind(ctx, array);
+    let matches = kind == Some(T::KIND)
+        || (kind == Some(TypedArrayKind::Uint8Clamped) && T::KIND == TypedArrayKind::Uint8);
+    if !matches {
+        let wanted = T::KIND.internal().name();
+        let article = if wanted.starts_with("Int") { "an" } else { "a" };
+        return Err(type_error(ctx, &format!("expected {article} {wanted}")));
+    }
+    let (buffer, range, shared) = match view(ctx, array)? {
+        ViewBytes::Owned(buffer, range) => (buffer, range, false),
+        ViewBytes::Shared(buffer, range) => (buffer, range, true),
+    };
+    let mut copied = Vec::new();
+    let mut shared_bytes = Vec::new();
+    let reserved = copied.try_reserve_exact(range.len() / T::SIZE).is_ok()
+        && (!shared || shared_bytes.try_reserve_exact(range.len()).is_ok());
+    if !reserved {
+        return Err(ctx.throw_oom());
+    }
+    let bytes = match &ctx.heap().object(buffer).data {
+        ObjectData::ArrayBuffer(data) => &data.bytes[range],
+        ObjectData::SharedArrayBuffer(data) => {
+            shared_bytes.resize(range.len(), 0);
+            data.backing.read(range.start, &mut shared_bytes);
+            &shared_bytes[..]
         }
-    }
+        _ => unreachable!("a view of a buffer"),
+    };
+    copied.extend(
+        bytes
+            .chunks_exact(T::SIZE)
+            .map(|bytes| T::read(bytes, Token(()))),
+    );
+    Ok(copied)
+}
 
-    fn shared_bytes(&mut self) -> JsError {
-        self.throw_type_error("a SharedArrayBuffer's bytes can't be borrowed")
+/// The `ArrayBuffer` behind `buffer`, or a TypeError.
+fn array_buffer<'s>(ctx: &mut ExecCtx<'_, 's>, buffer: Handle<'s>) -> RawResult<ObjId> {
+    let id = ctx.get(buffer).as_object();
+    match id.map(|id| &ctx.heap().object(id).data) {
+        Some(ObjectData::ArrayBuffer(_)) => Ok(id.unwrap()),
+        Some(ObjectData::SharedArrayBuffer(_)) => Err(shared_bytes(ctx)),
+        _ => Err(type_error(ctx, "expected an ArrayBuffer")),
     }
+}
+
+/// Where a typed array's or `DataView`'s bytes are, or a TypeError.
+fn view<'s>(ctx: &mut ExecCtx<'_, 's>, view: Handle<'s>) -> RawResult<ViewBytes> {
+    let id = ctx.get(view).as_object();
+    let heap = ctx.heap();
+    // The buffer, the offset, the fixed length in bytes if any, and the
+    // element size.
+    let (buffer, offset, fixed, size) = match id.map(|id| &heap.object(id).data) {
+        Some(ObjectData::TypedArray(view)) => {
+            let size = view.kind.size();
+            let fixed = view.length.map(|length| length.saturating_mul(size));
+            (view.buffer, view.byte_offset, fixed, size)
+        }
+        Some(ObjectData::DataView(view)) => (view.buffer, view.byte_offset, view.byte_length, 1),
+        _ => return Err(type_error(ctx, "expected a typed array or DataView")),
+    };
+    let (available, shared) = match &heap.object(buffer).data {
+        ObjectData::ArrayBuffer(data) if data.detached => (0, false),
+        ObjectData::ArrayBuffer(data) => (data.bytes.len(), false),
+        ObjectData::SharedArrayBuffer(data) => (data.backing.byte_length(), true),
+        _ => unreachable!("a view of a buffer"),
+    };
+    // A fixed view past the end, after a resize, is out of bounds and
+    // covers nothing. A length-tracking one covers whole elements.
+    let range = match (fixed, available.checked_sub(offset)) {
+        (_, None) => 0..0,
+        (Some(bytes), Some(rest)) if bytes > rest => 0..0,
+        (Some(bytes), Some(_)) => offset..offset + bytes,
+        (None, Some(rest)) => offset..offset + rest / size * size,
+    };
+    Ok(if shared {
+        ViewBytes::Shared(buffer, range)
+    } else {
+        ViewBytes::Owned(buffer, range)
+    })
+}
+
+/// The `ArrayBuffer` and range a view's bytes are in, or a TypeError for a
+/// view of a `SharedArrayBuffer`, whose bytes can't be borrowed.
+fn owned_view<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    view_handle: Handle<'s>,
+) -> RawResult<(ObjId, std::ops::Range<usize>)> {
+    match view(ctx, view_handle)? {
+        ViewBytes::Owned(buffer, range) => Ok((buffer, range)),
+        ViewBytes::Shared(..) => Err(shared_bytes(ctx)),
+    }
+}
+
+/// A TypeError unless `buffer` can be written.
+fn writable(ctx: &mut ExecCtx<'_, '_>, buffer: ObjId) -> RawResult<()> {
+    match &ctx.heap().object(buffer).data {
+        ObjectData::ArrayBuffer(data) if data.immutable => {
+            Err(type_error(ctx, "ArrayBuffer is immutable"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn shared_bytes(ctx: &mut ExecCtx<'_, '_>) -> Abrupt {
+    type_error(ctx, "a SharedArrayBuffer's bytes can't be borrowed")
 }
 
 /// A Rust `Vec` becomes a new array of its converted elements. Each element
@@ -632,55 +680,61 @@ impl<'s> Scope<'s> {
 /// handles. [`Scope::new_array_from`] makes an array of handles.
 impl<'s, T: for<'a> IntoJs<'a>> IntoJs<'s> for Vec<T> {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        vec_into_js(self, scope, |element, scope| element.into_js(scope))
+        if <T as IntoJs<'s>>::own(Token(())) {
+            return scope.engine(|ctx| IntoJs::raw(self, ctx, Token(())));
+        }
+        let array = scope.new_array()?;
+        for (index, element) in self.into_iter().enumerate() {
+            if index % POLL_EVERY == POLL_EVERY - 1 {
+                scope.check_interrupt()?;
+            }
+            scope.with_scope([array], |scope, [array]| {
+                let element = element.into_js(scope)?;
+                scope.engine(|ctx| define_element(ctx, array, index, element))
+            })?;
+        }
+        Ok(array)
     }
 
     fn own(token: Token) -> bool {
         <T as IntoJs<'s>>::own(token)
     }
 
-    fn raw(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>> {
-        vec_into_js(self, scope, |element, scope| {
-            IntoJs::raw(element, scope, token)
-        })
-    }
-}
-
-/// A new array of `elements`, each converted with `convert`.
-fn vec_into_js<'s, T>(
-    elements: Vec<T>,
-    scope: &mut Scope<'s>,
-    convert: impl for<'a> Fn(T, &mut Scope<'a>) -> JsResult<Handle<'a>>,
-) -> JsResult<Handle<'s>> {
-    let array = scope.new_array()?;
-    for (index, element) in elements.into_iter().enumerate() {
-        let index = array_index(scope, index)?;
-        if index % POLL_EVERY as u32 == POLL_EVERY as u32 - 1 {
-            scope.check_interrupt()?;
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Handle<'s>> {
+        let array = ctx.new_array()?;
+        let at = array.index();
+        for (index, element) in self.into_iter().enumerate() {
+            if index % POLL_EVERY == POLL_EVERY - 1 {
+                ctx.check_interrupt()?;
+            }
+            ctx.with_scope(|ctx| {
+                let element = IntoJs::raw(element, ctx, token)?;
+                define_element(ctx, Handle::at(at), index, element)
+            })?;
         }
-        scope.with_scope([array], |scope, [array]| {
-            let element = convert(element, scope)?;
-            scope.define_property(array, index, element_descriptor(element))
-        })?;
+        Ok(array)
     }
-    Ok(array)
 }
 
-/// `index` as an array index, or a RangeError past the last one.
-fn array_index(scope: &mut Scope<'_>, index: usize) -> JsResult<u32> {
-    u32::try_from(index)
+/// Defines `array[index]` as `value`, as an array literal does, or throws a
+/// RangeError past the last index an array can have.
+fn define_element<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    array: Handle<'s>,
+    index: usize,
+    value: Handle<'s>,
+) -> RawResult<()> {
+    let index = u32::try_from(index)
         .ok()
         .filter(|&index| index < u32::MAX)
-        .ok_or_else(|| scope.throw_range_error("too many elements for an array"))
-}
-
-/// A writable, enumerable, configurable element, as an array literal makes.
-fn element_descriptor(value: Handle<'_>) -> PropertyDescriptor<'_> {
-    PropertyDescriptor::new()
+        .ok_or_else(|| range_error(ctx, "too many elements for an array"))?;
+    let key = PropKey::index(index).expect("an array index");
+    let element = PropertyDescriptor::new()
         .with_value(value)
         .with_writable(true)
         .with_enumerable(true)
-        .with_configurable(true)
+        .with_configurable(true);
+    define_property(ctx, array, key, element)
 }
 
 /// An array, or a proxy of one, reads as a `Vec` of its elements. It reads
@@ -694,52 +748,77 @@ fn element_descriptor(value: Handle<'_>) -> PropertyDescriptor<'_> {
 /// [`Scope::get`].
 impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        vec_from_js(scope, value, |scope, element| T::from_js(scope, element))
-    }
-
-    fn own(token: Token) -> bool {
-        <T as FromJs<'s>>::own(token)
-    }
-
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, token: Token) -> JsResult<Self> {
-        vec_from_js(scope, value, |scope, element| {
-            <T as FromJs<'_>>::raw(scope, element, token)
-        })
-    }
-}
-
-/// The elements of the array `value`, each read with `convert`.
-fn vec_from_js<'s, T>(
-    scope: &mut Scope<'s>,
-    value: Handle<'s>,
-    convert: impl for<'a> Fn(&mut Scope<'a>, Handle<'a>) -> JsResult<T>,
-) -> JsResult<Vec<T>> {
-    {
-        if !scope.is_array(value)? {
-            return Err(scope.expected("an array", value));
+        if <T as FromJs<'s>>::own(Token(())) {
+            return scope.engine(|ctx| <Self as FromJs<'s>>::raw(ctx, value, Token(())));
         }
-        let length = scope.get(value, "length")?;
-        let length = convert::to_length(&mut scope.0, length).map_err(JsError)?;
-        let length = usize::try_from(length).unwrap_or(usize::MAX);
-        let bytes = length.saturating_mul(size_of::<T>().max(1));
-        let _charge = scope.charge_bytes(bytes)?;
+        let (length, _charge) = scope.engine(|ctx| reserve_elements::<T>(ctx, value))?;
         let mut elements = Vec::new();
         if elements.try_reserve_exact(length).is_err() {
-            return Err(JsError(scope.0.throw_oom()));
+            return Err(scope.throw_out_of_memory());
         }
         for index in 0..length {
             if index % POLL_EVERY == POLL_EVERY - 1 {
                 scope.check_interrupt()?;
             }
             let element = scope.with_scope([value], |scope, [array]| {
-                let element = match u32::try_from(index) {
-                    Ok(index) => scope.get(array, index)?,
-                    Err(_) => scope.get(array, index.to_string())?,
-                };
-                convert(scope, element)
+                let element = scope.engine(|ctx| element_at(ctx, array, index))?;
+                T::from_js(scope, element)
             });
             elements.push(element?);
         }
         Ok(elements)
+    }
+
+    fn own(token: Token) -> bool {
+        <T as FromJs<'s>>::own(token)
+    }
+
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, token: Token) -> RawResult<Self> {
+        let (length, _charge) = reserve_elements::<T>(ctx, value)?;
+        let mut elements = Vec::new();
+        if elements.try_reserve_exact(length).is_err() {
+            return Err(ctx.throw_oom());
+        }
+        let at = value.index();
+        for index in 0..length {
+            if index % POLL_EVERY == POLL_EVERY - 1 {
+                ctx.check_interrupt()?;
+            }
+            let element = ctx.with_scope(|ctx| {
+                let element = element_at(ctx, Handle::at(at), index)?;
+                <T as FromJs<'_>>::raw(ctx, element, token)
+            });
+            elements.push(element?);
+        }
+        Ok(elements)
+    }
+}
+
+/// The length of the array `value`, and the heap charge for that many
+/// elements of `T`, which lasts while they're read. A value that isn't an
+/// array throws a TypeError.
+fn reserve_elements<'s, T>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: Handle<'s>,
+) -> RawResult<(usize, crate::ledger::HeapCharge)> {
+    if !is_array(ctx, value)? {
+        return Err(expected(ctx, "an array", value));
+    }
+    let length = get_value(ctx, value, "length")?;
+    let length = convert::to_length(ctx, length)?;
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
+    let bytes = length.saturating_mul(size_of::<T>().max(1));
+    Ok((length, ctx.charge_bytes(bytes)?))
+}
+
+/// Element `index` of `array`, read with Get.
+fn element_at<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    array: Handle<'s>,
+    index: usize,
+) -> RawResult<Handle<'s>> {
+    match u32::try_from(index) {
+        Ok(index) => get_value(ctx, array, index),
+        Err(_) => get_value(ctx, array, index.to_string()),
     }
 }

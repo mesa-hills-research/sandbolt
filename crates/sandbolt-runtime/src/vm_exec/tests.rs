@@ -4501,7 +4501,7 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
             // Asks for a stop during the collection at the next allocation.
             let arm = scope.new_raw_function("arm", 0, move |scope, _| {
                 at.store(traced.load(Relaxed) + 1, Relaxed);
-                scope.0.heap().ledger.set_gc_threshold(0);
+                scope.engine_frame().heap().ledger.set_gc_threshold(0);
                 scope.undefined()
             })?;
             scope.define_global("arm", arm)
@@ -4519,7 +4519,7 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
 fn a_host_call_that_raised_a_stop_returns_interrupted() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     let result = engine.scope_public(|scope| {
-        scope.0.runtime.vm.interrupts.raise();
+        scope.engine_frame().runtime.vm.interrupts.raise();
         Ok(())
     });
     assert!(matches!(result, Err(EngineError::Interrupted { .. })));
@@ -4563,7 +4563,7 @@ fn a_realm_s_limit_errors_keep_their_meaning_once_it_is_unrooted() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
     for overflow in [true, false] {
         let result = engine.scope_public(|scope| -> crate::embed::JsResult<()> {
-            let ctx = &mut scope.0;
+            let ctx = scope.engine_frame();
             let realm = ctx.create_realm_with_builtins().unwrap();
             let error = ctx.with_realm(realm, |ctx| {
                 if overflow {

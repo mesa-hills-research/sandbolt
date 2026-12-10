@@ -624,7 +624,7 @@ where
         + 'static,
 {
     fn run<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>) -> JsResult<Handle<'s>> {
-        (self.0)(&mut scope.0, call)
+        (self.0)(scope.engine_frame(), call)
     }
 }
 
@@ -717,7 +717,7 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
     let result = RootScope::new(ctx.runtime, frame.realm).run_scope(|scope| {
         let new_target = frame
             .new_target
-            .map(|id| scope.0.root(Value::object(id)))
+            .map(|id| scope.engine_frame().root(Value::object(id)))
             .transpose()?;
         let call = HostCall {
             callee: Handle::at(base),
@@ -732,9 +732,11 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
         } else {
             crate::panics::host(|| callback.run(scope, call))
         };
-        let ctx = &mut scope.0;
-        match returned {
-            Ok(Ok(value)) => {
+        let ctx = scope.engine_frame();
+        // A panic is kept, and a callback that went on after an engine
+        // fault ends here however it returned.
+        match ctx.runtime.vm.interrupts.keep(returned)? {
+            Ok(value) => {
                 // A throw the closure caught and dropped ends with it.
                 ctx.discard_exception();
                 let value = ctx.get(value);
@@ -743,16 +745,12 @@ pub(crate) fn call(ctx: &mut ExecCtx<'_, '_>, frame: CallFrame) -> JsResult<Valu
                 }
                 Ok(value)
             }
-            Ok(Err(Abrupt::Thrown)) if ctx.pending_exception().is_none() => {
+            Err(Abrupt::Thrown) if ctx.pending_exception().is_none() => {
                 Err(ctx.throw_type_error("a host function threw without an exception"))
             }
-            Ok(Err(Abrupt::Thrown)) => Err(Abrupt::Thrown),
-            Ok(Err(Abrupt::Interrupted)) => {
+            Err(Abrupt::Thrown) => Err(Abrupt::Thrown),
+            Err(Abrupt::Interrupted) => {
                 ctx.runtime.vm.interrupts.raise();
-                Err(Abrupt::Interrupted)
-            }
-            Err(payload) => {
-                ctx.runtime.vm.interrupts.keep_panic(payload);
                 Err(Abrupt::Interrupted)
             }
         }
@@ -792,6 +790,8 @@ impl<'s> Scope<'s> {
         + Sync
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
+        // The closure waits in this frame until it moves in, so a function
+        // that can't be made drops it here, the host's frame.
         self.new_callback_function(name, length, &mut Some(ScopedFn(f)), false)
     }
 
@@ -819,35 +819,12 @@ impl<'s> Scope<'s> {
         callback: &mut Option<impl HostFn>,
         engine: bool,
     ) -> ScopedResult<Handle<'s>> {
-        let function = self.new_unset_function(name, length, callback, engine)?;
-        self.install_callback(function, callback);
-        Ok(function)
-    }
-
-    /// A function for the callback in `callback` with no callback in it yet,
-    /// which [`Self::install_callback`] moves in once the caller's own steps
-    /// can't fail.
-    pub(crate) fn new_unset_function(
-        &mut self,
-        name: &str,
-        length: u32,
-        callback: &Option<impl HostFn>,
-        engine: bool,
-    ) -> ScopedResult<Handle<'s>> {
-        let none = &mut None::<NoData>;
-        self.0
-            .host_function(name, length, None, none, callback, 0, engine)
-            .map_err(ScopedError)
-    }
-
-    /// Moves the callback from `callback` into `function`, which
-    /// [`Self::new_unset_function`] made. Nothing here can fail.
-    pub(crate) fn install_callback(
-        &mut self,
-        function: Handle<'s>,
-        callback: &mut Option<impl HostFn>,
-    ) {
-        self.0.install_callback(function, callback);
+        self.engine(|ctx| {
+            let none = &mut None::<NoData>;
+            let function = ctx.host_function(name, length, None, none, callback, 0, engine)?;
+            ctx.install_callback(function, callback);
+            Ok(function)
+        })
     }
 
     /// Makes a function as [`Scope::new_raw_function`] does, with Rust data
@@ -862,52 +839,26 @@ impl<'s> Scope<'s> {
         + Sync
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
-        let callback = &mut Some(ScopedFn(f));
-        let made = self
-            .0
-            .host_function(name, length, None, &mut Some(data), callback, 0, false);
-        let function = made.map_err(ScopedError)?;
-        self.install_callback(function, callback);
-        Ok(function)
-    }
-
-    /// A function as [`Scope::new_raw_function`] makes, or with a
-    /// `prototype` a constructor as [`Scope::new_constructor`] makes, from
-    /// a boxed closure whose bytes it's charged for.
-    pub(crate) fn new_boxed_function(
-        &mut self,
-        name: &str,
-        length: u32,
-        prototype: Option<Handle<'s>>,
-        f: BoxedFn,
-    ) -> ScopedResult<Handle<'s>> {
-        let (owned, engine) = (f.bytes(), f.engine());
-        let callback = &mut Some(f);
-        let made = match prototype {
-            Some(prototype) => self
-                .0
-                .host_constructor(name, length, prototype, callback, owned, engine),
-            None => {
-                let none = &mut None::<NoData>;
-                let made = self
-                    .0
-                    .host_function(name, length, None, none, callback, owned, engine);
-                made.inspect(|&function| self.0.install_callback(function, callback))
-            }
-        };
-        made.map_err(ScopedError)
+        // The data and the closure wait in this frame until they move in.
+        let (data, callback) = (&mut Some(data), &mut Some(ScopedFn(f)));
+        self.engine(|ctx| {
+            let function = ctx.host_function(name, length, None, data, callback, 0, false)?;
+            ctx.install_callback(function, callback);
+            Ok(function)
+        })
     }
 
     /// The instance a host constructor makes, with `data` going in last. If
     /// the instance can't be made, the data, the host's, drops as a host
-    /// call.
+    /// call. The constructor is the engine's own function, so this is
+    /// engine code.
     pub(crate) fn new_instance_last<T: HostData>(
         &mut self,
         call: &HostCall<'s>,
         data: T,
     ) -> ScopedResult<Handle<'s>> {
         let mut data = Some(data);
-        let made = self.0.new_instance_from(call, &mut data);
+        let made = self.engine_frame().new_instance_from(call, &mut data);
         if let Some(data) = data.take() {
             let dropped = crate::panics::host(move || drop(data));
             self.keep(dropped)?;
@@ -927,9 +878,8 @@ impl<'s> Scope<'s> {
         + Sync
         + 'static,
     ) -> ScopedResult<Handle<'s>> {
-        self.0
-            .host_constructor(name, length, prototype, &mut Some(ScopedFn(f)), 0, false)
-            .map_err(ScopedError)
+        let callback = &mut Some(ScopedFn(f));
+        self.engine(|ctx| ctx.host_constructor(name, length, prototype, callback, 0, false))
     }
 }
 
@@ -996,7 +946,7 @@ impl<'s> ExecCtx<'_, 's> {
         self.host_constructor(name, length, prototype, &mut Some(InternalFn(f)), 0, false)
     }
 
-    fn host_constructor(
+    pub(crate) fn host_constructor(
         &mut self,
         name: &str,
         length: u32,
@@ -1024,7 +974,7 @@ impl<'s> ExecCtx<'_, 's> {
     /// of type `C` owns `owned` heap bytes beyond its own size, and `engine`
     /// makes the function the engine's own.
     #[allow(clippy::too_many_arguments)]
-    fn host_function<T: HostData, C: HostFn>(
+    pub(crate) fn host_function<T: HostData, C: HostFn>(
         &mut self,
         name: &str,
         length: u32,
@@ -1101,7 +1051,11 @@ impl<'s> ExecCtx<'_, 's> {
     /// [`Self::host_function`] made and nothing has called yet. Nothing here
     /// can fail, so the caller takes this step after every step of its own
     /// that can.
-    fn install_callback(&mut self, function: Handle<'s>, callback: &mut Option<impl HostFn>) {
+    pub(crate) fn install_callback(
+        &mut self,
+        function: Handle<'s>,
+        callback: &mut Option<impl HostFn>,
+    ) {
         #[cfg(any(test, feature = "internal"))]
         crate::panics::reach(crate::panics::PanicPoint::Registration);
         let Some(id) = self.get(function).as_object() else {
@@ -1121,8 +1075,54 @@ impl<'s> ExecCtx<'_, 's> {
         proto: Option<Handle<'s>>,
         data: T,
     ) -> JsResult<Handle<'s>> {
+        self.new_host_object_from(proto, &mut Some(data))
+    }
+
+    /// The object [`Self::new_host_object`] makes, with the data taken from
+    /// `data` as the last step, so an object that can't be made leaves it
+    /// with whoever passed it.
+    pub(crate) fn new_host_object_from<T: HostData>(
+        &mut self,
+        proto: Option<Handle<'s>>,
+        data: &mut Option<T>,
+    ) -> JsResult<Handle<'s>> {
         let proto = proto.map(|proto| self.object_id(proto)).transpose()?;
-        self.host_object(proto, &mut Some(data))
+        self.host_object(proto, data)
+    }
+
+    /// A function for the callback in `callback` with no callback in it
+    /// yet, which [`Self::install_callback`] moves in once the caller's own
+    /// steps can't fail. `engine` makes it the engine's own.
+    pub(crate) fn unset_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        callback: &Option<impl HostFn>,
+        engine: bool,
+    ) -> JsResult<Handle<'s>> {
+        let none = &mut None::<NoData>;
+        self.host_function(name, length, None, none, callback, 0, engine)
+    }
+
+    /// A function, or with a `prototype` a constructor, that runs the boxed
+    /// closure in `f`, which it's charged for and takes from the slot only
+    /// once nothing can fail.
+    pub(crate) fn boxed_function(
+        &mut self,
+        name: &str,
+        length: u32,
+        prototype: Option<Handle<'s>>,
+        f: &mut Option<BoxedFn>,
+    ) -> JsResult<Handle<'s>> {
+        let boxed = f.as_ref().expect("a closure to install");
+        let (owned, engine) = (boxed.bytes(), boxed.engine());
+        if let Some(prototype) = prototype {
+            return self.host_constructor(name, length, prototype, f, owned, engine);
+        }
+        let none = &mut None::<NoData>;
+        let function = self.host_function(name, length, None, none, f, owned, engine)?;
+        self.install_callback(function, f);
+        Ok(function)
     }
 
     /// The instance a host constructor makes, carrying `data`. Its prototype
@@ -1200,14 +1200,25 @@ impl<'s> ExecCtx<'_, 's> {
     /// holds no `T`.
     pub fn host_data<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&T> {
         let id = self.host_data_id::<T>(object)?;
-        let data = host_box(&self.heap().object(id).data).and_then(HostBox::get);
-        Ok(data.expect("checked host data"))
+        Ok(self.host_data_at(id))
     }
 
     /// The data of a host object or function, to change, or a TypeError when
     /// `object` holds no `T`. The borrow ends before the next call into JS.
     pub fn host_data_mut<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&mut T> {
         let id = self.host_data_id::<T>(object)?;
+        Ok(self.host_data_at_mut(id))
+    }
+
+    /// The `T` in the object `id`, which [`Self::host_data_id`] found.
+    pub(crate) fn host_data_at<T: HostData>(&self, id: ObjId) -> &T {
+        let data = host_box(&self.heap().object(id).data).and_then(HostBox::get);
+        data.expect("checked host data")
+    }
+
+    /// The `T` in the object `id`, which [`Self::host_data_id`] found, to
+    /// change.
+    pub(crate) fn host_data_at_mut<T: HostData>(&mut self, id: ObjId) -> &mut T {
         let object = self
             .runtime
             .heap
@@ -1215,10 +1226,11 @@ impl<'s> ExecCtx<'_, 's> {
             .write(id)
             .expect("checked host data");
         let data = host_box_mut(&mut object.data).and_then(HostBox::get_mut);
-        Ok(data.expect("checked host data"))
+        data.expect("checked host data")
     }
 
-    fn host_data_id<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<ObjId> {
+    /// The object `object` names when it holds a `T`, or a TypeError.
+    pub(crate) fn host_data_id<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<ObjId> {
         let holds = |id: ObjId| {
             host_box(&self.heap().object(id).data).is_some_and(|data| data.get::<T>().is_some())
         };

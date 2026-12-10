@@ -7,8 +7,9 @@ use crate::root::{ExecCtx, Handle};
 use crate::value::{JsResult as RawResult, Value};
 
 use super::call::IntoArgs;
-use super::value::{FromJs, IntoJs, ValueType};
-use super::{JsError, JsResult, Scope};
+use super::scope::type_error;
+use super::value::{FromJs, IntoJs, ValueType, value_type};
+use super::{JsResult, Scope};
 
 mod sealed {
     use super::*;
@@ -18,47 +19,46 @@ mod sealed {
     pub struct RawKey(pub(super) PropKey);
 
     pub trait Key<'s> {
-        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey>;
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<RawKey>;
     }
 
     impl<'s> Key<'s> for &str {
-        fn key(self, scope: &mut Scope<'s>, _: Token) -> JsResult<RawKey> {
-            scope.0.intern_str(self).map(RawKey).map_err(JsError)
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<RawKey> {
+            ctx.intern_str(self).map(RawKey)
         }
     }
 
     impl<'s> Key<'s> for &String {
-        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
-            self.as_str().key(scope, token)
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<RawKey> {
+            self.as_str().key(ctx, token)
         }
     }
 
     impl<'s> Key<'s> for String {
-        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
-            self.as_str().key(scope, token)
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<RawKey> {
+            self.as_str().key(ctx, token)
         }
     }
 
     impl<'s> Key<'s> for u32 {
-        fn key(self, scope: &mut Scope<'s>, token: Token) -> JsResult<RawKey> {
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<RawKey> {
             match PropKey::index(self) {
                 Some(key) => Ok(RawKey(key)),
-                None => self.to_string().key(scope, token),
+                None => self.to_string().key(ctx, token),
             }
         }
     }
 
     impl<'s> Key<'s> for Handle<'s> {
-        fn key(self, scope: &mut Scope<'s>, _: Token) -> JsResult<RawKey> {
-            let key = convert::to_property_key(&mut scope.0, self);
-            key.map(RawKey).map_err(JsError)
+        fn key(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<RawKey> {
+            convert::to_property_key(ctx, self).map(RawKey)
         }
     }
 }
 
 /// The engine's form of `key`.
-fn raw_key<'s>(scope: &mut Scope<'s>, key: impl IntoKey<'s>) -> JsResult<PropKey> {
-    key.key(scope, sealed::Token(())).map(|key| key.0)
+pub(super) fn raw_key<'s>(ctx: &mut ExecCtx<'_, 's>, key: impl IntoKey<'s>) -> RawResult<PropKey> {
+    key.key(ctx, sealed::Token(())).map(|key| key.0)
 }
 
 /// A property key: a string, an array index or a [`Handle`].
@@ -236,11 +236,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(found, Ok((4.0, 2)));
     /// ```
     pub fn get<T: FromJs<'s>>(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<T> {
-        self.not_nullish(object, "read")?;
-        let key = raw_key(self, key)?;
-        let value = property::get_property(&mut self.0, object, key).map_err(JsError)?;
-        let value = self.0.root(value).map_err(JsError)?;
-        T::from_js(self, value)
+        self.engine_read(|ctx| get_value(ctx, object, key))
     }
 
     /// Assigns `object[key] = value`, running a setter or a proxy trap if
@@ -267,30 +263,39 @@ impl<'s> Scope<'s> {
         key: impl IntoKey<'s>,
         value: impl IntoJs<'s>,
     ) -> JsResult<()> {
-        self.not_nullish(object, "set")?;
-        // A primitive is the receiver, so an inherited setter sees it as
-        // `this`, and its wrapper is where the lookup starts.
-        let target = self.boxed(object)?;
-        let key = raw_key(self, key)?;
+        let target = |ctx: &mut ExecCtx<'_, 's>| {
+            not_nullish(ctx, object, "set")?;
+            // A primitive is the receiver, so an inherited setter sees it
+            // as `this`, and its wrapper is where the lookup starts.
+            let target = convert::to_object(ctx, object)?;
+            Ok((target, raw_key(ctx, key)?))
+        };
+        let set = |ctx: &mut ExecCtx<'_, 's>, (target, key): (Handle<'s>, PropKey), value| {
+            property::set_property_with_receiver_strict(ctx, target, key, value, object, true)
+        };
+        if own(&value) {
+            return self.engine(|ctx| {
+                let target = target(ctx)?;
+                let value = IntoJs::raw(value, ctx, sealed::Token(()))?;
+                set(ctx, target, value)
+            });
+        }
+        // A host's value converts after the key, as one of Sandbolt's own
+        // does, between two steps in the engine.
+        let target = self.engine(target)?;
         let value = value.into_js(self)?;
-        let set = property::set_property_with_receiver_strict(
-            &mut self.0,
-            target,
-            key,
-            value,
-            object,
-            true,
-        );
-        set.map_err(JsError)
+        self.engine(|ctx| set(ctx, target, value))
     }
 
     /// Whether `object` has the property `key`, its own or inherited, as
     /// JavaScript's `in` tests. A value that isn't an object throws a
     /// TypeError, as `in` does, before the key converts.
     pub fn has(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<bool> {
-        self.require_object(object)?;
-        let key = raw_key(self, key)?;
-        property::has_property(&mut self.0, object, key).map_err(JsError)
+        self.engine(|ctx| {
+            ctx.object_id(object)?;
+            let key = raw_key(ctx, key)?;
+            property::has_property(ctx, object, key)
+        })
     }
 
     /// Whether `object` has its own property `key`, as `Object.hasOwn` tests.
@@ -311,10 +316,12 @@ impl<'s> Scope<'s> {
     /// }).unwrap();
     /// ```
     pub fn has_own(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<bool> {
-        let object = self.boxed(object)?;
-        let key = raw_key(self, key)?;
-        let attributes = property::get_own_property_attributes(&mut self.0, object, key);
-        Ok(attributes.map_err(JsError)?.is_some())
+        self.engine(|ctx| {
+            let object = convert::to_object(ctx, object)?;
+            let key = raw_key(ctx, key)?;
+            let attributes = property::get_own_property_attributes(ctx, object, key)?;
+            Ok(attributes.is_some())
+        })
     }
 
     /// Deletes `object[key]`. Deleting a property that isn't there succeeds,
@@ -338,13 +345,15 @@ impl<'s> Scope<'s> {
     /// }).unwrap();
     /// ```
     pub fn delete(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<()> {
-        let object = self.boxed(object)?;
-        let key = raw_key(self, key)?;
-        if property::delete_property(&mut self.0, object, key).map_err(JsError)? {
-            return Ok(());
-        }
-        let name = property::key_text(self.0.heap(), key);
-        Err(self.throw_type_error(&format!("cannot delete property '{name}'")))
+        self.engine(|ctx| {
+            let object = convert::to_object(ctx, object)?;
+            let key = raw_key(ctx, key)?;
+            if property::delete_property(ctx, object, key)? {
+                return Ok(());
+            }
+            let name = property::key_text(ctx.heap(), key);
+            Err(type_error(ctx, &format!("cannot delete property '{name}'")))
+        })
     }
 
     /// Defines or changes `object`'s own property `key`, as
@@ -372,31 +381,11 @@ impl<'s> Scope<'s> {
         key: impl IntoKey<'s>,
         descriptor: PropertyDescriptor<'s>,
     ) -> JsResult<()> {
-        self.require_object(object)?;
-        let key = raw_key(self, key)?;
-        if descriptor.is_accessor() && descriptor.is_data() {
-            return Err(self.throw_type_error(
-                "a property descriptor can't have both a value and an accessor",
-            ));
-        }
-        for accessor in [descriptor.get, descriptor.set].into_iter().flatten() {
-            if !self.is_undefined(accessor) && !self.is_callable(accessor) {
-                return Err(self.throw_type_error("a getter or setter must be a function"));
-            }
-        }
-        let raw = Descriptor {
-            value: descriptor.value,
-            writable: descriptor.writable,
-            get: descriptor.get,
-            set: descriptor.set,
-            enumerable: descriptor.enumerable,
-            configurable: descriptor.configurable,
-        };
-        if property::define_own_property(&mut self.0, object, key, raw).map_err(JsError)? {
-            return Ok(());
-        }
-        let name = property::key_text(self.0.heap(), key);
-        Err(self.throw_type_error(&format!("cannot define property '{name}'")))
+        self.engine(|ctx| {
+            ctx.object_id(object)?;
+            let key = raw_key(ctx, key)?;
+            define_property(ctx, object, key, descriptor)
+        })
     }
 
     /// `object`'s own property `key` with all its attributes, or `None`, as
@@ -419,27 +408,30 @@ impl<'s> Scope<'s> {
         object: Handle<'s>,
         key: impl IntoKey<'s>,
     ) -> JsResult<Option<PropertyDescriptor<'s>>> {
-        let object = self.boxed(object)?;
-        let key = raw_key(self, key)?;
-        let object = self.0.get(object);
-        // Room for the three values, so rooting them can't collect one
-        // that's not rooted yet.
-        let found = self.raw(3, |ctx| {
-            let object = ctx.root(object)?;
-            property::get_own_property_descriptor(ctx, object, key)
-        })?;
-        let Some(found) = found else {
-            return Ok(None);
-        };
-        let mut root = |value: Option<Value>| value.map(|value| self.0.root(value)).transpose();
-        Ok(Some(PropertyDescriptor {
-            value: root(found.value).map_err(JsError)?,
-            get: root(found.get).map_err(JsError)?,
-            set: root(found.set).map_err(JsError)?,
-            writable: found.writable,
-            enumerable: found.enumerable,
-            configurable: found.configurable,
-        }))
+        self.engine(|ctx| {
+            let object = convert::to_object(ctx, object)?;
+            let key = raw_key(ctx, key)?;
+            let object = ctx.get(object);
+            // Room for the three values, so rooting them can't collect one
+            // that's not rooted yet.
+            ctx.reserve_stack(3)?;
+            let found = ctx.with_scope(|ctx| {
+                let object = ctx.root(object)?;
+                property::get_own_property_descriptor(ctx, object, key)
+            })?;
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            let mut root = |value: Option<Value>| value.map(|value| ctx.root(value)).transpose();
+            Ok(Some(PropertyDescriptor {
+                value: root(found.value)?,
+                get: root(found.get)?,
+                set: root(found.set)?,
+                writable: found.writable,
+                enumerable: found.enumerable,
+                configurable: found.configurable,
+            }))
+        })
     }
 
     /// Every own property key of `object`, strings and symbols, in
@@ -473,13 +465,15 @@ impl<'s> Scope<'s> {
     /// });
     /// ```
     pub fn own_keys(&mut self, object: Handle<'s>) -> JsResult<Vec<Handle<'s>>> {
-        let object = self.boxed(object)?;
-        let keys = property::own_property_keys(&mut self.0, object).map_err(JsError)?;
-        let mut handles = Vec::with_capacity(keys.len());
-        for key in keys.iter() {
-            handles.push(convert::key_value(&mut self.0, *key).map_err(JsError)?);
-        }
-        Ok(handles)
+        self.engine(|ctx| {
+            let object = convert::to_object(ctx, object)?;
+            let keys = property::own_property_keys(ctx, object)?;
+            let mut handles = Vec::with_capacity(keys.len());
+            for key in keys.iter() {
+                handles.push(convert::key_value(ctx, *key)?);
+            }
+            Ok(handles)
+        })
     }
 
     /// `object`'s own enumerable string keys, in property order, as
@@ -498,22 +492,21 @@ impl<'s> Scope<'s> {
     /// assert_eq!(keys, Ok(vec!["x".to_string(), "y".to_string()]));
     /// ```
     pub fn keys(&mut self, object: Handle<'s>) -> JsResult<Vec<Handle<'s>>> {
-        let object = self.boxed(object)?;
-        let keys = property::own_property_keys(&mut self.0, object).map_err(JsError)?;
-        let mut handles = Vec::new();
-        for &key in keys.iter() {
-            if matches!(key.decode(), KeyKind::Symbol(_)) {
-                continue;
+        self.engine(|ctx| {
+            let object = convert::to_object(ctx, object)?;
+            let keys = property::own_property_keys(ctx, object)?;
+            let mut handles = Vec::new();
+            for &key in keys.iter() {
+                if matches!(key.decode(), KeyKind::Symbol(_)) {
+                    continue;
+                }
+                let attributes = property::get_own_property_attributes(ctx, object, key)?;
+                if attributes.is_some_and(|found| found.enumerable) {
+                    handles.push(convert::key_value(ctx, key)?);
+                }
             }
-            let attributes = property::get_own_property_attributes(&mut self.0, object, key);
-            if attributes
-                .map_err(JsError)?
-                .is_some_and(|found| found.enumerable)
-            {
-                handles.push(convert::key_value(&mut self.0, key).map_err(JsError)?);
-            }
-        }
-        Ok(handles)
+            Ok(handles)
+        })
     }
 
     /// Calls `constructor` with `new` and the given arguments.
@@ -537,53 +530,88 @@ impl<'s> Scope<'s> {
         constructor: Handle<'s>,
         args: impl IntoArgs<'s>,
     ) -> JsResult<Handle<'s>> {
-        let args = self.args(args)?;
-        let args = self.0.args(&args).map_err(JsError)?;
-        let value = call::construct(&mut self.0, constructor, args, constructor);
-        let value = value.map_err(JsError)?;
-        self.0.root(value).map_err(JsError)
-    }
-
-    /// `value`, or its wrapper object for a primitive. `null` and
-    /// `undefined` throw a TypeError.
-    fn boxed(&mut self, value: Handle<'s>) -> JsResult<Handle<'s>> {
-        convert::to_object(&mut self.0, value).map_err(JsError)
-    }
-
-    /// A TypeError unless `value` is an object.
-    fn require_object(&mut self, value: Handle<'s>) -> JsResult<()> {
-        self.0.object_id(value).map(|_| ()).map_err(JsError)
-    }
-
-    /// A TypeError when `value` is `null` or `undefined`, for a property
-    /// access that would `action` it.
-    fn not_nullish(&mut self, value: Handle<'s>, action: &str) -> JsResult<()> {
-        let kind = match self.type_of(value) {
-            ValueType::Null => "null",
-            ValueType::Undefined => "undefined",
-            _ => return Ok(()),
-        };
-        Err(self.throw_type_error(&format!("cannot {action} a property of {kind}")))
+        let args = self.pack(args)?;
+        self.engine(|ctx| {
+            let args = args.handles(ctx)?;
+            let args = ctx.args(&args)?;
+            let value = call::construct(ctx, constructor, args, constructor)?;
+            ctx.root(value)
+        })
     }
 
     /// Whether `value` can be called.
     pub(super) fn is_callable(&self, value: Handle<'s>) -> bool {
-        let heap = self.0.heap();
-        let value = self.0.get(value);
-        value
-            .as_object()
-            .is_some_and(|id| call::is_callable(heap, id))
+        is_callable(self.frame(), value)
     }
+}
 
-    /// Runs `run` in an inner scope, after making room to root `roots`
-    /// values once it returns. Rooting that many afterward can't grow the
-    /// stack, so it can't collect a value `run` returned before it's rooted.
-    pub(crate) fn raw<T>(
-        &mut self,
-        roots: usize,
-        run: impl for<'a> FnOnce(&mut ExecCtx<'_, 'a>) -> RawResult<T>,
-    ) -> JsResult<T> {
-        self.0.reserve_stack(roots).map_err(JsError)?;
-        self.0.with_scope(run).map_err(JsError)
+/// Whether `value` can be called.
+pub(super) fn is_callable<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> bool {
+    let value = ctx.get(value);
+    value
+        .as_object()
+        .is_some_and(|id| call::is_callable(ctx.heap(), id))
+}
+
+/// Whether a value of `T` converts with one of Sandbolt's own conversions.
+fn own<'s, T: IntoJs<'s>>(_: &T) -> bool {
+    T::own(sealed::Token(()))
+}
+
+/// A TypeError when `value` is `null` or `undefined`, for a property access
+/// that would `action` it.
+fn not_nullish<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, action: &str) -> RawResult<()> {
+    let kind = match value_type(ctx, value) {
+        ValueType::Null => "null",
+        ValueType::Undefined => "undefined",
+        _ => return Ok(()),
+    };
+    Err(type_error(
+        ctx,
+        &format!("cannot {action} a property of {kind}"),
+    ))
+}
+
+/// `object[key]`, rooted, as [`Scope::get`] reads it.
+pub(super) fn get_value<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    object: Handle<'s>,
+    key: impl IntoKey<'s>,
+) -> RawResult<Handle<'s>> {
+    not_nullish(ctx, object, "read")?;
+    let key = raw_key(ctx, key)?;
+    let value = property::get_property(ctx, object, key)?;
+    ctx.root(value)
+}
+
+/// Defines `object`'s own property `key`, as [`Scope::define_property`]
+/// does once `object` is known to be an object.
+pub(super) fn define_property<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    object: Handle<'s>,
+    key: PropKey,
+    descriptor: PropertyDescriptor<'s>,
+) -> RawResult<()> {
+    if descriptor.is_accessor() && descriptor.is_data() {
+        let message = "a property descriptor can't have both a value and an accessor";
+        return Err(type_error(ctx, message));
     }
+    for accessor in [descriptor.get, descriptor.set].into_iter().flatten() {
+        if ctx.get(accessor) != Value::UNDEFINED && !is_callable(ctx, accessor) {
+            return Err(type_error(ctx, "a getter or setter must be a function"));
+        }
+    }
+    let raw = Descriptor {
+        value: descriptor.value,
+        writable: descriptor.writable,
+        get: descriptor.get,
+        set: descriptor.set,
+        enumerable: descriptor.enumerable,
+        configurable: descriptor.configurable,
+    };
+    if property::define_own_property(ctx, object, key, raw)? {
+        return Ok(());
+    }
+    let name = property::key_text(ctx.heap(), key);
+    Err(type_error(ctx, &format!("cannot define property '{name}'")))
 }

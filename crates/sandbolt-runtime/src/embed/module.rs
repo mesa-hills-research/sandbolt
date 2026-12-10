@@ -295,17 +295,15 @@ impl<'s> ModuleExports<'s> {
         name: &str,
         value: impl IntoJs<'s>,
     ) -> JsResult<()> {
-        let key = scope.0.intern_str(name).map_err(JsError)?;
-        let value = value.into_js(scope)?;
-        if let Some(entry) = self.entries.iter_mut().find(|(known, _)| *known == key) {
-            entry.1 = value;
-            return Ok(());
-        }
         let entries = &mut self.entries;
-        let pushed = scope
-            .0
-            .allocate(|runtime| entries.push(&runtime.heap.ledger, (key, value)));
-        pushed.map_err(JsError)
+        scope.engine_with(value, |ctx, value| {
+            let key = ctx.intern_str(name)?;
+            if let Some(entry) = entries.iter_mut().find(|(known, _)| *known == key) {
+                entry.1 = value;
+                return Ok(());
+            }
+            ctx.allocate(|runtime| entries.push(&runtime.heap.ledger, (key, value)))
+        })
     }
 
     pub(crate) fn entries(&self) -> &[(PropKey, Handle<'s>)] {
@@ -502,7 +500,8 @@ impl Engine {
             self.await_promise::<()>(pending).block()?;
         }
         self.0.scope_engine(|scope| {
-            let exports = scope.load_persistent(&exports)?;
+            let exports =
+                super::load_persistent(scope.engine_frame(), &exports).map_err(JsError)?;
             let read = read.take().expect("a reader reads once");
             match by {
                 ReadBy::Host => {

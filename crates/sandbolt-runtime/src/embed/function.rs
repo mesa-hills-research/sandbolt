@@ -3,11 +3,12 @@
 use std::fmt::Display;
 
 use crate::host::{HostCall, HostFn};
+use crate::object::ErrorKind;
 use crate::root::Handle;
 
 use super::sealed::Token;
 use super::value::{FromJs, IntoJs};
-use super::{Engine, EngineError, JsResult, Scope};
+use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 /// What a host function made from a closure may return: any value that
 /// converts with [`IntoJs`], or a `Result` of one. An `Err` throws an
@@ -100,9 +101,17 @@ pub(crate) fn returned<'s, R: HostReturn>(
     token: Token,
 ) -> JsResult<Handle<'s>> {
     match scope.keep(ran)? {
-        Ok(value) => IntoJs::raw(value, scope, token),
-        Err(message) => Err(scope.throw_error(&message)),
+        Ok(value) => IntoJs::raw(value, scope.engine_frame(), token).map_err(JsError),
+        Err(message) => Err(throw_message(scope, &message)),
     }
+}
+
+/// Throws an `Error` with `message` from an engine function, such as the
+/// text of an error a host's closure returned.
+pub(crate) fn throw_message(scope: &mut Scope<'_>, message: &str) -> JsError {
+    let ctx = scope.engine_frame();
+    ctx.discard_exception();
+    JsError(ctx.throw_error(ErrorKind::Error, message))
 }
 
 /// A Rust closure that a script can call: `Fn(A, B, ..) -> R` with up to
@@ -328,9 +337,14 @@ fn define_callback(
 ) -> Result<(), EngineError> {
     let mut callback = Some(callback);
     engine.0.scope_engine(|scope| {
-        let function = scope.new_unset_function(name, length, &callback, own)?;
-        scope.define_global(name, function)?;
-        scope.install_callback(function, &mut callback);
-        Ok(())
+        let ctx = scope.engine_frame();
+        let defined = ctx
+            .unset_function(name, length, &callback, own)
+            .and_then(|function| {
+                ctx.define_global(name, function)?;
+                ctx.install_callback(function, &mut callback);
+                Ok(())
+            });
+        defined.map_err(JsError)
     })
 }

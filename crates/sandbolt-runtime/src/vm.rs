@@ -832,12 +832,23 @@ impl Interrupts {
     }
 
     /// What host code that ran under [`crate::panics::host`] returned: its
-    /// value, or the interrupted error with its panic kept.
+    /// value, or the interrupted error with its panic kept. Host code that
+    /// went on after an engine fault ends the call here, however it
+    /// returned, and what it returned drops as host code.
     pub(crate) fn keep<R>(&mut self, result: std::thread::Result<R>) -> JsResult<R> {
-        result.map_err(|payload| {
-            self.keep_panic(payload);
-            Abrupt::Interrupted
-        })
+        match result {
+            Err(payload) => {
+                self.keep_panic(payload);
+                Err(Abrupt::Interrupted)
+            }
+            Ok(value) if self.fault.is_some() => {
+                if let Err(payload) = crate::panics::host(move || drop(value)) {
+                    self.keep_panic(payload);
+                }
+                Err(Abrupt::Interrupted)
+            }
+            Ok(value) => Ok(value),
+        }
     }
 
     pub(crate) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
@@ -862,6 +873,12 @@ impl Interrupts {
         let message = crate::panics::message(payload);
         self.fault.get_or_insert(message);
         self.raise();
+    }
+
+    /// Whether a panic in the engine's own code stopped this call.
+    #[inline]
+    pub(crate) fn faulted(&self) -> bool {
+        self.fault.is_some()
     }
 
     pub(crate) fn take_fault(&mut self) -> Option<String> {

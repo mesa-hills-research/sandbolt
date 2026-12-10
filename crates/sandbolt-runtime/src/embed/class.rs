@@ -5,10 +5,12 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 
 use crate::host::{BoxedFn, HostCall, HostClass, HostData};
-use crate::root::Handle;
-use crate::value::Value;
+use crate::root::{ExecCtx, Handle};
+use crate::value::{JsResult as RawResult, Value};
 
-use super::function::{HostReturn, returned};
+use super::function::{HostReturn, returned, throw_message};
+use super::property::define_property;
+use super::scope::type_error;
 use super::sealed::Token;
 use super::value::FromJs;
 use super::{JsError, JsResult, PropertyDescriptor, Scope};
@@ -143,7 +145,8 @@ impl<T: HostData> ClassBuilder<T> {
         let get = if R::own(Token(())) {
             BoxedFn::new(
                 move |scope, call| {
-                    let this = scope.host_data::<T>(call.this)?;
+                    let this = scope.engine_frame().host_data::<T>(call.this);
+                    let this = this.map_err(JsError)?;
                     let ran = crate::panics::host(|| returned::Parts::parts(getter(this)));
                     returned::<R>(scope, ran, Token(()))
                 },
@@ -175,10 +178,12 @@ impl<T: HostData> ClassBuilder<T> {
             BoxedFn::new(
                 move |scope, call| {
                     let value: A = scope.arg_raw(call.args, 0)?;
-                    let this = scope.host_data_mut::<T>(call.this)?;
+                    let this = scope.engine_frame().host_data_mut::<T>(call.this);
+                    let this = this.map_err(JsError)?;
                     let ran = crate::panics::host(|| returned::Parts::parts(setter(this, value)));
                     returned::<R>(scope, ran, Token(()))?;
-                    scope.undefined()
+                    let undefined = scope.engine_frame().root(Value::UNDEFINED);
+                    undefined.map_err(JsError)
                 },
                 0,
                 true,
@@ -315,14 +320,14 @@ impl<'s> Scope<'s> {
     /// assert_eq!(engine.eval::<bool>("Object.getPrototypeOf(a) === Object.getPrototypeOf(b)"), Ok(true));
     /// ```
     pub fn new_host_object<T: HostData>(&mut self, data: T) -> JsResult<Handle<'s>> {
+        // The data waits in this frame until it moves in last, so an object
+        // that can't be made drops it here, the host's frame.
+        let mut data = Some(data);
         let class = self.host_class::<T>()?;
-        let prototype = self
-            .0
-            .root(Value::object(class.prototype))
-            .map_err(JsError)?;
-        self.0
-            .new_host_object(Some(prototype), data)
-            .map_err(JsError)
+        self.engine(|ctx| {
+            let prototype = ctx.root(Value::object(class.prototype))?;
+            ctx.new_host_object_from(Some(prototype), &mut data)
+        })
     }
 
     /// Makes an object that carries `data`, with `prototype`, an object or
@@ -332,30 +337,40 @@ impl<'s> Scope<'s> {
         prototype: Handle<'s>,
         data: T,
     ) -> JsResult<Handle<'s>> {
-        let prototype = if self.is_null(prototype) {
-            None
-        } else {
-            self.0.object_id(prototype).map_err(JsError)?;
-            Some(prototype)
-        };
-        self.0.new_host_object(prototype, data).map_err(JsError)
+        let mut data = Some(data);
+        self.engine(|ctx| {
+            let prototype = if ctx.get(prototype) == Value::NULL {
+                None
+            } else {
+                ctx.object_id(prototype)?;
+                Some(prototype)
+            };
+            ctx.new_host_object_from(prototype, &mut data)
+        })
     }
 
     /// The constructor of the class [`HostData::class`] describes, for
     /// scripts to call with `new` and to test with `instanceof`.
     pub fn class<T: HostData>(&mut self) -> JsResult<Handle<'s>> {
         let class = self.host_class::<T>()?;
-        self.0
-            .root(Value::object(class.constructor))
-            .map_err(JsError)
+        self.engine(|ctx| ctx.root(Value::object(class.constructor)))
     }
 
-    /// The realm's class for `T`, built the first time it's asked for.
+    /// The realm's class for `T`, built the first time it's asked for. The
+    /// host describes it with [`HostData::class`] before the gate, and its
+    /// closures wait in this frame until they move in, so any that don't
+    /// drop here, the host's frame.
     fn host_class<T: HostData>(&mut self) -> JsResult<HostClass> {
         let type_id = TypeId::of::<T>();
-        let classes = &self.0.realm().host_classes;
-        if let Some(class) = classes.iter().find(|class| class.type_id == type_id) {
-            return Ok(*class);
+        let found = self.engine(|ctx| {
+            let classes = &ctx.realm().host_classes;
+            Ok(classes
+                .iter()
+                .find(|class| class.type_id == type_id)
+                .copied())
+        })?;
+        if let Some(class) = found {
+            return Ok(class);
         }
         let mut builder = ClassBuilder::<T>::new();
         T::class(&mut builder);
@@ -365,36 +380,22 @@ impl<'s> Scope<'s> {
             members,
             ..
         } = builder;
-        if members.iter().any(|(key, _)| key == "constructor") {
-            let message = format!("{name} can't have a member named constructor, the class's own");
-            return Err(self.throw_type_error(&message));
-        }
-        let prototype = self.new_object()?;
-        for (key, member) in members {
-            match member {
-                Member::Method { length, run } => {
-                    let run = on_receiver::<T>(&name, &key, run);
-                    let method = self.new_boxed_function(&key, length, None, run)?;
-                    self.define_method(prototype, &key, method)?;
-                }
-                Member::Accessor { get, set } => {
-                    let mut descriptor = PropertyDescriptor::new()
-                        .with_enumerable(false)
-                        .with_configurable(true);
-                    if let Some(get) = get {
-                        let get = on_receiver::<T>(&name, &key, get);
-                        let get = self.new_boxed_function(&format!("get {key}"), 0, None, get)?;
-                        descriptor = descriptor.with_get(get);
-                    }
-                    if let Some(set) = set {
-                        let set = on_receiver::<T>(&name, &key, set);
-                        let set = self.new_boxed_function(&format!("set {key}"), 1, None, set)?;
-                        descriptor = descriptor.with_set(set);
-                    }
-                    self.define_property(prototype, key.as_str(), descriptor)?;
-                }
-            }
-        }
+        let mut members: Vec<_> = members
+            .into_iter()
+            .map(|(key, member)| {
+                let ready = match member {
+                    Member::Method { length, run } => Ready::Method {
+                        length,
+                        run: Some(on_receiver::<T>(&name, &key, run)),
+                    },
+                    Member::Accessor { get, set } => Ready::Accessor {
+                        get: get.map(|get| on_receiver::<T>(&name, &key, get)),
+                        set: set.map(|set| on_receiver::<T>(&name, &key, set)),
+                    },
+                };
+                (key, ready)
+            })
+            .collect();
         let (length, run) = constructor.unwrap_or_else(|| {
             let message = format!("{name} has no constructor");
             let held = message.capacity();
@@ -405,21 +406,82 @@ impl<'s> Scope<'s> {
             );
             (0, refuse)
         });
-        let run = with_new(&name, run);
-        let constructor = self.new_boxed_function(&name, length, Some(prototype), run)?;
+        let mut constructor = Some(with_new(&name, run));
+        self.engine(|ctx| {
+            let made = Made {
+                type_id,
+                name: &name,
+                length,
+            };
+            made.register(ctx, &mut members, &mut constructor)
+        })
+    }
+}
+
+/// A member's closures, wrapped for its class, waiting to move in.
+enum Ready {
+    Method { length: u32, run: Option<Raw> },
+    Accessor { get: Option<Raw>, set: Option<Raw> },
+}
+
+/// A class the realm is making.
+struct Made<'a> {
+    type_id: TypeId,
+    name: &'a str,
+    length: u32,
+}
+
+impl Made<'_> {
+    /// Makes the class's prototype and constructor with the closures in
+    /// `members` and `constructor`, each taken from its slot only as its
+    /// function is made, and records the class in the realm.
+    fn register<'s>(
+        &self,
+        ctx: &mut ExecCtx<'_, 's>,
+        members: &mut [(String, Ready)],
+        constructor: &mut Option<Raw>,
+    ) -> RawResult<HostClass> {
+        let name = self.name;
+        if members.iter().any(|(key, _)| key == "constructor") {
+            let message = format!("{name} can't have a member named constructor, the class's own");
+            return Err(type_error(ctx, &message));
+        }
+        let prototype = ctx.new_object()?;
+        for (key, member) in members.iter_mut() {
+            match member {
+                Ready::Method { length, run } => {
+                    let method = ctx.boxed_function(key, *length, None, run)?;
+                    ctx.define(prototype, key, method)?;
+                }
+                Ready::Accessor { get, set } => {
+                    let mut descriptor = PropertyDescriptor::new()
+                        .with_enumerable(false)
+                        .with_configurable(true);
+                    if get.is_some() {
+                        let get = ctx.boxed_function(&format!("get {key}"), 0, None, get)?;
+                        descriptor = descriptor.with_get(get);
+                    }
+                    if set.is_some() {
+                        let set = ctx.boxed_function(&format!("set {key}"), 1, None, set)?;
+                        descriptor = descriptor.with_set(set);
+                    }
+                    let key = ctx.intern_str(key)?;
+                    define_property(ctx, prototype, key, descriptor)?;
+                }
+            }
+        }
+        let constructor = ctx.boxed_function(name, self.length, Some(prototype), constructor)?;
         let class = HostClass {
-            type_id,
-            prototype: self.0.object_id(prototype).map_err(JsError)?,
-            constructor: self.0.object_id(constructor).map_err(JsError)?,
+            type_id: self.type_id,
+            prototype: ctx.object_id(prototype)?,
+            constructor: ctx.object_id(constructor)?,
         };
-        let realm = self.0.realm_id();
-        self.0
-            .allocate(|runtime| {
-                let ledger = runtime.heap.ledger.clone();
-                let record = runtime.heap.realms.write(realm).unwrap();
-                record.host_classes.push(&ledger, class)
-            })
-            .map_err(JsError)?;
+        let realm = ctx.realm_id();
+        ctx.allocate(|runtime| {
+            let ledger = runtime.heap.ledger.clone();
+            let record = runtime.heap.realms.write(realm).unwrap();
+            record.host_classes.push(&ledger, class)
+        })?;
         Ok(class)
     }
 }
@@ -596,7 +658,7 @@ macro_rules! arities {
                 let ran = crate::panics::host(|| self($($arg),*).split(token));
                 let data = match scope.keep(ran)? {
                     Ok(data) => data,
-                    Err(message) => return Err(scope.throw_error(&message)),
+                    Err(message) => return Err(throw_message(scope, &message)),
                 };
                 scope.new_instance_last(&call, data)
             }
@@ -637,7 +699,8 @@ macro_rules! arities {
                 token: Token,
             ) -> JsResult<Handle<'s>> {
                 $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
-                let this = scope.host_data_mut::<T>(call.this)?;
+                let this = scope.engine_frame().host_data_mut::<T>(call.this);
+                let this = this.map_err(JsError)?;
                 let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
                 returned::<R>(scope, ran, token)
             }
@@ -678,7 +741,8 @@ macro_rules! arities {
                 token: Token,
             ) -> JsResult<Handle<'s>> {
                 $(let $arg: $arg = scope.arg_raw(call.args, $index)?;)*
-                let this = scope.host_data::<T>(call.this)?;
+                let this = scope.engine_frame().host_data::<T>(call.this);
+                let this = this.map_err(JsError)?;
                 let ran = crate::panics::host(|| returned::Parts::parts(self(this, $($arg),*)));
                 returned::<R>(scope, ran, token)
             }

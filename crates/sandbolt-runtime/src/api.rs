@@ -533,7 +533,7 @@ impl JsEngine {
         options: EvalOptions,
     ) -> Result<String, EngineError> {
         fn display<'s>(scope: &mut Scope<'s>, value: Handle<'s>) -> ScopedResult<String> {
-            display_value(&mut scope.0, value).map_err(ScopedError)
+            display_value(scope.engine_frame(), value).map_err(ScopedError)
         }
         let (mut read, mut out) = (Some(display), None);
         self.runtime
@@ -781,13 +781,8 @@ impl JsEngine {
                 .run_scope(|scope| {
                     let run = run.take().expect("a scope runs once");
                     let ran = panics::host(|| run(scope).map(|value| out = Some(value)));
-                    let ran = scope
-                        .0
-                        .runtime
-                        .vm
-                        .interrupts
-                        .keep(ran)
-                        .map_err(ScopedError)?;
+                    let interrupts = &mut scope.engine_frame().runtime.vm.interrupts;
+                    let ran = interrupts.keep(ran).map_err(ScopedError)?;
                     scope.end(ran)
                 })
                 .map_err(|error| error.0)
@@ -828,9 +823,9 @@ impl JsEngine {
                     let called = call(scope);
                     // The result stays rooted here while the jobs run.
                     let result = scope.end(called)?;
-                    let result = scope.0.get(result);
+                    let result = scope.engine_frame().get(result);
                     let by = ReadBy::Engine;
-                    jobs::read_settled(&mut scope.0, result, &mut read, &mut out, by)
+                    jobs::read_settled(scope.engine_frame(), result, &mut read, &mut out, by)
                         .map_err(ScopedError)
                 })
                 .map_err(|error| error.0)
@@ -1037,14 +1032,18 @@ impl Runtime {
     pub(super) fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
         let realm = self.default_realm();
         let adopted = RootScope::new(self, realm).run_scope(|scope| {
-            let value = scope.load_persistent(promise)?;
-            let id = scope.0.get(value).as_object();
+            let value = crate::embed::load_persistent(scope.engine_frame(), promise);
+            let value = value.map_err(ScopedError)?;
+            let id = scope.engine_frame().get(value).as_object();
             if let Some(id) = id
-                && matches!(scope.0.heap().object(id).data, ObjectData::Promise(_))
+                && matches!(
+                    scope.engine_frame().heap().object(id).data,
+                    ObjectData::Promise(_)
+                )
             {
                 return Ok::<_, ScopedError>((id, None));
             }
-            let ctx = &mut scope.0;
+            let ctx = scope.engine_frame();
             let constructor = ctx
                 .intrinsic(crate::builtins::family::PROMISE_CTOR)
                 .map_err(ScopedError)?;
@@ -1052,7 +1051,7 @@ impl Runtime {
             let made =
                 crate::builtins::promise_json_extras::promise_resolve(ctx, constructor, value);
             let made = made.map_err(ScopedError)?;
-            let id = scope.0.object_id(made).map_err(ScopedError)?;
+            let id = scope.engine_frame().object_id(made).map_err(ScopedError)?;
             Ok((id, Some(scope.persist(made)?)))
         });
         match adopted {
@@ -1084,9 +1083,14 @@ impl Runtime {
         }
         let realm = self.default_realm();
         let found = RootScope::new(self, realm).run_scope(|scope| {
-            let value = scope.load_persistent(promise)?;
-            let id = scope.0.get(value).as_object().expect("an adopted promise");
-            let settled = match &scope.0.heap().object(id).data {
+            let value = crate::embed::load_persistent(scope.engine_frame(), promise);
+            let value = value.map_err(ScopedError)?;
+            let id = scope
+                .engine_frame()
+                .get(value)
+                .as_object()
+                .expect("an adopted promise");
+            let settled = match &scope.engine_frame().heap().object(id).data {
                 ObjectData::Promise(data) => data.result.map(|result| (result, data.rejected)),
                 _ => unreachable!("an adopted promise"),
             };
@@ -1095,23 +1099,21 @@ impl Runtime {
                 // The host takes the rejection, so it's handled. The
                 // promise, rooted by `promise`, keeps the reason alive.
                 Some((reason, true)) => {
-                    crate::builtins::promise_json_extras::mark_handled(scope.0.runtime, id);
+                    crate::builtins::promise_json_extras::mark_handled(
+                        scope.engine_frame().runtime,
+                        id,
+                    );
                     Ok(Found::Rejected(reason))
                 }
                 Some((result, false)) => {
-                    let result = scope.0.root(result).map_err(ScopedError)?;
+                    let result = scope.engine_frame().root(result).map_err(ScopedError)?;
                     let read = read.take().expect("a promise read once");
                     let run = || read(scope, result).map(|value| *out = Some(value));
                     let read = match by {
                         ReadBy::Host => {
                             let read = panics::host(run);
-                            scope
-                                .0
-                                .runtime
-                                .vm
-                                .interrupts
-                                .keep(read)
-                                .map_err(ScopedError)?
+                            let interrupts = &mut scope.engine_frame().runtime.vm.interrupts;
+                            interrupts.keep(read).map_err(ScopedError)?
                         }
                         ReadBy::Engine => run(),
                     };

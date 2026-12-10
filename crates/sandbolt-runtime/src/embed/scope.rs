@@ -1,9 +1,12 @@
+use std::convert::Infallible;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use crate::host::{HostCall, HostData, Stored};
 use crate::ledger::HeapCharge as Charge;
 use crate::object::ErrorKind;
 use crate::ops::convert;
-use crate::root::{Args, ExecCtx, Handle, Persistent, RootScope};
-use crate::value::{Abrupt, Value, ValueKind};
+use crate::root::{Args, ExecCtx, Handle, MutRoot, Persistent, RootScope};
+use crate::value::{Abrupt, JsResult as RawResult, Value, ValueKind};
 
 use super::value::{FromJs, IntoJs};
 
@@ -70,28 +73,28 @@ impl HeapCharge {
 }
 
 mod sealed {
-    use super::{Handle, JsError, JsResult, Persistent, Scope, Stored};
+    use super::{ExecCtx, Handle, Persistent, RawResult, Stored};
     pub(super) use crate::embed::sealed::Token;
 
     pub trait Kept {
-        fn root<'s>(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>>;
+        fn root<'s>(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Handle<'s>>;
     }
 
     impl Kept for &Persistent {
-        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-            scope.load_persistent(self)
+        fn root<'s>(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+            super::load_persistent(ctx, self)
         }
     }
 
     impl Kept for Persistent {
-        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-            scope.load_persistent(&self)
+        fn root<'s>(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+            super::load_persistent(ctx, &self)
         }
     }
 
     impl Kept for Stored {
-        fn root<'s>(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-            scope.0.load(self).map_err(JsError)
+        fn root<'s>(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+            ctx.load(self)
         }
     }
 }
@@ -109,10 +112,133 @@ impl<K: sealed::Kept> Kept for K {}
 /// Handles stay valid until their scope ends. For work in a loop, use
 /// [`Scope::with_scope`] to free temporary handles on each iteration.
 /// Use [`Persistent`] to keep a value after the outermost scope ends.
-pub struct Scope<'s>(pub(crate) ExecCtx<'s, 's>);
+pub struct Scope<'s>(ExecCtx<'s, 's>);
+
+/// A value on its way into the engine's gate.
+pub(crate) enum Input<'s, T> {
+    /// One of Sandbolt's own, which converts inside the gate.
+    Own(T),
+    /// A host's, which converted before it.
+    Made(Handle<'s>),
+}
+
+impl<'s, T: IntoJs<'s>> Input<'s, T> {
+    /// The value's handle, converted now if it's one of Sandbolt's own.
+    pub(crate) fn handle(self, ctx: &mut ExecCtx<'_, 's>) -> RawResult<Handle<'s>> {
+        match self {
+            Self::Own(value) => IntoJs::raw(value, ctx, Token(())),
+            Self::Made(handle) => Ok(handle),
+        }
+    }
+}
 
 impl<'s> Scope<'s> {
+    /// A scope over `ctx`.
+    pub(crate) fn new(ctx: ExecCtx<'s, 's>) -> Self {
+        Self(ctx)
+    }
+
+    /// Runs the engine work of a method that host code called, the gate
+    /// between host code and the engine. A panic here is the engine's. It's
+    /// recorded as a fault, which stops the call and poisons the engine as
+    /// the call returns, and the host code gets the interrupted error. Once
+    /// a fault stands, this runs nothing.
+    pub(crate) fn engine<R>(
+        &mut self,
+        run: impl FnOnce(&mut ExecCtx<'s, 's>) -> RawResult<R>,
+    ) -> JsResult<R> {
+        self.preflight()?;
+        let ctx = &mut self.0;
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(any(test, feature = "internal"))]
+            crate::panics::reach(crate::panics::PanicPoint::Scope);
+            run(ctx)
+        }));
+        match ran {
+            Ok(result) => result.map_err(JsError),
+            Err(payload) => {
+                self.0.runtime.vm.interrupts.fault(payload);
+                Err(JsError(Abrupt::Interrupted))
+            }
+        }
+    }
+
+    /// The interrupted error once an engine fault stands, so host code that
+    /// goes on after one does nothing more with the engine, its own
+    /// conversions included.
+    pub(crate) fn preflight(&self) -> JsResult<()> {
+        if self.0.runtime.vm.interrupts.faulted() {
+            return Err(JsError(Abrupt::Interrupted));
+        }
+        Ok(())
+    }
+
+    /// The error of engine work that throws, made through the gate.
+    fn engine_error(&mut self, run: impl FnOnce(&mut ExecCtx<'s, 's>) -> Abrupt) -> JsError {
+        match self.engine(|ctx| Err::<Infallible, _>(run(ctx))) {
+            Ok(never) => match never {},
+            Err(error) => error,
+        }
+    }
+
+    /// `value` ready for the gate. A host's conversion runs now, before the
+    /// gate, and one of Sandbolt's own waits to run inside it.
+    pub(crate) fn input<T: IntoJs<'s>>(&mut self, value: T) -> JsResult<Input<'s, T>> {
+        if T::own(Token(())) {
+            return Ok(Input::Own(value));
+        }
+        self.preflight()?;
+        value.into_js(self).map(Input::Made)
+    }
+
+    /// Runs `run` in the gate with `value` converted, a host's conversion
+    /// before the gate and one of Sandbolt's own inside it.
+    pub(crate) fn engine_with<T: IntoJs<'s>, R>(
+        &mut self,
+        value: T,
+        run: impl FnOnce(&mut ExecCtx<'s, 's>, Handle<'s>) -> RawResult<R>,
+    ) -> JsResult<R> {
+        let value = self.input(value)?;
+        self.engine(|ctx| {
+            let value = value.handle(ctx)?;
+            run(ctx, value)
+        })
+    }
+
+    /// Runs `run` in the gate and reads the value it returns as `T`, with
+    /// one of Sandbolt's own conversions inside the gate and a host's after
+    /// it.
+    pub(crate) fn engine_read<T: FromJs<'s>>(
+        &mut self,
+        run: impl FnOnce(&mut ExecCtx<'s, 's>) -> RawResult<Handle<'s>>,
+    ) -> JsResult<T> {
+        if T::own(Token(())) {
+            return self.engine(|ctx| {
+                let value = run(ctx)?;
+                T::raw(ctx, value, Token(()))
+            });
+        }
+        let value = self.engine(run)?;
+        T::from_js(self, value)
+    }
+
+    /// The engine's frame under this scope, for engine code that holds the
+    /// scope, such as a host function's call or a reader's frame. It passes
+    /// no gate, so the methods that host code calls use [`Self::engine`].
+    pub(crate) fn engine_frame(&mut self) -> &mut ExecCtx<'s, 's> {
+        &mut self.0
+    }
+
+    /// The engine's frame, for reads that can't fail.
+    pub(crate) fn frame(&self) -> &ExecCtx<'s, 's> {
+        &self.0
+    }
+
     /// Runs in a temporary scope with access to the given outer handles.
+    ///
+    /// It can't fail, so it runs `run` even after a bug in Sandbolt stopped
+    /// the call. Every method in `run` that can fail then returns the
+    /// interrupted error.
     pub fn with_scope<const N: usize, R>(
         &mut self,
         imports: [Handle<'s>; N],
@@ -135,24 +261,43 @@ impl<'s> Scope<'s> {
             .map(Handle::at)
     }
 
+    /// Roots `undefined` for the result that [`Self::with_scope_escape`]
+    /// moves out, before its closure runs.
+    pub(crate) fn reserve_result(&mut self) -> JsResult<MutRoot<'s>> {
+        self.engine(|ctx| ctx.mut_root(Value::UNDEFINED))
+    }
+
+    /// Moves `value` into the root [`Self::reserve_result`] made.
+    pub(crate) fn fill_result(
+        &mut self,
+        reserved: &MutRoot<'s>,
+        value: Handle<'s>,
+    ) -> JsResult<()> {
+        self.engine(|ctx| {
+            let value = ctx.get(value);
+            ctx.set(reserved, value);
+            Ok(())
+        })
+    }
+
     /// Gets a handle to `undefined`.
     pub fn undefined(&mut self) -> JsResult<Handle<'s>> {
-        self.0.root(Value::UNDEFINED).map_err(JsError)
+        self.engine(|ctx| ctx.root(Value::UNDEFINED))
     }
 
     /// Gets a handle to `null`.
     pub fn null(&mut self) -> JsResult<Handle<'s>> {
-        self.0.root(Value::NULL).map_err(JsError)
+        self.engine(|ctx| ctx.root(Value::NULL))
     }
 
     /// Makes a JavaScript boolean.
     pub fn boolean(&mut self, value: bool) -> JsResult<Handle<'s>> {
-        self.0.root(Value::bool(value)).map_err(JsError)
+        self.engine(|ctx| ctx.root(Value::bool(value)))
     }
 
     /// Makes a JavaScript number.
     pub fn number(&mut self, value: f64) -> JsResult<Handle<'s>> {
-        self.0.root(Value::number(value)).map_err(JsError)
+        self.engine(|ctx| ctx.root(Value::number(value)))
     }
 
     /// Tests whether the value is `undefined`.
@@ -180,12 +325,12 @@ impl<'s> Scope<'s> {
 
     /// Makes a JavaScript string from UTF-8.
     pub fn new_string(&mut self, text: &str) -> JsResult<Handle<'s>> {
-        self.0.new_string(text).map_err(JsError)
+        self.engine(|ctx| ctx.new_string(text))
     }
 
     /// Makes a JavaScript string from UTF-16, preserving unpaired surrogates.
     pub fn new_utf16(&mut self, units: &[u16]) -> JsResult<Handle<'s>> {
-        self.0.new_utf16(units).map_err(JsError)
+        self.engine(|ctx| ctx.new_utf16(units))
     }
 
     /// Copies a string's exact UTF-16 code units without coercion.
@@ -198,30 +343,29 @@ impl<'s> Scope<'s> {
 
     /// Copies a string as UTF-8 without coercion, replacing unpaired surrogates.
     pub fn as_utf8_lossy(&self, value: Handle<'s>) -> Option<String> {
-        let ValueKind::String(id) = self.0.get(value).decode() else {
-            return None;
-        };
-        Some(crate::vm::exec::utf16_lossy(self.0.heap(), id))
+        utf8_lossy(&self.0, value)
     }
 
     /// Coerces the value to text. May run JavaScript. Unpaired surrogates are
     /// replaced in the returned Rust string.
     pub fn to_string(&mut self, value: Handle<'s>) -> JsResult<String> {
-        let string = convert::to_string(&mut self.0, value).map_err(JsError)?;
-        Ok(self
-            .as_utf8_lossy(string)
-            .expect("ToString returns a string"))
+        self.engine(|ctx| {
+            let string = convert::to_string(ctx, value)?;
+            Ok(utf8_lossy(ctx, string).expect("ToString returns a string"))
+        })
     }
 
     /// Makes an ordinary object with the realm's `Object.prototype`.
     pub fn new_object(&mut self) -> JsResult<Handle<'s>> {
-        self.0.new_object().map_err(JsError)
+        self.engine(|ctx| ctx.new_object())
     }
 
     /// Gets the current realm's global object.
     pub fn global(&mut self) -> JsResult<Handle<'s>> {
-        let global = self.0.realm().global_object;
-        self.0.root(Value::object(global)).map_err(JsError)
+        self.engine(|ctx| {
+            let global = ctx.realm().global_object;
+            ctx.root(Value::object(global))
+        })
     }
 
     /// Defines a writable, configurable, non-enumerable property, as a
@@ -233,8 +377,7 @@ impl<'s> Scope<'s> {
         name: &str,
         value: impl IntoJs<'s>,
     ) -> JsResult<()> {
-        let value = value.into_js(self)?;
-        self.0.define(object, name, value).map_err(JsError)
+        self.engine_with(value, |ctx, value| ctx.define(object, name, value))
     }
 
     /// Defines a writable, configurable, non-enumerable global property.
@@ -248,14 +391,15 @@ impl<'s> Scope<'s> {
     /// assert_eq!(engine.eval::<u32>("limit"), Ok(42));
     /// ```
     pub fn define_global(&mut self, name: &str, value: impl IntoJs<'s>) -> JsResult<()> {
-        let value = value.into_js(self)?;
-        self.0.define_global(name, value).map_err(JsError)
+        self.engine_with(value, |ctx, value| ctx.define_global(name, value))
     }
 
     /// Sets the exception to `value` and returns the error to propagate.
     pub fn throw(&mut self, value: Handle<'s>) -> JsError {
-        self.0.discard_exception();
-        JsError(self.0.throw(value))
+        self.engine_error(|ctx| {
+            ctx.discard_exception();
+            ctx.throw(value)
+        })
     }
 
     /// Ends a host closure's run with `result`. When it returns normally, a
@@ -278,14 +422,21 @@ impl<'s> Scope<'s> {
     /// assert_eq!(error.unwrap_err().to_string(), "Error: quota exceeded");
     /// ```
     pub fn throw_error(&mut self, message: &str) -> JsError {
-        self.0.discard_exception();
-        JsError(self.0.throw_error(ErrorKind::Error, message))
+        self.engine_error(|ctx| {
+            ctx.discard_exception();
+            ctx.throw_error(ErrorKind::Error, message)
+        })
+    }
+
+    /// Throws the out-of-memory error, for host memory the engine couldn't
+    /// get on the host's behalf.
+    pub(crate) fn throw_out_of_memory(&mut self) -> JsError {
+        self.engine_error(|ctx| ctx.throw_oom())
     }
 
     /// Throws a JavaScript TypeError with `message`.
     pub fn throw_type_error(&mut self, message: &str) -> JsError {
-        self.0.discard_exception();
-        JsError(self.0.throw_type_error(message))
+        self.engine_error(|ctx| type_error(ctx, message))
     }
 
     /// Throws a JavaScript RangeError with `message`.
@@ -308,8 +459,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(error.to_string(), "RangeError: expected 0 to 100");
     /// ```
     pub fn throw_range_error(&mut self, message: &str) -> JsError {
-        self.0.discard_exception();
-        JsError(self.0.throw_range_error(message))
+        self.engine_error(|ctx| range_error(ctx, message))
     }
 
     /// Hands back the value that `result` threw, as a JavaScript `catch`
@@ -348,26 +498,28 @@ impl<'s> Scope<'s> {
 
     /// Takes the pending exception. A stop cannot be caught this way.
     pub(crate) fn take_exception(&mut self) -> JsResult<Option<Handle<'s>>> {
-        if self.0.runtime.vm.interrupts.raised() {
-            return Err(JsError(Abrupt::Interrupted));
-        }
-        let Some(value) = self.0.pending_exception() else {
-            return Ok(None);
-        };
-        let handle = self.0.root(value).map_err(JsError)?;
-        self.0.take_exception();
-        self.0.runtime.vm.thrown_frames.clear();
-        Ok(Some(handle))
+        self.engine(|ctx| {
+            if ctx.runtime.vm.interrupts.raised() {
+                return Err(Abrupt::Interrupted);
+            }
+            let Some(value) = ctx.pending_exception() else {
+                return Ok(None);
+            };
+            let handle = ctx.root(value)?;
+            ctx.take_exception();
+            ctx.runtime.vm.thrown_frames.clear();
+            Ok(Some(handle))
+        })
     }
 
     /// Polls the engine's stop request or interrupt handler.
     pub fn check_interrupt(&mut self) -> JsResult<()> {
-        self.0.check_interrupt().map_err(JsError)
+        self.engine(|ctx| ctx.check_interrupt())
     }
 
     /// Keeps a value rooted until the returned persistent handle drops.
     pub fn persist(&mut self, value: Handle<'s>) -> JsResult<Persistent> {
-        self.0.persist(value).map_err(JsError)
+        self.engine(|ctx| ctx.persist(value))
     }
 
     /// Roots a value kept outside a scope, a [`Persistent`] or a
@@ -386,20 +538,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(n, Ok(1));
     /// ```
     pub fn load(&mut self, value: impl Kept) -> JsResult<Handle<'s>> {
-        value.root(self, Token(()))
-    }
-
-    /// Roots a persistent value in this scope. A foreign root throws a TypeError.
-    pub(crate) fn load_persistent(&mut self, value: &Persistent) -> JsResult<Handle<'s>> {
-        self.0
-            .get_persistent(value)
-            .and_then(|root| {
-                root.ok_or_else(|| {
-                    self.0
-                        .throw_type_error("the root belongs to another engine")
-                })
-            })
-            .map_err(JsError)
+        self.engine(|ctx| sealed::Kept::root(value, ctx, Token(())))
     }
 
     /// Makes an instance in a host constructor. It uses `new.target.prototype`
@@ -409,7 +548,10 @@ impl<'s> Scope<'s> {
         call: &HostCall<'s>,
         data: T,
     ) -> JsResult<Handle<'s>> {
-        self.0.new_instance(call, data).map_err(JsError)
+        // The data waits in this frame until it moves in last, so an
+        // instance that can't be made drops it here, the host's frame.
+        let mut data = Some(data);
+        self.engine(|ctx| ctx.new_instance_from(call, &mut data))
     }
 
     /// Borrows Rust data of the given type. Returns `None` for a different type.
@@ -419,12 +561,16 @@ impl<'s> Scope<'s> {
 
     /// Borrows Rust data. A value without the requested type throws a TypeError.
     pub fn host_data<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&T> {
-        self.0.host_data(object).map_err(JsError)
+        // The gate can't hand back a borrow, so the checked data is
+        // borrowed after it.
+        let id = self.engine(|ctx| ctx.host_data_id::<T>(object))?;
+        Ok(self.0.host_data_at(id))
     }
 
     /// Borrows Rust data mutably. End the borrow before calling into JavaScript.
     pub fn host_data_mut<T: HostData>(&mut self, object: Handle<'s>) -> JsResult<&mut T> {
-        self.0.host_data_mut(object).map_err(JsError)
+        let id = self.engine(|ctx| ctx.host_data_id::<T>(object))?;
+        Ok(self.0.host_data_at_mut(id))
     }
 
     /// Borrows the engine's Rust state of the given type.
@@ -460,7 +606,7 @@ impl<'s> Scope<'s> {
     /// conversions as engine code, and with a host's in one host call.
     pub(crate) fn dispatch_from_js<T: FromJs<'s>>(&mut self, value: Handle<'s>) -> JsResult<T> {
         if T::own(Token(())) {
-            T::raw(self, value, Token(()))
+            T::raw(&mut self.0, value, Token(())).map_err(JsError)
         } else {
             self.host_call(|scope| T::from_js(scope, value))?
         }
@@ -469,17 +615,60 @@ impl<'s> Scope<'s> {
     /// Argument `index` of a host call, read with one of Sandbolt's own
     /// conversions as engine code.
     pub(crate) fn arg_raw<T: FromJs<'s>>(&mut self, args: Args<'s>, index: usize) -> JsResult<T> {
-        let value = match args.get(index) {
-            Some(value) => value,
-            None => self.undefined()?,
-        };
-        T::raw(self, value, Token(()))
+        let ctx = &mut self.0;
+        let value = arg_value(ctx, args, index).map_err(JsError)?;
+        T::raw(ctx, value, Token(())).map_err(JsError)
     }
 
     /// Counts bytes that the host owns toward the engine's heap cap.
     pub fn charge_bytes(&mut self, bytes: usize) -> JsResult<HeapCharge> {
-        self.0.charge_bytes(bytes).map(HeapCharge).map_err(JsError)
+        self.engine(|ctx| ctx.charge_bytes(bytes)).map(HeapCharge)
     }
+}
+
+/// Argument `index` of `args`, or `undefined` past the last one, as
+/// JavaScript reads a missing argument.
+pub(crate) fn arg_value<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    args: Args<'s>,
+    index: usize,
+) -> RawResult<Handle<'s>> {
+    match args.get(index) {
+        Some(value) => Ok(value),
+        None => ctx.root(Value::UNDEFINED),
+    }
+}
+
+/// A string's text, with unpaired surrogates replaced, or `None` for any
+/// other value.
+pub(crate) fn utf8_lossy<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> Option<String> {
+    let ValueKind::String(id) = ctx.get(value).decode() else {
+        return None;
+    };
+    Some(crate::vm::exec::utf16_lossy(ctx.heap(), id))
+}
+
+/// Roots a persistent value. A foreign root throws a TypeError.
+pub(crate) fn load_persistent<'s>(
+    ctx: &mut ExecCtx<'_, 's>,
+    value: &Persistent,
+) -> RawResult<Handle<'s>> {
+    match ctx.get_persistent(value)? {
+        Some(root) => Ok(root),
+        None => Err(ctx.throw_type_error("the root belongs to another engine")),
+    }
+}
+
+/// Throws a TypeError for the host, in place of a throw it dropped.
+pub(crate) fn type_error(ctx: &mut ExecCtx<'_, '_>, message: &str) -> Abrupt {
+    ctx.discard_exception();
+    ctx.throw_type_error(message)
+}
+
+/// Throws a RangeError for the host, in place of a throw it dropped.
+pub(crate) fn range_error(ctx: &mut ExecCtx<'_, '_>, message: &str) -> Abrupt {
+    ctx.discard_exception();
+    ctx.throw_range_error(message)
 }
 
 #[cfg(test)]

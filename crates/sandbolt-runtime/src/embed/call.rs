@@ -1,7 +1,8 @@
 //! Calling JavaScript functions from Rust with Rust arguments.
 
 use crate::ops::call;
-use crate::root::Handle;
+use crate::root::{ExecCtx, Handle};
+use crate::value::JsResult as RawResult;
 
 use super::value::{FromJs, IntoJs};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
@@ -11,6 +12,7 @@ mod sealed {
     pub(super) use crate::embed::sealed::Token;
 
     pub trait Args<'s> {
+        /// The handles, with a host's conversions.
         fn handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>>;
 
         /// Whether every argument converts with one of Sandbolt's own
@@ -22,17 +24,19 @@ mod sealed {
             true
         }
 
-        /// The handles, converted as the engine's own code.
-        fn raw_handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>>
+        /// The handles, converted as the engine's own code. Only a pack
+        /// whose arguments are all Sandbolt's runs this.
+        fn raw_handles(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Vec<Handle<'s>>>
         where
-            Self: Sized,
-        {
-            self.handles(scope, token)
-        }
+            Self: Sized;
     }
 
     impl<'s> Args<'s> for () {
         fn handles(self, _: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
+            Ok(Vec::new())
+        }
+
+        fn raw_handles(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Vec<Handle<'s>>> {
             Ok(Vec::new())
         }
     }
@@ -41,10 +45,18 @@ mod sealed {
         fn handles(self, _: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
             Ok(self.to_vec())
         }
+
+        fn raw_handles(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Vec<Handle<'s>>> {
+            Ok(self.to_vec())
+        }
     }
 
     impl<'s> Args<'s> for Vec<Handle<'s>> {
         fn handles(self, _: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
+            Ok(self)
+        }
+
+        fn raw_handles(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Vec<Handle<'s>>> {
             Ok(self)
         }
     }
@@ -53,10 +65,18 @@ mod sealed {
         fn handles(self, _: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
             Ok(self.clone())
         }
+
+        fn raw_handles(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Vec<Handle<'s>>> {
+            Ok(self.clone())
+        }
     }
 
     impl<'s, const N: usize> Args<'s> for &[Handle<'s>; N] {
         fn handles(self, _: &mut Scope<'s>, _: Token) -> JsResult<Vec<Handle<'s>>> {
+            Ok(self.to_vec())
+        }
+
+        fn raw_handles(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Vec<Handle<'s>>> {
             Ok(self.to_vec())
         }
     }
@@ -75,9 +95,9 @@ mod sealed {
                 }
 
                 #[allow(non_snake_case)]
-                fn raw_handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>> {
+                fn raw_handles(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Vec<Handle<'s>>> {
                     let ($($arg,)+) = self;
-                    Ok(vec![$(IntoJs::raw($arg, scope, token)?),+])
+                    Ok(vec![$(IntoJs::raw($arg, ctx, token)?),+])
                 }
             }
         )+};
@@ -135,17 +155,47 @@ impl<'s> Scope<'s> {
         this: impl IntoJs<'s>,
         args: impl IntoArgs<'s>,
     ) -> JsResult<R> {
-        let this = this.into_js(self)?;
-        let args = self.args(args)?;
-        let args = self.0.args(&args).map_err(JsError)?;
-        let value = call::call(&mut self.0, function, this, args).map_err(JsError)?;
-        let value = self.0.root(value).map_err(JsError)?;
-        R::from_js(self, value)
+        let this = self.input(this)?;
+        let args = self.pack(args)?;
+        self.engine_read(|ctx| {
+            let this = this.handle(ctx)?;
+            let args = args.handles(ctx)?;
+            let args = ctx.args(&args)?;
+            let value = call::call(ctx, function, this, args)?;
+            ctx.root(value)
+        })
     }
 
-    /// The handles of `args`, in order.
+    /// `args` ready for the gate, as [`Self::input`] readies one value.
+    pub(super) fn pack<A: IntoArgs<'s>>(&mut self, args: A) -> JsResult<Pack<'s, A>> {
+        if A::own(sealed::Token(())) {
+            return Ok(Pack::Own(args));
+        }
+        self.preflight()?;
+        self.args(args).map(Pack::Made)
+    }
+
+    /// The handles of `args`, in order, with a host's conversions.
     pub(super) fn args(&mut self, args: impl IntoArgs<'s>) -> JsResult<Vec<Handle<'s>>> {
         args.handles(self, sealed::Token(()))
+    }
+}
+
+/// Arguments on their way into the engine's gate.
+pub(super) enum Pack<'s, A> {
+    /// All of them Sandbolt's own, which convert inside the gate.
+    Own(A),
+    /// Some of them a host's, all converted before the gate.
+    Made(Vec<Handle<'s>>),
+}
+
+impl<'s, A: IntoArgs<'s>> Pack<'s, A> {
+    /// The handles, converted now if they're all Sandbolt's own.
+    pub(super) fn handles(self, ctx: &mut ExecCtx<'_, 's>) -> RawResult<Vec<Handle<'s>>> {
+        match self {
+            Self::Own(args) => sealed::Args::raw_handles(args, ctx, sealed::Token(())),
+            Self::Made(handles) => Ok(handles),
+        }
     }
 }
 
@@ -183,7 +233,8 @@ impl Engine {
                 // Sandbolt's own conversions are engine code, and a host's
                 // convert the whole pack in one host call.
                 let args = if args_own(&args) {
-                    sealed::Args::raw_handles(args, scope, sealed::Token(()))?
+                    let ctx = scope.engine_frame();
+                    sealed::Args::raw_handles(args, ctx, sealed::Token(())).map_err(JsError)?
                 } else {
                     scope.host_call(|scope| scope.args(args))??
                 };

@@ -64,7 +64,7 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
                 // script's toString, which may log too.
                 let line = line(scope, call.args)?;
                 scope.host_call(|scope| {
-                    if let Some(sink) = scope.0.runtime.adapters.console.as_mut() {
+                    if let Some(sink) = scope.engine_frame().runtime.adapters.console.as_mut() {
                         sink(level, line.text());
                     }
                 })?;
@@ -73,7 +73,7 @@ pub(crate) fn install(engine: &mut api::JsEngine, sink: ConsoleSink) -> Result<(
             scope.define_method(console, level.name(), method)?;
         }
         scope.define_global("console", console)?;
-        scope.0.runtime.adapters.console = sink.take();
+        scope.engine_frame().runtime.adapters.console = sink.take();
         Ok(())
     })
 }
@@ -87,9 +87,9 @@ fn line<'s>(scope: &mut Scope<'s>, args: Args<'s>) -> JsResult<ChargedText> {
     let mut line = ChargedText::default();
     for (index, arg) in args.iter().enumerate() {
         // Each argument counts toward a poll, also one that adds no text.
-        scope.0.tick_interrupt(1).map_err(JsError)?;
+        scope.engine_frame().tick_interrupt(1).map_err(JsError)?;
         if index != 0 {
-            line.push_str(&mut scope.0, " ").map_err(JsError)?;
+            line.push_str(scope.engine_frame(), " ").map_err(JsError)?;
         }
         text(scope, arg, &mut line).map_err(JsError)?;
     }
@@ -101,7 +101,7 @@ fn text<'s>(
     value: Handle<'s>,
     line: &mut ChargedText,
 ) -> crate::value::JsResult<()> {
-    let ctx = &mut scope.0;
+    let ctx = scope.engine_frame();
     let ValueKind::Symbol(id) = ctx.get(value).decode() else {
         let string = crate::ops::convert::to_string(ctx, value)?;
         let ValueKind::String(id) = ctx.get(string).decode() else {

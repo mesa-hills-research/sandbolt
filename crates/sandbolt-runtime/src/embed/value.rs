@@ -1,11 +1,12 @@
 //! A value's type, and conversions between Rust and JavaScript values.
 
 use crate::ops::call;
-use crate::root::{Args, Handle, Persistent};
-use crate::value::{Value, ValueKind};
+use crate::root::{Args, ExecCtx, Handle, Persistent};
+use crate::value::{Abrupt, JsResult as RawResult, Value, ValueKind};
 
+use super::scope::{arg_value, load_persistent, range_error, type_error, utf8_lossy};
 use super::sealed::Token;
-use super::{JsError, JsResult, Scope};
+use super::{JsResult, Scope};
 
 /// The type of a JavaScript value, as `typeof` names it, with `null` apart.
 ///
@@ -102,13 +103,14 @@ pub trait IntoJs<'s> {
         false
     }
 
-    /// The conversion as the engine's own code, for Sandbolt's types.
+    /// The conversion as the engine's own code, for Sandbolt's types. The
+    /// engine runs it only where [`IntoJs::own`] says so.
     #[doc(hidden)]
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>>
+    fn raw(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>>
     where
         Self: Sized,
     {
-        self.into_js(scope)
+        unreachable!("only Sandbolt's own conversions run as engine code")
     }
 }
 
@@ -147,27 +149,30 @@ pub trait FromJs<'s>: Sized {
         false
     }
 
-    /// The conversion as the engine's own code, for Sandbolt's types.
+    /// The conversion as the engine's own code, for Sandbolt's types. The
+    /// engine runs it only where [`FromJs::own`] says so.
     #[doc(hidden)]
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
-        Self::from_js(scope, value)
+    fn raw(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Token) -> RawResult<Self> {
+        unreachable!("only Sandbolt's own conversions run as engine code")
     }
+}
+
+/// Makes `value`'s JavaScript value with one of Sandbolt's own conversions,
+/// for host code that called it, through the gate.
+fn own_into<'s, T: IntoJs<'s>>(value: T, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+    scope.engine(|ctx| IntoJs::raw(value, ctx, Token(())))
+}
+
+/// Reads `value` with one of Sandbolt's own conversions, for host code that
+/// called it, through the gate.
+fn own_from<'s, T: FromJs<'s>>(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<T> {
+    scope.engine(|ctx| T::raw(ctx, value, Token(())))
 }
 
 impl<'s> Scope<'s> {
     /// The type of `value`.
     pub fn type_of(&self, value: Handle<'s>) -> ValueType {
-        match self.0.get(value).decode() {
-            ValueKind::Float64(_) | ValueKind::Int32(_) => ValueType::Number,
-            ValueKind::Bool(_) => ValueType::Boolean,
-            ValueKind::Null => ValueType::Null,
-            ValueKind::ShortBigInt(_) | ValueKind::BigInt(_) => ValueType::BigInt,
-            ValueKind::String(_) => ValueType::String,
-            ValueKind::Symbol(_) => ValueType::Symbol,
-            ValueKind::Object(id) if call::is_callable(self.0.heap(), id) => ValueType::Function,
-            ValueKind::Object(_) => ValueType::Object,
-            _ => ValueType::Undefined,
-        }
+        value_type(self.frame(), value)
     }
 
     /// Makes a JavaScript value from a Rust value.
@@ -185,6 +190,7 @@ impl<'s> Scope<'s> {
     /// }).unwrap();
     /// ```
     pub fn to_js<T: IntoJs<'s>>(&mut self, value: T) -> JsResult<Handle<'s>> {
+        self.preflight()?;
         value.into_js(self)
     }
 
@@ -200,6 +206,7 @@ impl<'s> Scope<'s> {
     /// assert_eq!(n, Ok(42));
     /// ```
     pub fn from_js<T: FromJs<'s>>(&mut self, value: Handle<'s>) -> JsResult<T> {
+        self.preflight()?;
         T::from_js(self, value)
     }
 
@@ -222,208 +229,228 @@ impl<'s> Scope<'s> {
     /// assert_eq!(engine.eval_to_string("greet('ada')").unwrap(), "hello, ada");
     /// ```
     pub fn arg<T: FromJs<'s>>(&mut self, args: Args<'s>, index: usize) -> JsResult<T> {
+        if T::own(Token(())) {
+            return self.engine(|ctx| {
+                let value = arg_value(ctx, args, index)?;
+                T::raw(ctx, value, Token(()))
+            });
+        }
         let value = match args.get(index) {
             Some(value) => value,
             None => self.undefined()?,
         };
+        self.preflight()?;
         T::from_js(self, value)
-    }
-
-    /// Throws the TypeError for a value of the wrong type.
-    pub(super) fn expected(&mut self, what: &str, value: Handle<'s>) -> JsError {
-        let found = self.type_of(value).name();
-        self.throw_type_error(&format!("expected {what}, got {found}"))
-    }
-
-    fn root_value(&mut self, value: Value) -> JsResult<Handle<'s>> {
-        self.0.root(value).map_err(JsError)
     }
 }
 
+/// The type of `value`.
+pub(crate) fn value_type<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> ValueType {
+    match ctx.get(value).decode() {
+        ValueKind::Float64(_) | ValueKind::Int32(_) => ValueType::Number,
+        ValueKind::Bool(_) => ValueType::Boolean,
+        ValueKind::Null => ValueType::Null,
+        ValueKind::ShortBigInt(_) | ValueKind::BigInt(_) => ValueType::BigInt,
+        ValueKind::String(_) => ValueType::String,
+        ValueKind::Symbol(_) => ValueType::Symbol,
+        ValueKind::Object(id) if call::is_callable(ctx.heap(), id) => ValueType::Function,
+        ValueKind::Object(_) => ValueType::Object,
+        _ => ValueType::Undefined,
+    }
+}
+
+/// Throws the TypeError for a value of the wrong type.
+pub(super) fn expected<'s>(ctx: &mut ExecCtx<'_, 's>, what: &str, value: Handle<'s>) -> Abrupt {
+    let found = value_type(ctx, value).name();
+    type_error(ctx, &format!("expected {what}, got {found}"))
+}
+
 impl<'s> IntoJs<'s> for Handle<'s> {
-    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+    fn into_js(self, _: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        Ok(self)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, _: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+    fn raw(self, _: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
         Ok(self)
     }
 }
 
 impl<'s> FromJs<'s> for Handle<'s> {
-    fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+    fn from_js(_: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        Ok(value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(_: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
+    fn raw(_: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
         Ok(value)
     }
 }
 
 impl<'s> IntoJs<'s> for &Persistent {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.load_persistent(self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        load_persistent(ctx, self)
     }
 }
 
 impl<'s> IntoJs<'s> for Persistent {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.load_persistent(&self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        load_persistent(ctx, &self)
     }
 }
 
 impl<'s> FromJs<'s> for Persistent {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+        own_from(scope, value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
-        scope.persist(value)
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
+        ctx.persist(value)
     }
 }
 
 impl<'s> IntoJs<'s> for () {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.undefined()
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.root(Value::UNDEFINED)
     }
 }
 
 impl<'s> FromJs<'s> for () {
-    fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+    fn from_js(_: &mut Scope<'s>, _: Handle<'s>) -> JsResult<Self> {
+        Ok(())
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(_: &mut Scope<'s>, _: Handle<'s>, _: Token) -> JsResult<Self> {
+    fn raw(_: &mut ExecCtx<'_, 's>, _: Handle<'s>, _: Token) -> RawResult<Self> {
         Ok(())
     }
 }
 
 impl<'s> IntoJs<'s> for bool {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.boolean(self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.root(Value::bool(self))
     }
 }
 
 impl<'s> FromJs<'s> for bool {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+        own_from(scope, value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
-        scope
-            .as_bool(value)
-            .ok_or_else(|| scope.expected("a boolean", value))
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
+        match ctx.get(value).decode() {
+            ValueKind::Bool(value) => Ok(value),
+            _ => Err(expected(ctx, "a boolean", value)),
+        }
     }
 }
 
 impl<'s> IntoJs<'s> for f64 {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.number(self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.root(Value::number(self))
     }
 }
 
 impl<'s> FromJs<'s> for f64 {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+        own_from(scope, value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
-        scope
-            .as_f64(value)
-            .ok_or_else(|| scope.expected("a number", value))
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
+        match ctx.get(value).as_number() {
+            Some(number) => Ok(number),
+            None => Err(expected(ctx, "a number", value)),
+        }
     }
 }
 
 impl<'s> IntoJs<'s> for f32 {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.number(f64::from(self))
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.root(Value::number(f64::from(self)))
     }
 }
 
 impl<'s> FromJs<'s> for f32 {
     /// Rounds to the nearest `f32`, as `Math.fround` does.
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+        own_from(scope, value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, token: Token) -> JsResult<Self> {
-        <f64 as FromJs<'s>>::raw(scope, value, token).map(|n| n as f32)
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, token: Token) -> RawResult<Self> {
+        <f64 as FromJs<'s>>::raw(ctx, value, token).map(|n| n as f32)
     }
 }
 
@@ -431,28 +458,28 @@ impl<'s> FromJs<'s> for f32 {
 const MAX_EXACT: u128 = 1 << 53;
 
 /// Makes an integer's number, as an `int32` where it fits.
-fn integer<'s>(scope: &mut Scope<'s>, value: i128) -> JsResult<Handle<'s>> {
+fn integer<'s>(ctx: &mut ExecCtx<'_, 's>, value: i128) -> RawResult<Handle<'s>> {
     if let Ok(small) = i32::try_from(value) {
-        return scope.root_value(Value::int32(small));
+        return ctx.root(Value::int32(small));
     }
     if value.unsigned_abs() > MAX_EXACT {
-        return Err(scope.throw_range_error(TOO_LARGE));
+        return Err(range_error(ctx, TOO_LARGE));
     }
-    scope.number(value as f64)
+    ctx.root(Value::number(value as f64))
 }
 
 /// Reads an integral number at least `min` and below `upper`. Both bounds
 /// are powers of two or zero, so they're exact in `f64`.
 fn read_integer<'s>(
-    scope: &mut Scope<'s>,
+    ctx: &mut ExecCtx<'_, 's>,
     value: Handle<'s>,
     min: f64,
     upper: f64,
     range: impl FnOnce() -> String,
-) -> JsResult<f64> {
-    let number = <f64 as FromJs<'s>>::raw(scope, value, Token(()))?;
+) -> RawResult<f64> {
+    let number = <f64 as FromJs<'s>>::raw(ctx, value, Token(()))?;
     if number.fract() != 0.0 || !(min..upper).contains(&number) {
-        return Err(scope.throw_range_error(&range()));
+        return Err(range_error(ctx, &range()));
     }
     Ok(number)
 }
@@ -461,35 +488,35 @@ macro_rules! integers {
     ($($t:ty),*) => {$(
         impl<'s> IntoJs<'s> for $t {
             fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-                IntoJs::raw(self, scope, Token(()))
+                own_into(self, scope)
             }
 
             fn own(_: Token) -> bool {
                 true
             }
 
-            fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+            fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
                 match i128::try_from(self) {
-                    Ok(value) => integer(scope, value),
-                    Err(_) => Err(scope.throw_range_error(TOO_LARGE)),
+                    Ok(value) => integer(ctx, value),
+                    Err(_) => Err(range_error(ctx, TOO_LARGE)),
                 }
             }
         }
 
         impl<'s> FromJs<'s> for $t {
             fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-                <Self as FromJs<'s>>::raw(scope, value, Token(()))
+                own_from(scope, value)
             }
 
             fn own(_: Token) -> bool {
                 true
             }
 
-            fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
+            fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
                 // MAX / 2 + 1 is a power of two, so the bound is exact.
                 let upper = (<$t>::MAX / 2 + 1) as f64 * 2.0;
                 let range = || format!("expected an integer from {} to {}", <$t>::MIN, <$t>::MAX);
-                let number = read_integer(scope, value, <$t>::MIN as f64, upper, range)?;
+                let number = read_integer(ctx, value, <$t>::MIN as f64, upper, range)?;
                 Ok(number as $t)
             }
         }
@@ -504,77 +531,78 @@ integers!(
 
 impl<'s> IntoJs<'s> for &str {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.new_string(self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.new_string(self)
     }
 }
 
 impl<'s> IntoJs<'s> for &String {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.new_string(self)
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.new_string(self)
     }
 }
 
 impl<'s> IntoJs<'s> for String {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
         #[cfg(any(test, feature = "internal"))]
         crate::panics::reach(crate::panics::PanicPoint::Conversion);
-        scope.new_string(&self)
+        ctx.new_string(&self)
     }
 }
 
 impl<'s> IntoJs<'s> for char {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
-        IntoJs::raw(self, scope, Token(()))
+        own_into(self, scope)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(self, scope: &mut Scope<'s>, _: Token) -> JsResult<Handle<'s>> {
-        scope.new_string(self.encode_utf8(&mut [0; 4]))
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, _: Token) -> RawResult<Handle<'s>> {
+        ctx.new_string(self.encode_utf8(&mut [0; 4]))
     }
 }
 
 impl<'s> FromJs<'s> for String {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
-        <Self as FromJs<'s>>::raw(scope, value, Token(()))
+        own_from(scope, value)
     }
 
     fn own(_: Token) -> bool {
         true
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, _: Token) -> JsResult<Self> {
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, _: Token) -> RawResult<Self> {
         #[cfg(any(test, feature = "internal"))]
         crate::panics::reach(crate::panics::PanicPoint::Conversion);
-        scope
-            .as_utf8_lossy(value)
-            .ok_or_else(|| scope.expected("a string", value))
+        match utf8_lossy(ctx, value) {
+            Some(text) => Ok(text),
+            None => Err(expected(ctx, "a string", value)),
+        }
     }
 }
 
@@ -590,10 +618,10 @@ impl<'s, T: IntoJs<'s>> IntoJs<'s> for Option<T> {
         <T as IntoJs<'s>>::own(token)
     }
 
-    fn raw(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Handle<'s>> {
+    fn raw(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Handle<'s>> {
         match self {
-            Some(value) => IntoJs::raw(value, scope, token),
-            None => scope.undefined(),
+            Some(value) => IntoJs::raw(value, ctx, token),
+            None => ctx.root(Value::UNDEFINED),
         }
     }
 }
@@ -610,10 +638,11 @@ impl<'s, T: FromJs<'s>> FromJs<'s> for Option<T> {
         <T as FromJs<'s>>::own(token)
     }
 
-    fn raw(scope: &mut Scope<'s>, value: Handle<'s>, token: Token) -> JsResult<Self> {
-        if scope.is_undefined(value) || scope.is_null(value) {
+    fn raw(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>, token: Token) -> RawResult<Self> {
+        let read = ctx.get(value);
+        if read == Value::UNDEFINED || read == Value::NULL {
             return Ok(None);
         }
-        <T as FromJs<'s>>::raw(scope, value, token).map(Some)
+        <T as FromJs<'s>>::raw(ctx, value, token).map(Some)
     }
 }

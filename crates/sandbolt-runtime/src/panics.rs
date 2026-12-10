@@ -9,13 +9,15 @@
 //! a catch tight around that one call, whose panic
 //! `Interrupts::keep` stores untouched and turns into a stop, so the engine
 //! unwinds as it does for an interrupt and the gate resumes the payload
-//! once it has. A panic that reaches the gate's own catch came from engine
-//! code (see `Gated::enter`), and so does one that reaches [`contain`],
-//! the catch of engine work that runs no host code at all.
+//! once it has. A panic that reaches a gate's catch came from engine code.
+//! The outer gate is the public call (see `Gated::enter`), and the inner
+//! gate is a `Scope` method that host code called (see `Scope::engine`),
+//! which records the fault and hands the host code the interrupted error.
+//! A panic that reaches [`contain`], the catch of engine work that runs no
+//! host code at all, is the engine's too.
 //!
-//! A panic that unwinds out of host code counts as the host's even when it
-//! began in engine code the host code called, such as a script that a host
-//! function runs with `Scope::call`.
+//! A `Scope` method that can't fail has no gate, so a panic in one unwinds
+//! into the host code that called it, as the host's.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -99,6 +101,8 @@ pub enum PanicPoint {
     /// As `Engine::define_function` registers a function, before the
     /// closure moves in.
     Registration,
+    /// As a `Scope` method that host code called starts its engine work.
+    Scope,
     /// As Sandbolt's own conversion reads or makes a string.
     Conversion,
     /// As a host data cell gives back its charge, once the data dropped.

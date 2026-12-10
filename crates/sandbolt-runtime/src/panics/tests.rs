@@ -9,8 +9,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use super::{PanicPoint, panic_at};
 use crate::EngineError;
 use crate::embed::{
-    Clock, Engine, FixedClock, FromJs, Handle, IntoJs, JsResult, Module, ModuleSource, Scope,
-    Script, TimeZoneError,
+    ClassBuilder, Clock, Engine, FixedClock, FromJs, Handle, HostData, IntoJs, JsResult, Module,
+    ModuleSource, PropertyDescriptor, Scope, Script, TimeZoneError, TypedArrayKind,
 };
 
 fn internal(point: PanicPoint) -> EngineError {
@@ -127,25 +127,53 @@ fn an_engine_poisoned_inside_another_engines_scope_leaves_the_outer_alone() {
 }
 
 #[test]
-fn an_engine_panic_under_host_code_resumes_as_the_hosts() {
-    // A panic that unwinds out of host code counts as the host's, even when
-    // it began in a collection that a script the host called ran into.
+fn a_script_that_host_code_runs_is_contained_like_the_engines_own() {
+    // A collection that a script runs into faults, and the host code that
+    // ran the script with `Scope::call` gets the interrupted error.
+    let churn = "function churn() { for (let i = 0; i < 1e5; i++) [i, i, i, i]; }";
     let mut engine = Engine::builder().heap_limit(4 << 20).build().unwrap();
-    engine
-        .run("function churn() { for (let i = 0; i < 1e5; i++) [i, i, i, i]; }")
-        .unwrap();
-    let run = catch_unwind(AssertUnwindSafe(|| {
-        engine.scope(|scope| {
-            let global = scope.global()?;
-            let churn = scope.get(global, "churn")?;
-            panic_at(Some(PanicPoint::Collection));
-            scope.call::<()>(churn, (), ())
-        })
-    }));
-    let payload = run.unwrap_err();
-    let message = payload.downcast_ref::<String>().map(String::as_str);
-    assert_eq!(message, Some("a planted panic at Collection"));
+    engine.run(churn).unwrap();
+    let mut seen = None;
+    let ran = engine.scope(|scope| {
+        let global = scope.global()?;
+        let churn = scope.get(global, "churn")?;
+        panic_at(Some(PanicPoint::Collection));
+        let called = scope.call::<()>(churn, (), ());
+        seen = Some(called.map_err(|error| error.is_interrupted()));
+        Ok(())
+    });
     panic_at(None);
+    assert_eq!(seen, Some(Err(true)));
+    assert_eq!(ran, Err(internal(PanicPoint::Collection)));
+    refuses_every_call(&mut engine, &internal(PanicPoint::Collection));
+
+    // The same in a host function, whose script ends there.
+    let mut engine = Engine::builder().heap_limit(4 << 20).build().unwrap();
+    engine.run(churn).unwrap();
+    let after = Arc::new(AtomicUsize::new(0));
+    let counter = after.clone();
+    engine
+        .define_function("tick", move || {
+            counter.fetch_add(1, Relaxed);
+        })
+        .unwrap();
+    engine
+        .scope(|scope| {
+            let host = scope.new_raw_function("host", 0, |scope, call| {
+                let global = scope.global()?;
+                let churn = scope.get(global, "churn")?;
+                panic_at(Some(PanicPoint::Collection));
+                let called = scope.call::<()>(churn, (), ());
+                assert!(called.unwrap_err().is_interrupted());
+                Ok(call.this)
+            })?;
+            scope.define_global("host", host)
+        })
+        .unwrap();
+    let ran = engine.run("host(); tick()");
+    panic_at(None);
+    assert_eq!(ran, Err(internal(PanicPoint::Collection)));
+    assert_eq!(after.load(Relaxed), 0);
 }
 
 struct Bomb;
@@ -1318,4 +1346,560 @@ impl<'s> IntoJs<'s> for Dropped {
     fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
         scope.undefined()
     }
+}
+
+/// Plants a fault at the next engine work a `Scope` method does.
+fn arm() {
+    panic_at(Some(PanicPoint::Scope));
+}
+
+/// Host data with nothing in it.
+struct Plain;
+
+impl HostData for Plain {}
+
+/// A host's type whose conversions call `Scope` methods.
+struct Quiet;
+
+impl<'s> IntoJs<'s> for Quiet {
+    fn into_js(self, scope: &mut Scope<'s>) -> JsResult<Handle<'s>> {
+        scope.undefined()
+    }
+}
+
+impl<'s> FromJs<'s> for Quiet {
+    fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
+        scope.to_string(value).map(|_| Quiet)
+    }
+}
+
+/// A `Scope` method that can fail, called on `object`, an ordinary object.
+/// Each plants the fault with [`arm`] right before the call it stands for,
+/// after anything it needs first.
+type GatedCall = (
+    &'static str,
+    for<'s> fn(&mut Scope<'s>, Handle<'s>) -> JsResult<()>,
+);
+
+/// Every `Scope` method that can fail, which runs its engine work behind
+/// the gate.
+fn gated_calls() -> Vec<GatedCall> {
+    vec![
+        ("undefined", |s, _| {
+            arm();
+            s.undefined().map(drop)
+        }),
+        ("null", |s, _| {
+            arm();
+            s.null().map(drop)
+        }),
+        ("boolean", |s, _| {
+            arm();
+            s.boolean(true).map(drop)
+        }),
+        ("number", |s, _| {
+            arm();
+            s.number(1.0).map(drop)
+        }),
+        ("new_string", |s, _| {
+            arm();
+            s.new_string("x").map(drop)
+        }),
+        ("new_utf16", |s, _| {
+            arm();
+            s.new_utf16(&[120]).map(drop)
+        }),
+        ("to_string", |s, o| {
+            arm();
+            s.to_string(o).map(drop)
+        }),
+        ("new_object", |s, _| {
+            arm();
+            s.new_object().map(drop)
+        }),
+        ("global", |s, _| {
+            arm();
+            s.global().map(drop)
+        }),
+        ("define_method", |s, o| {
+            arm();
+            s.define_method(o, "m", 1.0)
+        }),
+        ("define_global", |s, _| {
+            arm();
+            s.define_global("g", 1.0)
+        }),
+        ("throw", |s, o| {
+            arm();
+            Err(s.throw(o))
+        }),
+        ("throw_error", |s, _| {
+            arm();
+            Err(s.throw_error("x"))
+        }),
+        ("throw_type_error", |s, _| {
+            arm();
+            Err(s.throw_type_error("x"))
+        }),
+        ("throw_range_error", |s, _| {
+            arm();
+            Err(s.throw_range_error("x"))
+        }),
+        ("catch", |s, o| {
+            let thrown = Err::<(), _>(s.throw(o));
+            arm();
+            s.catch(thrown).map(drop)
+        }),
+        ("check_interrupt", |s, _| {
+            arm();
+            s.check_interrupt()
+        }),
+        ("persist", |s, o| {
+            arm();
+            s.persist(o).map(drop)
+        }),
+        ("load a Persistent", |s, o| {
+            let kept = s.persist(o)?;
+            arm();
+            s.load(&kept).map(drop)
+        }),
+        ("load a Stored", |s, o| {
+            let stored = s.store(o);
+            arm();
+            s.load(stored).map(drop)
+        }),
+        ("host_data", |s, o| {
+            arm();
+            s.host_data::<Plain>(o).map(drop)
+        }),
+        ("host_data_mut", |s, o| {
+            arm();
+            s.host_data_mut::<Plain>(o).map(drop)
+        }),
+        ("charge_bytes", |s, _| {
+            arm();
+            s.charge_bytes(8).map(drop)
+        }),
+        ("with_scope_escape", |s, _| {
+            arm();
+            s.with_scope_escape([], |s, []| Ok(s.global().unwrap()))
+                .map(drop)
+        }),
+        ("to_js", |s, _| {
+            arm();
+            s.to_js(1.0).map(drop)
+        }),
+        ("to_js of a host's type", |s, _| {
+            arm();
+            s.to_js(Quiet).map(drop)
+        }),
+        ("from_js", |s, o| {
+            arm();
+            s.from_js::<f64>(o).map(drop)
+        }),
+        ("from_js of a host's type", |s, o| {
+            arm();
+            s.from_js::<Quiet>(o).map(drop)
+        }),
+        ("into_js", |s, _| {
+            arm();
+            "x".into_js(s).map(drop)
+        }),
+        ("from_js of Sandbolt's type", |s, o| {
+            arm();
+            String::from_js(s, o).map(drop)
+        }),
+        ("get", |s, o| {
+            arm();
+            s.get::<f64>(o, "x").map(drop)
+        }),
+        ("get of a host's type", |s, o| {
+            arm();
+            s.get::<Quiet>(o, "x").map(drop)
+        }),
+        ("set", |s, o| {
+            arm();
+            s.set(o, "x", 1.0)
+        }),
+        ("set of a host's type", |s, o| {
+            arm();
+            s.set(o, "x", Quiet)
+        }),
+        ("has", |s, o| {
+            arm();
+            s.has(o, "x").map(drop)
+        }),
+        ("has_own", |s, o| {
+            arm();
+            s.has_own(o, "x").map(drop)
+        }),
+        ("delete", |s, o| {
+            arm();
+            s.delete(o, "x")
+        }),
+        ("define_property", |s, o| {
+            arm();
+            s.define_property(o, "x", PropertyDescriptor::new())
+        }),
+        ("own_property_descriptor", |s, o| {
+            arm();
+            s.own_property_descriptor(o, "x").map(drop)
+        }),
+        ("own_keys", |s, o| {
+            arm();
+            s.own_keys(o).map(drop)
+        }),
+        ("keys", |s, o| {
+            arm();
+            s.keys(o).map(drop)
+        }),
+        ("construct", |s, o| {
+            arm();
+            s.construct(o, ()).map(drop)
+        }),
+        ("call", |s, o| {
+            arm();
+            s.call::<()>(o, (), ())
+        }),
+        ("call with a host's arguments", |s, o| {
+            arm();
+            s.call::<()>(o, (), (Quiet,))
+        }),
+        ("new_array", |s, _| {
+            arm();
+            s.new_array().map(drop)
+        }),
+        ("new_array_from", |s, o| {
+            arm();
+            s.new_array_from(&[o]).map(drop)
+        }),
+        ("is_array", |s, o| {
+            arm();
+            s.is_array(o).map(drop)
+        }),
+        ("new_array_buffer", |s, _| {
+            arm();
+            s.new_array_buffer(b"x").map(drop)
+        }),
+        ("array_buffer_bytes", |s, o| {
+            arm();
+            s.array_buffer_bytes(o).map(drop)
+        }),
+        ("array_buffer_bytes_mut", |s, o| {
+            arm();
+            s.array_buffer_bytes_mut(o).map(drop)
+        }),
+        ("new_typed_array", |s, o| {
+            arm();
+            s.new_typed_array(TypedArrayKind::Uint8, o, 0, None)
+                .map(drop)
+        }),
+        ("new_typed_array_from", |s, _| {
+            arm();
+            s.new_typed_array_from(&[1_u8]).map(drop)
+        }),
+        ("view_bytes", |s, o| {
+            arm();
+            s.view_bytes(o).map(drop)
+        }),
+        ("view_bytes_mut", |s, o| {
+            arm();
+            s.view_bytes_mut(o).map(drop)
+        }),
+        ("typed_array_to_vec", |s, o| {
+            arm();
+            s.typed_array_to_vec::<u8>(o).map(drop)
+        }),
+        ("to_js of a Vec", |s, _| {
+            arm();
+            s.to_js(vec![1.0]).map(drop)
+        }),
+        ("from_js of a Vec", |s, o| {
+            arm();
+            s.from_js::<Vec<f64>>(o).map(drop)
+        }),
+        ("new_promise", |s, _| {
+            arm();
+            s.new_promise().map(drop)
+        }),
+        ("resolve", |s, _| {
+            let (_, resolver) = s.new_promise()?;
+            arm();
+            s.resolve(resolver, 1.0)
+        }),
+        ("reject", |s, _| {
+            let (_, resolver) = s.new_promise()?;
+            arm();
+            s.reject(resolver, 1.0)
+        }),
+        ("promise_state", |s, o| {
+            arm();
+            s.promise_state(o).map(drop)
+        }),
+        ("new_error", |s, _| {
+            arm();
+            s.new_error("x").map(drop)
+        }),
+        ("new_raw_function", |s, _| {
+            arm();
+            s.new_raw_function("f", 0, |s, _| s.undefined()).map(drop)
+        }),
+        ("new_raw_function_with_data", |s, _| {
+            arm();
+            s.new_raw_function_with_data("f", 0, Plain, |s, _| s.undefined())
+                .map(drop)
+        }),
+        ("new_constructor", |s, o| {
+            arm();
+            s.new_constructor("F", 0, o, |s, _| s.new_object())
+                .map(drop)
+        }),
+        ("new_function", |s, _| {
+            arm();
+            s.new_function("f", || 1.0).map(drop)
+        }),
+        ("new_host_object", |s, _| {
+            arm();
+            s.new_host_object(Plain).map(drop)
+        }),
+        ("new_host_object_with_prototype", |s, o| {
+            arm();
+            s.new_host_object_with_prototype(o, Plain).map(drop)
+        }),
+        ("class", |s, _| {
+            arm();
+            s.class::<Plain>().map(drop)
+        }),
+    ]
+}
+
+/// Runs `call` under host code that goes on after the error it gets, and
+/// checks that the error is the interrupted one and that the host's call
+/// returns the fault, with the engine poisoned.
+fn faults_through_the_gate(
+    name: &str,
+    run: impl FnOnce(&mut Engine, &mut Option<Result<(), bool>>) -> Result<(), EngineError>,
+) {
+    let mut engine = Engine::new().unwrap();
+    let mut seen = None;
+    let ran = run(&mut engine, &mut seen);
+    panic_at(None);
+    assert_eq!(seen, Some(Err(true)), "{name}");
+    let error = internal(PanicPoint::Scope);
+    assert_eq!(ran, Err(error.clone()), "{name}");
+    assert_eq!(engine.run("1"), Err(error), "{name}");
+}
+
+#[test]
+fn each_fallible_scope_method_is_a_gate() {
+    for (name, call) in gated_calls() {
+        // Under the host's scope closure.
+        faults_through_the_gate(name, |engine, seen| {
+            engine.scope(|scope| {
+                let object = scope.new_object()?;
+                *seen = Some(call(scope, object).map_err(|error| error.is_interrupted()));
+                Ok(())
+            })
+        });
+        // Under a host function, which returns normally.
+        faults_through_the_gate(name, |engine, seen| {
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let kept = slot.clone();
+            engine
+                .scope(|scope| {
+                    let host = scope.new_raw_function("host", 0, move |scope, call_| {
+                        let object = scope.new_object()?;
+                        let result = call(scope, object).map_err(|error| error.is_interrupted());
+                        *kept.lock().unwrap() = Some(result);
+                        Ok(call_.this)
+                    })?;
+                    scope.define_global("host", host)
+                })
+                .unwrap();
+            let ran = engine.run("host()");
+            *seen = slot.lock().unwrap().take();
+            ran
+        });
+        // Under a reader.
+        faults_through_the_gate(name, |engine, seen| {
+            engine.eval_with("({})", |scope, object| {
+                *seen = Some(call(scope, object).map_err(|error| error.is_interrupted()));
+                Ok(())
+            })
+        });
+    }
+}
+
+#[test]
+fn a_module_export_is_a_gate() {
+    let loader = |name: &str| -> Result<ModuleSource, String> {
+        match name {
+            "host:values" => Ok(ModuleSource::host(|scope, exports| {
+                arm();
+                let exported = exports.export(scope, "value", 1);
+                assert!(exported.unwrap_err().is_interrupted());
+                Ok(())
+            })),
+            _ => Err(format!("no module {name}")),
+        }
+    };
+    let mut engine = Engine::builder().module_loader(loader).build().unwrap();
+    let ran = engine.eval_module("main.js", "import { value } from 'host:values';");
+    panic_at(None);
+    assert_eq!(ran, Err(internal(PanicPoint::Scope)));
+}
+
+/// Host data whose class the host can't describe.
+struct Classless;
+
+impl HostData for Classless {
+    fn class(_: &mut ClassBuilder<Self>) {
+        panic!("class bug")
+    }
+}
+
+#[test]
+fn host_code_that_goes_on_after_a_fault_does_nothing_in_the_engine() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    let count = lines.clone();
+    let mut engine = Engine::builder()
+        .console(move |_, _| {
+            count.fetch_add(1, Relaxed);
+        })
+        .build()
+        .unwrap();
+    let queue = "globalThis.queue = () => { Promise.resolve().then(() => console.log('job')) }";
+    engine.run(queue).unwrap();
+    let mut called = (false, false);
+    let ran = engine.scope(|scope| {
+        // A job waits for the call to end.
+        let global = scope.global()?;
+        let queue = scope.get(global, "queue")?;
+        scope.call::<()>(queue, (), ())?;
+        let object = scope.new_object()?;
+        arm();
+        assert!(scope.new_object().unwrap_err().is_interrupted());
+        // Refused before the host's conversion, which would panic.
+        assert!(scope.set(object, "x", Bomb).unwrap_err().is_interrupted());
+        assert!(scope.to_js(Bomb).unwrap_err().is_interrupted());
+        // Refused before the host describes its class, which would panic.
+        let made = scope.new_host_object(Classless);
+        assert!(made.unwrap_err().is_interrupted());
+        // `with_scope` can't fail, so its closure runs, and what it does
+        // there that can fail is refused.
+        let inner = scope.with_scope([], |scope, []| {
+            called.0 = true;
+            scope.undefined().map(drop)
+        });
+        assert!(inner.unwrap_err().is_interrupted());
+        // `with_scope_escape` can, and its closure never runs.
+        let escaped = scope.with_scope_escape([], |scope, []| {
+            called.1 = true;
+            scope.undefined()
+        });
+        assert!(escaped.unwrap_err().is_interrupted());
+        Ok(())
+    });
+    panic_at(None);
+    assert_eq!(ran, Err(internal(PanicPoint::Scope)));
+    assert_eq!(called, (true, false));
+    // The job never ran, nor its console line.
+    assert_eq!(lines.load(Relaxed), 0);
+}
+
+#[test]
+fn a_host_that_runs_sandbolts_own_conversion_gets_the_interrupted_error() {
+    let mut engine = Engine::new().unwrap();
+    let mut seen = None;
+    let ran = engine.scope(|scope| {
+        panic_at(Some(PanicPoint::Conversion));
+        let made = "abc".to_string().into_js(scope);
+        seen = Some(made.map(drop).map_err(|error| error.is_interrupted()));
+        Ok(())
+    });
+    panic_at(None);
+    assert_eq!(seen, Some(Err(true)));
+    assert_eq!(ran, Err(internal(PanicPoint::Conversion)));
+}
+
+#[test]
+fn a_host_catches_its_own_conversions_panic_through_a_scope_method() {
+    let mut engine = Engine::new().unwrap();
+    let caught = engine.scope(|scope| {
+        let object = scope.new_object()?;
+        let made = catch_unwind(AssertUnwindSafe(|| scope.to_js(Bomb).map(drop)));
+        let set = catch_unwind(AssertUnwindSafe(|| scope.set(object, "x", Bomb)));
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            scope.get::<Bomb>(object, "x").map(drop)
+        }));
+        let called = catch_unwind(AssertUnwindSafe(|| {
+            let global = scope.global()?;
+            let function = scope.get(global, "Object")?;
+            scope.call::<()>(function, (), (Bomb,))
+        }));
+        Ok([made, set, read, called].map(|caught| text(caught.unwrap_err())))
+    });
+    let expected = ["into bug", "into bug", "from bug", "into bug"];
+    assert_eq!(caught, Ok(expected));
+    assert_eq!(engine.eval::<f64>("1").unwrap(), 1.0);
+}
+
+/// Each place outside tests that catches a panic, by file and function.
+fn catches(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "tests") {
+                catches(&path, root, found);
+            }
+            continue;
+        }
+        let file = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if !file.ends_with(".rs") || path.file_name().is_some_and(|name| name == "tests.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let mut function = String::new();
+        for line in source.lines().map(str::trim_start) {
+            if line.starts_with("//") {
+                continue;
+            }
+            if let Some((_, rest)) = format!(" {line}").split_once(" fn ") {
+                function = rest
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+            }
+            if line.contains("catch_unwind(") {
+                found.push((file.clone(), function.clone()));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_gates_and_host_calls_catch_panics() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let mut found = Vec::new();
+    catches(root, root, &mut found);
+    found.sort();
+    found.dedup();
+    let expected = [
+        ("api/gate.rs", "drop"),
+        ("api/gate.rs", "enter"),
+        ("embed/scope.rs", "engine"),
+        ("panics.rs", "contain"),
+        ("panics.rs", "host"),
+    ];
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(file, function)| (file.to_string(), function.to_string()))
+        .collect();
+    assert_eq!(found, expected);
 }

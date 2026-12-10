@@ -11,10 +11,12 @@ use crate::api::ReadBy;
 use crate::builtins::family;
 use crate::builtins::promise_json_extras::new_promise_capability;
 use crate::object::ObjectData;
+use crate::ops::call;
 use crate::root::{Handle, Persistent};
 use crate::value::{Abrupt, Value};
 
-use super::value::{FromJs, IntoJs};
+use super::scope::load_persistent;
+use super::value::{FromJs, IntoJs, expected};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
 /// The state of a promise.
@@ -304,20 +306,22 @@ impl<'s> Scope<'s> {
     /// assert_eq!(engine.eval_to_string("result").unwrap(), "done");
     /// ```
     pub fn new_promise(&mut self) -> JsResult<(Handle<'s>, PromiseResolver)> {
-        let constructor = self.0.intrinsic(family::PROMISE_CTOR).map_err(JsError)?;
-        let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
-        let capability = new_promise_capability(&mut self.0, constructor).map_err(JsError)?;
-        let functions = Functions {
-            resolve: self.persist(capability.resolve)?,
-            reject: self.persist(capability.reject)?,
-        };
-        let settlements = self.0.runtime.adapters.settlements();
-        settlements.lock().unwrap().live += 1;
-        let resolver = PromiseResolver {
-            functions: Some(functions),
-            settlements: Arc::downgrade(&settlements),
-        };
-        Ok((capability.promise, resolver))
+        self.engine(|ctx| {
+            let constructor = ctx.intrinsic(family::PROMISE_CTOR)?;
+            let constructor = ctx.root(Value::object(constructor))?;
+            let capability = new_promise_capability(ctx, constructor)?;
+            let functions = Functions {
+                resolve: ctx.persist(capability.resolve)?,
+                reject: ctx.persist(capability.reject)?,
+            };
+            let settlements = ctx.runtime.adapters.settlements();
+            settlements.lock().unwrap().live += 1;
+            let resolver = PromiseResolver {
+                functions: Some(functions),
+                settlements: Arc::downgrade(&settlements),
+            };
+            Ok((capability.promise, resolver))
+        })
     }
 
     /// Resolves a promise now, as JavaScript's `resolve` would. A thenable
@@ -355,30 +359,34 @@ impl<'s> Scope<'s> {
         value: impl IntoJs<'s>,
         reject: bool,
     ) -> JsResult<()> {
-        let functions = resolver.functions.take().expect("an unsettled resolver");
-        let function = if reject {
-            &functions.reject
-        } else {
-            &functions.resolve
-        };
-        let function = self.load_persistent(function)?;
-        let value = value.into_js(self)?;
-        let this = self.undefined()?;
-        self.call::<()>(function, this, &[value])
+        // The resolver drops in this frame, as its drop may wake the host's
+        // waker.
+        let function = self.engine(|ctx| {
+            let functions = resolver.functions.take().expect("an unsettled resolver");
+            let function = if reject {
+                &functions.reject
+            } else {
+                &functions.resolve
+            };
+            load_persistent(ctx, function)
+        })?;
+        self.call::<()>(function, (), (value,))
     }
 
     /// The state of a promise, and its value or reason once it has settled.
     /// A value that isn't a promise throws a TypeError.
     pub fn promise_state(&mut self, promise: Handle<'s>) -> JsResult<PromiseState<'s>> {
-        let id = self.0.get(promise).as_object();
-        let settled = match id.map(|id| &self.0.heap().object(id).data) {
-            Some(ObjectData::Promise(data)) => data.result.map(|value| (value, data.rejected)),
-            _ => return Err(self.expected("a promise", promise)),
-        };
-        Ok(match settled {
-            None => PromiseState::Pending,
-            Some((value, false)) => PromiseState::Fulfilled(self.0.root(value).map_err(JsError)?),
-            Some((value, true)) => PromiseState::Rejected(self.0.root(value).map_err(JsError)?),
+        self.engine(|ctx| {
+            let id = ctx.get(promise).as_object();
+            let settled = match id.map(|id| &ctx.heap().object(id).data) {
+                Some(ObjectData::Promise(data)) => data.result.map(|value| (value, data.rejected)),
+                _ => return Err(expected(ctx, "a promise", promise)),
+            };
+            Ok(match settled {
+                None => PromiseState::Pending,
+                Some((value, false)) => PromiseState::Fulfilled(ctx.root(value)?),
+                Some((value, true)) => PromiseState::Rejected(ctx.root(value)?),
+            })
         })
     }
 
@@ -401,10 +409,14 @@ impl<'s> Scope<'s> {
     /// assert_eq!(engine.eval_to_string(source).unwrap(), "quota exceeded");
     /// ```
     pub fn new_error(&mut self, message: &str) -> JsResult<Handle<'s>> {
-        let constructor = self.0.realm().error_ctor;
-        let constructor = self.0.root(Value::object(constructor)).map_err(JsError)?;
-        let message = self.new_string(message)?;
-        self.construct(constructor, &[message])
+        self.engine(|ctx| {
+            let constructor = ctx.realm().error_ctor;
+            let constructor = ctx.root(Value::object(constructor))?;
+            let message = ctx.new_string(message)?;
+            let args = ctx.args(&[message])?;
+            let error = call::construct(ctx, constructor, args, constructor)?;
+            ctx.root(error)
+        })
     }
 }
 
@@ -426,7 +438,7 @@ pub(crate) fn has_pending(settlements: Option<&SharedSettlements>) -> bool {
 /// value rejects its promise instead. An error that stops the run puts back
 /// the settlements not yet tried, ahead of any queued since.
 pub(crate) fn apply_settlements(scope: &mut Scope<'_>) -> JsResult<()> {
-    let Some(settlements) = scope.0.runtime.adapters.settlements.clone() else {
+    let Some(settlements) = scope.engine_frame().runtime.adapters.settlements.clone() else {
         return Ok(());
     };
     let mut shared = settlements.lock().unwrap();
@@ -459,7 +471,8 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     let made = crate::panics::host(|| scope.with_scope_escape([], |scope, []| make(scope)));
     // It returns as any host code does, so a stop it requested, or one that
     // stands, ends the run before anything else is applied.
-    let made = crate::host::host_returned(&mut scope.0, made.map(|made| made.map_err(|e| e.0)));
+    let made = made.map(|made| made.map_err(|e| e.0));
+    let made = crate::host::host_returned(scope.engine_frame(), made);
     let (value, reject) = match made {
         Ok(value) => (value, reject),
         Err(Abrupt::Thrown) => match scope.take_exception()? {
@@ -476,9 +489,8 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     } else {
         &functions.resolve
     };
-    let function = scope.load_persistent(function)?;
-    let this = scope.undefined()?;
-    scope.call::<()>(function, this, &[value])
+    let function = load_persistent(scope.engine_frame(), function).map_err(JsError)?;
+    scope.call::<()>(function, (), &[value])
 }
 
 /// Waits for a promise to settle, driving its engine, and reads its value.

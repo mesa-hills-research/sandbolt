@@ -343,7 +343,7 @@ fn descriptors_of_exotic_objects_are_complete() {
         // The trap makes fresh functions that only the descriptor holds.
         let proxy = scope.get(list, 2)?;
         let read = scope.own_property_descriptor(proxy, "x")?.unwrap();
-        scope.0.collect();
+        scope.engine_frame().collect();
         let this = scope.undefined()?;
         let got = scope.call(read.get().unwrap(), this, &[])?;
         assert_eq!(scope.as_f64(got), Some(1.0));
@@ -441,7 +441,7 @@ fn values_from_conversions_survive_collection() {
             scope.set(object, format!("key{i}"), format!("value {i}"))?;
         }
         let keys = scope.own_keys(object)?;
-        scope.0.collect();
+        scope.engine_frame().collect();
         let mut total = 0;
         for key in keys {
             let value: String = scope.get(object, key)?;

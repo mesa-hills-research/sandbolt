@@ -82,12 +82,12 @@ fn started(ctx: &mut ExecCtx<'_, '_>, name: &str, evaluation: Value) -> JsResult
     let id = exec::modules::named(ctx, name)?.expect("the module just evaluated");
     let namespace = exec::modules::namespace_of(ctx, id);
     RootScope::new(ctx.runtime, ctx.realm).run_scope(|scope| {
-        let exports = scope.0.root(namespace)?;
+        let exports = scope.engine_frame().root(namespace)?;
         let exports = scope.persist(exports).map_err(|error| error.0)?;
         if evaluation == Value::UNDEFINED {
             return Ok((None, exports));
         }
-        let pending = scope.0.root(evaluation)?;
+        let pending = scope.engine_frame().root(evaluation)?;
         let pending = scope.persist(pending).map_err(|error| error.0)?;
         Ok((Some(pending), exports))
     })

@@ -157,16 +157,16 @@ where
 {
     let realm = ctx.realm_id();
     RootScope::new(ctx.runtime, realm).run_scope(|scope| {
-        let result = scope.0.root(value)?;
-        if scope.0.runtime.auto_jobs {
-            drain(&mut scope.0)?;
+        let result = scope.engine_frame().root(value)?;
+        if scope.engine_frame().runtime.auto_jobs {
+            drain(scope.engine_frame())?;
         }
         let read = read.take().expect("a reader reads once");
         let run = || read(scope, result).map(|value| *out = Some(value));
         let read = match by {
             ReadBy::Host => {
                 let read = crate::panics::host(run);
-                scope.0.runtime.vm.interrupts.keep(read)?
+                scope.engine_frame().runtime.vm.interrupts.keep(read)?
             }
             ReadBy::Engine => run(),
         };

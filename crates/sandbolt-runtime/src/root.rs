@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use std::sync::{Mutex, Weak};
 
 use crate::atom::PropKey;
-use crate::embed::{JsError as ScopedError, JsResult as ScopedResult, Scope};
+use crate::embed::{JsResult as ScopedResult, Scope};
 use crate::heap::{Heap, HeapId, PersistentReleases};
 use crate::ledger::{AllocError, AllocResult, HeapCharge, HeapLedger, TrackedBox, TrackedVec};
 use crate::object::*;
@@ -239,7 +239,7 @@ impl<'rt> RootScope<'rt> {
     }
 
     pub(crate) fn run_scope<R>(&mut self, f: impl for<'s> FnOnce(&mut Scope<'s>) -> R) -> R {
-        f(&mut Scope(ExecCtx {
+        f(&mut Scope::new(ExecCtx {
             runtime: self.runtime,
             realm: self.realm,
             brand: PhantomData,
@@ -252,11 +252,9 @@ impl<'rt> RootScope<'rt> {
     ) -> ScopedResult<usize> {
         let slot = self.base;
         self.run_scope(|scope| {
-            let reserved = scope.0.mut_root(Value::UNDEFINED).map_err(ScopedError)?;
+            let reserved = scope.reserve_result()?;
             let handle = f(scope)?;
-            let value = scope.0.get(handle);
-            scope.0.set(&reserved, value);
-            Ok(())
+            scope.fill_result(&reserved, handle)
         })?;
         // The scope retains the result slot only on success. Drop still
         // removes every temporary root, including on an error or panic.

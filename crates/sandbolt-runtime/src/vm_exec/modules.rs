@@ -547,7 +547,7 @@ fn host_module(
     let result = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
         let mut exports = ModuleExports::new();
         let built = crate::panics::host(|| build(scope, &mut exports));
-        let ctx = &mut scope.0;
+        let ctx = scope.engine_frame();
         crate::host::host_returned(ctx, built.map(|built| built.map_err(|error| error.0)))?;
         let entries = exports.entries();
         let id = register(ctx, key, attributes, None, false)?;
@@ -1080,7 +1080,7 @@ pub(super) fn import_meta(ctx: &mut ExecCtx<'_, '_>, code: BcId) -> JsResult<Val
         let meta = ctx.get(meta);
         let realm = ctx.realm_id();
         let ran = RootScope::new(ctx.runtime, realm).run_scope(|scope| {
-            let meta = scope.0.root(meta)?;
+            let meta = scope.engine_frame().root(meta)?;
             let ran = crate::panics::host(|| loader.import_meta(scope, &name, meta));
             Ok(ran.map(|ran| ran.map_err(|error| error.0)))
         })?;
