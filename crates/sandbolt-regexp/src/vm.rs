@@ -851,16 +851,26 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let last = last.min(through);
-        let mut polled = from;
+        // Units scanned or compared since the last poll. Each place where
+        // the first unit matches may compare the whole literal.
+        let mut work = 0;
         while from <= last {
             let end = (from + SCAN_POLL_CHUNK).min(last + 1);
             match text.find_unit(from, end, literal[0]) {
-                Some(at) if text.starts_with(at, literal) => return Ok(Some(at)),
-                Some(at) => from = at + 1,
-                None => from = end,
+                Some(at) => {
+                    work += at + 1 - from + literal.len();
+                    if text.starts_with(at, literal) {
+                        return Ok(Some(at));
+                    }
+                    from = at + 1;
+                }
+                None => {
+                    work += end - from;
+                    from = end;
+                }
             }
-            if from - polled >= SCAN_POLL_CHUNK {
-                polled = from;
+            if work >= SCAN_POLL_CHUNK {
+                work = 0;
                 if self.budget.host.poll_interrupt() {
                     return Err(RegExpError::Interrupted);
                 }

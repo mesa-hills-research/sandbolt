@@ -11,7 +11,7 @@ use crate::ledger::TrackedBox;
 use crate::object::{ObjectData, ObjectFlags, ObjectKind, StringIteratorData, StringObjectData};
 use crate::ops::convert::{space, to_integer_or_infinity, to_length, to_number, to_uint32};
 use crate::root::append_latin1_bytes;
-use crate::string::{INLINE_LATIN1_CAPACITY, INLINE_UTF16_CAPACITY, JsString};
+use crate::string::{INLINE_LATIN1_CAPACITY, INLINE_UTF16_CAPACITY, JsString, POLL_UNITS};
 use crate::symbol::SymbolDescription;
 use crate::value::ValueKind;
 
@@ -773,11 +773,9 @@ fn find<'s>(
             if needle.len() > input.len() {
                 return Ok(Value::int32(-1));
             }
+            let mut search = Search::default();
             for i in (0..=pos.min(input.len() - needle.len())).rev() {
-                if i & 1023 == 0 {
-                    ctx.check_interrupt()?;
-                }
-                if input[i..].starts_with(&needle) {
+                if search.at(ctx, &input[i..], &needle)? {
                     return Ok(Value::int32(i as i32));
                 }
             }
@@ -803,15 +801,48 @@ pub(super) fn index_of(
     let Some(end) = input.len().checked_sub(needle.len()) else {
         return Ok(None);
     };
+    let mut search = Search::default();
     for i in start..=end {
-        if (i - start) & 1023 == 0 {
-            ctx.check_interrupt()?;
-        }
-        if input[i..].starts_with(needle) {
+        if search.at(ctx, &input[i..], needle)? {
             return Ok(Some(i));
         }
     }
     Ok(None)
+}
+
+/// A search for a needle a position at a time, which counts the units it
+/// compares and polls for a stop every [`POLL_UNITS`] of them, however
+/// long the needle is.
+#[derive(Default)]
+struct Search {
+    compared: usize,
+}
+
+impl Search {
+    /// Whether `rest`, which is no shorter than `needle`, starts with it.
+    fn at(&mut self, ctx: &mut ExecCtx<'_, '_>, rest: &[u16], needle: &[u16]) -> JsResult<bool> {
+        let rest = &rest[..needle.len()];
+        let (found, compared) = if rest.first() != needle.first() {
+            (false, 1)
+        } else {
+            let mut compared = 0;
+            let mut found = true;
+            for (a, b) in rest.chunks(64).zip(needle.chunks(64)) {
+                compared += a.len();
+                if a != b {
+                    found = false;
+                    break;
+                }
+            }
+            (found, compared)
+        };
+        self.compared += compared;
+        if self.compared >= POLL_UNITS {
+            self.compared = 0;
+            ctx.check_interrupt()?;
+        }
+        Ok(found)
+    }
 }
 
 fn repeat<'s>(ctx: &mut ExecCtx<'_, 's>, s: Handle<'s>, n: Handle<'s>) -> JsResult<Value> {
@@ -1552,6 +1583,49 @@ mod tests {
                 .unwrap(),
             "0,9,37,2147483647,-2147483648,Infinity|hit|true|object|37|Symbol(key)|38|39"
         );
+    }
+
+    /// Searching for a string polls for a stop by the units it compares, so
+    /// a long needle that nearly matches at every place polls as often as
+    /// a short one does per place.
+    #[test]
+    fn searching_polls_by_the_units_it_compares() {
+        use crate::tests::Shared;
+
+        let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
+        let options = EvalOptions::default();
+        engine
+            .eval(
+                "var hay = 'a'.repeat(20000), needle = 'a'.repeat(10000) + 'b';",
+                options.clone(),
+            )
+            .unwrap();
+        let polls = Shared::new(0usize);
+        engine.set_interrupt_handler(Some(Box::new({
+            let polls = polls.clone();
+            move || {
+                polls.set(polls.get() + 1);
+                false
+            }
+        })));
+        // About 10,000 places of 10,000 units each.
+        let compared = 10_000 * 10_000 / crate::string::POLL_UNITS;
+        for (code, result) in [
+            ("hay.indexOf(needle)", "-1"),
+            ("hay.lastIndexOf(needle)", "-1"),
+            ("hay.includes(needle)", "false"),
+            ("hay.split(needle).length", "1"),
+            ("hay.replace(needle, '').length", "20000"),
+            ("hay.replaceAll(needle, '').length", "20000"),
+            ("new RegExp(needle).test(hay)", "false"),
+        ] {
+            polls.set(0);
+            assert_eq!(
+                engine.eval_to_string(code, options.clone()).unwrap(),
+                result
+            );
+            assert!(polls.get() >= compared / 2, "{code}: {} polls", polls.get());
+        }
     }
 
     /// Normalizing polls for a stop as it works, and a long run of
