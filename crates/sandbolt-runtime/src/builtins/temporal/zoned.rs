@@ -950,5 +950,16 @@ fn rounding_window(
     let mut farther = fields;
     farther.0[smallest as usize] += direction * inc;
     let farther = from.add(ctx, farther, true)?;
-    Ok((fields, nearer, (to != nearer).then_some(farther)))
+    if to == nearer {
+        return Ok((fields, nearer, None));
+    }
+    // Going back from just after a skipped calendar day, the far end falls in the skipped day and
+    // resolves forward onto the near end. The specification asserts the two ends differ, and
+    // tc39/proposal-temporal#3310 is open on what to return instead, so an empty window throws.
+    if farther == nearer {
+        return Err(
+            ctx.throw_range_error("Can't round across a calendar day the time zone skipped")
+        );
+    }
+    Ok((fields, nearer, Some(farther)))
 }

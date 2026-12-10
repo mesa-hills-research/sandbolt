@@ -23,6 +23,7 @@
 ### Fixes
 
 - A stop requested through the interrupt handler or an `InterruptHandle` ends a script within one garbage collection, even a script that keeps catching the out-of-memory error. Such a script used to run up to 1,000 full collections first, which took seconds at a heap cap of 64 MiB. While code runs, the handler is also polled after each collection.
+- Rounding to days relative to a `ZonedDateTime` that went back across a calendar day its time zone skipped, such as 2011-12-30 in `Pacific/Apia`, panicked with a division by zero. It throws `RangeError` now, as [Open edge cases](docs/differences.md#open-edge-cases) explains.
 
 ## 0.2.0 (2026-12-02)
 
