@@ -1169,6 +1169,11 @@ fn a_stop_ends_a_wait_on_a_resolver() {
 /// resolver could still settle, as they end a script that runs, whether
 /// the host waits on the promise or a module's top-level await does.
 #[test]
+#[cfg(not(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    not(target_feature = "atomics")
+)))]
 fn a_deadline_or_a_handler_ends_a_wait_on_a_resolver() {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};

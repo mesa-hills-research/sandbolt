@@ -123,8 +123,9 @@ impl Engine {
     /// Sets the function polled while code runs, in place of any set before.
     /// Returning `true` stops execution. The engine polls it every thousand
     /// backward jumps or calls, after each garbage collection, within long
-    /// built-ins, and every 10 ms while a call blocks, as on a module's
-    /// top-level await or in `Atomics.wait`. It runs on the thread running
+    /// built-ins, and every 10 ms while the engine waits in `Atomics.wait` or
+    /// synchronously on a promise, as on a module's top-level await. A host
+    /// function that blocks isn't polled until it returns. It runs on the thread running
     /// JavaScript, and a panic in it stops the script and resumes in the
     /// host.
     ///
