@@ -207,15 +207,25 @@ impl<'a> Validator<'a> {
                 }
                 self.class(class, span)?;
             }
-            Stmt::If {
-                test,
-                consequent,
-                alternate,
-            } => {
-                self.expression(*test)?;
-                self.branch(*consequent)?;
-                if let Some(other) = alternate {
-                    self.branch(*other)?;
+            Stmt::If { .. } => {
+                // An `else if` chain is walked in a loop, so that its length
+                // doesn't nest.
+                let mut node = node;
+                while let Stmt::If {
+                    test,
+                    consequent,
+                    alternate,
+                } = &node.kind
+                {
+                    self.expression(*test)?;
+                    self.branch(*consequent)?;
+                    let Some(other) = *alternate else {
+                        break;
+                    };
+                    node = self.arena.stmt(other);
+                    if !matches!(node.kind, Stmt::If { .. }) {
+                        self.branch(other)?;
+                    }
                 }
             }
             Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
@@ -719,15 +729,40 @@ impl<'a> Validator<'a> {
                 self.expression(*argument)?;
             }
             Expr::Update { argument, .. } => self.reference(*argument, true)?,
-            Expr::Binary { op, left, right } => {
-                if *op == BinaryOp::In
-                    && let Expr::PrivateIdentifier(private) = &self.arena.expr(*left).kind
-                {
-                    self.private_name(private)?;
-                } else {
-                    self.expression(*left)?;
+            Expr::Binary { .. } => {
+                // Operators chained to the left, such as `a + b + c`, are
+                // walked in a loop, so that a long chain doesn't nest.
+                let mut rights = Vec::new();
+                let mut operand = node;
+                let leftmost = loop {
+                    let Expr::Binary { op, left, right } = &operand.kind else {
+                        unreachable!()
+                    };
+                    rights.try_reserve(1).map_err(|_| {
+                        ParseError::new(
+                            self.source,
+                            ParseErrorKind::OutOfMemory,
+                            span,
+                            "Syntax tree exceeds the memory limit",
+                        )
+                    })?;
+                    rights.push(*right);
+                    operand = self.arena.expr(*left);
+                    match &operand.kind {
+                        Expr::PrivateIdentifier(private) if *op == BinaryOp::In => {
+                            self.private_name(private)?;
+                            break None;
+                        }
+                        Expr::Binary { .. } => (),
+                        _ => break Some(*left),
+                    }
+                };
+                if let Some(leftmost) = leftmost {
+                    self.expression(leftmost)?;
                 }
-                self.expression(*right)?;
+                for &right in rights.iter().rev() {
+                    self.expression(right)?;
+                }
             }
             Expr::Conditional {
                 test,

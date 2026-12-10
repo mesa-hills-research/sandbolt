@@ -101,19 +101,8 @@ impl Parser<'_> {
             let declaration = self.declaration(decl, true)?;
             self.asi()?;
             Stmt::Declaration(declaration)
-        } else if self.eat_word("if")? {
-            let test = self.paren_expression()?;
-            let consequent = self.statement(Position::Branch)?;
-            let alternate = if self.eat_word("else")? {
-                Some(self.statement(Position::Branch)?)
-            } else {
-                None
-            };
-            Stmt::If {
-                test,
-                consequent,
-                alternate,
-            }
+        } else if self.word("if") {
+            return self.if_statement(start);
         } else if self.eat_word("while")? {
             let test = self.paren_expression()?;
             let body = self.statement(Position::Embedded)?;
@@ -257,6 +246,37 @@ impl Parser<'_> {
             Stmt::Expression(expr)
         };
         self.stmt(start, kind)
+    }
+
+    /// An `if` statement and the `else if`s that follow it, parsed in a
+    /// loop so that a long chain doesn't nest. Each `else if` is an `if`
+    /// statement that is the alternate of the one before.
+    fn if_statement(&mut self, start: u32) -> Result<StmtId> {
+        let mut chain = Vec::new();
+        let mut start = start;
+        let mut alternate = loop {
+            self.expect_word("if")?;
+            let test = self.paren_expression()?;
+            let consequent = self.statement(Position::Branch)?;
+            chain.try_reserve(1).map_err(|_| self.oom())?;
+            chain.push((start, test, consequent));
+            if !self.eat_word("else")? {
+                break None;
+            }
+            if !self.word("if") {
+                break Some(self.statement(Position::Branch)?);
+            }
+            start = self.start();
+        };
+        while let Some((start, test, consequent)) = chain.pop() {
+            let kind = Stmt::If {
+                test,
+                consequent,
+                alternate,
+            };
+            alternate = Some(self.stmt(start, kind)?);
+        }
+        Ok(alternate.expect("an if statement"))
     }
 
     fn block_statement(&mut self) -> Result<StmtId> {

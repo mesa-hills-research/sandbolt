@@ -684,7 +684,6 @@ fn depth_budget() {
     for text in [
         format!("{}0{}", "(".repeat(2000), ")".repeat(2000)),
         "!".repeat(2000) + "0",
-        "a+".repeat(2000) + "0",
         "{".repeat(2000) + &"}".repeat(2000),
     ] {
         let source = SourceText::from_utf8("sample.js", &text);
@@ -785,7 +784,6 @@ const RECURSIVE_FORMS: &[(&str, Form)] = &[
     ("decorator", |n| wrap("x=", "class{@(", "1", ") m(){}}", n)),
     ("block", |n| wrap("", "{", "", "}", n)),
     ("if", |n| wrap("", "if(a)", ";", "", n)),
-    ("else if", |n| wrap("if(a);", "else if(a);", "", "", n)),
     ("label", |n| {
         (0..n).map(|i| format!("l{i}:")).collect::<String>() + ";"
     }),
@@ -1114,5 +1112,55 @@ fn a_source_too_deep_for_the_callers_stack_parses_on_a_thread() {
         let source = SourceText::from_utf8("sample.js", &deeper);
         let error = parse(&source, opts).unwrap_err();
         assert_eq!(error.kind, ParseErrorKind::StackOverflow, "{open}");
+    }
+}
+
+#[test]
+fn chains_to_the_left_and_else_ifs_parse_at_any_length() {
+    let options = ParseOptions::default().with_max_depth(16);
+    for text in [
+        format!("x=1{}", "+1".repeat(5000)),
+        format!("x=a{}", "&&a||a".repeat(5000)),
+        format!("x=a{}", "??a".repeat(5000)),
+        format!("x='a'{}", "+x".repeat(5000)),
+        format!("x=a{}", " instanceof b".repeat(5000)),
+        format!("x=(1{})", ",1".repeat(5000)),
+        format!("if(a){{}}{}else{{}}", "else if(a){}".repeat(5000)),
+        format!(
+            "class C {{ #x; m(o) {{ return #x in o{} }} }}",
+            "&&#x in o".repeat(5000)
+        ),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &text);
+        parse(&source, options).unwrap_or_else(|e| panic!("{}: {e}", &text[..20]));
+    }
+    // Each `else if` is the alternate of the `if` before it, and spans to
+    // the end of the chain.
+    let text = format!("if(a);{}else;", "else if(a);".repeat(5000));
+    let source = SourceText::from_utf8("sample.js", &text);
+    let program = parse(&source, options).unwrap();
+    let mut next = Some(program.body[0]);
+    let mut ifs = 0;
+    while let Some(id) = next {
+        let node = program.arena.stmt(id);
+        next = match node.kind {
+            Stmt::If { alternate, .. } => {
+                assert_eq!(node.span.end as usize, text.len());
+                ifs += 1;
+                alternate
+            }
+            _ => None,
+        };
+    }
+    assert_eq!(ifs, 5001);
+    for invalid in [
+        format!("x=1{}+#x", "+1".repeat(5000)),
+        format!("class C {{ #x; m() {{ return #x{} }} }}", "+1".repeat(5000)),
+    ] {
+        let source = SourceText::from_utf8("sample.js", &invalid);
+        assert_eq!(
+            parse(&source, options).unwrap_err().kind,
+            ParseErrorKind::Syntax
+        );
     }
 }
