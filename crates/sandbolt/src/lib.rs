@@ -206,8 +206,9 @@
 //! | `intl` | All six services | 18.01 | 10.20 |
 //!
 //! Sizes are for the `sandbolt-runtime` release `bench` example on Linux x86-64
-//! with Rust 1.97.1 and `strip --strip-all`. Each build uses `internal`, turns off
-//! default features and adds only the listed Intl feature, if any. The
+//! with Rust 1.97.1, its default linker and `strip --strip-all`. Each build uses
+//! `internal`, turns off default features and adds only the listed Intl feature,
+//! if any. The
 //! [example locale subset](https://github.com/mesa-hills-research/sandbolt/blob/main/crates/sandbolt-intl/README.md#locale-subsets)
 //! exposes `en-US`, `fr-CA`, `gl` and `zh-TW`. Sizes aren't additive because
 //! services share data.
