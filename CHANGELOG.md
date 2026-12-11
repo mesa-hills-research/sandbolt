@@ -4,7 +4,7 @@
 
 ### Fixes
 
-- A deadline, an interrupt or running out of memory where that ends the call, as it does by default, could panic the engine when it came while the engine made an error to throw. This happened for a SyntaxError from `eval` or the `Function` constructor, the TypeError `Math.sumPrecise` throws before it closes its iterator, and the TypeError from an async generator's `next`, `return` or `throw` called on another object. The call returned `EngineError::Internal`, and the engine refused every later call. Such a call now ends with `EngineError::DeadlineExceeded`, `Interrupted` or `OutOfMemory`, as it would anywhere else.
+- The engine could panic when a deadline or an interrupt stopped it while it made an error to throw. Running out of memory there did the same where that ends the call, as it does by default. This happened for a SyntaxError from `eval` or the `Function` constructor, the TypeError `Math.sumPrecise` throws before it closes its iterator, and the TypeError from an async generator's `next`, `return` or `throw` called on another object. The call returned `EngineError::Internal`, and the engine refused every later call. Such a call now ends with `EngineError::DeadlineExceeded`, `Interrupted` or `OutOfMemory`, as it would anywhere else.
 
 ## 0.3.0 (2026-12-10)
 
