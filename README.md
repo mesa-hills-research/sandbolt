@@ -56,14 +56,14 @@ For a smaller build, turn off default features and enable only the `intl-*` serv
 
 | Feature | Services | All locales (MiB) | Example subset (MiB) |
 |---|---|---:|---:|
-| None (`--no-default-features`) | ISO-only Temporal | 4.54 | 4.54 |
-| `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, Number and BigInt locale methods | 8.37 | 5.73 |
-| `intl-datetime` | DateTimeFormat, Date and Temporal locale methods | 9.24 | 5.86 |
-| `intl-collator` | Collator, `localeCompare` | 6.35 | 5.95 |
-| `intl-displaynames` | DisplayNames | 8.02 | 5.45 |
-| `intl-segmenter` | Segmenter, locale case conversion | 8.27 | 8.11 |
-| `intl-calendars` | Non-ISO Temporal calendars | 5.49 | 5.37 |
-| `intl` (default) | All six services | 17.60 | 9.79 |
+| None (`--no-default-features`) | ISO-only Temporal | 4.88 | 4.88 |
+| `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, Number and BigInt locale methods | 8.76 | 6.12 |
+| `intl-datetime` | DateTimeFormat, Date and Temporal locale methods | 9.62 | 6.24 |
+| `intl-collator` | Collator, `localeCompare` | 6.71 | 6.31 |
+| `intl-displaynames` | DisplayNames | 8.37 | 5.81 |
+| `intl-segmenter` | Segmenter, locale case conversion | 8.57 | 8.41 |
+| `intl-calendars` | Non-ISO Temporal calendars | 5.85 | 5.73 |
+| `intl` (default) | All six services | 18.01 | 10.20 |
 
 Sizes are stripped release builds on Linux x86-64. The [example locale subset](crates/sandbolt-intl/README.md#locale-subsets) exposes `en-US`, `fr-CA`, `gl` and `zh-TW`.
 
