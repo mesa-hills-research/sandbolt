@@ -26,8 +26,8 @@ gc_stress = ["sandbolt-fuzz/gc_stress"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(sandbolt_fuzz_planted)"] }
 
-# Optimized, with debug assertions and overflow checks on, as the engine's
-# own tests run.
+# Use the same optimized build with debug assertions and overflow checks as
+# the engine tests.
 [profile.fuzz]
 inherits = "release"
 debug = "line-tables-only"

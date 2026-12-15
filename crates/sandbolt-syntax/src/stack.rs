@@ -1,25 +1,27 @@
-//! Native stack budgets for the engine's recursive walks: the parser, the
-//! validator and the compiler over nested source, and the runtime's calls
-//! from built-ins back into script.
+//! Native stack budgets for recursive operations. The parser, validator, and
+//! compiler recurse over nested source. The runtime uses the native stack
+//! for callbacks from built-ins into JavaScript.
 //!
-//! A walk counts its nesting against `max_depth`, which decides what source
-//! is accepted. A level's native stack cost depends on the build and the
-//! target, from a few hundred bytes optimized to tens of KiB unoptimized, so
-//! a walk also checks how far down the stack it has gone and stops with the
-//! same depth error when its budget runs out. It starts on the caller's
-//! stack and, when that budget runs out first, runs again on a thread with
-//! room for every level. On wasm there is no helper-thread fallback, so a
-//! walk has the caller's stack only.
+//! `max_depth` limits the nesting the engine accepts in source code. Each
+//! level can take a few hundred bytes of native stack in an optimized build
+//! or tens of KiB in an unoptimized build, depending on the target. A
+//! recursive walk checks both nesting depth and stack use. Exceeding either
+//! limit gives the same depth error.
+//!
+//! A walk starts on the caller's stack. If the stack budget runs out before
+//! the walk reaches `max_depth`, the engine retries on a thread with space
+//! for every level. On wasm only the caller's stack is available.
 
 use std::cell::Cell;
 
-/// The native stack the engine's own recursion may use below its caller by
-/// default. In an optimized build, 64 nested callbacks from built-ins into
-/// script fit in it with room left for parsing, and so does a host's call
-/// near the top of a 1 MiB stack. On wasm with debug assertions on the
-/// default is smaller, so the JavaScript engine running the module, whose
-/// own stack the wasm frames also take, stays within its default stack size
-/// too.
+/// The default native stack budget for engine recursion below the caller's
+/// frame. In optimized builds it allows 64 nested callbacks from built-ins
+/// into JavaScript and leaves room for parsing. It also fits a host call
+/// near the top of a 1 MiB stack.
+///
+/// Wasm frames also use the stack of the JavaScript engine running the
+/// module. With debug assertions enabled on wasm, the default budget is
+/// smaller so that engine stays within its default stack size.
 pub const DEFAULT_NATIVE_STACK: usize = if cfg!(all(target_family = "wasm", debug_assertions)) {
     576 * 1024
 } else {
@@ -35,7 +37,7 @@ const THREAD_LEVEL_BYTES: usize = if cfg!(debug_assertions) {
 };
 
 /// A thread's stack beyond its levels, half of it kept for the work below
-/// the deepest level, such as lexing, a regular expression or an error.
+/// the deepest level, such as lexing, a regular expression, or an error.
 const THREAD_HEADROOM: usize = 2 * 1024 * 1024;
 
 /// The lowest addresses a walk leaves alone. Where the stack sits at the
@@ -55,7 +57,7 @@ pub struct StackLimit {
 }
 
 impl StackLimit {
-    /// Room for `bytes` below the caller's frame.
+    /// Allows `bytes` of stack space below the caller's frame.
     pub fn below_here(bytes: usize) -> Self {
         Self {
             floor: stack_address().saturating_sub(bytes).max(BOTTOM_RESERVE),
@@ -63,7 +65,8 @@ impl StackLimit {
         }
     }
 
-    /// Whether the stack has room for another level, noting when it hasn't.
+    /// Checks for space for another stack level and records when space runs
+    /// out.
     pub fn has_room(&self) -> bool {
         let room = stack_address() >= self.floor;
         if !room {
@@ -72,25 +75,27 @@ impl StackLimit {
         room
     }
 
-    /// Whether a walk ran out of stack before it ran out of depth.
+    /// Returns whether a walk exhausted its stack budget before reaching
+    /// its depth limit.
     pub fn reached(&self) -> bool {
         self.reached.get()
     }
 }
 
-/// An address in the caller's frame, which moves with the native stack
-/// pointer. Stacks grow down on every target the engine builds for, so the
-/// bytes used between two points are the first address less the second.
+/// Returns an address in the caller's frame that tracks the native stack
+/// pointer. Stacks grow down on all supported targets, so subtract the
+/// second address from the first to find the bytes used between two points.
 #[inline(never)]
 pub fn stack_address() -> usize {
     let marker = 0u8;
     std::ptr::from_ref(std::hint::black_box(&marker)).addr()
 }
 
-/// Runs a recursive `walk` that may nest `depth` levels, within `inline`
-/// bytes of the caller's stack and, if that budget runs out first, again on
-/// a thread with room for every level. `None` when the thread couldn't be
-/// made.
+/// Runs a recursive `walk` up to `depth` levels deep with `inline` bytes of
+/// the caller's stack. If the stack budget runs out first, retries on a
+/// thread with room for every level. Returns `None` if thread creation
+/// fails. On wasm there's no retry, so the result comes from the first
+/// walk.
 pub fn run_deep<R: Send>(
     depth: usize,
     inline: usize,

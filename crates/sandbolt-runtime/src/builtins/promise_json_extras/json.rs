@@ -165,7 +165,7 @@ impl<'h> Flat<'h> {
     }
 }
 
-/// A unit of JSON text, a byte of Latin-1 text or a UTF-16 code unit.
+/// A unit of JSON text, a byte of Latin-1 text, or a UTF-16 code unit.
 trait Unit: Copy + Into<u16> {}
 
 impl Unit for u8 {}
@@ -198,7 +198,8 @@ impl Fault {
     }
 }
 
-/// Polls the interrupt handler, which the heap can stay borrowed beside.
+/// Polls the interrupt handler without requiring the caller to release its
+/// borrow of the heap.
 fn interrupted(stop: &mut crate::vm::Interrupts) -> bool {
     stop.poll()
 }
@@ -686,7 +687,7 @@ struct TraversalFrame;
 impl TraversalFrame {
     #[inline]
     fn enter_checked(ctx: &mut ExecCtx<'_, '_>, poll_interrupt: bool) -> JsResult<Self> {
-        // A reviver, replacer or getter can start another JSON traversal on this stack.
+        // A reviver, replacer, or getter can start another JSON traversal on this stack.
         let depth = TRAVERSAL_DEPTH.get();
         if depth >= MAX_DEPTH
             || !ctx
@@ -2210,7 +2211,7 @@ impl<'a> Writer<'a> {
         }
         // Fast leaf path for plain immutable Ordinary objects whose enumerable
         // properties are all non-BigInt primitives, avoiding recursion,
-        // temporary vectors and handle scopes.
+        // temporary vectors, and handle scopes.
         if self.replacer.is_none()
             && self.keys.is_none()
             && self.try_emit_plain_leaf_object(ctx, id, depth)?
@@ -2782,9 +2783,10 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Gives `emit` the units JSON.stringify writes for string `id`: its units
-/// as they are, or when `quote` says, in quotes with JSON's escapes. It
-/// polls the interrupt handler every 4096 units.
+/// Passes the code units that `JSON.stringify` writes for string `id` to
+/// `emit`. With `quote` set, wraps the string in quotes and applies JSON
+/// escapes. Otherwise passes the units unchanged. Polls the interrupt
+/// handler every 4096 units.
 fn escape(
     ctx: &mut ExecCtx<'_, '_>,
     id: StrId,

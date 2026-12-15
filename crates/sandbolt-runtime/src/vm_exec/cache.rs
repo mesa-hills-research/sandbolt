@@ -168,15 +168,16 @@ fn exotic_key(atoms: &AtomTable, strings: &Arena<JsString>, key: PropKey) -> boo
     key == PropKey::atom(Atom::LENGTH) || atoms.canonical_numeric(strings, key).is_some()
 }
 
-/// The keys of `exotic_key` that an `Own` write hit could meet on an exotic
-/// receiver that writes them elsewhere. The hit needs the key writable in the
-/// receiver's own shape. Arrays keep `length` out of their shape, String
-/// objects keep it read-only, and typed arrays keep numeric keys out of
-/// theirs. An Array's own index in its shape is below its length, so writing
-/// the slot is all a write does. That leaves the mapped indices of
-/// `arguments`, which are small enough to be inline index keys. The write
-/// fill caches no entry for these keys, so the write hit needs no check. The
-/// test reads no string, so the write path needs no more arguments.
+/// Checks for keys that could need special handling on an `Own` write hit.
+/// A hit requires a writable property in the receiver's shape. Array shapes
+/// omit `length`, String objects make it read-only, and typed array shapes
+/// omit numeric keys. An array index in the shape is already below
+/// `length`, so only the slot needs updating.
+///
+/// That leaves mapped indices of `arguments`. They all fit in inline index
+/// keys. Skipping these keys when filling the cache avoids a check on each
+/// hit. The test needs no string lookup, so the write path needs no extra
+/// arguments.
 fn exotic_write_key(key: PropKey) -> bool {
     matches!(key.decode(), KeyKind::Index(_))
 }
@@ -611,9 +612,10 @@ fn fill_put_field(
     PutFieldResult::Done
 }
 
-/// A `TransitionChain` hit: the receiver still has the entry's source
-/// shape and room, the first prototype its immutable shape, and the second
-/// prototype, which that shape names, its own.
+/// Applies a `TransitionChain` entry if the receiver still has the source
+/// shape and enough space. The first prototype must retain its immutable
+/// shape. That shape identifies the second prototype and the cache checks
+/// its shape too.
 #[cfg(feature = "inherited-adds")]
 fn chain_add(
     objects: &mut Arena<JsObject>,
@@ -686,12 +688,14 @@ enum AddLinks {
     },
 }
 
-/// Proves that an ordinary [[Set]] of `key` on an extensible ordinary
-/// receiver whose prototype is `proto` adds an own data property, by finding
-/// the first descriptor on the chain to be writable data, or the chain to end,
-/// within two ordinary prototypes with immutable shapes. A setter, a read-only
-/// property, an exotic object or a third prototype rejects. An inherited
-/// value isn't read: the add shadows it whatever it is.
+/// Checks whether an ordinary [[Set]] of `key` adds an own data property to
+/// an extensible ordinary receiver with prototype `proto`. Examines up to
+/// two ordinary prototypes with immutable shapes. The chain must end or its
+/// first matching descriptor must be writable data.
+///
+/// A setter, read-only property, exotic object, or third prototype rules
+/// out this optimization. The new property shadows any inherited value, so
+/// there's no need to read it.
 #[cfg(feature = "inherited-adds")]
 fn add_links(
     objects: &Arena<JsObject>,
@@ -699,8 +703,9 @@ fn add_links(
     proto: Option<ObjId>,
     key: crate::atom::PropKey,
 ) -> Option<AddLinks> {
-    // `Some((shape, None))`: the key is writable data here. `Some((shape,
-    // Some(next)))`: it's missing here, and the chain continues at `next`.
+    // `Some((shape, None))` means the key is writable data here.
+    // `Some((shape, Some(next)))` means it's missing and the chain
+    // continues at `next`.
     let link = |id: ObjId| -> Option<(ShapeId, Option<Option<ObjId>>)> {
         let object = objects.get(id)?;
         if !ordinary_cache_object(object) {

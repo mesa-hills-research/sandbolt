@@ -136,11 +136,11 @@ macro_rules! intrinsics {
             pub(crate) callsite_proto: ObjId,
             pub(crate) error_stack_limit: Value,
             pub(crate) error_prepare_stack: Value,
-            /// The engine time when the realm was made, which
-            /// `performance.now` counts from.
+            /// The engine time at realm creation. `performance.now`
+            /// measures elapsed time from this point.
             pub time_origin: Duration,
-            /// The wall time when the realm was made, in milliseconds since
-            /// the epoch, for `performance.timeOrigin`.
+            /// The wall time at realm creation in milliseconds since the
+            /// epoch. Used for `performance.timeOrigin`.
             pub time_origin_epoch_ms: f64,
             pub(crate) oom_error: EmergencyError,
             pub(crate) stack_error: EmergencyError,
@@ -783,13 +783,12 @@ pub(crate) struct AsyncWaits {
     /// The free slots, with room for every slot.
     free: TrackedVec<u32>,
     len: usize,
-    /// The waits that can time out, as a heap with the soonest first, each
-    /// with its wait's number and slot. An entry whose wait has gone stays
-    /// until it reaches the top or there are twice as many entries as timed
-    /// waits.
+    /// A min-heap of deadlines with the number and slot of each timed wait.
+    /// A stale entry remains until it reaches the top or the heap has twice
+    /// as many entries as there are timed waits.
     deadlines: TrackedVec<(Duration, u64, u32)>,
     timed: usize,
-    /// The slots of the waits notifies woke, in the order they woke.
+    /// Slots of waits woken by notifications in the order they woke.
     wakes: Arc<Wakes>,
 }
 
@@ -959,9 +958,9 @@ pub struct Runtime {
     stress_countdown: usize,
 }
 
-/// What the clock reads as an engine starts, in the order it's read: the
-/// base of the engine's time, the default realm's time origin, and the wall
-/// time at that origin.
+/// Clock readings at startup. The engine reads its time base first, then
+/// the default realm's time origin, and finally the wall time at that
+/// origin.
 pub(crate) struct StartReadings {
     base: std::time::Duration,
     origin: std::time::Duration,
@@ -969,8 +968,8 @@ pub(crate) struct StartReadings {
 }
 
 impl StartReadings {
-    /// Reads `clock`, which may be the host's, so a caller reads it outside
-    /// any catch of the engine's.
+    /// Reads `clock` outside the engine's panic handlers because the clock
+    /// may run host code.
     pub(crate) fn take(clock: &mut dyn crate::embed::Clock) -> Self {
         let base = clock.monotonic();
         let origin = clock.monotonic();
@@ -1063,9 +1062,9 @@ impl Runtime {
     pub fn default_realm(&self) -> RealmId {
         self.realms[0]
     }
-    /// Sets the embedder's native functions: a function made with
-    /// `NativeFnId(n)` calls `dispatch[n]`. The embedder's ids are
-    /// `0..HOST_NATIVE_LIMIT`, and the ids above belong to the built-ins.
+    /// Registers the embedder's native functions. A function created with
+    /// `NativeFnId(n)` calls `dispatch[n]`. IDs in `0..HOST_NATIVE_LIMIT`
+    /// belong to the embedder. Higher IDs belong to built-ins.
     ///
     /// # Panics
     ///
@@ -1086,8 +1085,9 @@ impl Runtime {
     pub fn can_block(&self) -> bool {
         self.vm.can_block
     }
-    /// Lets `Atomics.wait` block where a thread can. On wasm32-unknown-unknown
-    /// without threads, nothing could wake a blocked thread, so it stays off.
+    /// Enables `Atomics.wait` on targets that support blocking. On
+    /// wasm32-unknown-unknown without threads it stays disabled because
+    /// nothing can wake a blocked thread.
     pub fn set_can_block(&mut self, can_block: bool) {
         self.vm.can_block = can_block
             && !cfg!(all(

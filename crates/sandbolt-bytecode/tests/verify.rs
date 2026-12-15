@@ -138,7 +138,8 @@ fn rejects_stack_underflow_overflow_and_differing_join_heights() {
 
 #[test]
 fn counts_variable_call_pops_including_short_calls_and_eval() {
-    // Direct eval reads the reference's `this` below the callee, which QuickJS-ng doesn't.
+    // Unlike QuickJS-ng, direct eval here reads the reference's `this`
+    // below the callee.
     for (call, receiver) in [
         (&[Call as u8, 2, 0][..], false),
         (&[Call2 as u8][..], false),

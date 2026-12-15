@@ -93,7 +93,8 @@ def flatten(node, key, values, aliases):
             for child in node:
                 flatten(child, key, values, aliases)
         elif node.text == "∅∅∅" and len(key) == 4 and key[0][0] == "timeZoneNames":
-            # A suppressed zone name stops inheritance; it is not a missing row.
+            # A suppressed zone name stops inheritance. A missing row does
+            # not.
             values[key] = ""
         elif node.text not in (None, "↑↑↑", "∅∅∅"):
             values[key] = node.text

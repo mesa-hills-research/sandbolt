@@ -2,7 +2,7 @@ use crate::{RegExpError, RegExpHost};
 use std::mem::size_of;
 
 type Result<T> = std::result::Result<T, RegExpError>;
-/// Steps of compiling, checking or lowering a pattern between polls.
+/// Steps of compiling, checking, or lowering a pattern between polls.
 const STEPS_PER_POLL: u32 = 1024;
 
 pub(crate) struct Budget<'a> {

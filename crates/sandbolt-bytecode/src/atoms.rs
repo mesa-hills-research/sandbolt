@@ -1,4 +1,4 @@
-//! Atom IDs shared by the lexer, compiler and VM.
+//! Atom IDs shared by the lexer, compiler, and VM.
 
 use std::fmt;
 use std::sync::OnceLock;

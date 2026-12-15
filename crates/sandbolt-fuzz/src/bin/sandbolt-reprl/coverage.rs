@@ -10,12 +10,13 @@
 //! after that. Fuzzilli reads the bits after each execution, and the guards
 //! are numbered again for the next one.
 //!
-//! The C symbols the instrumentation calls, the mapping of the shared
-//! region, and the guards themselves take unsafe code. So does keeping
-//! Fuzzilli's output descriptor, whose file offset must stay shared with
-//! Fuzzilli: opening `/dev/fd/103` again would make a description of its own,
-//! and Fuzzilli would read nothing. This crate isn't published, and no
-//! published crate uses unsafe code.
+//! The C symbols called by the instrumentation, the shared memory mapping,
+//! and the guards require unsafe code. Keeping Fuzzilli's output descriptor
+//! also requires unsafe code because the file offset must stay shared with
+//! Fuzzilli. Reopening `/dev/fd/103` would create a separate file
+//! description and Fuzzilli would read nothing.
+//!
+//! This crate isn't published. No published crate uses unsafe code.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
@@ -48,9 +49,10 @@ static GUARDS_STOP: AtomicPtr<u32> = AtomicPtr::new(ptr::null_mut());
 /// The edge bits, four bytes into the shared region.
 static EDGES: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
 
-/// Called before `main` with the bounds of the guard section. Every module
-/// of this statically linked binary passes the same bounds. The guards stay
-/// zero, which the instrumentation skips, until the region is mapped.
+/// Records the guard section bounds before `main`. Every module in this
+/// statically linked binary supplies the same bounds. The instrumentation
+/// skips guards set to zero, so they stay disabled until the region is
+/// mapped.
 #[unsafe(no_mangle)]
 extern "C" fn __sanitizer_cov_trace_pc_guard_init(start: *mut u32, stop: *mut u32) {
     if start != stop && GUARDS_START.load(Relaxed).is_null() {
@@ -59,13 +61,14 @@ extern "C" fn __sanitizer_cov_trace_pc_guard_init(start: *mut u32, stop: *mut u3
     }
 }
 
-/// Called on every instrumented edge. LLVM leaves functions named
-/// `__sanitizer_*` uninstrumented, and this one zeroes the guard before it
-/// does anything else, so nothing it calls can come back to the same guard.
+/// Runs on each instrumented edge. LLVM skips instrumentation for functions
+/// named `__sanitizer_*`. This one clears the guard before calling anything
+/// else so those calls can't trigger the same guard again.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn __sanitizer_cov_trace_pc_guard(guard: *mut u32) {
-    // SAFETY: `guard` is an aligned slot of the guard section, which lives
-    // as long as the process. Other threads touch it only atomically.
+    // SAFETY: `guard` points to an aligned slot in the guard section. The
+    // section lives for the entire process. Other threads access the slot
+    // only atomically.
     let guard = unsafe { AtomicU32::from_ptr(guard) };
     let index = guard.load(Relaxed);
     if index == 0 {
@@ -73,9 +76,10 @@ unsafe extern "C" fn __sanitizer_cov_trace_pc_guard(guard: *mut u32) {
     }
     guard.store(0, Relaxed);
     let edges = EDGES.load(Relaxed);
-    // SAFETY: a guard is nonzero only once the region is mapped and
-    // `EDGES` set, and guards are numbered below `MAX_EDGES`, so the byte
-    // lies inside the mapping, which is never unmapped.
+    // SAFETY: Guards become nonzero only after the region is mapped and
+    // `EDGES` is set. Guard numbers are below `MAX_EDGES`, so the byte lies
+    // inside the mapping. The region stays mapped for the life of the
+    // process.
     let byte = unsafe { AtomicU8::from_ptr(edges.wrapping_add(index as usize / 8)) };
     byte.fetch_or(1 << (index % 8), Relaxed);
 }
@@ -104,7 +108,7 @@ fn guard_count() -> usize {
     ((stop - start) / 4).min(MAX_EDGES - 1)
 }
 
-/// Maps Fuzzilli's region `/dev/shm/<id>`, writes the edge count to it and
+/// Maps Fuzzilli's region `/dev/shm/<id>`, writes the edge count to it, and
 /// numbers the guards. Returns the edge count, which is zero for a build
 /// without the instrumentation. Like `shm_open`, it takes a single name and
 /// follows no symbolic link, so the id can't name a file elsewhere.
@@ -125,8 +129,8 @@ pub(crate) fn map_region(id: &str) -> io::Result<u32> {
             "/dev/shm/{id} is smaller than {SHM_SIZE} bytes"
         )));
     }
-    // SAFETY: a new shared mapping of an open file of at least `SHM_SIZE`
-    // bytes. It stays mapped after the file closes, for the whole process.
+    // SAFETY: The open file has at least `SHM_SIZE` bytes. The new shared
+    // mapping lasts for the entire process even after the file closes.
     let region = unsafe {
         mmap(
             ptr::null_mut(),

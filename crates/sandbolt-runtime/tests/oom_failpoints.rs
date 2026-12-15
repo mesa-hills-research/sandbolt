@@ -50,9 +50,10 @@ enum OomOutcome {
     OrCaught(&'static str),
     /// User JS promise rejection handler catches OOM in async jobs (`result` holds `caught_result`).
     OrAsyncCaught(&'static str),
-    /// The script intentionally throws a non-OOM JS value; OOM may strike either
-    /// before the throw (yielding `OutOfMemory`) or while formatting the already-thrown
-    /// exception (gracefully degrading to `EngineError::Thrown`).
+    /// The script deliberately throws a value unrelated to OOM. Running out
+    /// of memory before the throw gives `OutOfMemory`. If memory runs out
+    /// while formatting the exception, the engine falls back to
+    /// `EngineError::Thrown`.
     OrThrownFallback,
 }
 

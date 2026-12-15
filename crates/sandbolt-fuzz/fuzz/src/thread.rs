@@ -59,8 +59,8 @@ fn handle_overflow_on_this_thread() {
     static HANDLERS: Once = Once::new();
     HANDLERS.call_once(|| {
         for signal in [libc::SIGSEGV, libc::SIGBUS] {
-            // SAFETY: `sigaction` reads and writes only the structs passed
-            // to it, which live on this stack. The handler itself is kept.
+            // SAFETY: `sigaction` reads and writes only the structures
+            // passed on this stack. The handler itself stays in place.
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 if libc::sigaction(signal, std::ptr::null(), &mut action) == 0

@@ -94,7 +94,7 @@ struct Selection {
     /// The files to run, in name order.
     files: Vec<PathBuf>,
     excluded: usize,
-    /// The names of all the files found, before the filter, exclusions and limit.
+    /// The names of all the files found, before the filter, exclusions, and limit.
     suite: Vec<String>,
 }
 
@@ -158,9 +158,10 @@ fn scan(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// The order tests run and report in: numbers in names compare by value, as in QuickJS's runner,
-/// and names that differ only in leading zeros, such as `u0023.js` and `u23.js`, compare
-/// lexically, so that only the same name compares equal.
+/// Orders tests for execution and reporting. Like the QuickJS runner, this
+/// compares numbers in names by value. Names differing only in leading
+/// zeros (for example, `u0023.js` and `u23.js`) compare lexically so only
+/// identical names compare equal.
 pub(crate) fn name_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp(a, b).then_with(|| a.cmp(b))
 }

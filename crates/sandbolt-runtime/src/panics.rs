@@ -1,23 +1,23 @@
 //! Panics in host code and panics in the engine.
 //!
-//! A panic in host code is the host's own, and it resumes in the host with
-//! its own payload. Any other panic during a call is a bug in the engine.
-//! The call returns it as [`EngineError::Internal`] instead of unwinding
-//! into the host, and the engine refuses every later call.
+//! A panic in host code resumes in the host with its original payload. Any
+//! other panic during a call is an engine bug. The call returns
+//! [`EngineError::Internal`] instead of unwinding into the host. The engine
+//! refuses all later calls.
 //!
-//! Where a panic is caught says whose it is. Host code runs in [`host`],
-//! a catch tight around that one call, whose panic
-//! `Interrupts::keep` stores untouched and turns into a stop, so the engine
-//! unwinds as it does for an interrupt and the gate resumes the payload
-//! once it has. A panic that reaches a gate's catch came from engine code.
-//! The outer gate is the public call (see `Gated::enter`), and the inner
-//! gate is a `Scope` method that host code called (see `Scope::engine`),
-//! which records the fault and hands the host code the interrupted error.
-//! A panic that reaches [`contain`], the catch of engine work that runs no
-//! host code at all, is the engine's too.
+//! Where the engine catches a panic identifies its source. Each host call
+//! runs inside [`host`]. If it panics, `Interrupts::keep` saves the payload
+//! unchanged and stops execution. The engine unwinds as for an interrupt,
+//! then the gate resumes the panic.
 //!
-//! A `Scope` method that can't fail has no gate, so a panic in one unwinds
-//! into the host code that called it, as the host's.
+//! A panic that reaches either gate comes from engine code. The public call
+//! is the outer gate (see `Gated::enter`). A `Scope` method called by the
+//! host is the inner gate (see `Scope::engine`). It records the fault and
+//! returns the interrupted error to the host. A panic caught by [`contain`]
+//! also comes from the engine because it runs no host code.
+//!
+//! An infallible `Scope` method has no gate. A panic in one unwinds into
+//! the calling host code like a host panic.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -67,9 +67,9 @@ pub(crate) fn message(payload: Box<dyn Any + Send>) -> String {
     message
 }
 
-/// Runs engine work that runs no host code, such as building an engine or
-/// compiling without one, so a panic in it is the engine's and becomes
-/// [`EngineError::Internal`].
+/// Runs engine operations that call no host code, for example building an
+/// engine or compiling without one. Any panic comes from the engine and
+/// becomes [`EngineError::Internal`].
 pub(crate) fn contain<R>(run: impl FnOnce() -> R) -> Result<R, EngineError> {
     let run = || {
         #[cfg(any(test, feature = "internal"))]
@@ -115,9 +115,10 @@ pub enum PanicPoint {
     LedgerActivate,
     /// As a heap ledger's account stores its counts, holding its lock.
     LedgerLeave,
-    /// While a lock that handles share is held: the settlements' as the
-    /// engine applies them, the persistent roots' as a collection drains
-    /// their releases, or a shared buffer's as a wait starts.
+    /// While holding a lock shared by handles. This can be the settlement
+    /// lock while applying settlements, the persistent root lock while
+    /// draining releases during collection, or a shared buffer's lock when
+    /// starting a wait.
     HeldLock,
 }
 

@@ -39,10 +39,10 @@ const JSON: u8 = 1;
 const TEXT: u8 = 2;
 const BYTES: u8 = 3;
 
-/// Evaluates a module the host runs, whose name the host checked is new to
-/// the realm. When it fails to link, none of its code ran, so the realm
-/// drops it and every module the attempt loaded, and the host can use the
-/// name again and the loader supplies those modules afresh.
+/// Evaluates a module after the host checks that its name is new to the
+/// realm. If linking fails, no module code has run. The realm discards the
+/// module and any others loaded during the attempt so the host can reuse
+/// the name and the loader supplies fresh modules.
 pub(super) fn evaluate_image(
     ctx: &mut ExecCtx<'_, '_>,
     image: &ProgramImage,
@@ -1750,7 +1750,7 @@ mod tests {
     // Registers a module with `count` local exports named by their index, then a repeat of the
     // first name and an `export *`, and indexes its exports under an interrupt handler that
     // answers `stop`. Returns how many times the handler was asked, whether indexing ended in a
-    // stop, and the rows the index gives for names 0, 1 and `count - 1` and for each star.
+    // stop, and the rows the index gives for names 0, 1, and `count - 1` and for each star.
     fn index_with(count: u32, stop: bool) -> (u32, bool, Option<[Option<usize>; 3]>, Vec<usize>) {
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
         let polls = Shared::new(0u32);

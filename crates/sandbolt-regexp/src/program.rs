@@ -1,12 +1,13 @@
 //! The program the VM runs, lowered once from validated bytecode.
 //!
-//! Bytecode stays the stored format: tests compare it byte for byte with
-//! libregexp's, and script images embed it. Lowering decodes every operand,
-//! turns jump offsets into instruction indices, builds a bitmap for the Latin-1
-//! part of each class, and fuses runs of characters and loops over one
-//! character into single instructions. The loop that tries each start position
-//! moves out of the program into the VM, with what [`analyze`] proves about
-//! where a match can start.
+//! Script images store bytecode and tests compare it byte for byte with
+//! libregexp's output, so bytecode remains the storage format. Lowering
+//! decodes operands, converts jump offsets to instruction indices, and
+//! builds a bitmap for the Latin-1 part of each class. It fuses character
+//! runs and loops over a single character into single instructions.
+//!
+//! The VM handles the loop over starting positions using the constraints
+//! [`analyze`] establishes on where a match can start.
 
 use crate::alloc::Budget;
 use crate::bytecode::{Header, Op, jump, read16, read32};
@@ -31,7 +32,7 @@ pub(crate) enum One {
 pub(crate) enum Inst {
     Char(u32),
     CharI(u32),
-    /// Code units `units[at..at + len]`, each matched as `Char` would.
+    /// The code units in `units[at..at + len]`. Each matches like `Char`.
     Str {
         at: u32,
         len: u32,
@@ -47,9 +48,11 @@ pub(crate) enum Inst {
     LineEnd,
     LineEndM,
     Goto(u32),
-    /// Goes on to the next instruction, with the target as the alternative.
+    /// The next instruction is tried first and the target is the
+    /// alternative.
     SplitNext(u32),
-    /// Goes to the target, with the next instruction as the alternative.
+    /// The target is tried first and the next instruction is the
+    /// alternative.
     SplitGoto(u32),
     Look(u32),
     NegLook(u32),
@@ -89,9 +92,11 @@ pub(crate) enum Inst {
         ignore: bool,
     },
     Prev,
-    /// `x*` over one character: `SplitNext end; x; Goto start` in bytecode.
+    /// A greedy repeat of one character (`x*`). The bytecode is
+    /// `SplitNext end; x; Goto start`.
     Star(One),
-    /// `x*?` over one character: `SplitGoto end; x; Goto start` in bytecode.
+    /// A lazy repeat of one character (`x*?`). The bytecode is
+    /// `SplitGoto end; x; Goto start`.
     LazyStar(One),
     Match,
 }
@@ -112,9 +117,9 @@ pub(crate) enum Start {
     Any,
     /// Only at position 0.
     Anchored,
-    /// Where the first unit is in `latin1` (units below 256) or, with `wide`,
-    /// at or above 256, or at position 0 with `at_zero`, or at the end of the
-    /// input with `at_end`.
+    /// Starting positions where the first unit is below 256 and in
+    /// `latin1`, or at least 256 if `wide` is set. `at_zero` also allows
+    /// position 0 and `at_end` allows the end of the input.
     Units {
         latin1: [u64; 4],
         wide: bool,
@@ -123,8 +128,9 @@ pub(crate) enum Start {
     },
 }
 
-/// A string every match contains: `units[at..at + len]`, starting `min` to
-/// `max` units (`None` if unbounded) after the start of the match.
+/// A string required in every match. `units[at..at + len]` starts between
+/// `min` and `max` units from the start of the match. A `max` of `None`
+/// means there's no upper bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Needle {
     pub(crate) at: u32,
@@ -141,8 +147,9 @@ pub(crate) struct Program {
     pub(crate) units: Vec<u16>,
     /// The captures of each `BackRef`, `refs[at..at + count]`.
     pub(crate) refs: Vec<u16>,
-    /// The VM tries each start position itself: the bytecode began with
-    /// libregexp's `SplitGoto; Any; Goto` loop, which lowering left out.
+    /// Whether the VM tries each starting position itself. In that case the
+    /// bytecode began with libregexp's `SplitGoto; Any; Goto` loop and
+    /// lowering omitted it from the program.
     pub(crate) search: bool,
     pub(crate) unicode: bool,
     pub(crate) captures: usize,
@@ -231,7 +238,8 @@ pub(crate) fn is_word(c: u32, ignore: bool) -> bool {
         || (ignore && matches!(c, 0x017f | 0x212a))
 }
 
-/// The bytecode's start-position loop: `SplitGoto 11; Any; Goto 0`.
+/// Checks whether the bytecode starts with the loop over starting positions
+/// (`SplitGoto 11; Any; Goto 0`).
 fn has_search_prefix(body: &[u8]) -> bool {
     body.len() >= 11
         && Op::decode(body[0]) == Some(Op::SplitGoto)
@@ -483,7 +491,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// A unit `Str` can stand in for: the op matches exactly the code units it gives.
+    /// Returns the exact code units matched by the operation if a `Str` can
+    /// replace it.
     fn literal_units(&self, i: usize) -> Option<([u16; 2], usize)> {
         let (pc, op) = self.ops[i];
         match op {
@@ -506,7 +515,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Lowers the op at `i`, with what fuses into it, and returns the next op.
+    /// Lowers the operation at `i` and any operations fused with it.
+    /// Returns the index of the next operation.
     fn lower_at(&mut self, i: usize, budget: &mut Budget<'_>) -> Result<usize> {
         let (pc, op) = self.ops[i];
         self.index[pc] = self.program.insts.len() as u32;
@@ -680,11 +690,10 @@ impl Lowering<'_> {
     }
 }
 
-/// What can be said about where matches start: the units their first
-/// character can begin with, or position 0 only. It follows every path from
-/// the first instruction through those that consume nothing, and gives up
-/// (`Start::Any`) where a path could match without consuming, or consume what
-/// it can't predict.
+/// Determines whether matches must start at position 0 or with particular
+/// code units. Follows every path from the first instruction through
+/// instructions that consume no input. Returns `Start::Any` if a path could
+/// match without consuming input or consume an unpredictable unit.
 pub(crate) fn analyze(
     program: &Program,
     budget: &mut Budget<'_>,
@@ -837,9 +846,10 @@ impl Span {
     }
 }
 
-/// The units the instruction at `pc` consumes, at least and at most, whether
-/// it can go on to the next, and where it can jump. `None` for an instruction
-/// whose effect on the position this analysis doesn't follow.
+/// Returns the minimum and maximum units consumed at `pc`, whether
+/// execution can continue to the next instruction, and the possible jump
+/// target. Returns `None` if the analysis can't track the instruction's
+/// effect on position.
 fn effect(program: &Program, pc: usize) -> Option<(u32, Option<u32>, bool, Option<u32>)> {
     let char_width = if program.unicode { Some(2) } else { Some(1) };
     Some(match program.insts[pc] {
@@ -877,9 +887,10 @@ fn effect(program: &Program, pc: usize) -> Option<(u32, Option<u32>, bool, Optio
     })
 }
 
-/// A literal every match contains, at a bounded distance from its start if
-/// one is: the `Str` (or a `Char` standing for one unit) at an instruction
-/// every path to `Match` goes through, and the distances it can lie at.
+/// Finds a literal required in every match and computes its possible
+/// distances from the start of the match. Prefers a bounded distance and
+/// breaks ties in favor of the longer literal. The literal must be a `Str`
+/// or a single-unit `Char` at an instruction on every path to `Match`.
 fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Needle>> {
     let insts = &program.insts;
     let n = insts.len();
@@ -975,8 +986,9 @@ fn find_needle(program: &Program, budget: &mut Budget<'_>) -> Result<Option<Need
             if t > pc {
                 Span::merge(&mut spans[t], span);
             } else if spans[t].is_none_or(|target| target.min > span.min) {
-                // A loop back to where a path can arrive shorter than this
-                // analysis assumed: give up rather than overstate a distance.
+                // A loop could reach this point by a shorter path than
+                // expected. Stop the analysis rather than overestimate the
+                // distance.
                 sound = false;
             }
         }

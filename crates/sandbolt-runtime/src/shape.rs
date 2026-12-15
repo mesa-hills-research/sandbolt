@@ -544,8 +544,8 @@ impl Shape {
         Some(table.buckets.iter().copied().collect())
     }
 
-    /// Inserts a new property in-place into a dictionary shape and its owner's value vector.
-    /// Atomic on OOM/failpoint: on error, both `self.props` and `values` remain unchanged.
+    /// Inserts a property into a dictionary shape and its owner's value vector in place. An
+    /// allocation failure or failpoint leaves both `self.props` and `values` unchanged.
     pub(crate) fn dict_insert(
         &mut self,
         ledger: &HeapLedger,
@@ -673,8 +673,8 @@ impl Shape {
         Some(true)
     }
 
-    /// Deletes an existing property in-place from a dictionary shape and its owner's value vector.
-    /// Infallible: reuses buffers in-place or shrinks.
+    /// Deletes an existing property from a dictionary shape and its owner's value vector in
+    /// place. This can't fail because it reuses or shrinks the buffers.
     pub(crate) fn dict_delete(
         &mut self,
         ledger: &HeapLedger,
@@ -766,11 +766,10 @@ mod tests {
         let top = crate::atom::INLINE_INDEX_LIMIT;
         let (mut windowed, mut hashed, mut left, mut entered) = (0, 0, 0, 0);
         let mut before = None;
-        // Each phase draws its keys from one set: a run from 0, a run
-        // starting elsewhere, a run below the largest index key, a run with
-        // string and symbol keys among it, and keys anywhere. Most phases
-        // end by deleting their keys at random, which compacts the table,
-        // and every third deletes all of them.
+        // Each phase samples one set of keys. The index range starts at 0, starts elsewhere, or
+        // lies just below the largest index key. Other phases mix in string and symbol keys or
+        // use arbitrary indices. Most phases finish with random deletions to compact the table.
+        // Every third phase deletes all keys.
         for phase in 0..12 {
             for step in 0..2400 {
                 let key = match phase % 5 {
@@ -924,10 +923,10 @@ mod tests {
 
     #[test]
     fn objects_keep_their_keys_and_order_as_index_keys_leave_a_window() {
-        // Runs of index keys at offsets in and across windows of several
-        // table lengths, with deletions, refills and keys outside any
-        // window: other index keys, -1, indices past the inline range, a
-        // non-index number, a string and a symbol. A Map is the model.
+        // Use a Map as the model. Try runs of index keys within and across windows of several
+        // table lengths. Delete and refill entries. Include keys outside the windows too (other
+        // indices, -1, indices beyond the inline range, a non-index number, a string, and a
+        // symbol).
         let script = r#"
             const keyOf = k => typeof k === 'symbol' ? k : String(k);
             function check(o, m, probes) {

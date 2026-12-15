@@ -212,9 +212,9 @@ fn read_expectations(config: &Config) -> Result<Expectations, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Checks that the Test262 checkout exists and is at the pinned revision. A checkout at another
-/// revision is an error when the run is compared with the expected failures, which hold only at
-/// the pin, and a warning otherwise.
+/// Checks that the Test262 checkout exists and matches the pinned revision. Expected failures
+/// apply only at that revision, so a mismatch is an error when comparing results with them.
+/// Otherwise it's a warning.
 fn check_checkout(config: &Config, expecting: bool) -> Result<(), String> {
     let Some(dir) = &config.test262 else {
         return Ok(());
@@ -297,7 +297,7 @@ mod tests {
 
     const ONE_REASON: &str = "# Known failures.\n";
 
-    /// A checkout with a passing test, a failing one, a test that fails only in strict mode and a
+    /// A checkout with a passing test, a failing one, a test that fails only in strict mode, and a
     /// failing module, and a config that names it and an expected-failures file.
     fn checkout(expected: &str) -> (Scratch, String) {
         let tree = Scratch::new();

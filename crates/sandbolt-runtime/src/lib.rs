@@ -1,12 +1,16 @@
 //! Sandbolt's ECMAScript runtime and interpreter.
 //!
-//! The runtime provides:
-//! - Safe 8-byte NaN-boxed `Value(u64)` with generational arena handles.
-//! - Precise stop-the-world tracing Mark-and-Sweep GC with ephemeron `WeakMap`,
-//!   ECMA `KeepDuringJob` `WeakRef`, queued `FinalizationRegistry`, and `gc_stress`.
-//! - Capacity-charged `HeapLedger` enforcing hard `heap_bytes` caps before allocation.
-//! - Explicit heap-backed VM operand/call stacks with deterministic `stack_bytes`,
-//!   unified coroutines, catchable OOM, and uncatchable host `Interrupted`.
+//! - A safe, NaN-boxed `Value(u64)` that takes eight bytes and uses
+//!   generational arena handles.
+//! - A precise stop-the-world mark-and-sweep collector. It traces `WeakMap`
+//!   entries as ephemerons, implements ECMA `KeepDuringJob` for `WeakRef`,
+//!   queues `FinalizationRegistry` callbacks, and supports `gc_stress`.
+//! - A `HeapLedger` that charges capacity against a hard `heap_bytes` cap
+//!   before allocation.
+//! - Explicit heap-backed VM operand and call stacks with a deterministic
+//!   `stack_bytes` budget.
+//! - Unified coroutines, catchable out-of-memory errors, and host interrupts
+//!   (`Interrupted`) that JavaScript can't catch.
 
 #![deny(unsafe_code)]
 // Runtime items that tools use are reachable only through the internal feature.
@@ -48,7 +52,7 @@ use root::{Args, ExecCtx, Handle, Persistent};
 use value::Abrupt;
 #[cfg(test)]
 use value::{JsResult, Value, ValueKind};
-/// Dispatch counts on this thread, for fixed-work comparisons.
+/// Returns this thread's dispatch counts for fixed-work comparisons.
 #[cfg(feature = "dispatch-count")]
 pub use vm::exec::dispatch_count::counts as dispatch_counts;
 
@@ -82,10 +86,10 @@ impl Default for EngineLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Frame {
-    /// The script or module name. A longer one is cut to its first 1024
-    /// UTF-16 units, without splitting a character.
+    /// The script or module name. Longer names are truncated to the first
+    /// 1024 UTF-16 units without splitting a character.
     pub file: String,
-    /// The function's name, cut as `file` is.
+    /// The function name. The same length limit applies as for `file`.
     pub function: String,
     /// The source line.
     pub line: u32,
@@ -93,11 +97,11 @@ pub struct Frame {
     pub column: u32,
 }
 
-/// A value a script threw and didn't catch.
+/// An uncaught JavaScript exception.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Exception {
-    /// The error's `name`, such as `TypeError`, or empty when the value
+    /// The error's `name` (for example, `TypeError`). Empty if the value
     /// isn't an `Error`.
     pub name: String,
     /// The error's `message`, or the value as text when it isn't an `Error`.
@@ -124,10 +128,10 @@ pub(crate) const LIMIT_FRAMES: usize = 10;
 
 /// A failure reported when control returns to the embedder.
 ///
-/// A limit's variant carries the JavaScript frames where the script stopped,
-/// innermost first and at most ten. They're empty where no script was
-/// running, as when a source was too big to compile or host code ran out of
-/// memory outside any call into JavaScript.
+/// Limit errors include up to ten JavaScript frames from the point where
+/// the script stopped. The innermost frame comes first. If no script was
+/// running, the list is empty. This can happen if the source was too large
+/// to compile or host code ran out of memory outside a JavaScript call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EngineError {
@@ -135,58 +139,60 @@ pub enum EngineError {
     Thrown(Exception),
     /// An allocation could not fit in the heap or in the available memory.
     OutOfMemory {
-        /// Where the script ran out. Where scripts can catch the error, it's
-        /// where the error was last thrown and not caught, which a script
-        /// that caught it and threw it again moves.
+        /// The stack frames where the script ran out of memory. When
+        /// scripts can catch this error, the frames reflect the last
+        /// uncaught throw. Catching and rethrowing the error changes that
+        /// location.
         frames: Vec<Frame>,
     },
-    /// The stack budget ran out, and the script didn't catch the RangeError
-    /// that reports it.
+    /// The script exhausted its stack budget and didn't catch the resulting
+    /// RangeError.
     StackOverflow {
-        /// Where the stack ran out.
+        /// The frames at the point of stack overflow.
         frames: Vec<Frame>,
     },
     /// The deadline passed before the call finished.
     DeadlineExceeded {
-        /// Where the script was when the engine saw the deadline had passed.
+        /// The frames when the engine detected the expired deadline.
         frames: Vec<Frame>,
     },
     /// The interrupt handler or an interrupt handle stopped the call.
     Interrupted {
-        /// Where the script was when the engine saw the stop.
+        /// The frames when the engine detected the interrupt.
         frames: Vec<Frame>,
     },
     /// The engine could not complete the operation for another reason.
     Failed(String),
-    /// The engine panicked, which is a bug in Sandbolt. Please report it
-    /// with the message and, if you can, the script that caused it.
+    /// A panic in the engine. This is a bug in Sandbolt. Please report the
+    /// panic message and, if possible, the script that caused it.
     ///
-    /// The engine's state can't be trusted after a panic partway through
-    /// its work, so every later call on the same [`Engine`] returns this
-    /// error again and runs nothing. The only promise left is that the
-    /// engine can be dropped. Host code that was running at the time, such
-    /// as a host function whose [`Scope::call`] ran into the panic, gets the
-    /// interrupted error from the [`Scope`] method, and so does every
-    /// fallible `Scope` method it calls after that. [`Scope::with_scope`]
-    /// can't fail, so it still runs its closure. The call returns this error
-    /// once that host code returns.
+    /// A panic can leave the engine in an inconsistent state, so every
+    /// later call on the same [`Engine`] returns this error without running
+    /// anything. The only remaining guarantee is that you can drop the
+    /// engine.
     ///
-    /// A panic in the host's own code, such as a host function, a
-    /// conversion of the host's type, the clock, a module loader or a
-    /// `Drop` of a host value, isn't this error. It resumes in the host with
-    /// its own payload, and the engine stays usable unless the engine
-    /// panicked in the same call too.
+    /// If the engine panics during a fallible [`Scope`] method such as
+    /// [`Scope::call`], the host code receives an interrupted error. Every
+    /// subsequent fallible `Scope` method it calls returns that error too.
+    /// [`Scope::with_scope`] can't fail, so it still runs its closure. The
+    /// engine call returns this internal error once the host code returns.
+    ///
+    /// Panics in host code resume in the host with the original payload
+    /// instead of returning this error. This applies to host functions,
+    /// conversions of host types, the clock, module loaders, and `Drop`
+    /// implementations for host values. The engine remains usable unless it
+    /// also panicked during the same call.
     ///
     /// Some panics can't become this error:
     ///
-    /// - A panic in a [`Scope`] method that can't fail, such as
-    ///   [`Scope::as_f64`], unwinds into the host code that called it, as
-    ///   the host's own.
-    /// - A panic that escapes a `Drop` while its thread is already
-    ///   unwinding aborts the process, as Rust defines.
-    /// - A build with `panic = "abort"` aborts at the panic, and so does
-    ///   WebAssembly without unwinding, such as wasm32-unknown-unknown,
-    ///   where a panic traps.
+    /// - A panic in an infallible [`Scope`] method such as
+    ///   [`Scope::as_f64`] unwinds into the calling host code like a host
+    ///   panic.
+    /// - Rust aborts the process if a panic escapes `Drop` while the thread
+    ///   is already unwinding.
+    /// - Builds with `panic = "abort"` abort immediately on panic.
+    ///   WebAssembly targets without unwinding, including
+    ///   wasm32-unknown-unknown, abort with a trap.
     ///
     /// [`Engine`]: crate::embed::Engine
     /// [`Scope`]: crate::embed::Scope

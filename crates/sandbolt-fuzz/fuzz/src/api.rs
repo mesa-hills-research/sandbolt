@@ -1,22 +1,25 @@
 //! Sequences of calls to the embedding API, for the `api_calls` target.
 //!
-//! The input is split at every `0xFF` byte, and each piece becomes one call
-//! on a small world of up to three engines and the values that outlive a
-//! call: persistents, stored values, promise resolvers, heap charges, and
-//! compiled scripts and modules. Those are shared across engines on
-//! purpose, so a value from one engine is often handed to another, which
-//! must refuse it with an error. A careless embedder is simulated too.
-//! After a call fails, the next one sometimes runs without taking the
-//! pending exception.
+//! Each `0xFF` byte separates calls. The harness turns each piece of input
+//! into one call and keeps up to three engines. Values that survive a call
+//! include persistents, stored values, promise resolvers, heap charges, and
+//! compiled scripts and modules.
 //!
-//! Every call is a method of [`World`] listed in [`World::step`], and every
-//! call inside a scope is listed in [`ScopeCalls::step`], so the lists follow
-//! the API by editing one match each. `SANDBOLT_FUZZ_VERBOSE` prints the
-//! number of each call as it starts. Two calls the API documents as panics
-//! are never made: merging heap charges of different engines, and polling
-//! a promise future after it returned `Ready`. Every call's result goes
-//! through [`checked`], so an engine that reports a panic of its own as
-//! `EngineError::Internal` fails the input as a panic does.
+//! The harness shares these values across engines. It often passes a value
+//! from one engine to another to check that the second engine rejects it
+//! with an error. To simulate a careless host, the harness sometimes makes
+//! another call after a failure without retrieving the pending exception.
+//!
+//! Each call is a method of [`World`] listed in [`World::step`].
+//! [`ScopeCalls::step`] lists the calls inside a scope. To update either
+//! list for an API change, edit one match. `SANDBOLT_FUZZ_VERBOSE` prints
+//! each call's number when it starts.
+//!
+//! The harness skips two operations documented to panic. It doesn't merge
+//! heap charges from different engines or poll a promise future after it
+//! returns `Ready`. Every result goes through [`checked`], so an engine
+//! panic reported as `EngineError::Internal` fails the input just like a
+//! panic that reaches the host.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,10 +37,9 @@ use sandbolt::{
     Source, Stored, TimeZoneError, Tracer, TypedArrayKind,
 };
 
-/// An error a call returns that says Sandbolt has a bug, as a panic in the
-/// engine does.
+/// An error that indicates a bug in Sandbolt, for example an engine panic.
 trait Bug {
-    /// What the bug's error says, when the error is one.
+    /// Returns the error message if the error indicates a bug.
     fn bug(&self) -> Option<&str>;
 }
 
@@ -62,8 +64,8 @@ impl Bug for LocaleError {
     }
 }
 
-/// `result`, after failing the input when it's the error of a bug in
-/// Sandbolt, as a panic that reaches the host fails it.
+/// Fails the input if `result` reports a bug in Sandbolt, just like a panic
+/// that reaches the host. Otherwise returns `result` unchanged.
 fn checked<T, E: Bug>(result: Result<T, E>) -> Result<T, E> {
     if let Err(error) = &result
         && let Some(message) = error.bug()
@@ -73,8 +75,8 @@ fn checked<T, E: Bug>(result: Result<T, E>) -> Result<T, E> {
     result
 }
 
-/// Polls `future` up to `polls` times, failing the input as [`checked`]
-/// does when it's ready with the error of a bug.
+/// Polls `future` up to `polls` times and passes any ready result to
+/// [`checked`] so errors that indicate bugs fail the input.
 fn poll_checked<T>(future: std::pin::Pin<&mut impl Future<Output = Result<T, EngineError>>>, polls: usize) {
     let mut future = future;
     let mut context = Context::from_waker(Waker::noop());
@@ -96,9 +98,9 @@ const MAX_KEPT: usize = 24;
 /// another thread stops it. A call that still doesn't return ignored the
 /// stop, and libFuzzer's `-timeout` reports it.
 const STOP_AFTER: Duration = Duration::from_millis(100);
-/// Host bytes the calls may hold at once. Engines' heaps are capped at
-/// 16 MiB here, apart from one choice of no cap, which the scripts below
-/// never fill.
+/// Maximum host memory in bytes for all calls at once. Engine heap limits
+/// go up to 16 MiB except for one uncapped option. The scripts below never
+/// reach that option's `usize::MAX` limit.
 pub const MEMORY_LIMIT: usize = 512 << 20;
 
 /// Runs the calls `data` describes, then drops everything in an order the
@@ -651,8 +653,8 @@ impl World {
                 engine.set_deadline(delay);
                 None
             } else {
-                // A deadline far off, in case the stop from the thread is
-                // missed, would hide that bug, so there is none.
+                // Even a distant deadline could hide a missed stop from the
+                // thread. Omit it so the failure is visible.
                 engine.clear_deadline();
                 let handle = engine.interrupt_handle();
                 Some(std::thread::spawn(move || {
@@ -996,7 +998,7 @@ impl Clock for Backwards {
     }
 }
 
-/// A host class with a constructor, methods, a getter and a setter.
+/// A host class with a constructor, methods, a getter, and a setter.
 struct Counter(i64);
 
 impl HostData for Counter {
@@ -1033,7 +1035,7 @@ impl HostData for Holder {
 }
 
 /// Modules for every kind of source, including failures, cycles, relative
-/// names and a chain deeper than a careful host would allow.
+/// names, and a chain deeper than a careful host would allow.
 struct Loader;
 
 impl ModuleLoader for Loader {
@@ -1079,7 +1081,7 @@ impl ModuleLoader for Loader {
 }
 
 /// Defines globals and classes that call back into the engine, hold host
-/// data, charge the heap and settle promises from other threads.
+/// data, charge the heap, and settle promises from other threads.
 fn install_host(engine: &mut Engine) -> Result<(), EngineError> {
     engine.scope(|scope| {
         let host_call = scope.new_raw_function("host_call", 1, |scope, call| {

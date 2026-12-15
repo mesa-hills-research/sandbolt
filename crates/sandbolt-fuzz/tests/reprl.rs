@@ -14,8 +14,9 @@ fn shim() -> PathBuf {
     if let Some(path) = option_env!("CARGO_BIN_EXE_sandbolt-reprl") {
         return path.into();
     }
-    // A compiler wrapper that runs through a POSIX shell drops the variable,
-    // whose name isn't a shell name. Cargo builds the binary beside `deps`.
+    // A compiler wrapper that uses a POSIX shell drops this variable
+    // because its name isn't a valid shell name. Cargo builds the binary
+    // beside `deps`.
     let test = std::env::current_exe().unwrap();
     test.parent()
         .unwrap()

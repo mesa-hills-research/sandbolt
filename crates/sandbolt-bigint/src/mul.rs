@@ -1,15 +1,20 @@
 //! Multiplication and squaring of magnitudes by Karatsuba's method.
 //!
-//! Splitting each operand in half at `k` limbs, `a = a1 B^k + a0` and
-//! `b = b1 B^k + b0`, the product is `z2 B^2k + z1 B^k + z0` with `z0 = a0 b0`,
-//! `z2 = a1 b1` and `z1 = (a0 + a1)(b0 + b1) - z0 - z2`: three half-size
-//! products instead of four. Operands below the threshold go to schoolbook
-//! multiplication. All scratch space comes from one buffer, charged once.
+//! Split each operand in half at `k` limbs so `a = a1 B^k + a0` and
+//! `b = b1 B^k + b0`. The product is `z2 B^2k + z1 B^k + z0`. Karatsuba's
+//! method needs three half-size products instead of four:
+//!
+//! - `z0 = a0 b0`
+//! - `z2 = a1 b1`
+//! - `z1 = (a0 + a1)(b0 + b1) - z0 - z2`
+//!
+//! Operands below the threshold use schoolbook multiplication. A single
+//! buffer supplies all scratch space and incurs one charge.
 
 use super::{BigIntError, Scope};
 
-/// Operand lengths in limbs from which other methods beat multiplying each
-/// limb by each, measured on an AMD EPYC 9R45.
+/// Operand lengths in limbs at which other methods outperform schoolbook
+/// multiplication. Measurements used an AMD EPYC 9R45.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Thresholds {
     /// Karatsuba's method, for the shorter of two operands.
@@ -102,7 +107,8 @@ fn mul_with(
         }
         return Ok(());
     }
-    // From n < 2m, m >= k: `b0` is as long as `a0`, and `b1` may be empty.
+    // Since n < 2m implies m >= k, `b0` is as long as `a0` but `b1` may be
+    // empty.
     let k = n.div_ceil(2);
     let (a0, a1) = a.split_at(k);
     let (b0, b1) = b.split_at(k);
@@ -223,8 +229,8 @@ fn add(out: &mut [u64], x: &[u64], y: &[u64], scope: &Scope<'_>) -> Result<usize
     Ok(x.len() + usize::from(carry))
 }
 
-/// Adds `src` into `dst`. The sum fits in `dst`: any limbs of `src` past it
-/// are zero, and the carry stops inside it.
+/// Adds `src` to `dst`. The sum fits because any limbs of `src` beyond
+/// `dst` are zero and the carry stops within `dst`.
 fn add_in(dst: &mut [u64], src: &[u64], scope: &Scope<'_>) -> Result<()> {
     let len = src.len().min(dst.len());
     debug_assert!(src[len..].iter().all(|&word| word == 0));

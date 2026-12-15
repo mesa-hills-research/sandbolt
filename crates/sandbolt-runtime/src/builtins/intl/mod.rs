@@ -488,7 +488,7 @@ fn ascii(ctx: &mut ExecCtx<'_, '_>, id: StrId) -> JsResult<Charged<String>> {
 }
 
 fn scratch_bytes(len: usize) -> usize {
-    // Lowercased input, split slices and the locale's maps and sets. An entry
+    // Lowercased input, split slices, and the locale's maps and sets. An entry
     // needs at least two input bytes. The constant covers sparse tree nodes.
     len.saturating_mul(128).saturating_add(4096)
 }

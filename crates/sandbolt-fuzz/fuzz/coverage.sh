@@ -1,38 +1,38 @@
 #!/bin/sh
 # Measures the engine's line and region coverage over directories of plain
-# JavaScript files, such as a fuzzing corpus exported as JavaScript or the
-# sets suites.sh writes.
+# JavaScript files. Inputs can include a corpus exported as JavaScript or
+# the suites produced by suites.sh.
 #
 #   coverage.sh [-j JOBS] [-o OUT] [-r SANDBOLT-RUN-OPTIONS] DIR...
 #   coverage.sh report OUT
 #   coverage.sh diff OUT_A OUT_B
 #
-# The first form builds sandbolt-run with -C instrument-coverage, runs every
-# .js file under each DIR in a new engine (in batches, JOBS at a time), and
-# prints coverage per crate and for the 25 largest source files. A batch
-# that dies by a signal or a timeout is run again file by file, so only the
-# file that killed it goes unmeasured. OUT (default coverage/<first DIR's
-# name>) keeps the merged profile, an lcov export, a per-file summary
-# (files.tsv), each file's outcome (outcomes.log) and the report.
+# The first form builds sandbolt-run with -C instrument-coverage and runs
+# each .js file under every DIR in a new engine. Up to JOBS batches run in
+# parallel. If a signal or timeout stops a batch, the script retries each
+# file separately so only the file that stopped it goes unmeasured.
+# The report shows coverage by crate and for the 25 largest source files.
+# OUT defaults to coverage/<first DIR's name>. It holds the merged profile,
+# an lcov export, a per-file summary (files.tsv), each file's outcome
+# (outcomes.log), and the report.
 #
-# The second form prints OUT's report again from its profile. The third
-# compares two OUT directories and prints, per crate, the
-# lines that only one of them covers, and the files where each leads most.
+# The second form regenerates the report from the profile in OUT. The third
+# compares two output directories. For each crate it lists lines covered by
+# only one run and the files where each run leads by the most.
 #
-# It needs the llvm-tools component of the toolchain that builds it
-# (rustup component add llvm-tools). Set CARGO to build through a wrapper
-# and JOBS for the parallelism. The sandbolt-run options after -r, such
-# as '--heap 16777216', apply to every file. The default limits are
-# sandbolt-run's own, with a 1000 ms deadline since the instrumented build
-# is slower.
+# Install llvm-tools for the build toolchain with rustup component add
+# llvm-tools. Set CARGO to build through a wrapper and JOBS to control
+# parallelism. Options after -r (for example '--heap 16777216') apply to
+# every file. The script uses sandbolt-run's default limits except for a
+# 1000 ms deadline to allow for slower instrumented builds.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 repo=$(CDPATH='' cd -- "$here/../../.." && pwd -P)
 
 lcov_lines() {
-    # crates/<path><TAB>line for every line an lcov export counts as run,
-    # with the checkout's own path cut off so two checkouts compare.
+    # Print crates/<path><TAB>line for every line run according to lcov.
+    # Strip the checkout path so results from two checkouts can be compared.
     awk -F'[:,]' '
         /^SF:/ { file = substr($0, 4); sub(/.*\/crates\//, "crates/", file) }
         /^DA:/ && $3 > 0 { print file "\t" $2 }' "$1"
@@ -42,7 +42,7 @@ crate_of() {
     sed -E 's|^crates/([^/]+)/.*|\1|'
 }
 
-# Writes OUT's lcov export, per-file summary and report from its profile.
+# Writes OUT's lcov export, per-file summary, and report from its profile.
 report() {
     out=$1
     run=$(cat "$out/binary")
@@ -51,8 +51,9 @@ report() {
         --ignore-filename-regex="$ignore" > "$out/coverage.lcov"
     "$tools/llvm-cov" export --format=text --summary-only "$run" \
         --instr-profile="$out/coverage.profdata" --ignore-filename-regex="$ignore" > "$out/summary.json"
-    # file, lines, covered lines, regions, covered regions, one file a line.
-    # The totals that follow the last file are cut off first.
+    # Strip the totals at the end and print one row per file with its name,
+    # line count, covered line count, region count, and covered region
+    # count.
     sed 's/,"totals":.*//; s/{"filename":/\n/g' "$out/summary.json" | sed -n -E \
         's|^"[^"]*/(crates/[^"]*)".*"lines":\{"count":([0-9]+),"covered":([0-9]+).*"regions":\{"count":([0-9]+),"covered":([0-9]+).*|\1\t\2\t\3\t\4\t\5|p' \
         > "$out/files.tsv"
@@ -180,7 +181,7 @@ echo "coverage.sh: $total files, $jobs at a time" >&2
 cat > "$work/batch.sh" <<'EOF'
 #!/bin/sh
 batch=$(mktemp -u "$WORK/profiles/XXXXXXXX")
-# sandbolt-run exits 0, 2 or 101 for how the scripts ended, and anything
+# sandbolt-run exits 0, 2, or 101 for how the scripts ended, and anything
 # below 124 means it couldn't run them.
 LLVM_PROFILE_FILE="$batch-%p.profraw" timeout 900 "$RUN" --quiet --deadline-ms 1000 $OPTIONS "$@" \
     >/dev/null 2>>"$batch.log"

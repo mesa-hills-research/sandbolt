@@ -23,10 +23,10 @@ pub type HashSet<K> = std::collections::HashSet<K, SeededState>;
 pub struct SeededState(u64);
 
 impl SeededState {
-    /// Hashes under `seed`, or without one under a seed drawn from the
-    /// standard library's hash keys. Those come from the operating system's
-    /// randomness, except on wasm32-unknown-unknown, which has none, so
-    /// there every process draws the same seeds.
+    /// Uses `seed` for hashing if supplied. Otherwise it derives a seed
+    /// from the standard library's hash keys. These normally use randomness
+    /// from the operating system. The wasm32-unknown-unknown target has no
+    /// such source of randomness, so every process draws the same seeds.
     pub fn new(seed: Option<u64>) -> Self {
         Self(seed.unwrap_or_else(|| std::collections::hash_map::RandomState::new().hash_one(0u64)))
     }

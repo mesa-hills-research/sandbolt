@@ -1,18 +1,19 @@
-//! The expected-failures file: the Test262 files that fail at the pinned revision, each under the
-//! reason it fails.
+//! The expected-failures file groups Test262 failures at the pinned
+//! revision by reason.
 //!
-//! An entry is a path relative to the checkout, such as `test/built-ins/Array/from.js`. It covers
-//! every mode the file runs in, unless `strict` or `non-strict` after it limits it to one. A path
-//! that ends in `/` covers every file beneath it in every mode. The comment lines above entries
-//! give their reason, and the first of them names it. Blank lines and comments are kept as they
-//! are when the file is updated.
+//! Each entry is a path relative to the checkout, for example `test/built-ins/Array/from.js`.
+//! By default it covers every mode in which that file runs. Append `strict` or `non-strict` to
+//! limit it to one mode. A trailing `/` covers every file under that directory in every mode.
+//!
+//! Comments above the entries explain the reason for the failures. The first comment names the
+//! reason. Updates preserve comments and blank lines.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::report::{Execution, Failure, Key};
 
-/// A set of modes: non-strict, strict or both.
+/// A set of test modes (non-strict, strict, or both).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Modes(u8);
 
@@ -120,7 +121,7 @@ pub(crate) struct Check {
     pub passing: Vec<Passing>,
     /// The entries whose path names no file of the suite, in file order.
     pub missing: Vec<String>,
-    /// Each reason that some failure fell under, with the count of its files that failed.
+    /// The number of failing files for each reason that occurred.
     pub reasons: Vec<(String, usize)>,
     /// The count of files that failed as expected.
     pub expected_files: usize,
@@ -259,9 +260,9 @@ impl Expectations {
         })
     }
 
-    /// Compares a run with the entries, scoring each execution as `failure(phase_strict)` does.
-    /// `suite` names every file in the test directories, run or not, so that entries for files
-    /// that are gone stand out.
+    /// Compares a run with the entries using `failure(phase_strict)` to score each execution.
+    /// `suite` lists every file in the test directories even if it didn't run, so missing files
+    /// can be distinguished from skipped ones.
     pub(crate) fn check(
         &self,
         executions: &[Execution],
@@ -327,10 +328,10 @@ impl Expectations {
         check
     }
 
-    /// Rewrites the file to match a run that ran every mode, scoring each execution as
-    /// `failure(phase_strict)` does. Entries for files that didn't run stay as they are. A run
-    /// with an execution that didn't finish changes nothing, since that execution's failure says
-    /// nothing about the engine.
+    /// Updates the file after a run in every mode. Scores each execution with
+    /// `failure(phase_strict)` and leaves entries for files that didn't run unchanged. If any
+    /// execution failed to finish, the file stays unchanged because that failure says nothing
+    /// about the engine.
     pub(crate) fn update(
         &self,
         executions: &[Execution],

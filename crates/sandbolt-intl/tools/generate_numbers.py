@@ -448,7 +448,7 @@ def compile_pair(text):
 
 
 def compile_plural(rule):
-    # Each relation encodes operand, modulus, negation and inclusive ranges.
+    # Each relation encodes operand, modulus, negation, and inclusive ranges.
     output = []
     for group in rule.split(" or "):
         clauses = []

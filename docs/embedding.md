@@ -2,7 +2,7 @@
 
 ## Starting an engine
 
-`Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget and the system's clock. `Engine::builder()` sets the limits and what the engine takes from its host: a clock, a seed or a generator for `Math.random`, a time zone, a locale and a console.
+`Engine::new()` starts an engine with a 64 MiB heap, a 1 MiB stack budget, and the system clock. Use `Engine::builder()` to set the limits, clock, time zone, locale, and console. The host can also supply a seed or a generator for `Math.random` through the builder.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -22,9 +22,14 @@ fn main() -> Result<(), EngineError> {
 
 ## Native stack
 
-The engine keeps its own stacks for script calls, capped by `stack_limit`. Some of its work still nests on the native stack of the thread that calls it: a built-in calling back into script, such as a getter or an `Array.prototype.map` callback, and the parsing and compiling of nested source, such as a deep `eval`. `native_stack_limit` caps that native stack below the host's call, 768 KiB unless set (576 KiB on wasm with debug assertions on), and callbacks past it get a RangeError. Callbacks nest at most 64 deep whatever the cap. Source that nests deeper than the cap allows is parsed again on a helper thread with its own stack, up to the depth limit, except on wasm, where there is no helper-thread fallback and the source gets the RangeError.
+`stack_limit` caps the engine's own stacks for script calls. `native_stack_limit` caps how much of the calling thread's native stack the engine can use below the host's call. It defaults to 768 KiB (576 KiB on wasm with debug assertions enabled).
 
-Size the cap to the stack that is left where the host calls the engine, with room for the host's own frames. The default suits a call near the top of a 1 MiB stack, such as wasm32's default, or of a 2 MiB thread. Lower it when less is left, and raise it when more is, for deeper nesting. A level takes more stack in an unoptimized build, so callbacks and nested source stop sooner there.
+- Built-ins use the native stack to call back into JavaScript. Examples include getters and `Array.prototype.map` callbacks. A callback throws a RangeError if it exceeds the native stack limit or nests more than 64 levels deep.
+- The engine also uses the native stack to parse and compile nested source, as in a deeply nested `eval`. If the source exceeds the native stack limit, the engine retries parsing on a helper thread with its own stack. The depth limit still applies. On wasm there's no helper thread, so the engine throws a RangeError instead.
+
+Set the cap to fit the stack available where the host calls the engine. Leave room for the host's own frames. The default works well for calls near the top of a 1 MiB stack (the wasm32 default) or a 2 MiB thread stack. Lower the cap if less stack is available. If you have more room, raise it to allow deeper nesting.
+
+Unoptimized builds use more stack per level, so callbacks and nested source reach the cap sooner.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -40,7 +45,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Time
 
-The engine reads the time from a `Clock`: wall time for `Date`, `Temporal.Now` and `performance.timeOrigin`, and monotonic time for `performance.now` and the timeouts of `Atomics.wait` and `Atomics.waitAsync`. `SystemClock` is the default. Give `EngineBuilder::clock` your own to make runs repeat, or `FixedClock` to stop time at one instant.
+The engine reads both wall time and monotonic time from a `Clock`. `Date`, `Temporal.Now`, and `performance.timeOrigin` use wall time. The engine uses monotonic time for `performance.now` and for timeouts in `Atomics.wait` and `Atomics.waitAsync`.
+
+The default is `SystemClock`. For repeatable runs, pass your own clock to `EngineBuilder::clock`. Pass `FixedClock` to freeze time at a single instant.
 
 ```rust
 use std::time::{Duration, UNIX_EPOCH};
@@ -61,7 +68,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Deadlines
 
-`set_deadline` stops calls once a time has passed on the engine's clock, so a sandbox needs no watchdog thread, on wasm too. A script past it stops with no `catch` or `finally`, and the call returns `EngineError::DeadlineExceeded`. Later calls return it as well until the host sets another deadline or calls `clear_deadline`. It also ends a module's top-level await and a `wait()` on a promise that hasn't settled. A future under `.await` sees it only when next polled, so bound that with the executor's timer.
+`set_deadline` uses the engine's clock to stop calls without a watchdog thread, even on wasm. When the deadline expires, the script stops without running `catch` or `finally`. The call returns `EngineError::DeadlineExceeded`. Later calls return the same error until you set another deadline or call `clear_deadline`.
+
+The deadline also ends a module's top-level await and a `wait()` on a pending promise. With `.await`, the future checks the deadline only when polled. Use the executor's timer to limit the wait.
 
 ```rust
 use std::time::Duration;
@@ -79,29 +88,39 @@ fn main() -> Result<(), EngineError> {
 
 ## Hash seeds
 
-The engine finds keys through hash tables, such as an object's properties, the entries of a Map, Set, WeakMap or WeakSet, the strings it keeps as property names, the names `Symbol.for` registers, and the names in the source and RegExp patterns it compiles. They hash under a seed, so a script that doesn't know the seed can't choose keys that all collide and make each new key search all the others. Each engine has its own. On native targets the engine draws it from the operating system, so a host needs to do nothing. `EngineBuilder::hash_seed` sets it, to replay a run with the same table layouts, and `Engine::hash_seed` reads it. Keep it from scripts as you would a `Math.random` seed. The seed doesn't change the order in which properties or entries iterate.
+The engine uses hash tables to look up object properties and entries in Map, Set, WeakMap, and WeakSet. It also uses them for strings stored as property names, names registered with `Symbol.for`, and names in the source code and RegExp patterns it compiles. Each engine hashes keys with its own seed. A script that doesn't know the seed can't choose keys that all collide. If it could, each insertion would have to check every earlier key.
 
-`random_seed` never seeds hashing, since tests often fix it and `Math.random`'s numbers reveal it.
+On native targets the engine gets the seed from the operating system by default. To replay a run with the same table layouts, read the seed with `Engine::hash_seed` and set it with `EngineBuilder::hash_seed`. Keep it secret from scripts just as you would a `Math.random` seed. The seed doesn't affect the iteration order of properties or entries.
+
+The engine doesn't use `random_seed` for hashing because tests often set it to a fixed value and the output of `Math.random` reveals it.
 
 ## How tables hash
 
-When a large property table is built or rebuilt and its keys are all integers below 2^30 in one aligned block the size of the table, it gives each key a bucket of its own, so those keys can't collide. A key added outside the block switches the table to the seeded hash until the table is next rebuilt. Other keys hash under the seed with splitmix64's finalizer, and the runtime's tables search them by linear probing. That hash mixes well, but it isn't a family with a proven bound. Multiply-shift is cheap and has one, but it can cluster badly under linear probing (Pătrașcu and Thorup, "On the k-Independence Required by Linear Probing and Minwise Independence", ICALP 2010). A collision costs only time, never a wrong result. A deadline stops a script at its next interrupt poll, which comes between table searches rather than within one. Scripts never see the hash. A host that needs a particular hash for its own data can give scripts one through `define_function`.
+When the engine builds or rebuilds a large property table, it checks whether all keys are integers below 2^30 in a single aligned block the size of the table. If so, each key gets its own bucket and collisions are impossible. Adding a key outside that block switches the table to seeded hashing until the next rebuild.
+
+For other keys the engine uses the seed and the splitmix64 finalizer. The runtime searches its tables by linear probing. The hash mixes well but lacks a proven bound on collisions. Multiply-shift is cheap and has such a bound, but keys can cluster badly under linear probing (Pătrașcu and Thorup, "On the k-Independence Required by Linear Probing and Minwise Independence", ICALP 2010).
+
+Collisions slow down lookups without affecting the result. When a deadline expires, the script stops at the next interrupt poll. The engine polls between table searches, not during a search.
+
+Scripts can't see the engine's hash. If you need a particular hash for your own data, use `define_function` to expose it to scripts.
 
 ## WebAssembly
 
-On wasm32-unknown-unknown the standard library has no clock, so an engine there starts only with one from the host. `build()` fails without it, and `SystemClock` isn't there. Read the page's `Date.now()` and `performance.now()` through imports, as the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs) does. Other differences on that target:
+The standard library on wasm32-unknown-unknown has no clock. `SystemClock` is unavailable and `build()` fails unless the host supplies a clock. Use imports to read the page's `Date.now()` and `performance.now()`, as in the [wasm check](../crates/sandbolt-wasm-check/src/lib.rs).
 
-- `Atomics.wait` throws a TypeError, since no other thread could wake it.
+This target also differs from native targets in the following ways:
+
+- `Atomics.wait` throws a TypeError because no other thread can wake it.
 - `Math.random` starts from the same seed in every process unless the builder sets `random_seed` or `random`.
-- The engine draws its hash seed once from the generator the builder gives `random`, as it starts, before any script runs. With neither `hash_seed` nor `random` set, the seed is the same in every process. A seed or a generator a script could predict or learn lets it predict the hashes and choose keys that collide, so a host that runs untrusted scripts gives a secret seed from a strong random source, or a strong generator.
-- `Script::compile` and `Module::compile` hash under seeds from the standard library's hash keys, which are the same in every process here, so a host compiles untrusted source through an engine instead.
+- If you set `random` but not `hash_seed`, the engine draws its hash seed once from that generator at startup before any script runs. With neither option set, every process uses the same seed. A script that can learn or predict the seed or the generator's output can predict the hashes and choose keys that collide. For untrusted scripts, supply a secret seed from a strong random source or use a strong generator.
+- `Script::compile` and `Module::compile` derive their seeds from the standard library's hash keys. On this target the keys are the same in every process. Compile untrusted source through an engine instead.
 - Date uses UTC unless the builder sets `time_zone`.
-- A panic aborts, so a panic in a host callback traps the instance instead of stopping the script, and a panic in the engine traps it instead of returning `EngineError::Internal`.
-- There is no helper-thread fallback, so source that nests deeper than `native_stack_limit` allows gets a RangeError. With debug assertions on, the limit defaults to 576 KiB, since wasm frames also take the stack of the JavaScript engine running the module.
+- A panic aborts and traps the instance. With native unwinding, a panic in a host callback stops the script and a panic in the engine returns `EngineError::Internal`.
+- There is no helper thread to retry parsing, so source nested too deeply for `native_stack_limit` throws a RangeError. With debug assertions enabled, the limit defaults to 576 KiB because wasm frames also use the stack of the JavaScript engine running the module.
 
 ## Exceptions
 
-An uncaught JavaScript exception returns `EngineError::Thrown` to Rust, with the error's name, message and stack frames.
+When a JavaScript exception goes uncaught, Rust receives `EngineError::Thrown` with the error's name, message, and stack frames.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -124,7 +143,7 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-In a scope, `Scope::catch` hands back the value a call threw, as a `catch` block would, and leaves a stop such as an interrupt as an error.
+`Scope::catch` returns the value thrown by a call, just like a JavaScript `catch` block. Stops such as interrupts still propagate as errors.
 
 ```rust
 use sandbolt::{Engine, EngineError, Handle};
@@ -143,11 +162,15 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Running out of stack throws a RangeError that a script can catch. If it doesn't, the call returns `EngineError::StackOverflow`, so a host can tell the limit from a RangeError the script threw itself. Each limit's error, `OutOfMemory`, `StackOverflow`, `DeadlineExceeded` and `Interrupted`, carries the frames where the script stopped, at most ten whatever the script sets `Error.stackTraceLimit` to, and none where no script ran.
+Running out of stack throws a RangeError that a script can catch. If the script doesn't catch it, the call returns `EngineError::StackOverflow`. The host can then distinguish a stack overflow from a RangeError thrown by the script itself.
+
+The limit errors (`OutOfMemory`, `StackOverflow`, `DeadlineExceeded`, and `Interrupted`) include up to ten stack frames from the point where the script stopped, regardless of `Error.stackTraceLimit`. If no script ran, there are no frames.
 
 ## Running out of memory
 
-A call that reaches the heap cap ends with `EngineError::OutOfMemory`. No `catch` or `finally` runs, and the engine stays usable. `EngineBuilder::catchable_out_of_memory(true)` gives scripts the `InternalError: out of memory` to catch instead, and `out_of_memory_count` still tells the host that a call ran out. It counts each refused allocation once, including one the system allocator refused below the cap, and a script that throws the caught error again doesn't add to it.
+By default a call that reaches the heap cap returns `EngineError::OutOfMemory` without running `catch` or `finally`. The engine stays usable. Set `EngineBuilder::catchable_out_of_memory(true)` to let scripts catch `InternalError: out of memory` instead.
+
+In either mode, the host can check `out_of_memory_count` to see whether a call ran out of memory. It counts each refused allocation once, even if the system allocator refused it below the cap. Rethrowing a caught error doesn't increment the count.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -167,7 +190,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Panics
 
-A panic inside the engine is a bug in Sandbolt. The call returns `EngineError::Internal` with the panic's message instead of unwinding into the host, so please report it with the message and, if you can, the script. The engine is poisoned. Every later call returns the same error and runs nothing, and its setters change nothing. The only promise left is that it can be dropped.
+A panic inside the engine is a bug in Sandbolt. The call returns `EngineError::Internal` with the panic message instead of unwinding into the host. Please report the message and, if possible, the script.
+
+The panic poisons the engine. All later calls return the same error without running anything, and setters have no effect. The only remaining guarantee is that you can drop the engine.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -183,15 +208,21 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-Host code that was running at the time, such as a host function whose `Scope::call` ran into the panic, gets the interrupted error from the `Scope` method, and so does every fallible `Scope` method it calls after that. `Scope::with_scope` can't fail, so it still runs its closure, and methods that can't fail, such as `as_f64`, still read. The call returns `EngineError::Internal` once that host code returns.
+If the engine panics during a fallible `Scope` method such as `Scope::call`, the host function receives an interrupted error. Every subsequent fallible `Scope` method it calls returns that error too. Infallible methods still work. For example, `Scope::with_scope` runs its closure and `as_f64` can still read a value. Once the host code returns, the engine call returns `EngineError::Internal`.
 
-A panic in the host's own code is the host's. That covers a host function, a conversion of the host's own type, the clock, a module loader, the console sink and the `Drop` of a host value. It resumes in the host with its own payload once the engine has unwound, so the host's own `catch_unwind` sees what it threw. The engine stays usable, unless it panicked in the same call too.
+A panic in host code resumes in the host after the engine unwinds. This applies to host functions, conversions of host types, the clock, module loaders, the console sink, and `Drop` implementations for host values. The host's `catch_unwind` receives the original panic payload. The engine stays usable unless it also panicked during the same call.
 
-Some panics can't become the error. A `Scope` method that can't fail, such as `as_f64`, has nowhere to return it, so a panic in one unwinds into the host code that called it. A panic that escapes a `Drop` while its thread is already unwinding aborts the process, as Rust defines. A build with `panic = "abort"` aborts at the panic, and WebAssembly without unwinding traps.
+Some panics can't be reported as `EngineError::Internal`:
+
+- Infallible `Scope` methods such as `as_f64` can't return an error. A panic in one of these methods unwinds into the calling host code.
+- Rust aborts the process if a panic escapes `Drop` while the thread is already unwinding.
+- Builds with `panic = "abort"` abort immediately on panic. WebAssembly traps on panic when unwinding is unavailable.
 
 ## Calling Rust from JavaScript
 
-A Rust closure of plain Rust values becomes a JavaScript function. Each argument converts with `FromJs`, so a missing or mistyped one throws a TypeError, and an `Option` makes it optional. The result converts with `IntoJs`, and an `Err` throws an `Error` with the error's text.
+Use `define_function` to expose a Rust closure that takes plain Rust values as a JavaScript function. `FromJs` converts each argument. A missing argument or a value of the wrong type throws a TypeError. Use `Option` for optional arguments.
+
+`IntoJs` converts the result. Returning `Err` throws a JavaScript `Error` with the error's text.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -209,11 +240,11 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-A function that needs handles, `this` or any number of arguments takes a scope, through `Scope::new_raw_function`.
+Use `Scope::new_raw_function` to give a function a scope if it needs handles, `this`, or a variable number of arguments.
 
 ## Console output
 
-Scripts get a `console` when the builder has a sink for it. Each `console.log`, `info`, `warn`, `error` or `debug` call sends one line, its arguments converted as `String(value)` converts them and joined by spaces, so `console.log(Symbol('tag'))` writes `Symbol(tag)`.
+To give scripts a `console`, supply a sink through the builder. Each call to `console.log`, `info`, `warn`, `error`, or `debug` sends one line to the sink. Sandbolt converts each argument as `String(value)` would and joins the results with spaces. For example, `console.log(Symbol('tag'))` writes `Symbol(tag)`.
 
 ```rust
 use sandbolt::{ConsoleLevel, Engine, EngineError};
@@ -229,7 +260,7 @@ fn main() -> Result<(), EngineError> {
 
 ## Host objects
 
-A Rust type becomes a JavaScript class through `HostData::class`. Its methods take the object's data as `&mut T` or `&T`, then plain Rust values, and every object of the type shares them.
+Use `HostData::class` to expose a Rust type as a JavaScript class. All instances share the same methods. Each method takes the object's data as `&mut T` or `&T` followed by plain Rust values.
 
 ```rust
 use sandbolt::{ClassBuilder, Engine, EngineError, HostData};
@@ -279,7 +310,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Modules
 
-`eval_module` runs a module under a name and reads the namespace object that holds its exports. It returns once the module's top-level await has finished. The name is the module's identity, so other modules import it by that name, and evaluating a name the engine already holds returns `EngineError::Failed` without running anything.
+`eval_module` runs a named module and reads its exports from the namespace object. It waits for the module's top-level await to finish before returning.
+
+The name identifies the module for imports from other modules. If you evaluate a module under a name the engine already knows, the call returns `EngineError::Failed` without running anything.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -298,7 +331,9 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-A `ModuleLoader` supplies the modules that scripts import. Its `resolve` turns an import's specifier into the module's name, and the engine calls `load` only for a name it doesn't hold, so each module loads once. A closure from a name to a `ModuleSource` is a loader that names modules by their specifiers. `ModuleSource::host` makes a module's exports from Rust values.
+A `ModuleLoader` supplies the modules that scripts import. Its `resolve` method maps an import specifier to a module name. The engine calls `load` only for new names, so it loads each module once.
+
+For a loader that uses the specifier itself as the module name, pass a closure that takes a name and returns a `ModuleSource` on success. Use `ModuleSource::host` to export Rust values.
 
 ```rust
 use sandbolt::{Engine, EngineError, ModuleSource};
@@ -325,7 +360,9 @@ fn main() -> Result<(), EngineError> {
 
 ## Promises
 
-Each call into the engine ends by running the jobs it left, such as promise reactions. The first rejected promise that nothing handled by then fails the call as `EngineError::Thrown`, so an async function that throws can't fail unseen. Later ones in the same call are dropped. A host function returns work done elsewhere as a promise, and its `PromiseResolver` settles it from any thread. `await_promise` waits for a script's promise and reads its value, with `wait()` in plain Rust or `.await` in async Rust.
+By default, the engine runs queued jobs such as promise reactions at the end of each call. The first unhandled rejection at that point fails the call with `EngineError::Thrown`. This lets the host detect exceptions from async functions. The engine discards later unhandled rejections from the same call.
+
+A host function can return a promise for work done elsewhere. Use its `PromiseResolver` to settle it from any thread. To wait for a script's promise and read its value, use `await_promise` with `wait()` in synchronous Rust or `.await` in async Rust.
 
 ```rust
 use sandbolt::{Engine, EngineError};
@@ -349,17 +386,17 @@ fn main() -> Result<(), EngineError> {
 }
 ```
 
-These calls end by running the jobs, unless `EngineBuilder::auto_jobs(false)` leaves them to `run_jobs`:
+The table shows when the engine runs jobs by default. Set `EngineBuilder::auto_jobs(false)` to leave jobs to `run_jobs` except where indicated.
 
 | Call | Jobs run |
 |---|---|
-| `run`, `eval`, `eval_to_string`, `eval_with`, `call` | After the script or the call, before its result is read, and after any reader |
-| `eval_module`, `eval_module_with` | After the module and while its top-level await waits, then after the reader |
+| `run`, `eval`, `eval_to_string`, `eval_with`, `call` | After execution but before reading the result, then again after any reader returns |
+| `eval_module`, `eval_module_with` | After module execution, while top-level await is pending, and after the reader returns |
 | `scope` | After the closure |
-| `collect_garbage` | After the collection, so finalization callbacks have run |
-| `run_jobs` | Until none is left, whatever `auto_jobs` says |
-| `await_promise` and its `wait()` or `.await` | Until the promise settles, whatever `auto_jobs` says, then after the reader |
+| `collect_garbage` | After collection to run finalization callbacks |
+| `run_jobs` | Until the queue is empty, regardless of `auto_jobs` |
+| `await_promise` with `wait()` or `.await` | Until the promise settles regardless of `auto_jobs`, then after the reader returns if `auto_jobs` is enabled |
 
-Builders and setters such as `set_time_zone` run no JavaScript and leave the jobs alone.
+Builders and setters such as `set_time_zone` run neither JavaScript nor queued jobs.
 
 See the [host API reference](https://docs.rs/sandbolt) for the other embedding methods.

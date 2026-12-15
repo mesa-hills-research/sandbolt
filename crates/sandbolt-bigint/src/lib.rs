@@ -14,8 +14,9 @@ mod tests;
 use crate::storage::{Buffer, Scope};
 use std::cmp::Ordering;
 
-/// Maximum bit length of a BigInt's magnitude: V8's `BigInt::kMaxBits`, the
-/// most 64-bit limbs below 2^30 bits.
+/// The maximum bit length of a BigInt's magnitude. This matches V8's
+/// `BigInt::kMaxBits` and allows as many whole 64-bit limbs as fit below
+/// 2^30 bits.
 pub const MAX_BITS: usize = ((1 << 30) - 1) / 64 * 64;
 const WORD_BITS: usize = u64::BITS as usize;
 const MAX_LIMBS: usize = MAX_BITS / WORD_BITS;

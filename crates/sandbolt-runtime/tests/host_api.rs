@@ -1,5 +1,5 @@
-//! The embedder's view of the engine: moving it between threads, roots,
-//! host functions and host objects.
+//! Tests roots, host functions, host objects, and moving an engine between
+//! threads through the embedding API.
 
 #![deny(unsafe_code)]
 

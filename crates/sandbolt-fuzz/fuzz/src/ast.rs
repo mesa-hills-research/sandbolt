@@ -1,19 +1,21 @@
 //! Generates JavaScript programs from fuzzer bytes.
 //!
-//! The input is split at every `0xFF` byte, and each piece becomes one
-//! top-level statement, so a mutation inside a piece changes only that
-//! statement. The program starts from a fixed prelude that declares one
-//! variable of each kind the generator knows (array, typed array, buffer,
-//! string, map, regexp, proxy, promise, Intl formatter, Temporal value and
-//! more). Each statement calls methods on those variables with adversarial
-//! arguments, mutates them from callbacks that run in the middle of a
-//! native operation, builds deep structures, or evaluates generated text,
-//! and may declare a new variable whose kind later statements know.
+//! The generator splits the input at each `0xFF` byte and takes the first
+//! `MAX_STATEMENTS` pieces. Each nonempty piece supplies the bytes for one
+//! top-level statement, so a mutation in one piece can leave the other
+//! statements intact.
 //!
-//! Every statement sits in its own `try`, so a thrown error ends only that
-//! statement. The output always parses. Text that might not, such as
-//! regular expression patterns and `eval` source, is built at run time and
-//! goes through `RegExp`, `eval` or `Function`.
+//! A fixed prelude declares variables for arrays, typed arrays, buffers,
+//! strings, maps, regular expressions, proxies, promises, Intl formatters,
+//! Temporal values, and more. Statements call methods with adversarial
+//! arguments or change variables in callbacks during native operations.
+//! They can also build deep structures, evaluate generated text, or declare
+//! new variables. The generator tracks the kinds of those variables for
+//! later statements.
+//!
+//! Each statement has its own `try` block, so an exception ends only that
+//! statement. The program always parses. It builds potentially invalid text
+//! at run time and passes it to `RegExp`, `eval`, or `Function`.
 //!
 //! The grammar is a set of templates. A `$` followed by a letter in a
 //! template is a slot that the generator fills (see [`Gen::slot`]).
@@ -22,7 +24,7 @@ use arbitrary::{Arbitrary, Unstructured};
 
 /// The byte that separates statements in the input.
 pub const SEPARATOR: u8 = 0xFF;
-/// Statements past this many are ignored.
+/// Maximum number of input pieces to process, including empty ones.
 pub const MAX_STATEMENTS: usize = 32;
 /// Once a program is this long, slots take their simplest forms.
 const SOFT_SIZE: usize = 24 << 10;
@@ -1723,7 +1725,7 @@ struct Gen<'a> {
     fresh: u32,
     depth: u32,
     /// How many callbacks enclose the current point, whose parameters
-    /// `a`, `b` and `c` are in scope.
+    /// `a`, `b`, and `c` are in scope.
     callbacks: u32,
     /// How many strict functions or class bodies enclose the current
     /// point, where `with` is an early error.
@@ -2315,7 +2317,8 @@ impl<'a> Gen<'a> {
             1 => self.wrapped("{get [$k]() { $m; return $a; }}", None),
             2 => self.primitive_object(),
             _ => {
-                // An options bag: a few known option names, one maybe a getter.
+                // Pick a few known options and optionally make one a
+                // getter.
                 let count = 1 + self.below(3);
                 self.out.push_str("({");
                 for i in 0..count {

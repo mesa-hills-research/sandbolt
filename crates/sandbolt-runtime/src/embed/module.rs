@@ -14,22 +14,27 @@ use crate::root::Handle;
 use super::value::IntoJs;
 use super::{Engine, EngineError, JsError, JsResult, Scope, Source};
 
-/// Names and supplies the modules that scripts and modules import. Give it
-/// to [`EngineBuilder::module_loader`]. Engines on any number of threads can
-/// share one loader through an `Arc`.
+/// A loader for modules imported by scripts or other modules. Pass it to
+/// [`EngineBuilder::module_loader`]. Use an `Arc` to share a loader across
+/// engines on any number of threads.
 ///
-/// Loading takes two steps. [`resolve`](Self::resolve) turns what an import
-/// says into the module's name, and the engine asks [`load`](Self::load) only
-/// for a module it doesn't hold yet. An engine holds a module per realm, name
-/// and `type` attribute, as the HTML module map holds one per URL and type,
-/// so `load` runs once for each of them and every import of a name and type
-/// gets the same module. When a module the host runs fails to link, the
-/// engine drops it with the modules that attempt loaded, so `load` runs for
-/// those again. [`Engine::eval_module`] refuses a name the engine holds
-/// under any type.
+/// [`resolve`](Self::resolve) maps an import specifier to a module name.
+/// The engine calls [`load`](Self::load) only for modules it doesn't
+/// already have.
 ///
-/// A closure from a name to a [`ModuleSource`] is a loader that keeps the
-/// default `resolve`, which names a module by the specifier as written.
+/// The engine keeps one module per realm, name, and `type` attribute, much
+/// like the HTML module map keeps one per URL and type. Within a realm,
+/// imports with the same name and type share one module and call `load`
+/// only once.
+///
+/// If a module run by the host fails to link, the engine discards it and
+/// all modules loaded during that attempt. A later import calls `load`
+/// again for those modules. [`Engine::eval_module`] rejects a name the
+/// engine already holds under any type.
+///
+/// You can use a closure as a loader if it takes a name and returns a
+/// [`ModuleSource`] on success. It uses the default `resolve`
+/// implementation, so the module name is the specifier as written.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, ModuleSource};
@@ -52,11 +57,13 @@ use super::{Engine, EngineError, JsError, JsResult, Scope, Source};
 /// [`EngineBuilder::module_loader`]: crate::embed::EngineBuilder::module_loader
 /// [`Engine::eval_module`]: crate::embed::Engine::eval_module
 pub trait ModuleLoader: Send + Sync + 'static {
-    /// Names the module that `specifier` refers to when the script or module
-    /// named `referrer` imports it. The name is the module's identity in the
-    /// engine, its `import.meta.url` and the referrer of its own imports. An
-    /// error is the message of the import's `ReferenceError`. The default
-    /// returns the specifier as written.
+    /// Resolves `specifier` to a module name for an import from the script
+    /// or module named `referrer`. The name identifies the module in the
+    /// engine. It also serves as `import.meta.url` and as the referrer for
+    /// imports from that module.
+    ///
+    /// An error supplies the message for the import's `ReferenceError`. The
+    /// default implementation returns the specifier as written.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, ModuleLoader, ModuleSource};
@@ -89,19 +96,21 @@ pub trait ModuleLoader: Send + Sync + 'static {
         Ok(specifier.to_owned())
     }
 
-    /// Supplies the module named `name`, which the engine doesn't hold for
-    /// `module_type`, the import's `type` attribute. A module imported with
-    /// `type: "json"`, `"text"` or `"bytes"` must be the matching
-    /// [`ModuleSource`], or the import throws a TypeError, so such an import
-    /// never runs code. An error is the message of the import's
-    /// `ReferenceError`.
+    /// Supplies the module named `name` for `module_type` (the import's
+    /// `type` attribute) when the engine doesn't already have it. For
+    /// `type: "json"`, `"text"`, or `"bytes"`, the import throws a TypeError
+    /// unless the [`ModuleSource`] matches that type, so these imports
+    /// never execute code. An error from the loader supplies the message
+    /// for the import's `ReferenceError`.
     fn load(&self, name: &str, module_type: Option<&str>) -> Result<ModuleSource, String>;
 
-    /// Adds properties to a module's `import.meta`, which already holds
-    /// `url`, the module's name. It runs once per module, in the engine that
-    /// evaluates it, the first time the module reads `import.meta`. A throw
-    /// propagates from that read and the next read tries again, and a panic
-    /// stops the script and resumes in the host. The default adds nothing.
+    /// Adds properties to `import.meta`. Its `url` property already
+    /// contains the module name. By default this method adds nothing.
+    ///
+    /// The engine evaluating the module calls this method once per module
+    /// on the first read of `import.meta`. If it throws, the exception
+    /// propagates from that read and the engine retries on the next read. A
+    /// panic stops the script and resumes in the host.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, Handle, JsResult, ModuleLoader, ModuleSource, Scope};
@@ -157,7 +166,7 @@ impl<L: ModuleLoader + ?Sized> ModuleLoader for Arc<L> {
 pub(crate) type Build =
     dyn for<'s> Fn(&mut Scope<'s>, &mut ModuleExports<'s>) -> JsResult<()> + Send + Sync;
 
-/// What a [`ModuleLoader`] supplies for a module.
+/// The module contents supplied by a [`ModuleLoader`].
 #[derive(Clone)]
 pub struct ModuleSource(pub(crate) Content);
 
@@ -172,36 +181,40 @@ pub(crate) enum Content {
 }
 
 impl ModuleSource {
-    /// JavaScript source, parsed and evaluated as a module.
+    /// Creates a source that the engine parses and evaluates as a
+    /// JavaScript module.
     pub fn js(source: impl Into<String>) -> Self {
         Self(Content::Js(source.into()))
     }
 
-    /// JSON text, whose parsed value is the module's default export.
+    /// Creates a JSON module that exports the parsed value as its default
+    /// export.
     pub fn json(source: impl Into<String>) -> Self {
         Self(Content::Json(source.into()))
     }
 
-    /// Text that is the module's default export.
+    /// Creates a module with `text` as its default export.
     pub fn text(text: impl Into<String>) -> Self {
         Self(Content::Text(text.into()))
     }
 
-    /// Bytes, whose default export is a `Uint8Array` over an immutable
-    /// `ArrayBuffer` holding them.
+    /// Creates a module whose default export is a `Uint8Array` over an
+    /// immutable `ArrayBuffer` holding the bytes.
     pub fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self(Content::Bytes(bytes.into()))
     }
 
-    /// A module whose exports `build` makes from Rust values.
+    /// Creates a module whose `build` function supplies exports from Rust
+    /// values.
     ///
-    /// The loader describes the module rather than making its values, so
-    /// one loader can serve many engines. `build` runs in the engine and
-    /// realm that import the module, once per realm, so a `ShadowRealm`
-    /// that imports it builds it again. The names it exports are the
-    /// module's exports. A throw from it fails the import with that
-    /// exception, and a panic stops the script and resumes in the host, as
-    /// in a host function.
+    /// The loader describes the module without creating its values, so it
+    /// can serve many engines. The importing engine calls `build` once per
+    /// realm. A `ShadowRealm` importing the module therefore builds it
+    /// again. The names exported by `build` become the module's exports.
+    ///
+    /// If `build` throws, the import fails with that exception. A panic
+    /// stops the script and resumes in the host just as it would for a host
+    /// function.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, ModuleSource};
@@ -232,10 +245,10 @@ impl ModuleSource {
         Self(Content::Host(Arc::new(build)))
     }
 
-    /// A module with only a source phase, whose source object has
-    /// `class_name` as its `Symbol.toStringTag`. Scripts reach it with
-    /// `import source` and `import.source()`, and importing it to run it
-    /// throws a TypeError.
+    /// Creates a module with only a source phase. Its source object uses
+    /// `class_name` as `Symbol.toStringTag`. Scripts can access the object
+    /// with `import source` and `import.source()`. Importing the module for
+    /// evaluation throws a TypeError.
     pub fn source_object(class_name: impl Into<String>) -> Self {
         Self(Content::SourceObject(class_name.into()))
     }
@@ -265,8 +278,8 @@ impl std::fmt::Debug for ModuleSource {
     }
 }
 
-/// The exports a module from [`ModuleSource::host`] is making, by name. They
-/// count toward the heap cap as they're added.
+/// The named exports of a module created with [`ModuleSource::host`]. Each
+/// export counts against the heap cap when added.
 pub struct ModuleExports<'s> {
     entries: TrackedVec<(PropKey, Handle<'s>)>,
 }
@@ -286,9 +299,10 @@ impl<'s> ModuleExports<'s> {
         }
     }
 
-    /// Exports `value` as `name`, replacing an export of that name. Export
-    /// `"default"` for the default export. The name becomes a property key
-    /// in `scope`, which keeps it alive with the value.
+    /// Exports `value` under `name` and replaces any previous export with
+    /// that name. Use `"default"` for the default export. The name becomes
+    /// a property key in `scope`. The scope keeps both the key and the
+    /// value alive.
     pub fn export(
         &mut self,
         scope: &mut Scope<'s>,
@@ -311,16 +325,18 @@ impl<'s> ModuleExports<'s> {
     }
 }
 
-/// A module compiled once, for any number of engines on any threads to
-/// evaluate. Cloning it is cheap, and it can't change once made.
+/// An immutable compiled module. It's cheap to clone and can run in any
+/// number of engines on any threads.
 ///
-/// Its name is fixed as it compiles, since the name is the module's
-/// identity in an engine and the referrer of its imports. Compiling needs
-/// no engine, and each engine that evaluates the module loads it into its
-/// own heap, which counts toward that engine's cap. An engine evaluates it
-/// with [`Engine::run`], [`Engine::eval`] or [`Engine::eval_with`], which
-/// read its namespace object, and refuses it when it already holds the
-/// name, as [`Engine::eval_module`] refuses source.
+/// Compilation fixes the name because it identifies the module in an engine
+/// and serves as the referrer for its imports. Compilation requires no
+/// engine. Each engine that evaluates the module loads it into its own heap
+/// and charges it against its heap cap.
+///
+/// Use [`Engine::run`], [`Engine::eval`], or [`Engine::eval_with`] to
+/// evaluate the module and access its namespace object. Like
+/// [`Engine::eval_module`] for source, these methods reject a name the
+/// engine already holds.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, EngineError, Module};
@@ -354,36 +370,40 @@ const _: () = {
 };
 
 impl Module {
-    /// Compiles `source`, a `&str`, a `String` or a [`Source`], as the
-    /// module `name`. A syntax error is the [`EngineError::Thrown`] that
-    /// [`Engine::eval_module`] would give for it.
+    /// Compiles `source` as the module `name`. Accepts a `&str`, a `String`,
+    /// or a [`Source`]. For a syntax error, returns the same
+    /// [`EngineError::Thrown`] as [`Engine::eval_module`].
     ///
-    /// `name` alone names the module, since the name is its identity in an
-    /// engine, so a [`Source`]'s own name doesn't count, and neither does
-    /// its strict mode, since a module is always strict. Its Annex B setting
-    /// and its budget, [`Source::max_bytes`], apply as they do to a script.
-    /// The parser and compiler count the source and what they make of it
-    /// against that budget, 64 MiB unless set, a default engine's heap, and
-    /// source longer than it, or a compile that runs past it, fails with
-    /// [`EngineError::OutOfMemory`]. The budget is the compiler's, not the
-    /// whole process's. Compiling needs no engine, so no deadline or
-    /// interrupt can stop it, and a host that compiles untrusted source
-    /// bounds its size and sets that budget. A panic in the parser or
-    /// compiler gives [`EngineError::Internal`].
+    /// Only `name` identifies the module, so the compiler ignores the name
+    /// on a [`Source`]. It also ignores the strict mode setting because
+    /// modules are always strict. The Annex B setting and
+    /// [`Source::max_bytes`] apply as they do for scripts.
     ///
-    /// Without an engine, no [`EngineBuilder`](super::EngineBuilder) setting
-    /// applies either. Parsing and compiling take the default native stack
-    /// budget on the calling thread, 768 KiB, or 576 KiB on wasm with debug
-    /// assertions on. A host on a smaller stack compiles on a thread with
-    /// room for that, or runs the source through an engine built with
+    /// The default budget is 64 MiB, the same as the default engine heap.
+    /// The parser and compiler charge the source and their output against
+    /// this budget. If the source alone or the whole compilation exceeds
+    /// it, the call returns [`EngineError::OutOfMemory`]. This budget
+    /// limits the compiler rather than the whole process.
+    ///
+    /// Compilation runs without an engine, so deadlines and interrupts
+    /// can't stop it. When compiling untrusted source, limit the input size
+    /// and set a compilation budget. A panic in the parser or compiler
+    /// returns [`EngineError::Internal`].
+    ///
+    /// No [`EngineBuilder`](super::EngineBuilder) settings apply without an
+    /// engine. Parsing and compilation use the calling thread's native
+    /// stack with the default budget of 768 KiB (576 KiB on wasm with debug
+    /// assertions enabled). If your stack is smaller, compile on a thread
+    /// with enough space or run the source through an engine configured
+    /// with
     /// [`native_stack_limit`](super::EngineBuilder::native_stack_limit).
     ///
-    /// The compile's tables of names hash under a seed it draws from the
-    /// standard library's hash keys, not under an engine's
-    /// [`hash_seed`](super::EngineBuilder::hash_seed). wasm32-unknown-unknown
-    /// gives every process the same keys, so there a source can choose
-    /// names that collide and slow the compile, and a host that compiles
-    /// untrusted source runs it through an engine instead.
+    /// The compiler hashes names using a seed derived from the standard
+    /// library's hash keys rather than an engine's
+    /// [`hash_seed`](super::EngineBuilder::hash_seed). On
+    /// wasm32-unknown-unknown every process has the same keys, so source
+    /// can contain names chosen to collide and slow down compilation.
+    /// Compile untrusted source through an engine on that target.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Module, Source};
@@ -400,7 +420,7 @@ impl Module {
         Ok(Self(Arc::new(Compiled { image, source })))
     }
 
-    /// The name it was compiled with.
+    /// Returns the name set at compilation.
     pub fn name(&self) -> &str {
         &self.0.source.filename
     }
@@ -419,8 +439,8 @@ impl std::fmt::Debug for Module {
 }
 
 impl Engine {
-    /// Runs `source` as the module `name`, as [`Self::eval_module_with`]
-    /// does, without reading its exports.
+    /// Runs `source` as the module `name` like [`Self::eval_module_with`]
+    /// but without reading its exports.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -436,25 +456,30 @@ impl Engine {
         )
     }
 
-    /// Runs `source` as the module `name`, waits for its top-level await to
-    /// finish, and passes the namespace object that holds its exports to
-    /// `read` in a scope.
+    /// Runs `source` as the module `name` and waits for top-level await to
+    /// finish. Passes the namespace object containing the module's exports
+    /// to `read` in a scope.
     ///
-    /// The name is the module's identity in the engine, so other modules
-    /// and `import()` reach the same module by it. A name the engine already
-    /// holds, for a module the host ran or one an import loaded, gives
-    /// [`EngineError::Failed`] and runs nothing, whatever the source holds.
-    /// A module that fails to parse or link isn't kept, nor are the modules
-    /// that attempt loaded, so its name can be used again. One that threw
-    /// is kept with its error, as JavaScript keeps it for every later
-    /// import. The source compiles within the heap cap, and otherwise the
-    /// module runs as a compiled [`Module`] does.
+    /// The name identifies the module in the engine, so other modules and
+    /// `import()` use it to reach the same module. If the host has run or
+    /// an import has loaded a module under that name, the call returns
+    /// [`EngineError::Failed`] without running anything, regardless of the
+    /// source.
     ///
-    /// While a top-level await waits, the engine runs jobs and applies
-    /// settlements, and waits for a [`PromiseResolver`] that another thread
-    /// holds, as the `wait` of a [`PromiseFuture`] does, so the deadline,
-    /// the interrupt handler and an interrupt request end the wait as they
-    /// end a script. A rejection that ends it is [`EngineError::Thrown`].
+    /// If parsing or linking fails, the engine discards the module and any
+    /// modules loaded during that attempt. You can then reuse the name. If
+    /// the module throws, the engine keeps it and its error for later
+    /// imports as JavaScript requires.
+    ///
+    /// The source compiles within the heap cap. In every other respect the
+    /// module runs like a compiled [`Module`].
+    ///
+    /// While top-level await is pending, the engine runs jobs, applies
+    /// settlements, and waits for a [`PromiseResolver`] held by another
+    /// thread. This works like `wait` on a [`PromiseFuture`], so a
+    /// deadline, the interrupt handler, or an interrupt request can end the
+    /// wait just as they can stop a script. A rejection that ends the wait
+    /// returns [`EngineError::Thrown`].
     ///
     /// [`PromiseResolver`]: crate::embed::PromiseResolver
     /// [`PromiseFuture`]: crate::embed::PromiseFuture

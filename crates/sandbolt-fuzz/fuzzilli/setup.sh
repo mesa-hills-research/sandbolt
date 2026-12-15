@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Installs the pinned Swift toolchain and Fuzzilli checkout under DIR, adds
-# the Sandbolt profile and builds Fuzzilli in release.
+# the Sandbolt profile, and builds Fuzzilli in release mode.
 #
 #   setup.sh [--compiler] DIR
 #
-# DIR gets downloads/, swift-6.4.3/ and fuzzilli/, whose FuzzilliCli is
-# fuzzilli/.build/release/FuzzilliCli. --compiler also installs the
-# JavaScript parser's packages that parser/package-lock.json pins, and
-# builds fuzzilli/.build/release/FuzzILTool, which seeds.py needs and which
-# runs node. Running it again checks every hash,
-# resets the checkout to the pinned commit and rebuilds what changed. It
-# leaves alone, and stops at, a swift-6.4.3/ or fuzzilli/ it didn't make.
-# It needs Ubuntu 26.04 on x86_64, curl and git, and gpg to check the
-# toolchain's signature too.
+# DIR contains downloads/, swift-6.4.3/, and fuzzilli/. The CLI is
+# fuzzilli/.build/release/FuzzilliCli. Pass --compiler to install the
+# JavaScript parser packages pinned in parser/package-lock.json and build
+# fuzzilli/.build/release/FuzzILTool. This tool runs node and is required by
+# seeds.py.
+#
+# Each subsequent run checks every hash, resets the checkout to the pinned
+# commit, and rebuilds what changed. The script stops without touching a
+# swift-6.4.3/ or fuzzilli/ directory it didn't create.
+#
+# Requires Ubuntu 26.04 on x86_64, curl, and git. Install gpg to check the
+# toolchain signature too.
 set -euo pipefail
 
 compiler=
@@ -46,7 +49,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The toolchain, checked by its SHA-256 and its signature.
+# Check the toolchain's SHA-256 and, if gpg is available, its signature.
 mkdir -p "$dir/downloads"
 tarball=$dir/downloads/$swift_name.tar.gz
 matches() { echo "$swift_sha256  $tarball" | sha256sum --check --status; }
@@ -102,9 +105,9 @@ fi
 export PATH=$toolchain/usr/bin:$PATH
 swift --version
 
-# Fuzzilli at the pinned commit, with the profile and the pinned packages.
-# A checkout this script made holds .git/sandbolt-setup, which git clean
-# leaves alone, and only such a checkout gets reset and cleaned.
+# Use the pinned Fuzzilli commit and packages with the Sandbolt profile.
+# Only reset and clean checkouts marked with .git/sandbolt-setup by this
+# script. git clean preserves the marker.
 src=$dir/fuzzilli
 if [ ! -e "$src" ]; then
     git init -q "$src"
@@ -126,15 +129,15 @@ cp "$here/Package.resolved" "$src/Package.resolved"
 
 products=(FuzzilliCli)
 if [ -n "$compiler" ]; then
-    # The parser runs from Fuzzilli's resources, which the build copies.
+    # The build copies the parser into Fuzzilli's resources to run it there.
     parser=$src/Sources/Fuzzilli/Compiler/Parser
     cp "$here/parser/package.json" "$here/parser/package-lock.json" "$parser/"
     python3 -I "$here/parser/fetch.py" "$here/parser/package-lock.json" "$parser" >/dev/null
     products+=(FuzzILTool)
 fi
-# Swift 6.4.3's default build system now and then fails while it plans the
-# build, asking /usr/bin/ld for Apple's -version_details. The native one,
-# deprecated but working, asks no such thing.
+# Swift 6.4.3's default build system sometimes fails while planning a build
+# because it passes Apple's -version_details to /usr/bin/ld. The deprecated
+# native build system works without that option.
 for product in "${products[@]}"; do
     say "building $product"
     (cd "$src" && nice swift build -c release --build-system native --force-resolved-versions \

@@ -57,16 +57,17 @@ pub struct ParseOptions<'a> {
     pub enclosing_private_names: &'a [(String, PrivateNameKind)],
     pub max_depth: usize,
     pub max_bytes: usize,
-    /// The bytes of the caller's native stack that parsing and compiling may
-    /// use, [`DEFAULT_NATIVE_STACK`] unless set. Where a source nests deeper
-    /// than that allows, it is parsed again on a thread with its own stack,
-    /// except on wasm, where there is no helper-thread fallback and the parse
-    /// stops with the depth error.
+    /// The number of bytes of the caller's native stack available for
+    /// parsing and compilation. Defaults to [`DEFAULT_NATIVE_STACK`]. If
+    /// the source nests too deeply for that stack, the parser tries again
+    /// on a thread with its own stack. On wasm there's no helper thread, so
+    /// parsing fails with a depth error instead.
     pub native_stack: usize,
-    /// The seed the parser and compiler hash names under, so a source that
-    /// can't learn it can't choose names that all collide. Unless set, each
-    /// parse and each compile draws one from the standard library's hash
-    /// keys, which wasm32-unknown-unknown fixes, so there they're predictable.
+    /// The seed for hashing names in the parser and compiler. A script that
+    /// doesn't know the seed can't choose names that all collide. By
+    /// default each parse and each compilation derives a seed from the
+    /// standard library's hash keys. These keys are fixed on
+    /// wasm32-unknown-unknown, so the seeds are predictable there.
     pub hash_seed: Option<u64>,
 }
 
@@ -182,8 +183,8 @@ struct DynamicFunction {
     is_generator: bool,
 }
 
-/// The text a Function constructor's source puts before its parameter text,
-/// between the parameters and the body, and after the body.
+/// Returns the three strings the Function constructor inserts before the
+/// parameters, between the parameters and the body, and after the body.
 pub fn dynamic_function_frame(is_async: bool, is_generator: bool) -> [&'static str; 3] {
     let prefix = match (is_async, is_generator) {
         (true, true) => "(async function* anonymous(",
@@ -194,10 +195,10 @@ pub fn dynamic_function_frame(is_async: bool, is_generator: bool) -> [&'static s
     [prefix, "\n) {\n", "\n})"]
 }
 
-/// Parses a Function constructor's `source`, which holds the frame from
-/// [`dynamic_function_frame`] around the parameter text, `parameters_len`
-/// units long, and the body. The parameters and the body parse as separate
-/// inputs.
+/// Parses `source` for a Function constructor. The frame from
+/// [`dynamic_function_frame`] surrounds the parameter text and the body.
+/// The parameter text has `parameters_len` units. The parser treats the
+/// parameters and body as separate inputs.
 ///
 /// # Panics
 ///

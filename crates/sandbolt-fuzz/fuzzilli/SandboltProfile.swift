@@ -51,7 +51,7 @@ private let sandboltShadowRealmConstructor = ObjectGroup(
     methods: [:]
 )
 
-// Code for a ShadowRealm, which sees none of the outer program's variables.
+// ShadowRealm code can't see the outer program's variables.
 private let sandboltShadowRealmCodeGenerator = CodeGenerator(
     "SandboltShadowRealmCodeGenerator",
     [
@@ -103,7 +103,7 @@ let sandboltProfile = Profile(
         // Check that the fuzzilli integration is available.
         ("fuzzilli('FUZZILLI_PRINT', 'test')", .shouldSucceed),
 
-        // A panic, an abort and a native stack overflow.
+        // A panic, an abort, and a native stack overflow.
         ("fuzzilli('FUZZILLI_CRASH', 0)", .shouldCrash),
         ("fuzzilli('FUZZILLI_CRASH', 1)", .shouldCrash),
         ("fuzzilli('FUZZILLI_CRASH', 2)", .shouldCrash),
@@ -113,7 +113,7 @@ let sandboltProfile = Profile(
         ("fuzzilli('FUZZILLI_CRASH', 4)", .shouldCrash),
         ("fuzzilli('FUZZILLI_CRASH', 5)", .shouldCrash),
 
-        // The deadline, the stack budget and the heap cap end a script cleanly.
+        // The deadline, the stack budget, and the heap cap end a script cleanly.
         ("for (;;) {}", .shouldNotCrash),
         ("function f() { f(); } f();", .shouldNotCrash),
         ("new ArrayBuffer(1024 * 1024 * 1024);", .shouldNotCrash),

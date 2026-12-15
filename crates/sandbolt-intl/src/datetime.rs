@@ -1,4 +1,4 @@
-//! Date and time patterns, names and localized decimal digits.
+//! Date and time patterns, names, and localized decimal digits.
 
 use std::fmt::{self, Write};
 
@@ -684,7 +684,7 @@ fn score(
         if field == Field::Year && width > 2 {
             width = 1;
         }
-        // E, EE and EEE all stand for an abbreviated weekday in LDML.
+        // E, EE, and EEE all stand for an abbreviated weekday in LDML.
         if letter == b'E' && width < 3 {
             width = 3;
         }
@@ -1241,8 +1241,9 @@ impl Format {
         if let Some(with_context) = self.day_range_context(used, start, end) {
             return with_context.fallback_range(self.calendar, None, start, end, &mut emit);
         }
-        // Equal clock text need not mean equal times: a finer displayed
-        // field can repeat after an unreported hour, minute or second changes.
+        // Identical clock text can represent different times. A displayed
+        // field can repeat when an undisplayed hour, minute, or second
+        // changes.
         let clock_changed =
             smallest_clock.is_some_and(|field| start.clock_at(field) != end.clock_at(field));
         let date_changed = if changed_slots & WEEK_YEAR_SLOT != 0 {

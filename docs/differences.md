@@ -1,32 +1,40 @@
-# Differences, limits and edge cases
+# Differences, limits, and edge cases
 
-Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack budgets. This page lists how Sandbolt differs from QuickJS-ng v0.17.0 (as well as Node.js, V8 and ICU), alongside engine limits, open edge cases and conformance results.
+Sandbolt targets the current ECMA-262 and ECMA-402 specifications with explicit heap and stack budgets. The comparisons below use QuickJS-ng v0.17.0, Node.js, V8, and ICU.
 
 ## Differences from QuickJS-ng
 
-- Built-in Intl (ECMA-402) and Temporal are enabled by default. Sandbolt also implements decorators and auto-accessors, `import defer`, `import source`, `ShadowRealm`, `Atomics.waitAsync`, `Promise.allKeyed`, `Promise.allSettledKeyed`, `Error.captureStackTrace`, proper tail calls and legacy `RegExp` static properties.
-- Limits match V8 rather than QuickJS-ng. BigInts hold up to 1,073,741,760 bits (QuickJS-ng caps at 1,048,576), RegExp patterns hold up to 32,767 capture groups (QuickJS-ng caps at 254), and functions can contain more than 65,535 lexical scopes.
-- `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment runs to the end of the text, and text directly after whole minutes or seconds must start with a space, `Z` or an offset sign, so strings such as `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"` return `NaN` where QuickJS-ng parses them. Invalid ISO dates with day or month `00` are rejected.
-- `Date.prototype.getTimezoneOffset` preserves fractional minutes for historical offsets that include seconds (for example, Paris in 1890 returns `-9.35`, where QuickJS-ng and Node.js truncate to `-9`), and DST gaps and overlaps use full-second zone rules. Passing `NaN` or infinity to Date component setters stores `NaN` rather than leaving the previous time intact.
-- The RegExp matcher's backtracking state counts against the engine's stack budget (`EngineBuilder::stack_limit`), so a runaway pattern throws a catchable `RangeError` instead of stalling or overflowing the native stack. Long matches also poll `InterruptHandle`.
-- Several ECMA-262 edge cases match the current specification rather than QuickJS-ng v0.17.0. Mixed BigInt and Number relational comparisons compare mathematical values on negative operands. Powers of two use their shortest decimal spelling in number formatting and `JSON.stringify`. `JSON.parse` revivers receive `context.source` for the final value of a repeated key. `Array.prototype.sort` writes each occupied index with `Set` even when the same value is inherited at that index. Resized out-of-bounds typed-array views return `+0` for `byteLength` and `byteOffset` instead of throwing. Strict and sloppy assignments to arrays with non-writable `length`, and `Proxy` `[[DefineOwnProperty]]` and `[[Set]]` checks on non-configurable or non-extensible targets, follow ECMA-262 (see [differential test cases](../crates/sandbolt-runtime/tests/differential/README.md)).
-- Iterating `for (k in ta)` on an empty typed array whose prototype is an array visits the prototype's enumerable indexes, where QuickJS-ng and V8 filter them out. ECMA-262 leaves `for-in` behaviour with a typed array in the chain implementation-defined.
-- Functions with more than 65,535 parameters or 65,534 or more `var` declarations throw `InternalError: out of memory` during compilation instead of QuickJS-ng's `SyntaxError` (see [Open edge cases](#open-edge-cases)).
+- Sandbolt enables built-in Intl (ECMA-402) and Temporal by default. It supports decorators and auto-accessors, `import defer`, `import source`, `ShadowRealm`, and proper tail calls. It also implements `Atomics.waitAsync`, `Promise.allKeyed`, `Promise.allSettledKeyed`, `Error.captureStackTrace`, and legacy `RegExp` static properties.
+- Sandbolt uses V8's limits rather than QuickJS-ng's. BigInts hold up to 1,073,741,760 bits (1,048,576 in QuickJS-ng). RegExp patterns allow up to 32,767 capture groups (254 in QuickJS-ng). Functions can contain more than 65,535 lexical scopes.
+- `Date.parse` follows V8's fallback rules for non-ISO strings. An unclosed parenthesized comment extends to the end of the string. Text immediately after whole minutes or seconds must start with a space, `Z`, or an offset sign. For example, Sandbolt returns `NaN` for both `"Dec 25 1995 1:30PM"` and `"Dec 25 1995 1:30GMT"`. QuickJS-ng parses both. Sandbolt also rejects invalid ISO dates with `00` for the day or month.
+- `Date.prototype.getTimezoneOffset` preserves fractional minutes in historical offsets that include seconds. For Paris in 1890 it returns `-9.35`. QuickJS-ng and Node.js truncate the result to `-9`. Sandbolt also uses time-zone rules with one-second precision for DST gaps and overlaps.
+- Passing `NaN` or infinity to a Date component setter stores `NaN` instead of preserving the previous time.
+- RegExp backtracking state counts against the engine's stack budget (`EngineBuilder::stack_limit`), so a runaway pattern throws a catchable `RangeError` instead of stalling or overflowing the native stack. Long matches also poll `InterruptHandle`.
+- In several edge cases Sandbolt follows current ECMA-262 rather than QuickJS-ng v0.17.0 (see [differential test cases](../crates/sandbolt-runtime/tests/differential/README.md)):
+  - Relational comparisons between BigInts and Numbers compare mathematical values even for negative operands.
+  - Number formatting and `JSON.stringify` use the shortest decimal representation of powers of two.
+  - For a repeated key, `JSON.parse` revivers receive `context.source` for the final value.
+  - `Array.prototype.sort` writes each occupied index with `Set` even when the same value is inherited at that index.
+  - If resizing puts a typed-array view out of bounds, `byteLength` and `byteOffset` return `+0` instead of throwing.
+  - Assignments to arrays with non-writable `length` follow ECMA-262 in both strict and sloppy mode.
+  - `Proxy` checks for `[[DefineOwnProperty]]` and `[[Set]]` follow ECMA-262 on non-configurable or non-extensible targets.
+- If `ta` is an empty typed array with an array as its prototype, `for (k in ta)` visits the prototype's enumerable indexes. QuickJS-ng and V8 filter them out. ECMA-262 leaves `for-in` behaviour implementation-defined when the prototype chain includes a typed array.
+- Compiling a function with more than 65,535 parameters or at least 65,534 `var` declarations throws `InternalError: out of memory` instead of QuickJS-ng's `SyntaxError` (see [Open edge cases](#open-edge-cases)).
 
 ## Differences from Node.js and V8
 
-- Private fields on non-extensible objects follow the stage 3 [Non-extensible Applies to Private](https://github.com/tc39/proposal-nonextensible-applies-to-private) proposal, matching QuickJS-ng and Test262. If a base constructor returns a frozen or non-extensible object to a class with private fields, Sandbolt throws `TypeError`, whereas Node.js 24 adds the field.
+- For private fields on non-extensible objects, Sandbolt follows the stage 3 [Non-extensible Applies to Private](https://github.com/tc39/proposal-nonextensible-applies-to-private) proposal. This matches QuickJS-ng and Test262. If a base constructor returns a frozen or non-extensible object to a class with private fields, Sandbolt throws `TypeError`. Node.js 24 adds the field.
 - A block-scoped function named `arguments` leaves the `arguments` object in place, as Annex B specifies. Two SpiderMonkey staging tests in Test262 and two V8 tests expect the block function to replace `arguments`.
-- A few V8-specific `Date.parse` fallback forms still return `NaN`, including legacy `UT` and `GMT` dates, padded fields, unsigned six-digit years, offsets without a colon and slashed date-time strings such as `2020-08-27 / 02:42:19.383`.
-- Legacy `RegExp` static getters check their receiver, and only `input` and `$_` have setters, whereas V8 accepts other receivers and exposes setters on the read-only capture accessors.
-- The `Error.prototype.stack` getter requires an object receiver, where V8 accepts primitives.
+- `Date.parse` still returns `NaN` for some V8-specific fallback forms. Examples include legacy `UT` and `GMT` dates, padded fields, unsigned six-digit years, offsets without a colon, and slashed date-time strings such as `2020-08-27 / 02:42:19.383`.
+- Legacy `RegExp` static getters check their receiver. Only `input` and `$_` have setters. V8 accepts other receivers and exposes setters on the read-only capture accessors.
+- The `Error.prototype.stack` getter requires an object receiver. V8 accepts primitives.
 
 ## Engine limits
 
 | Limit | Value | Details |
 |---|---|---|
-| String length | 1,073,741,823 (`2^30 - 1`) code units, or what the heap cap could hold flat if that is less | A string holds a byte per Latin-1 unit and two per UTF-16 unit, so the default 64 MiB cap allows 67,108,864 Latin-1 units. The limit holds even when the parts share their text, as in `s + s`. Exceeding it throws `RangeError`, and running out of heap below it is the out-of-memory error |
-| `eval` and `Function` source | The free heap | The parsed text, at one to three bytes a code unit, the UTF-16 copy it is parsed from, at two, and its line table, at four a line, must fit. A source that doesn't throws `InternalError: out of memory` before it is copied, as a host's source past `Source::max_bytes` fails before it is copied |
+| String length | The smaller of 1,073,741,823 (`2^30 - 1`) code units and the number the full heap cap allows in a flat string | A UTF-16 unit takes two bytes. A Latin-1 unit takes one byte, so the default 64 MiB cap allows 67,108,864 Latin-1 units. The limit applies even when the parts share their text, as in `s + s`. Exceeding it throws `RangeError`. Running out of heap below it produces an out-of-memory error |
+| `eval` and `Function` source | Free heap | The heap must hold the parsed text (one to three bytes per code unit), the UTF-16 copy used for parsing (two bytes per unit), and the line table (four bytes per line). If they won't fit, Sandbolt throws `InternalError: out of memory` before copying the source. Host source over `Source::max_bytes` also fails before the copy |
 | BigInt size | 1,073,741,760 bits | Matches V8 (QuickJS-ng caps at 1,048,576). Scratch space counts against the heap cap and long operations poll interrupts |
 | RegExp capture groups | 32,767 | Matches V8 (QuickJS-ng caps at 254) |
 | Default heap cap | 64 MiB | Configurable through `EngineBuilder::heap_limit` |
@@ -34,25 +42,32 @@ Sandbolt targets current ECMA-262 and ECMA-402 under explicit heap and stack bud
 
 ## Intl differences
 
-Sandbolt's Intl tables come from CLDR 49, Unicode 17.0 and 18.0 data, ICU4X 2.4.0 calendars, and ICU4C 79.1 word dictionaries, Greek uppercase mappings and Persian leap-year corrections. The ICU check runs 549,149 cases against ICU 78.3 and 79.1 fixtures with zero unexpected differences and 165 listed differences in [`expected-differences.tsv`](../crates/sandbolt/tests/icu_conformance/expected-differences.tsv).
+Sandbolt builds its Intl tables from these sources:
 
-Known differences from Node.js, V8 and ICU fixtures are listed below.
+- CLDR 49
+- Unicode 17.0 and 18.0 data
+- ICU4X 2.4.0 calendars
+- ICU4C 79.1 word dictionaries, Greek uppercase mappings, and Persian leap-year corrections
 
-- Date and time formatting follows CLDR 49 patterns, including thin spaces around date ranges, CLDR interval patterns, CLDR's ASCII day-period patterns where ICU fixtures differ, flexible day periods in `zh-Hant`, exact midnight day periods and Serbian `few` for `2E0`.
-- Explicitly supplied IANA time-zone identifiers such as `GMT`, `Zulu` and `America/Nuuk` are preserved as ECMA-402 and Temporal specify, rather than rewritten to aliases. The discontinued `US/Pacific-New` zone is absent.
-- `Intl.PluralRules` rounds compact numbers before selecting a category, following ECMA-402 `ResolvePlural`.
-- Well-formed locale tags with attributes or private-use subtags are accepted under ECMA-402 grammar. Best-fit locale matching differs from ICU in a few supplemental and macrolanguage cases (`zh` without region, `ku`, and locales outside CLDR modern coverage such as Lingala).
-- Non-ISO calendar tables cover 1900–2102 for Chinese and Dangi (using a mean-sun and mean-moon approximation outside that span) and 1300–1600 AH for Umm al-Qura (falling back to the civil Hijri calendar outside that span). Legacy `islamic` and `islamic-rgsa` aliases are not resolved in `DateTimeFormat` as in V8.
-- Numeric collation compares whole integers of any length, whereas ICU splits numeric runs at 254 digits. Quaternary shifted punctuation is omitted because `Intl.Collator` does not expose it.
+The ICU check runs 549,149 cases against ICU 78.3 and 79.1 fixtures. All 165 differences are listed in [`expected-differences.tsv`](../crates/sandbolt/tests/icu_conformance/expected-differences.tsv). There are no unexpected differences.
+
+Sandbolt differs from Node.js, V8, and the ICU fixtures in the following ways:
+
+- Date and time formatting follows CLDR 49. This includes thin spaces around date ranges, CLDR interval patterns, and CLDR's ASCII day-period patterns where ICU fixtures differ. Sandbolt uses flexible day periods in `zh-Hant`, exact midnight day periods, and Serbian `few` for `2E0`.
+- Sandbolt preserves explicit IANA time-zone identifiers such as `GMT`, `Zulu`, and `America/Nuuk` instead of replacing them with aliases. ECMA-402 and Temporal require this. The discontinued `US/Pacific-New` zone is absent.
+- `Intl.PluralRules` rounds compact numbers before selecting a category as required by ECMA-402 `ResolvePlural`.
+- Sandbolt accepts well-formed locale tags with attributes or private-use subtags under the ECMA-402 grammar. Best-fit matching differs from ICU in a few supplemental and macrolanguage cases. The differences affect `zh` without a region, `ku`, and locales outside CLDR modern coverage such as Lingala.
+- The Chinese and Dangi calendar tables cover 1900–2102. Outside that range Sandbolt approximates the calendars using the mean sun and mean moon. The Umm al-Qura table covers 1300–1600 AH and falls back to the civil Hijri calendar for other dates. Unlike V8, Sandbolt's `DateTimeFormat` doesn't resolve the legacy `islamic` and `islamic-rgsa` aliases.
+- Numeric collation compares whole integers of any length. ICU splits numeric runs at 254 digits. Sandbolt omits quaternary shifted punctuation because `Intl.Collator` doesn't expose it.
 - V8's non-standard `Intl.v8BreakIterator` extension is not implemented.
-- Locale-specific tables cover CLDR modern coverage locales and their children, and can be narrowed further at build time with [locale subsetting](../crates/sandbolt-intl/README.md#locale-subsets).
+- Locale tables include CLDR modern coverage locales and their children. Use [locale subsetting](../crates/sandbolt-intl/README.md#locale-subsets) to narrow the selection at build time.
 
 ## Open edge cases
 
-- Functions with more than 65,535 parameters, or 65,534 or more `var` declarations, fail during compilation with `InternalError: out of memory` instead of `SyntaxError`, because the compiler's `u16` slot limit currently maps to an out-of-memory error.
-- String operations near the length limit can run out of heap before the length check runs. Built-ins such as `replace` with a string template, `toUpperCase` and `Array.prototype.join` convert Latin-1 inputs into UTF-16 buffers first, doubling temporary memory before validating the final length.
-- Rounding to days relative to a `ZonedDateTime` (in `until`, `since`, `Duration.prototype.round` and `total`) throws `RangeError` when one of the two whole-day results it rounds between falls in a calendar day the time zone skipped, such as 2011-12-30 in `Pacific/Apia`, and resolves onto the other, which isn't the end. The specification asserts that the two can't meet ([tc39/proposal-temporal#3310](https://github.com/tc39/proposal-temporal/issues/3310)). V8 throws an internal error there, and Firefox returns a number of days.
-- An object (including the global object) with more than 128 properties, or rebuilt four times by deletes or attribute changes, stays in dictionary mode. While a prototype or the global object is in dictionary mode, construction templates and global-path caches stay disabled for lookups through it. A single delete from a prototype or global object with up to 128 properties keeps an immutable shape.
+- A function with more than 65,535 parameters or at least 65,534 `var` declarations exceeds the compiler's `u16` slot limit. The compiler currently treats this as an allocation failure, so it reports `InternalError: out of memory` instead of `SyntaxError`.
+- String operations near the length limit can run out of heap before the length check runs. For example, `replace` with a string template, `toUpperCase`, and `Array.prototype.join` first convert Latin-1 inputs to UTF-16 buffers. This doubles temporary memory use before the final length check.
+- `until`, `since`, `Duration.prototype.round`, and `total` use two whole-day candidates when rounding to days relative to a `ZonedDateTime`. If one falls on a calendar day the time zone skipped (such as 2011-12-30 in `Pacific/Apia`), both can resolve to the same instant. Sandbolt then throws `RangeError` unless that instant is the end of the interval being rounded. The specification asserts that the two instants must differ ([tc39/proposal-temporal#3310](https://github.com/tc39/proposal-temporal/issues/3310)). V8 throws an internal error in this case. Firefox returns a number of days.
+- Objects stay in dictionary mode if they have more than 128 properties or if deletes or attribute changes have forced four rebuilds. This includes the global object. While a prototype or the global object is in dictionary mode, construction templates and global-path caches stay disabled for lookups through it. A single delete from a prototype or global object with up to 128 properties preserves an immutable shape.
 
 ## Conformance
 
@@ -67,7 +82,7 @@ Without Intl (`--no-default-features`), [`expected-failures.txt`](../crates/sand
 
 ### V8 suites
 
-The [V8 runner](../crates/sandbolt/tests/v8_conformance/README.md) runs V8's Intl, mjsunit, Mozilla and WebKit suites with zero unexpected results against [`expectations.tsv`](../crates/sandbolt/tests/v8_conformance/expectations.tsv). It follows `mozilla.status` and accepts either outcome for 64 Mozilla entries, so the Mozilla pass count can vary.
+The [V8 runner](../crates/sandbolt/tests/v8_conformance/README.md) runs V8's Intl, mjsunit, Mozilla, and WebKit suites. All results match [`expectations.tsv`](../crates/sandbolt/tests/v8_conformance/expectations.tsv). Following `mozilla.status`, the runner accepts either outcome for 64 Mozilla entries, so the Mozilla pass count can vary.
 
 | V8 suite | Passing files |
 |---|---:|

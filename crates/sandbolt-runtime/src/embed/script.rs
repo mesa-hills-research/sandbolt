@@ -14,7 +14,7 @@ use super::{Engine, EngineError, JsResult, Scope};
 /// A script's text with the name stack traces give it, and how to parse it.
 ///
 /// A plain `&str` runs as a sloppy script named `<eval>` with Annex B
-/// syntax accepted. A `Source` changes any of those.
+/// syntax enabled. Use `Source` to change any of these settings.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, EngineError, Source};
@@ -33,8 +33,7 @@ pub struct Source {
 }
 
 impl Source {
-    /// The script `text`, named `<eval>`. The source keeps its own copy of
-    /// the text.
+    /// Creates a source named `<eval>` with its own copy of `text`.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -55,21 +54,23 @@ impl Source {
         self
     }
 
-    /// Accepts Annex B's web-compatibility syntax, such as HTML comments,
-    /// when `annex_b` is true, as it is unless set.
+    /// Enables Annex B web-compatibility syntax such as HTML comments when
+    /// `annex_b` is true (the default).
     pub fn annex_b(mut self, annex_b: bool) -> Self {
         self.options.annex_b = annex_b;
         self
     }
 
-    /// Sets the budget of [`Script::compile`] and
-    /// [`Module::compile`](crate::embed::Module::compile), the bytes that
-    /// the parser and compiler count for the text and what they make of it,
-    /// 64 MiB unless set, a default engine's heap. Text longer than the
-    /// budget fails before the parser copies it, and a compile that runs
-    /// past it fails, both with [`EngineError::OutOfMemory`]. It budgets the
-    /// compiler's work, not the memory of the whole process. An engine that
-    /// runs the text budgets it by its free heap instead.
+    /// Sets the byte budget for [`Script::compile`] and
+    /// [`Module::compile`](crate::embed::Module::compile). The default is
+    /// 64 MiB, the size of a default engine's heap. The parser and compiler
+    /// count the source and their output against this budget.
+    ///
+    /// If the text alone exceeds the budget, the parser rejects it before
+    /// copying it. Both this case and a compilation that exceeds the budget
+    /// return [`EngineError::OutOfMemory`]. The budget limits the
+    /// compiler's memory use rather than the entire process's. An engine
+    /// running the text uses its remaining heap as the budget instead.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
@@ -116,13 +117,14 @@ impl From<String> for Source {
     }
 }
 
-/// A script compiled once, for any number of engines on any threads to run.
-/// Cloning it is cheap, and it can't change once made.
+/// An immutable compiled script. It's cheap to clone and can run in any
+/// number of engines on any threads.
 ///
-/// Compiling needs no engine. Each engine that runs the script loads it into
-/// its own heap, which counts toward that engine's cap, so the source is
-/// parsed and checked only once. The compiled form stays private, so there's
-/// no way to save it or to make one other than [`Script::compile`].
+/// Compilation requires no engine. Each engine loads the compiled script
+/// into its own heap and counts it against its heap cap, so the source only
+/// needs to be parsed and checked once. The compiled form is private, so
+/// you can't save a script or create one except through
+/// [`Script::compile`].
 ///
 /// ```
 /// use std::thread;
@@ -157,28 +159,29 @@ const _: () = {
 };
 
 impl Script {
-    /// Compiles a script from a [`Source`] or a `&str`. A syntax error is
-    /// the [`EngineError::Thrown`] that [`Engine::run`] would give for it,
-    /// and a panic in the parser or compiler gives [`EngineError::Internal`].
+    /// Compiles a script from a [`Source`] or `&str`. A syntax error
+    /// returns the same [`EngineError::Thrown`] as [`Engine::run`]. A panic
+    /// in the parser or compiler returns [`EngineError::Internal`].
     ///
-    /// Compiling needs no engine, so no deadline or interrupt can stop it,
-    /// and only [`Source::max_bytes`] budgets its memory. A host that
-    /// compiles untrusted source bounds the text's size and sets that budget
-    /// to what it will spend.
+    /// Compilation runs without an engine, so deadlines and interrupts
+    /// can't stop it. Only [`Source::max_bytes`] limits its memory use.
+    /// When compiling untrusted source, limit the input size and set a
+    /// compilation budget.
     ///
-    /// Without an engine, no [`EngineBuilder`](super::EngineBuilder) setting
-    /// applies either. Parsing and compiling take the default native stack
-    /// budget on the calling thread, 768 KiB, or 576 KiB on wasm with debug
-    /// assertions on. A host on a smaller stack compiles on a thread with
-    /// room for that, or runs the source through an engine built with
+    /// No [`EngineBuilder`](super::EngineBuilder) settings apply without an
+    /// engine. Parsing and compilation use the calling thread's native
+    /// stack with the default budget of 768 KiB (576 KiB on wasm with debug
+    /// assertions enabled). If your stack is smaller, compile on a thread
+    /// with enough space or run the source through an engine configured
+    /// with
     /// [`native_stack_limit`](super::EngineBuilder::native_stack_limit).
     ///
-    /// The compile's tables of names hash under a seed it draws from the
-    /// standard library's hash keys, not under an engine's
-    /// [`hash_seed`](super::EngineBuilder::hash_seed). wasm32-unknown-unknown
-    /// gives every process the same keys, so there a source can choose
-    /// names that collide and slow the compile, and a host that compiles
-    /// untrusted source runs it through an engine instead.
+    /// The compiler hashes names using a seed derived from the standard
+    /// library's hash keys rather than an engine's
+    /// [`hash_seed`](super::EngineBuilder::hash_seed). On
+    /// wasm32-unknown-unknown every process has the same keys, so source
+    /// can contain names chosen to collide and slow down compilation.
+    /// Compile untrusted source through an engine on that target.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{EngineError, Script, Source};
@@ -278,11 +281,11 @@ mod sealed {
     }
 }
 
-/// What [`Engine::run`], [`Engine::eval`] and [`Engine::eval_with`] take:
-/// source text as a `&str` or a `String`, a [`Source`], a compiled
+/// Input for [`Engine::run`], [`Engine::eval`], and [`Engine::eval_with`].
+/// This sealed trait accepts a `&str`, a `String`, a [`Source`], a compiled
 /// [`Script`], or a compiled [`Module`](crate::embed::Module). A module runs
-/// as [`Engine::eval_module_with`] runs one, and its result is the namespace
-/// object that holds its exports. The trait is sealed.
+/// as it does in [`Engine::eval_module_with`] and produces a namespace
+/// object containing its exports.
 pub trait Code: sealed::Sealed {}
 
 impl<T: sealed::Sealed> Code for T {}
@@ -298,7 +301,7 @@ impl Engine {
     /// assert_eq!(engine.eval::<f64>("area(3, 4.5)"), Ok(13.5));
     /// ```
     ///
-    /// A script that declares a top-level `let`, `const` or `class` throws
+    /// A script that declares a top-level `let`, `const`, or `class` throws
     /// a SyntaxError when it runs a second time in the same engine, as
     /// evaluating its source again would.
     pub fn run(&mut self, code: impl Code) -> Result<(), EngineError> {
@@ -380,8 +383,8 @@ impl Engine {
     }
 }
 
-/// Reads a script's result as `T`, with Sandbolt's own conversion as engine
-/// code and a host's as a host call.
+/// Reads a script's result as `T`. Built-in conversions run as engine code.
+/// Host conversions run as host calls.
 fn read_dispatch<'s, T: for<'a> FromJs<'a>>(
     scope: &mut Scope<'s>,
     value: Handle<'s>,

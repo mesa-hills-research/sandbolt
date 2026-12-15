@@ -1,7 +1,8 @@
-//! Native forms of the RegExp methods for RegExps no script can tell apart from
-//! the built-in ones. They run the matcher on the flat subject and build only
-//! what the caller sees, skipping the property reads, calls, result arrays and
-//! copies of the spec's steps, none of which such a RegExp lets a script observe.
+//! Native implementations of RegExp methods for expressions that scripts
+//! can't distinguish from the built-ins. They run the matcher on the flat
+//! subject and build only what the caller sees. Scripts can't observe the
+//! intermediate property reads, calls, result arrays, or copies specified
+//! by the algorithms, so these methods skip them.
 
 use super::*;
 use crate::string::UnitBuffer;
@@ -76,12 +77,13 @@ impl SpanBuffer {
     }
 }
 
-/// Whether `value` is a RegExp of the current realm whose spec steps no script
-/// can observe, as QuickJS-ng's `js_is_standard_regexp` asks. It has the shape
-/// every new RegExp gets (`lastIndex` its only own property, %RegExp.prototype%
-/// its prototype), nothing has written to %RegExp.prototype% or %RegExp% since
-/// the realm was built, and its `lastIndex` holds a number, so reading it calls
-/// nothing.
+/// Checks whether `value` is a RegExp from this realm for which scripts
+/// can't observe the intermediate steps, as in QuickJS-ng's
+/// `js_is_standard_regexp`. The shape must match a new RegExp with
+/// %RegExp.prototype% as its prototype and `lastIndex` as its only own
+/// property. The value of `lastIndex` must be numeric so reading it calls
+/// nothing. Neither %RegExp.prototype% nor %RegExp% may have been written
+/// to since the realm was created.
 pub(super) fn plain(ctx: &ExecCtx<'_, '_>, value: Value) -> Option<ObjId> {
     let id = value.as_object()?;
     let realm = ctx.realm();
@@ -186,9 +188,10 @@ fn find(
     Ok(spans[0])
 }
 
-/// The matches `RegExp.prototype[Symbol.replace]` and `[Symbol.match]` collect:
-/// every match with `global`, else the first, leaving `lastIndex` as their exec
-/// loop would. Each match takes `width` entries of `spans`.
+/// Collects matches for `RegExp.prototype[Symbol.replace]` and
+/// `[Symbol.match]`. With `global` set, collects all matches. Otherwise
+/// takes only the first. Each match uses `width` entries in `spans`. The
+/// final `lastIndex` is the same as after the methods' `exec` loop.
 struct Matches {
     spans: SpanBuffer,
     width: usize,
@@ -545,10 +548,10 @@ fn search(
     Ok(None)
 }
 
-/// `RegExp.prototype[Symbol.split]` for a plain RegExp `id`, with a `limit`
-/// that isn't an object. The splitter the spec constructs would run this
-/// RegExp's pattern with the sticky flag at each position in turn, so a search
-/// for the next match finds the same splits.
+/// Implements `RegExp.prototype[Symbol.split]` for a plain RegExp `id` and
+/// a non-object `limit`. The specified splitter would try the pattern with
+/// the sticky flag at each position in turn, so searching for the next
+/// match gives the same splits.
 pub(super) fn split<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     id: ObjId,
@@ -662,7 +665,8 @@ pub(super) fn search_index<'s>(
     })
 }
 
-/// `RegExp.prototype.test` for a plain RegExp `id`: its exec without the result.
+/// Implements `RegExp.prototype.test` for a plain RegExp `id` by running
+/// `exec` without constructing its result array.
 pub(super) fn test<'s>(ctx: &mut ExecCtx<'_, 's>, id: ObjId, s: Handle<'s>) -> JsResult<bool> {
     let program = program(ctx, id);
     let (input, len) = flat(ctx, s)?;

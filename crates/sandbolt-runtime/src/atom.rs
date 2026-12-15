@@ -491,10 +491,11 @@ impl AtomTable {
         }
     }
 
-    /// Whether `key` is a canonical numeric string, and if so the integer
-    /// index it names. Typed arrays answer these keys themselves. The outer
-    /// `None` is any other key. The inner `None` is a numeric key that names
-    /// no integer index, such as `"-0"`, `"NaN"` or `"1.5"`.
+    /// Checks for a canonical numeric string and returns the corresponding
+    /// integer index if one exists. Typed arrays handle these keys
+    /// directly. The outer `None` means the key isn't a canonical numeric
+    /// string. The inner `None` means it's numeric but doesn't name an
+    /// integer index. Examples include `"-0"`, `"NaN"`, and `"1.5"`.
     pub fn canonical_numeric(
         &self,
         strings: &Arena<JsString>,
@@ -505,7 +506,7 @@ impl AtomTable {
             KeyKind::Symbol(_) => return None,
             KeyKind::String(atom) => atom,
         };
-        // Every canonical numeric string starts with a digit, `-`, `I` or `N`,
+        // Every canonical numeric string starts with a digit, `-`, `I`, or `N`,
         // so the first unit settles most names.
         let numeric_start = |unit: u16| matches!(unit, 0x2d | 0x30..=0x39 | 0x49 | 0x4e);
         let mut buffer = [0; 32];

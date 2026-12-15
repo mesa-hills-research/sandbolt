@@ -9,7 +9,7 @@ pub struct ScopedName {
     pub scope: u32,
 }
 
-/// The compiler lowers names to frame, closure or global operations before
+/// The compiler lowers names to frame, closure, or global operations before
 /// replacing label IDs with relative bytes and selecting short forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrOp {

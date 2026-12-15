@@ -1,23 +1,25 @@
 #!/bin/sh
-# Turns the suites the repository runs into plain JavaScript files: Test262
-# at the revision crates/sandbolt-test262/test262.conf pins, and V8's
-# mjsunit, Mozilla and WebKit suites at the revision
-# crates/sandbolt/tests/v8_conformance/v8-revision.txt pins.
+# Exports conformance tests as plain JavaScript. Test262 uses the revision
+# pinned in crates/sandbolt-test262/test262.conf. V8's mjsunit, Mozilla, and
+# WebKit suites use the revision pinned in
+# crates/sandbolt/tests/v8_conformance/v8-revision.txt.
 #
 #   suites.sh OUT
 #
-# OUT/test262, OUT/mjsunit, OUT/mozilla and OUT/webkit get one file per test
-# with the suite's harness around it, as the conformance runners load it,
-# so each runs on its own, for coverage.sh. Test262's module tests are left
-# out, and so are the Mozilla and WebKit files the V8 runner skips. OUT/js_text
-# gets each test's own text after a short stand-in for the Test262 and
-# mjsunit harnesses, small enough for libFuzzer to mutate, as seeds for the
-# js_text target.
+# OUT/test262, OUT/mjsunit, OUT/mozilla, and OUT/webkit contain one file per
+# test. Each includes the same harness as the conformance runner so
+# coverage.sh can run it on its own. The script skips Test262 module tests
+# and the Mozilla and WebKit files skipped by the V8 runner.
 #
-# TEST262 and V8 name existing checkouts. Otherwise the repository's fetch
-# scripts put them in ~/.cache/sandbolt (or $XDG_CACHE_HOME/sandbolt). Either
-# way the checkouts must be at their pins with no changed or untracked
-# files. OUT must be new, empty or an earlier OUT, and is refilled.
+# OUT/js_text contains seeds for the js_text target. Each test's text
+# follows a short substitute for the Test262 and mjsunit harnesses so the
+# seed stays small enough for libFuzzer to mutate.
+#
+# Set TEST262 and V8 to use existing checkouts. Otherwise the repository's
+# fetch scripts use ~/.cache/sandbolt (or $XDG_CACHE_HOME/sandbolt). Both
+# checkouts must be at the pinned revisions with no changed or untracked
+# files. OUT must be new, empty, or from an earlier run. The script empties
+# it before writing.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -32,8 +34,9 @@ test262=$(realpath -m -- "${TEST262:-$cache/test262}")
 v8=$(realpath -m -- "${V8:-$cache/v8}")
 marker=.sandbolt-suites
 
-# OUT is emptied and refilled, so it must be a folder this script made, or
-# a new or empty one, and must not hold or sit inside a checkout.
+# OUT must neither contain nor sit inside the Test262 checkout, the V8
+# checkout, or the repository. Use a new directory, an empty one, or a
+# previous output directory because the script replaces its contents.
 for other in "$test262" "$v8" "$repo"; do
     case "$out/" in "$other/"*) echo "suites.sh: $out is inside $other" >&2; exit 1 ;; esac
     case "$other/" in "$out/"*) echo "suites.sh: $out holds $other" >&2; exit 1 ;; esac
@@ -45,7 +48,7 @@ fi
 
 "$repo/crates/sandbolt-test262/fetch-test262.sh" "$test262" >&2
 "$repo/crates/sandbolt/tests/v8_conformance/fetch-v8.sh" "$v8" >&2
-# The files must be the pinned revisions' own, with no edits or extra files.
+# Require the pinned revisions with no edits or extra files.
 require_clean() {
     dir=$1
     shift
@@ -60,7 +63,7 @@ require_clean() {
 }
 require_clean "$test262" test harness
 require_clean "$v8" test/mjsunit test/mozilla test/webkit
-# V8 ignores test/mozilla/data, which is a checkout of its own.
+# V8 ignores test/mozilla/data because it has its own checkout.
 require_clean "$v8/test/mozilla/data" .
 
 shim="$here/seeds/harness-shim.js"
@@ -69,8 +72,8 @@ touch -- "$out/$marker"
 rm -rf -- "$out/test262" "$out/mjsunit" "$out/mozilla" "$out/webkit" "$out/js_text"
 mkdir -p -- "$out/test262" "$out/mjsunit" "$out/mozilla" "$out/webkit" "$out/js_text"
 
-# Test262: the includes and flags of each test's front matter decide its
-# harness.
+# Test262 uses the includes and flags in each test's front matter to select
+# the harness.
 (cd "$test262" && find test -name '*.js' ! -name '*_FIXTURE.js' | LC_ALL=C sort) |
 while IFS= read -r file; do
     meta=$(awk '
@@ -112,7 +115,7 @@ while IFS= read -r file; do
     { cat "$shim"; cat "$test262/$file"; } > "$out/js_text/test262_$name"
 done
 
-# mjsunit: mjsunit.js and the files a test's `// Files:` line names go first.
+# For mjsunit, prepend mjsunit.js and the files listed in `// Files:`.
 (cd "$v8" && find test/mjsunit -name '*.js' ! -name mjsunit.js ! -name mjsunit_numfuzz.js |
     LC_ALL=C sort) |
 while IFS= read -r file; do
@@ -129,9 +132,9 @@ while IFS= read -r file; do
     { cat "$shim"; cat "$v8/$file"; } > "$out/js_text/mjsunit_$name"
 done
 
-# Mozilla: the V8 runner's suites under data/, without the harness files.
-# mozilla-shell-emulation.js and the shell.js of each folder down to the
-# test's own go first.
+# Use the V8 runner's Mozilla suites under data/ and skip harness files.
+# Prepend mozilla-shell-emulation.js and the shell.js file from each
+# directory down to the one containing the test.
 (cd "$v8" && find test/mozilla/data -name '*.js' \
     ! -name browser.js ! -name shell.js ! -name jsref.js ! -name template.js | LC_ALL=C sort) |
 while IFS= read -r file; do
@@ -156,7 +159,7 @@ while IFS= read -r file; do
     { cat "$shim"; cat "$v8/$file"; } > "$out/js_text/mozilla_$name"
 done
 
-# WebKit: every test outside resources/, between standalone-pre.js and
+# Wrap each WebKit test outside resources/ between standalone-pre.js and
 # standalone-post.js.
 (cd "$v8" && find test/webkit -name '*.js' | LC_ALL=C sort) |
 while IFS= read -r file; do

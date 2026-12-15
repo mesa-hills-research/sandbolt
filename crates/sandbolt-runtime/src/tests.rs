@@ -710,9 +710,9 @@ fn ropes_stop_at_the_string_length_limit() {
     })
     .unwrap();
     runtime.with_scope(runtime.default_realm(), |ctx| {
-        // Ropes of up to 32 flat pieces of 2^25 units, one of them a slice
-        // a unit short, hold the most units a string holds without a
-        // buffer that long.
+        // Reach the maximum string length without allocating a buffer that
+        // long. Build a rope of up to 32 flat pieces of 2^25 units and
+        // slice one piece a unit short.
         let x = ctx.new_string("x").unwrap();
         let piece = ctx.new_latin1(&vec![b'x'; 1 << 25]).unwrap();
         let mut longest = ctx.string_slice(piece, 1, 1 << 25).unwrap();
@@ -871,8 +871,9 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
         .unwrap();
     let lines: Vec<_> = results.lines().collect();
     assert_eq!(lines.len(), 12, "{results}");
-    // Appending short pieces flattens the whole string every 33 joins, with
-    // the copy before it still held, so memory runs out before the limit.
+    // Appending short pieces flattens the string every 33 joins. The
+    // previous copy is still live, so memory runs out before the length
+    // limit.
     let runs_out = [
         "append",
         "prepend",
@@ -898,11 +899,11 @@ fn rope_lengths_are_bounded_by_the_heap_cap() {
     assert_eq!(engine.out_of_memory_count(), runs_out.len() as u64);
 }
 
-/// Repeating, padding and joining throw the RangeError for a string longer
-/// than the heap cap could hold flat, at a byte a unit, or two when a unit
-/// is above 0xFF, wherever in the string it is, before they copy their
-/// inputs. A Latin-1 string past half the cap still fits, also while they
-/// poll for a stop.
+/// Repeating, padding, and joining throw a RangeError before copying their
+/// inputs if the result would exceed the heap cap as a flat string. Each
+/// code unit costs one byte unless any unit exceeds 0xFF. In that case
+/// every unit costs two bytes. A Latin-1 string can still fit past half the
+/// cap even when polling for a stop.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn string_builders_throw_a_range_error_past_the_cap() {

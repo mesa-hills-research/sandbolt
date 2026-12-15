@@ -27,7 +27,7 @@ pub enum ConsoleLevel {
 }
 
 impl ConsoleLevel {
-    /// The method's name, such as `"warn"`.
+    /// Returns the method name, for example `"warn"`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Log => "log",

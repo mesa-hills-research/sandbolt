@@ -16,16 +16,20 @@ use sandbolt::{Clock, Engine, EngineError};
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
-    /// The host's wall time in milliseconds since the epoch, as `Date.now()`.
+    /// Returns wall time from the host in milliseconds since the epoch as
+    /// in `Date.now()`.
     safe fn wall_ms() -> f64;
-    /// The host's monotonic time in milliseconds, as `performance.now()`.
+    /// Returns monotonic time from the host in milliseconds as in
+    /// `performance.now()`.
     safe fn monotonic_ms() -> f64;
 }
 
-/// The host's clock, read through the imports. `SystemTime` can't hold a
-/// time before the epoch on this target, so an earlier wall time, or one
-/// that isn't a number, reads as the epoch. A monotonic reading that isn't
-/// a positive number reads as zero.
+/// The host's clock. Both wall time and monotonic time come from wasm
+/// imports.
+///
+/// `SystemTime` can't represent times before the epoch on this target, so
+/// earlier or non-numeric wall times are treated as the epoch. A monotonic
+/// reading is treated as zero unless it's a positive number.
 struct HostClock;
 
 impl Clock for HostClock {
@@ -87,8 +91,8 @@ fn with_engine(call: impl FnOnce(&mut Engine, &[u8]) -> Result<String, EngineErr
     finish(result)
 }
 
-/// Makes room for `len` bytes of input and gives their address, where the
-/// host writes UTF-8 source before calling [`eval`].
+/// Reserves `len` bytes of input space and returns the address. The host
+/// writes UTF-8 source there before calling [`eval`].
 #[unsafe(no_mangle)]
 pub extern "C" fn input(len: u32) -> u32 {
     let mut state = state();
@@ -97,33 +101,33 @@ pub extern "C" fn input(len: u32) -> u32 {
     state.input.as_mut_ptr() as u32
 }
 
-/// The address of the last output, UTF-8.
+/// Returns the address of the last UTF-8 output.
 #[unsafe(no_mangle)]
 pub extern "C" fn output_ptr() -> u32 {
     state().output.as_ptr() as u32
 }
 
-/// The length in bytes of the last output.
+/// Returns the length of the last output in bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn output_len() -> u32 {
     state().output.len() as u32
 }
 
-/// Whether this build has Intl.
+/// Reports whether this build includes Intl.
 #[unsafe(no_mangle)]
 pub extern "C" fn has_intl() -> u32 {
     u32::from(cfg!(feature = "intl"))
 }
 
-/// Whether this build is optimized, which its stack use per level of
-/// nesting depends on.
+/// Reports whether the build is optimized based on the debug assertion
+/// setting. Optimization affects stack usage per level of nesting.
 #[unsafe(no_mangle)]
 pub extern "C" fn optimized() -> u32 {
     u32::from(!cfg!(debug_assertions))
 }
 
-/// Starts a new engine whose `Math.random` draws from `seed`, with the
-/// host's clock unless `with_clock` is 0. The output is the error, if any.
+/// Starts an engine with `Math.random` seeded by `seed`. Uses the host's
+/// clock unless `with_clock` is 0. The output contains any error.
 #[unsafe(no_mangle)]
 pub extern "C" fn start(seed: u64, with_clock: u32) -> u32 {
     state().engine = None;
@@ -139,14 +143,18 @@ pub extern "C" fn start(seed: u64, with_clock: u32) -> u32 {
     finish(result)
 }
 
-/// The calls a source that [`start_hashed`] gave the engine has had.
+/// The number of calls to the generator supplied by [`start_hashed`].
 static DRAWS: AtomicU32 = AtomicU32::new(0);
 
-/// Starts a new engine with the host's clock and a hash seed the way `how`
-/// says: 0 sets neither a hash seed nor a `Math.random` source, 1 sets the
-/// hash seed `seed` as well as a source, and 2 sets only a source, which
-/// gives `seed` and then counts up from it. The output is how many times the
-/// source was called as the engine started.
+/// Starts an engine with the host's clock. The output is the number of
+/// calls to the `Math.random` generator during startup. When supplied, the
+/// generator starts at `seed` and counts up.
+///
+/// `how` selects the configuration:
+///
+/// - 0 supplies neither a hash seed nor a generator.
+/// - 1 supplies `seed` as the hash seed and also supplies the generator.
+/// - 2 supplies only the generator.
 #[unsafe(no_mangle)]
 pub extern "C" fn start_hashed(how: u32, seed: u64) -> u32 {
     state().engine = None;
@@ -167,14 +175,14 @@ pub extern "C" fn start_hashed(how: u32, seed: u64) -> u32 {
     finish(result)
 }
 
-/// The engine's hash seed, or 0 without an engine.
+/// Returns the engine's hash seed or 0 if there is no engine.
 #[unsafe(no_mangle)]
 pub extern "C" fn hash_seed() -> u64 {
     state().engine.as_ref().map_or(0, Engine::hash_seed)
 }
 
-/// Lets `Atomics.wait` block, which this target never allows, and gives
-/// whether it may.
+/// Requests a change to the `Atomics.wait` blocking setting and reports
+/// whether blocking is allowed. This target never allows it.
 #[unsafe(no_mangle)]
 pub extern "C" fn set_can_block(on: u32) -> u32 {
     let mut state = state();
@@ -203,8 +211,8 @@ pub extern "C" fn eval() -> u32 {
     })
 }
 
-/// Runs pending jobs, delivering `Atomics.waitAsync` results whose time
-/// has come.
+/// Runs pending jobs and delivers any `Atomics.waitAsync` results that are
+/// due.
 #[unsafe(no_mangle)]
 pub extern "C" fn run_jobs() -> u32 {
     with_engine(|engine, _| engine.run_jobs().map(|()| String::new()))

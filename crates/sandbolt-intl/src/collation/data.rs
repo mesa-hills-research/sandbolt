@@ -3,7 +3,7 @@ use super::{COMMON, Element, HAN_REF, HAN_START, Point, STEP, tables};
 // Give all collation readers the same allocation across codegen units.
 static BLOB: &[u8] = include_bytes!("../../data/collation.bin");
 // Offsets in the header are lengths of the consecutive pools. All weights,
-// indexes and context code points use little-endian fields of fixed width.
+// indexes, and context code points use little-endian fields of fixed width.
 const INDEX: usize = 32;
 const ROW_WIDTH: usize = 25;
 const CE_WIDTH: usize = 5;

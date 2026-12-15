@@ -54,12 +54,13 @@ pub trait RegExpHost {
     fn release(&mut self, bytes: usize);
     fn check_stack(&mut self, depth_bytes: usize) -> bool;
 
-    /// The seed a compile hashes its tables of group names and class
-    /// strings under, asked for once a compile. A pattern that can't learn
-    /// it can't choose names or strings that all collide. The default draws
-    /// one from the standard library's hash keys, which on
-    /// wasm32-unknown-unknown are the same in every process, so a host there
-    /// gives a seed of its own.
+    /// Returns the seed for hashing group names and class strings. The
+    /// compiler requests it once per compilation. A pattern that doesn't
+    /// know the seed can't choose names or strings that all collide.
+    ///
+    /// The default implementation derives a seed from the standard
+    /// library's hash keys. On wasm32-unknown-unknown every process gets
+    /// the same keys, so the host should supply its own seed.
     fn hash_seed(&mut self) -> u64 {
         hash::random_seed()
     }
@@ -102,8 +103,8 @@ impl<'a> RegExpInput<'a> {
     }
 }
 
-/// A compiled RegExp: its bytecode, in libregexp's format, and the program
-/// lowered from it that exec runs.
+/// A compiled RegExp. It contains bytecode in libregexp's format and the
+/// executable program lowered from that bytecode for `exec`.
 #[derive(Debug, Clone)]
 pub struct CompiledRegExp {
     bytecode: Vec<u8>,
@@ -205,15 +206,18 @@ pub fn compile(
     compiler::compile(pattern, flags, host)
 }
 
-/// Check a pattern for the errors ECMAScript reports early, as a parser does
-/// for a RegExp literal.
+/// Checks a pattern for ECMAScript early errors as a parser does for a
+/// RegExp literal.
 ///
-/// It parses the pattern as [`compile`] does but builds no code and no
-/// character sets, so a property escape or a class set operation costs it
-/// no more than its text. [`compile`] can still refuse a pattern that
-/// passes, for a limit of this engine's, such as counted repeats nested past
-/// 255, a class of 65,535 ranges or more, or code too large. Its encoding
-/// and flags are those [`compile`] takes.
+/// Parses the pattern as [`compile`] does without generating code or
+/// building character sets, so a property escape or a class set operation
+/// costs no more than its text. Supply the encoding and flags expected by
+/// [`compile`].
+///
+/// A pattern that passes can still exceed this engine's limits during
+/// [`compile`]. For example, compilation fails if counted repeats nest more
+/// than 255 levels deep, a character class contains 65,535 or more ranges,
+/// or the generated code exceeds the size limit.
 pub fn check(
     pattern: &[u8],
     flags: RegExpFlags,
@@ -222,10 +226,11 @@ pub fn check(
     compiler::check(pattern, flags, host)
 }
 
-/// Execute a compiled RegExp starting at a code-unit index.
+/// Executes a compiled RegExp starting at a code-unit index.
 ///
-/// The caller manages `lastIndex`, including advancing after an empty match
-/// when iterating. With `y`, only the given starting position is tried.
+/// The caller manages `lastIndex` and must advance it after an empty match
+/// when iterating. With `y`, the engine tries only the given starting
+/// position.
 pub fn exec(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
@@ -235,7 +240,8 @@ pub fn exec(
     vm::exec(re, input, start_index, host)
 }
 
-/// Execute a compiled RegExp and return capture spans inline when possible.
+/// Executes a compiled RegExp and returns capture spans inline when
+/// possible.
 pub fn exec_spans(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
@@ -245,7 +251,7 @@ pub fn exec_spans(
     vm::exec_spans(re, input, start_index, usize::MAX, host)
 }
 
-/// Execute a compiled RegExp and return only capture 0 `(start, end)`.
+/// Executes a compiled RegExp and returns only capture 0 as `(start, end)`.
 pub fn exec_single(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
@@ -255,9 +261,10 @@ pub fn exec_single(
     vm::exec_single(re, input, start_index, usize::MAX, host)
 }
 
-/// Like [`exec_spans`], trying start positions up to `last_start` only, as a
-/// caller that retries a sticky RegExp at each position up to there would.
-/// Without `g`, `y` or a start-position loop it tries `start_index` only.
+/// Runs [`exec_spans`] with `last_start` as the final possible starting
+/// position. This works like retrying a sticky RegExp at each position
+/// through `last_start`. Without `g`, `y`, or a loop over starting
+/// positions, the engine tries only `start_index`.
 pub fn exec_spans_within(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
@@ -268,7 +275,8 @@ pub fn exec_spans_within(
     vm::exec_spans(re, input, start_index, last_start, host)
 }
 
-/// Like [`exec_single`], trying start positions up to `last_start` only.
+/// Runs [`exec_single`] with `last_start` as the final possible starting
+/// position.
 pub fn exec_single_within(
     re: &CompiledRegExp,
     input: RegExpInput<'_>,
@@ -292,7 +300,7 @@ pub fn visit_spans_within<R>(
     vm::visit_spans(re, input, start_index, last_start, host, visit)
 }
 
-/// Validate the header, instructions, branch targets and group-name records.
+/// Validate the header, instructions, branch targets, and group-name records.
 pub fn check_bytecode(bytecode: &[u8]) -> Result<(), RegExpError> {
     bytecode::validate(bytecode, &mut alloc::Budget::new(&mut UnlimitedRegExpHost)).map(|_| ())
 }

@@ -5,7 +5,7 @@ use sandbolt_unicode::{UnicodeNormalization, canonical_combining_class, normaliz
 use super::data::{Compatibility, Dictionary, Word};
 use super::{Boundary, Text, WordPoint, class, word};
 
-/// One code point in a dictionary run, with its source UTF-16 offset.
+/// A code point in a dictionary run and its UTF-16 offset in the source.
 #[derive(Clone, Copy, Debug)]
 pub struct DictionaryPoint {
     cp: u32,

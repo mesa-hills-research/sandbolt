@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds the fuzz targets with libFuzzer's coverage instrumentation, on
-# stable Rust and without a sanitizer. The targets land in
-# target/<host triple>/fuzz/. Extra arguments go to cargo, such as
-# `--bin js_ast`. The build uses the committed lock file as it is.
+# Builds the fuzz targets on stable Rust with libFuzzer coverage
+# instrumentation and no sanitizer. The build uses the committed lock file
+# unchanged and writes binaries to target/<host triple>/fuzz/. Extra
+# arguments such as `--bin js_ast` go to cargo.
 #
-# With --gc-stress first, the engine collects garbage at every allocation
-# point and reports a value used after a collection freed it. That build
-# lands in target/<host triple>/fuzz-gc/ instead.
+# Pass --gc-stress first to collect garbage at every allocation point and
+# report any use of a value freed by collection. These binaries go in
+# target/<host triple>/fuzz-gc/ instead.
 #
 # Set CARGO to run cargo through a wrapper. The host triple is passed
 # explicitly so the flags reach only the targets, not build scripts or

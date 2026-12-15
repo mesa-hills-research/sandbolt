@@ -1,10 +1,10 @@
-//! Modules the host evaluates by name, from source or compiled.
+//! The host evaluates named modules from source or compiled code.
 
 use super::*;
 use crate::embed::Module;
 
-/// A module the host started: the promise its top-level await settles,
-/// while it runs, and its namespace.
+/// A module started by the host. The pair holds the promise settled by
+/// top-level await while the module is running and the module's namespace.
 type Started = (Option<Persistent>, Persistent);
 
 /// A module the host evaluates.
@@ -25,8 +25,8 @@ impl ModuleCode<'_> {
 }
 
 impl Runtime {
-    /// Refuses to run a module under a name the engine holds, which would
-    /// otherwise hand back the module it holds and run nothing.
+    /// Rejects a name already in use. Otherwise the engine would return the
+    /// existing module without running the new one.
     pub(super) fn refuse_held_module(&mut self, name: &str) -> Result<(), EvalFailure> {
         let realm = self.default_realm();
         let held = self.with_scope(realm, |ctx| exec::modules::holds(ctx, name));
@@ -44,10 +44,10 @@ impl Runtime {
 }
 
 impl JsEngine {
-    /// Runs a module in one host call. A held name fails first, so it fails
-    /// the same way whatever the source holds. Source compiles next, and
-    /// then the module runs, and the call ends at one checkpoint however
-    /// far it got.
+    /// Runs a module in one host call. The engine checks for a duplicate
+    /// name first so that the error is the same regardless of the source.
+    /// It then compiles any source and runs the module. The call ends at a
+    /// single checkpoint regardless of how far it got.
     pub(crate) fn start_module(&mut self, code: ModuleCode<'_>) -> Result<Started, EngineError> {
         self.runtime
             .enter(|runtime| {

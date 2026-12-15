@@ -1,4 +1,4 @@
-//! Sandbolt bytecode, compiled images and verification.
+//! Sandbolt bytecode, compiled images, and verification.
 
 #![deny(unsafe_code)]
 

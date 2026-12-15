@@ -1,16 +1,19 @@
-//! A `new` site's template: the finished object a recognized constructor
-//! would build, and the guards under which the site may build it without
-//! entering the constructor's frame, or the frames of a `Class.create`
-//! wrapper and the initializer it forwards to.
+//! Each `new` site can use a template that describes the finished object
+//! and when it's safe to build it without entering the constructor's frame.
+//! For a `Class.create` wrapper this skips both the wrapper's frame and the
+//! frame of the initializer it calls.
 //!
-//! A fill proves each read the construction makes quiet and each store an
-//! add of an own data property, from the live heap. Each object those proofs
-//! read is kept as a witness with its immutable shape, which fixes its
-//! descriptors and its prototype, and each data value the construction reads
-//! (`initialize`, `apply`, a nested callee's path) with its slot. A hit
-//! compares the witnesses' shapes and those values, the constructor's own
-//! `prototype` slot, and the stack checks the skipped frames would make, so
-//! it walks no chain and searches no descriptor.
+//! When filling the template, the engine checks the live heap to prove that
+//! no read can call user code and each store adds an own data property. It
+//! records each object it checks as a witness. The witness's immutable
+//! shape fixes its descriptors and prototype. The engine also records the
+//! slot and value of each data property read (`initialize`, `apply`, or a
+//! property on the path to a nested callee).
+//!
+//! On a hit, the engine compares the witnesses' shapes, the recorded
+//! values, and the constructor's own `prototype` slot. It repeats the stack
+//! checks the skipped frames would have made. This avoids walking the
+//! prototype chain or searching for descriptors.
 
 use std::cell::Cell;
 
@@ -49,7 +52,8 @@ struct Core {
     body: BcId,
     witnesses: [(ObjId, ShapeId); MAX_WITNESSES],
     witness_count: u8,
-    /// Data values a forwarded construction reads: its holder, slot and value.
+    /// The holder, slot, and value for each read in a forwarded
+    /// construction.
     reads: [(ObjId, u32, Value); 2],
     read_count: u8,
     /// Values the constructor's frame (the wrapper's, if forwarded) checks
@@ -70,9 +74,9 @@ impl Core {
     }
 }
 
-/// A nested `new A.B.C(args)` in the body: the reads that select its callee,
-/// each with its holder's shape, the slot and the value, and the callee's own
-/// template.
+/// A nested `new A.B.C(args)` in the constructor body. Stores the callee's
+/// template and the reads used to find it. Each read records the holder's
+/// shape, the slot, and the value.
 #[derive(Debug)]
 struct Nested {
     lexical_epoch: usize,
@@ -178,10 +182,10 @@ impl Budget {
         usage <= self.stack_bytes && self.reentry_depth <= crate::vm::MAX_REENTRY_DEPTH
     }
 
-    /// Whether a construction whose callee is at `base`, with `extra` frames
-    /// above the current ones, would pass every stack check of its original
-    /// without growing the stack or the frames. For a forwarded one that
-    /// means the forwarding, not the generic apply, is the original.
+    /// Checks whether construction with the callee at `base` and `extra`
+    /// additional frames would pass the original stack checks without
+    /// growing the stack or frame storage. For a forwarded call the
+    /// original checks are those of forwarding rather than generic `apply`.
     fn room(&self, core: &Core, base: usize, argc: usize, extra: usize) -> bool {
         let top = base + 2 + argc;
         let outer = core.outer as usize;
@@ -225,7 +229,8 @@ pub(crate) struct Parts<'h> {
 /// What a site's template did for a construction.
 pub(crate) enum Outcome {
     Built(ObjId),
-    /// The proof doesn't hold for this constructor or this heap: refill.
+    /// The constructor or heap no longer satisfies the proof. Refill the
+    /// template.
     Stale,
     /// The proof holds, but this construction can't skip its frames now.
     Decline,
@@ -233,12 +238,12 @@ pub(crate) enum Outcome {
     Cold,
 }
 
-/// The finished objects a hit builds: the nested one first, if any.
+/// The objects to build on a hit. Build any nested object first.
 struct Plan {
     finish: ShapeId,
     values: [Value; MAX_FIELDS],
     len: usize,
-    /// The nested object's field, shape and values.
+    /// The nested object's field, shape, and values.
     nested: Option<(usize, ShapeId, [Value; MAX_FIELDS], usize)>,
     ticks: u32,
 }
@@ -379,8 +384,9 @@ fn plan(
         ticks += inner.core.ticks();
         forwarded |= inner.core.forwarded.is_some();
     }
-    // A forwarded construction under active interrupts takes the generic
-    // apply, which polls; elsewhere the ticks must not reach a poll.
+    // With interrupts active, forwarded construction uses generic `apply`
+    // because it polls. Otherwise the accumulated ticks must stay below the
+    // polling threshold.
     let ticks_ok = !interrupts.active() || (!forwarded && interrupts.can_tick(ticks));
     if parts.building_shapes
         || parts.ledger.failpoint_armed()
@@ -457,9 +463,9 @@ pub(crate) fn construct(
     }
 }
 
-/// `construct` for an allocation that may collect first: it returns an
-/// allocation error so the caller can collect and retry, and `None` if the
-/// template no longer applies.
+/// Runs `construct` when allocation may require collection first. Returns
+/// an allocation error so the caller can collect and retry, or `None` if
+/// the template no longer applies.
 pub(crate) fn construct_cold(
     mut parts: Parts<'_>,
     site: &Site,
@@ -516,9 +522,9 @@ pub(crate) fn refill(
     }
     #[cfg(test)]
     super::bump(&super::FILLS);
-    // The old template's final shapes can stand in for transitions the
-    // collector pruned, which template-built objects never recreate. A
-    // failed fill keeps the old template for this, though it no longer hits.
+    // A failed fill keeps the old template even though it no longer hits.
+    // Its final shapes can replace transitions pruned by the collector
+    // because objects built from templates never recreate them.
     let hints = site
         .with(|t| {
             [
@@ -655,11 +661,13 @@ impl Witnesses {
     }
 }
 
-/// The first data property for `key` from `start`, within `objects` objects
-/// with immutable shapes, each kept as a witness. These are the objects the
-/// forwarding admits (`forward_args::data_property`): ordinary objects and
-/// functions, and the array prototype for a symbol key, which its elements
-/// can't shadow. Returns the holder, the slot and the value.
+/// Finds the first data property for `key` from `start` and returns its
+/// holder, slot, and value. Checks up to `objects` objects with immutable
+/// shapes and keeps each as a witness.
+///
+/// As in `forward_args::data_property`, forwarding allows ordinary objects
+/// and functions. A symbol key also allows the array prototype because
+/// array elements can't shadow a symbol.
 fn data_property(
     heap: &Heap,
     witnesses: &mut Witnesses,
@@ -695,9 +703,9 @@ fn data_property(
     None
 }
 
-/// Proves an add of `key` to a blank object with prototype `proto`: the
-/// first descriptor on the chain is writable data or the chain ends. Each
-/// object visited is kept as a witness.
+/// Proves that setting `key` on a blank object with prototype `proto` adds
+/// a property. The first matching descriptor must be writable data or the
+/// chain must end. Keeps each visited object as a witness.
 fn may_add(heap: &Heap, witnesses: &mut Witnesses, proto: ObjId, key: PropKey) -> Option<()> {
     heap.array_index(key).is_none().then_some(())?;
     let mut current = Some(proto);
@@ -768,7 +776,8 @@ fn layout_of(
     })
 }
 
-/// Proves one constructor's part: everything but a nested callee's path.
+/// Proves all conditions for one constructor except the path to any nested
+/// callee.
 fn prove_core(
     heap: &Heap,
     callee: Value,
@@ -818,8 +827,9 @@ fn prove_core(
                 return Err(true);
             }
             let realm_data = heap.realms.get(realm).ok_or(true)?;
-            // The iterator read when the wrapper makes its arguments: own
-            // data on the array prototype, whatever its value.
+            // When the wrapper builds its arguments, the iterator must be
+            // an own data property of the array prototype. Its value
+            // doesn't matter.
             let iterator = {
                 let id = heap
                     .symbol_registry
@@ -832,8 +842,8 @@ fn prove_core(
             if holder != realm_data.array_proto {
                 return Err(true);
             }
-            // this.initialize, from the receiver, which has no properties
-            // yet, through two more objects.
+            // The receiver has no properties yet. Look up `this.initialize`
+            // through the next two objects.
             let key = crate::vm::exec::compiled_key(heap, function, forward.target());
             let (holder, slot, init) =
                 data_property(heap, &mut witnesses, proto, key, 2).ok_or(true)?;
@@ -847,8 +857,9 @@ fn prove_core(
             if init_data.realm != realm || init_data.is_class_constructor {
                 return Err(true);
             }
-            // The initializer's apply: the realm's own, from Function.prototype.
-            // The initializer is a witness, so a new own apply misses.
+            // The initializer must inherit the realm's `apply` from
+            // `Function.prototype`. Adding an own `apply` causes a miss
+            // because the initializer is a witness.
             let apply_key = PropKey::atom(Atom(BuiltinAtom::Apply as u32));
             let (holder, slot, apply) =
                 data_property(heap, &mut witnesses, init_id, apply_key, 2).ok_or(true)?;

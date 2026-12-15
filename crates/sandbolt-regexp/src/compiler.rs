@@ -34,7 +34,8 @@ pub(crate) struct Compiler<'p, 'h> {
     flags: RegExpFlags,
     mods: u16,
     group_depth: usize,
-    /// Whether this only checks the pattern, with no code and no sets.
+    /// Whether to check the pattern without generating code or building
+    /// sets.
     pub(crate) check: bool,
 }
 
@@ -111,11 +112,12 @@ impl<'p, 'h> Compiler<'p, 'h> {
     }
 }
 
-/// Checks a pattern for the errors the specification reports early. It
-/// builds no code and no character sets, so it passes a pattern that
-/// compiling refuses for a limit of this engine's, such as counted repeats
-/// nested past 255, a class of 65,535 ranges or more, or code past the size
-/// limit.
+/// Checks a pattern for the early errors defined by the specification. The
+/// check doesn't generate code or build character sets, so a pattern can
+/// pass and still exceed this engine's limits during compilation. For
+/// example, compilation fails if counted repeats nest more than 255 levels
+/// deep, a character class contains 65,535 or more ranges, or the generated
+/// code exceeds the size limit.
 pub(crate) fn check(pattern: &[u8], flags: RegExpFlags, host: &mut dyn RegExpHost) -> Result<()> {
     let mut c = Compiler::new(pattern, flags, host, true);
     c.parse_all()?;
@@ -186,15 +188,15 @@ struct NamedGroup {
     position: usize,
 }
 
-/// The named groups so far, found by name in constant time. Open addressing
-/// over the distinct names holds the latest group with each name and its
-/// name's hash, a capture of 0 marking a free slot, and each group links to
-/// the one before it with its name.
+/// A constant-time index of named groups seen so far. The open-addressed
+/// table stores the latest group and the name's hash for each distinct
+/// name. Capture 0 marks a free slot. Each group links to the previous
+/// group with the same name.
 struct NameIndex {
     slots: Vec<(u32, u16)>,
     distinct: usize,
-    /// By capture number, with the capture of the previous group of the
-    /// same name, 0 for none.
+    /// Groups indexed by capture number. Each entry includes the previous
+    /// capture number for the same name or 0 if there is none.
     groups: Vec<(NamedGroup, u16)>,
     seed: u64,
 }
@@ -209,10 +211,9 @@ impl NameIndex {
         }
     }
 
-    /// The hash of `name` under the compile's seed. It mixes the name eight
-    /// bytes at a time, with the length in the top byte of the last word,
-    /// which the name's last bytes never reach, so a name of seven bytes or
-    /// fewer takes one mix.
+    /// Hashes `name` with the compilation seed in eight-byte blocks. The
+    /// last word has at most seven bytes of the name, so the high byte can
+    /// hold the length. A name of seven bytes or fewer needs only one mix.
     fn hash(&self, name: &[u8]) -> u32 {
         let mut state = self.seed;
         let (words, tail) = name.as_chunks::<8>();
@@ -231,8 +232,8 @@ impl NameIndex {
         name_at(names, self.groups[usize::from(capture)].0.name as usize)
     }
 
-    /// The slot that holds `name`, whose hash is `hash`, or the free slot
-    /// where it would go.
+    /// Returns the slot holding `name` or the free slot for it. `hash` is
+    /// the hash of `name`.
     fn slot(&self, names: &[u8], name: &[u8], hash: u32) -> usize {
         let mask = self.slots.len() - 1;
         let mut i = hash as usize & mask;
@@ -251,7 +252,7 @@ impl NameIndex {
         self.latest_hashed(names, name, self.hash(name))
     }
 
-    /// The latest group named `name`, whose hash is `hash`.
+    /// Finds the latest group named `name` using its hash `hash`.
     fn latest_hashed(&self, names: &[u8], name: &[u8], hash: u32) -> Option<NamedGroup> {
         if self.slots.is_empty() {
             return None;
@@ -275,7 +276,7 @@ impl NameIndex {
         self.insert_hashed(budget, names, group, hash)
     }
 
-    /// Adds `group`, whose name's hash is `hash`.
+    /// Adds `group` using the hash of its name.
     fn insert_hashed(
         &mut self,
         budget: &mut Budget<'_>,
@@ -1013,9 +1014,9 @@ impl Compiler<'_, '_> {
         Ok(())
     }
 
-    /// Adds one group named `name` to `refs` if the pattern has one that a
-    /// reference here can read, which is all a check needs to know. The
-    /// latest group with a name has the highest number.
+    /// Adds one group named `name` to `refs` if a reference at this point
+    /// can read it. The check only needs to know whether such a group
+    /// exists. The latest group with that name has the highest number.
     fn named_ref_exists(&mut self, name: &[u8], refs: &mut Vec<u16>) -> Result<()> {
         let mut found = self
             .name_index
@@ -1300,9 +1301,9 @@ fn group_name(bytes: &[u8], mut pos: usize, name: &mut [u8; 128]) -> Option<(usi
     }
 }
 
-/// Counts the captures in the whole pattern, capture zero included, up to
-/// the limit, and says whether any group is named. With `names`, also finds
-/// the named groups.
+/// Counts captures across the whole pattern up to the limit, including
+/// capture zero. Reports whether any group has a name. If `names` is
+/// supplied, also finds the named groups.
 fn scan_captures(
     pattern: &[u8],
     budget: &mut Budget<'_>,

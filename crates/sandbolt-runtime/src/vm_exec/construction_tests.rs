@@ -435,11 +435,13 @@ fn templates_fill_again_after_a_delete_from_a_prototype() {
     assert!(hits >= 2 * 2 * 95, "{hits}");
 }
 
-/// A construction near the stack limit overflows where its frames would
-/// have, at every remaining room: the recursion's padding moves the limit
-/// across each check. The prototypes have null prototypes, so main's add
-/// cache takes the stores too. (A generic store roots its operands, and can
-/// overflow where any cached store, main's included, doesn't.)
+/// Vary the padding in the recursion to move the stack limit across each
+/// check. Construction must overflow at the same point as the original
+/// frames for any amount of remaining space.
+///
+/// The prototypes have null prototypes so main's add cache also handles the
+/// stores. A generic store roots its operands and can overflow where a
+/// cached store (including main's) wouldn't.
 #[cfg(feature = "ctor-templates")]
 #[test]
 fn constructions_overflow_where_their_frames_would() {
@@ -582,8 +584,9 @@ fn super_calls_construct_their_parent_in_frames() {
     assert!(super::fixed_ctor::FILLS.get() < 20);
 }
 
-/// An armed failpoint fails the construction's own allocation, as it would
-/// without templates: filling a template allocates nothing while it's armed.
+/// An armed failpoint must fail the allocation for the object just as it
+/// would without templates. Filling a template allocates nothing while the
+/// failpoint is armed.
 #[test]
 fn an_armed_failpoint_reaches_the_construction() {
     use crate::ops::{call::call, property::get_property};

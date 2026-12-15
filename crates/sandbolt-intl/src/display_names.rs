@@ -160,7 +160,7 @@ impl DisplayLocale {
         self.styled(kind, code, style)
     }
 
-    /// Writes a localized language name and its script, region and variant labels.
+    /// Writes a localized language name and its script, region, and variant labels.
     /// Returns false when some required name is missing and code fallback is off.
     pub fn write_language_name<E>(
         self,

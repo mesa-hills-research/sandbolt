@@ -719,7 +719,7 @@ fn flat_regexp_input<'a>(strings: &'a Arena<JsString>, id: StrId) -> RegExpInput
 }
 
 /// `RegExp.prototype[Symbol.match]`, `[Symbol.matchAll]`, `[Symbol.replace]`,
-/// `[Symbol.search]` and `[Symbol.split]` (`op` 7 to 11) on `this`, with the
+/// `[Symbol.search]`, and `[Symbol.split]` (`op` 7 to 11) on `this`, with the
 /// string argument `s` and the replace value or limit `extra`.
 pub(super) fn symbol_dispatch<'s>(
     op: u16,
@@ -865,7 +865,7 @@ fn fast_exec<const LITERAL: bool>(
     Ok(Some(array))
 }
 
-/// A `lastIndex` value: an int32 when it fits, as the fast paths read it.
+/// Returns `lastIndex` as an int32 when it fits so fast paths can read it.
 fn index_value(index: usize) -> Value {
     i32::try_from(index).map_or(Value::number(index as f64), Value::int32)
 }
@@ -1183,8 +1183,9 @@ fn build_single_result(
     build_spans_result(ctx, input_id, &[Some((start, end))])
 }
 
-/// The string `input[start..end]`, made in place: the input itself, a cached
-/// one-unit string, a slice of a wide or large backing string, or a copy.
+/// Builds `input[start..end]` in place. The result is the input itself, a
+/// cached one-unit string, a slice of a wide or large backing string, or a
+/// copy.
 fn substring(
     heap: &mut crate::heap::Heap,
     input_id: StrId,
@@ -1246,9 +1247,9 @@ fn substring(
     heap.strings.insert(&heap.ledger, string)
 }
 
-/// exec's result for a match without named groups or indices: an array of
-/// the captures of the flat string `input_id`, with `index`, `input` and
-/// `groups`, built in one allocation step.
+/// Builds the `exec` result for a match without named groups or indices. A
+/// single allocation step creates the array of captures from the flat
+/// string `input_id` along with `index`, `input`, and `groups`.
 fn build_spans_result(
     ctx: &mut ExecCtx<'_, '_>,
     input_id: StrId,

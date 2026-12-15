@@ -383,8 +383,8 @@ fn a_stop_request_ends_a_loop_with_the_same_polls() {
     for tier in [true, false] {
         OFF.set(!tier);
         let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-        // The tiers must poll alike, which collections at every allocation
-        // would poll among.
+        // The tiers must poll at the same points. Collecting on every
+        // allocation would add extra polls.
         #[cfg(feature = "gc_stress")]
         engine.runtime_mut().set_gc_stress_interval(usize::MAX);
         engine
@@ -573,8 +573,8 @@ fn a_store_under_a_live_copy_keeps_its_value() {
 #[test]
 fn an_index_key_read_by_anything_else_is_converted() {
     use sandbolt_bytecode::{Opcode::*, Operands::*};
-    // `s = (7)[0 as key] + 1` in a loop: the key `to_propkey2` leaves is the
-    // string "0", so the sum is "01".
+    // The loop evaluates `s = (7)[0 as key] + 1`. The key left by
+    // `to_propkey2` is the string "0", so the sum is "01".
     let mut code = vec![(Push0, Signed(0)), (PutLoc1, Local(1))];
     let head = code.len();
     code.extend([(GetLoc1, Local(1)), (PushI8, Signed(3)), (Lt, None)]);
@@ -788,8 +788,8 @@ fn a_loop_that_misses_at_once_is_given_back_quickly() {
 
 #[test]
 fn a_miss_after_a_call_runs_on_without_reentering() {
-    // One string from the call makes the addition after it miss once. The
-    // loop keeps its entries: about one run per call.
+    // Returning a string once makes the addition after the call miss once.
+    // The loop keeps its entries and runs about once per call.
     let (out, runs) = both(
         r#"
         function g(i) { return i == 0 ? 'a' : i; }
@@ -799,8 +799,8 @@ fn a_miss_after_a_call_runs_on_without_reentering() {
     );
     assert!(out.starts_with("0a"), "{out}");
     assert!(runs >= 99, "{runs} runs");
-    // A call of a call's result leaves at once; the first call's resume
-    // point isn't an entry.
+    // Calling the result of a call exits immediately. The first call's
+    // resume point isn't an entry.
     let (out, runs) = both(
         r#"
         function h(i) { return function () { return i * 2; }; }
@@ -814,8 +814,8 @@ fn a_miss_after_a_call_runs_on_without_reentering() {
 
 #[test]
 fn a_loop_first_run_short_keeps_its_entry() {
-    // Calls that go round only once leave by the loop's end, which doesn't
-    // count against the entry.
+    // A single iteration exits at the end of the loop without counting
+    // against the entry.
     let (out, runs) = both(
         r#"
         function f(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s; }

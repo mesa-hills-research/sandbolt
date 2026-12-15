@@ -1,4 +1,4 @@
-//! Text listings for bytecode, constants and module bindings.
+//! Text listings for bytecode, constants, and module bindings.
 
 use crate::{
     AtomName, ConstEntry, ConstString, ExportEntry, FunctionBytecode, Instruction, Operands,

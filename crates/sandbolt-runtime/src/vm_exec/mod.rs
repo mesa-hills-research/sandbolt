@@ -722,7 +722,8 @@ pub(crate) fn run_frame(
             };
 
             let Ok(mut ip) = start_ip else {
-                // Resumed mid-fusion after a slow-path bailout; step raw bytecode until a boundary.
+                // A slow path resumed mid-fusion. Step through raw bytecode
+                // to the next boundary.
                 ctx.runtime.vm.stack.truncate(sp);
                 let result = run_raw_step(ctx, index, code, pc)?;
                 if result.is_some() || ctx.runtime.vm.frames.len() != index + 1 {
@@ -3789,10 +3790,10 @@ pub(crate) fn run_frame(
     }
 }
 
-/// Passes on what a slow step at `index` gave. The driver completes a return
-/// only for the frame it stepped, at `entry_index`, so a frame this loop
-/// entered inline completes its own return here, and the driver goes on with
-/// its caller.
+/// Handles the result of a slow step at `index`. The driver completes a
+/// return only for the frame it stepped at `entry_index`. A frame entered
+/// inline by this loop therefore completes its return here so the driver
+/// can continue with the caller.
 fn raw_result(
     ctx: &mut ExecCtx<'_, '_>,
     index: usize,
@@ -5522,21 +5523,22 @@ fn spread_call<'s>(
     call::enter(ctx, base, count, new_target)
 }
 
-/// Whether the instruction at `pc` is `return`. In strict code, an `apply`,
-/// `eval` or `apply_eval` that `return` follows at once is a call in tail
-/// position, as QuickJS-ng's instruction set has no tail forms of them.
+/// Checks for `return` at `pc`. QuickJS-ng has no tail-call forms of
+/// `apply`, `eval`, or `apply_eval`. In strict code these are tail calls if
+/// `return` follows immediately.
 fn returns_at(ctx: &ExecCtx<'_, '_>, code: BcId, pc: u32) -> bool {
     compiled(ctx, code).code.get(pc as usize) == Some(&(Opcode::Return as u8))
 }
 
-/// Replaces frame `index`, the innermost, with the call in tail position
-/// whose callee, `this` and `count` arguments start at `start`
-/// (ECMA-262 PrepareForTailCall). The frame's captured variables are closed,
-/// the call moves down to the frame's base, the frame is popped, and
-/// [`call::drive`] enters the callee where the frame was. Any construction
-/// checks follow the call as a separate result action. This returns false
-/// if a handler or coroutine needs the frame, or if the call fails before
-/// it can enter the callee.
+/// Replaces the innermost frame at `index` with a tail call (ECMA-262
+/// PrepareForTailCall). The callee, `this`, and `count` arguments begin at
+/// `start`. This closes the frame's captured variables, moves the call down
+/// to the frame's base, and pops the frame. Then [`call::drive`] enters the
+/// callee in its place. Any construction checks follow the call as a
+/// separate result action.
+///
+/// Returns false if a handler or coroutine needs the frame or if the call
+/// fails before entering the callee.
 fn replace_frame(
     ctx: &mut ExecCtx<'_, '_>,
     index: usize,

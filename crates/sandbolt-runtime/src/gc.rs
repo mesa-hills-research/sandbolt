@@ -65,11 +65,11 @@ impl Row {
     }
 }
 
-// A weak map's row waits for its key without memory of its own. An unmarked key holds the slot
-// of the first map whose row waits for it, and the rows waiting for one key form a ring through
-// the links their maps keep, with that map's row last. Marking the key hands the ring to
-// `released`, and the loop in `collect` traces the values in it. Each row is looked at once when
-// its map is traced and at most once more when its key is marked.
+// A weak map row can wait for its key without allocating storage. The unmarked key holds the
+// slot of the first map with a waiting row. The maps link all rows waiting for that key in a
+// ring with the first map's row last. Marking the key moves the ring to `released`, where the
+// loop in `collect` traces the values. Each row is visited once when the map is traced and at
+// most once more when the key is marked.
 impl Tracer<'_> {
     fn rows(&self, map: u32) -> &WeakEntries<(WeakKey, Value)> {
         let id = self.heap.objects.live_id(map).expect("a traced weak map");
@@ -509,13 +509,15 @@ impl Runtime {
 }
 
 impl Heap {
-    /// Gives retired slots back to their arenas, and the numbers of dead atoms and symbols back
-    /// to their tables. A slot freed at its last generation retires, since an id that outlived
-    /// its cell would match the slot's next cell once the generation wrapped, and a dead atom's
-    /// or symbol's key would name the next one to take its number. The collection has just
-    /// dropped every dead id and key from the holders it prunes, and the caches that keep them
-    /// without tracing them forget theirs here. `Stored` also keeps the slot's recycle count, and
-    /// an id of a persistent root lives only in the token that releasing it consumes.
+    /// Returns retired slots to their arenas and the IDs of dead atoms and symbols to their
+    /// tables. A slot retires when freed at its last generation. If the generation wrapped, an
+    /// old ID could refer to a new cell in the same slot. Reusing an atom or symbol ID too soon
+    /// would likewise make an old key refer to the wrong value.
+    ///
+    /// The collector has already removed dead IDs and keys from the holders it prunes. This
+    /// step clears the caches that keep them without tracing them. `Stored` also tracks the
+    /// recycle count of the slot. A persistent root ID lives only in its token, and releasing
+    /// the root consumes that token.
     fn recycle_retired_ids(&mut self) {
         let mut recyclable =
             self.atoms.has_dead_to_release() || self.symbol_registry.has_dead_to_release();

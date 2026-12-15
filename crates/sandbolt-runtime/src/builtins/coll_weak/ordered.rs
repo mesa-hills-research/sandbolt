@@ -202,7 +202,7 @@ pub(crate) fn fast_map_has(ctx: &ExecCtx<'_, '_>, id: ObjId, key: Value) -> bool
     lookup(ctx, id, key).is_some()
 }
 
-// The caller checks the receiver and keeps the receiver, key and value rooted.
+// The caller checks the receiver and keeps the receiver, key, and value rooted.
 pub(crate) fn fast_map_set(
     ctx: &mut ExecCtx<'_, '_>,
     id: ObjId,

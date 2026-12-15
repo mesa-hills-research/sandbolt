@@ -73,33 +73,32 @@ pub struct EvalFailure {
     pub error_name: Option<String>,
 }
 
-/// What a host call returns, which a stop raised during the call turns
-/// into the stop's error.
+/// The result of a host call. A stop during the call replaces the result
+/// with the corresponding error.
 trait Outcome: Sized {
     fn stopped(self, error: EngineError) -> Self;
 
-    /// The call's outcome when it ran nothing or didn't finish, as when the
-    /// engine panicked.
+    /// Returns the outcome of a call that ran nothing or didn't finish, for
+    /// example because the engine panicked.
     fn failed(error: EngineError) -> Self;
 
-    /// The call's outcome once the jobs it left have run, for a call that
-    /// leaves jobs.
+    /// Returns the outcome after running any jobs the call queued.
     fn end_call(self, _: &mut Runtime) -> Self {
         self
     }
 }
 
-/// Who wrote a call's reader: the host, whose reader runs as a host call,
-/// or the engine, whose reader is engine code.
+/// The source of a call's reader. A host reader runs as a host call and an
+/// engine reader runs as engine code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadBy {
     Host,
     Engine,
 }
 
-/// A value a call hands back through the gate. Only the engine's own values
-/// are, so a host's value never crosses the gate's catch. A public method
-/// keeps it in a slot in its own frame instead.
+/// An engine value that a call can return through the gate. Public methods
+/// keep host values in their own stack frames so those values never cross
+/// the gate's panic handler.
 trait EngineValue {}
 
 impl EngineValue for () {}
@@ -135,7 +134,7 @@ impl Outcome for Result<(), crate::LocaleError> {
     }
 }
 
-/// A poisoned engine's handle is tied to nothing, so it stops nothing.
+/// Handles from a poisoned engine have no target and can't stop anything.
 impl Outcome for InterruptHandle {
     fn stopped(self, _: EngineError) -> Self {
         self
@@ -180,7 +179,7 @@ impl<T: EngineValue> Outcome for Result<T, EvalFailure> {
     }
 }
 
-/// A poll of a future awaiting a promise, which runs jobs itself.
+/// A future awaiting a promise runs jobs on each poll.
 impl<T: EngineValue> Outcome for Poll<Result<T, EngineError>> {
     fn stopped(self, error: EngineError) -> Self {
         Poll::Ready(Err(error))
@@ -191,21 +190,23 @@ impl<T: EngineValue> Outcome for Poll<Result<T, EngineError>> {
     }
 }
 
-/// A JavaScript engine with its heap, realms and callbacks. It can move to
+/// A JavaScript engine with its heap, realms, and callbacks. It can move to
 /// another thread between calls, but two threads can't use it at once.
 pub struct JsEngine {
     runtime: Gated,
 }
 
-/// Asks the script an engine is running to stop. Any thread can hold one,
-/// and it can do nothing else.
+/// A handle for requesting that the engine stop its current script. Any
+/// thread can hold one. It grants no other access to the engine.
 ///
-/// A request stops the script the engine is running at its next poll, as
-/// the interrupt handler does. No `catch` or `finally` runs, and the call
-/// that ran the script returns [`EngineError::Interrupted`]. The request
-/// stands until [`clear_interrupt`](crate::embed::Engine::clear_interrupt),
-/// so it also stops later calls, including jobs a script left. Clearing
-/// disarms older handles so a watchdog left over from one task can't stop the next.
+/// Like the interrupt handler, a request stops the script at the next poll.
+/// The engine skips `catch` and `finally` and returns
+/// [`EngineError::Interrupted`] to the caller.
+///
+/// The request stays active until
+/// [`clear_interrupt`](crate::embed::Engine::clear_interrupt), so it also
+/// stops later calls and any jobs queued by a script. Clearing it disarms
+/// older handles so a watchdog from one task can't stop the next.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, EngineError};
@@ -224,8 +225,8 @@ pub struct JsEngine {
 pub struct InterruptHandle {
     requests: Arc<AtomicU64>,
     generation: u64,
-    /// Where a future awaiting a promise leaves its waker, so a stop can
-    /// end the wait.
+    /// A future awaiting a promise stores its waker here so a stop can end
+    /// the wait.
     settlements: Weak<Mutex<crate::embed::Settlements>>,
 }
 
@@ -314,9 +315,9 @@ impl JsEngine {
         Self::with_clock(limits, None, None)
     }
 
-    /// An engine that reads `clock` from the start, or the standard
-    /// library's clocks with `None`, and whose hash tables draw their seeds
-    /// from `hash_seed`, or from the target's default with `None`.
+    /// Creates an engine that uses `clock` from startup and `hash_seed` for
+    /// its hash tables. Pass `None` for the standard library's clocks or
+    /// for the target's default hash seed.
     pub fn with_clock(
         limits: EngineLimits,
         clock: Option<Box<dyn crate::embed::Clock>>,
@@ -473,8 +474,9 @@ impl JsEngine {
             .enter(|runtime| runtime.vm.interrupts.clear_requests());
     }
 
-    /// Sets whether running out of memory ends the call, which no script can
-    /// catch, rather than throwing the out-of-memory error.
+    /// Sets whether running out of memory ends the call without letting
+    /// scripts catch the error. Otherwise the engine throws the
+    /// out-of-memory error.
     pub fn set_out_of_memory_stops(&mut self, stops: bool) {
         self.runtime.enter(|runtime| runtime.vm.oom_stops = stops);
     }
@@ -517,8 +519,9 @@ impl JsEngine {
         self.runtime.runtime().heap().ledger.hash_seed()
     }
 
-    /// How many allocations or compiles the heap cap or the system allocator
-    /// refused, ending in the out-of-memory error, since the engine started.
+    /// Counts allocations and compilations that failed with an
+    /// out-of-memory error because the heap cap or system allocator refused
+    /// them. The count starts when the engine starts.
     pub fn out_of_memory_count(&self) -> u64 {
         self.runtime.runtime().vm.oom_count
     }
@@ -740,10 +743,10 @@ impl JsEngine {
         })
     }
 
-    /// Sets the engine's state of type `T`, dropping any it had. Host
-    /// functions reach it with `ctx.state::<T>()` and `ctx.state_mut::<T>()`.
-    /// The collector traces it at every collection, and it drops with the
-    /// engine.
+    /// Sets the engine state of type `T` and drops any previous state. Host
+    /// functions can access it through `ctx.state::<T>()` and
+    /// `ctx.state_mut::<T>()`. The collector traces it at every collection.
+    /// The state drops with the engine.
     pub fn set_state<T: HostData>(&mut self, state: T) {
         // The state comes in through this slot, and the state it replaces
         // leaves through the other, so a host value drops in this frame.
@@ -798,10 +801,10 @@ impl JsEngine {
         Ok(out.expect("the scope's result"))
     }
 
-    /// Runs `run`, engine code, in a scope, such as registering a
-    /// function. It makes no host call of its own, so a panic in it is the
-    /// engine's, and a host value it uses waits in a slot in the caller's
-    /// frame.
+    /// Runs engine code `run` in a scope, for example to register a
+    /// function. This makes no host call of its own, so any panic here
+    /// comes from the engine. Any host value it uses stays in a slot in the
+    /// caller's frame.
     pub(crate) fn scope_engine(
         &mut self,
         run: impl for<'s> FnOnce(&mut Scope<'s>) -> ScopedResult<()>,
@@ -864,7 +867,7 @@ impl JsEngine {
     }
 }
 
-/// The engine work behind a call, which runs only through the gate.
+/// The engine runs this part of a call only through the gate.
 impl Runtime {
     pub(super) fn eval_source<T>(
         &mut self,
@@ -959,7 +962,7 @@ impl Runtime {
         self.with_scope(realm, |ctx| ctx.check_interrupt())
             .map_err(|e| failure(self, e, EvalPhase::Runtime))
     }
-    /// One poll of an adopted promise, which `poll_promise` marks awaited.
+    /// Polls an adopted promise once. `poll_promise` marks it as awaited.
     pub(super) fn poll_adopted<R, F>(
         &mut self,
         promise: &Persistent,
@@ -1034,9 +1037,9 @@ impl Runtime {
             return Poll::Pending;
         }
     }
-    /// Replaces a value that isn't a promise with the promise `await` would
-    /// make of it, which adopts a thenable through a job, and returns the
-    /// promise.
+    /// Returns the promise's ID. If the value isn't a promise, replaces it
+    /// with the promise `await` would create for it. A job handles adoption
+    /// of a thenable.
     pub(super) fn adopt(&mut self, promise: &mut Persistent) -> Result<ObjId, EngineError> {
         let realm = self.default_realm();
         let adopted = RootScope::new(self, realm).run_scope(|scope| {
@@ -1072,8 +1075,8 @@ impl Runtime {
             Err(error) => Err(failure(self, error.0, EvalPhase::Runtime).error),
         }
     }
-    /// Reads a settled promise: its value through `read`, or its reason as
-    /// the error a throw of it gives.
+    /// Passes a fulfilled promise's value to `read`. For a rejected
+    /// promise, returns the same error as throwing the rejection reason.
     pub(super) fn read_promise<R, F>(
         &mut self,
         promise: &Persistent,
@@ -1264,11 +1267,12 @@ pub(crate) fn compile_text(
     )
 }
 
-/// Runs `step` within `parse.max_bytes`, the heap's free space when the
-/// options were made. A step that runs out of room returns `None`, and it
-/// runs once more after a collection, with its budget grown by what the
-/// collection freed, as an allocation does. Out of room again, it throws
-/// the out-of-memory error.
+/// Runs `step` with a budget of `parse.max_bytes` (the free heap space when
+/// the options were set). If `step` runs out of space it returns `None`,
+/// and the engine collects garbage as it would for a failed allocation. If
+/// the collection frees any space, the budget grows by that amount and
+/// `step` runs once more. Throws the out-of-memory error if the collection
+/// frees nothing or the retry runs out of space.
 pub(crate) fn within_budget<'p, T>(
     ctx: &mut ExecCtx<'_, '_>,
     parse: &mut ParseOptions<'p>,
@@ -1305,15 +1309,15 @@ pub(crate) fn throw_compile_error(
     }
 }
 
-/// The budget of a compile without an engine unless the host sets one: a
-/// default engine's heap, which budgets an engine's compile.
+/// The default budget for compiling without an engine. It matches the heap
+/// size of a default engine. The host can override it.
 pub(crate) const COMPILE_BYTES: usize = EngineLimits::DEFAULT_HEAP_BYTES;
 
-/// Compiles a script or module for no engine in particular. The parser's
-/// depth limit is a default engine's, and the parser and compiler count the
-/// source and what they make of it against a budget of `max_bytes`, as an
-/// engine's free heap budgets its own compile. An engine that loads the
-/// image charges its heap for it.
+/// Compiles a script or module independently of any engine. The parser uses
+/// the default engine's depth limit. The parser and compiler count the
+/// source and their output against `max_bytes` just as an engine counts
+/// them against its free heap space. Each engine that loads the image
+/// charges it to its own heap.
 pub(crate) fn compile_script(
     source: &str,
     options: &EvalOptions,

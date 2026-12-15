@@ -267,7 +267,8 @@ fn c_intervals(group: &mut Group) {
         },
     );
     // The calendar overload repeats the first two cases. The third assumes
-    // Julian dates before the cutover; only the fourth is proleptic Gregorian.
+    // Julian dates before the cutover. Only the fourth uses the proleptic
+    // Gregorian calendar.
     group.exclude("ICU’s non-proleptic Gregorian cutover is not an Intl calendar");
     result_parts(
         group,
@@ -368,8 +369,9 @@ fn result_parts(group: &mut Group, checks: &mut Intervals, block: &[Row<'_>], in
             ("UFIELD_CATEGORY_DATE", "UDAT_YEAR_FIELD") => "year",
             ("UFIELD_CATEGORY_DATE", "UDAT_HOUR_OF_DAY0_FIELD") => "hour",
             ("UFIELD_CATEGORY_DATE", "UDAT_MINUTE_FIELD") => "minute",
-            // ICU labels the 24-hour clock's Uhr suffix as AM/PM, which Intl
-            // represents as literal text. Leave the UTF-16 interval untyped.
+            // ICU labels the 24-hour clock's Uhr suffix as AM/PM. Intl
+            // treats it as literal text, so leave the UTF-16 interval
+            // untyped.
             ("UFIELD_CATEGORY_DATE", "UDAT_AM_PM_FIELD")
                 if input.locale == "de"
                     && String::from_utf16(&units[start..end]).unwrap() == "Uhr" =>

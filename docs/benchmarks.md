@@ -1,6 +1,6 @@
 # Benchmarks
 
-Each ratio is Sandbolt 0.3.0's time divided by the comparison engine's time. Below 1 is faster, and above 1 is slower. On ARM64, the V8 suite is slower (1.139× QuickJS-ng's time) while `microbench.js` is faster (0.935×).
+Each ratio is the time for Sandbolt 0.3.0 divided by the time for the comparison engine. A ratio below 1 means Sandbolt was faster. Above 1 it was slower. On ARM64, Sandbolt was slower than QuickJS-ng on the V8 suite (1.139× the time) and faster on `microbench.js` (0.935×).
 
 ## V8 suite v7 (10 rounds)
 
@@ -36,7 +36,7 @@ Each ratio is Sandbolt 0.3.0's time divided by the comparison engine's time. Bel
 
 ## Startup and heap (5 rounds)
 
-Cold start times engine creation using `Engine::new`. Each round gives the p50 of 50 calls in one process, and the table gives the median across rounds. Bootstrap heap is the ledger's use after creation and a collection.
+Cold start measures how long `Engine::new` takes to create an engine. Each round measures the median (p50) of 50 calls in one process. The table shows the median across rounds. Bootstrap heap is the memory recorded in the heap ledger after engine creation and a garbage collection.
 
 | Architecture | Metric | Sandbolt 0.3.0 |
 |---|---|---:|
@@ -47,7 +47,7 @@ Cold start times engine creation using `Engine::new`. Each round gives the p50 o
 
 ## `microbench.js` (20 rounds)
 
-Median time ratios across 20 rounds for every test in QuickJS-ng's `microbench.js`, plus the script's `total` line and the 57-test geometric mean.
+The table shows median time ratios over 20 rounds for every test in QuickJS-ng's `microbench.js`. It includes the script's `total` and the geometric mean across all 57 tests.
 
 | Test | x86 vs QuickJS-ng | ARM64 vs QuickJS-ng |
 |---|---:|---:|
@@ -113,7 +113,7 @@ Median time ratios across 20 rounds for every test in QuickJS-ng's `microbench.j
 
 ## Changes from 0.2.0
 
-Sandbolt 0.3.0's time divided by 0.2.0's, measured in the same rounds as the tables above.
+Each ratio compares Sandbolt 0.3.0's time with 0.2.0's time in the same rounds as above. A ratio below 1 means 0.3.0 was faster.
 
 | Metric | x86-64 | ARM64 |
 |---|---:|---:|
@@ -123,7 +123,12 @@ Sandbolt 0.3.0's time divided by 0.2.0's, measured in the same rounds as the tab
 
 ## Setup
 
-Tests run on on-demand AWS `m8a.4xlarge` (AMD EPYC 9R45, x86-64, us-west-2) and `m8g.4xlarge` (Graviton4 Neoverse-V2, ARM64, us-east-1) with Ubuntu 26.04.1 and kernel 7.0.0-1021-aws, measured on 2026-12-10. Sandbolt is a Rust 1.97.1 release build of `sandbolt-runtime` without Intl or custom code alignment. The V8 suite v7 (tag 4.5.1) runs through Sandbolt's `v8bench` example and `microbench.js` through its `bench` example, and QuickJS-ng runs both with `qjs --script`.
+The tests ran on 2026-12-10 on two on-demand AWS instances. Both ran Ubuntu 26.04.1 with kernel 7.0.0-1021-aws.
+
+- x86-64: `m8a.4xlarge` (AMD EPYC 9R45, us-west-2)
+- ARM64: `m8g.4xlarge` (Graviton4 Neoverse-V2, us-east-1)
+
+Both Sandbolt versions used Rust 1.97.1 release builds of `sandbolt-runtime` without Intl or custom code alignment. Sandbolt ran the V8 suite v7 (tag 4.5.1) through its `v8bench` example and `microbench.js` through its `bench` example. QuickJS-ng ran both with `qjs --script`.
 
 | Engine | Revision | Build |
 |---|---|---|
@@ -131,4 +136,6 @@ Tests run on on-demand AWS `m8a.4xlarge` (AMD EPYC 9R45, x86-64, us-west-2) and 
 | Sandbolt 0.2.0 | `v0.2.0` | Rust 1.97.1 release, no Intl |
 | QuickJS-ng v0.17.0 | `6d46d07` | Clang 21.1.8, CMake Release (`-O3`) |
 
-Each run starts a fresh process pinned to CPU 0 (`taskset -c 0`). Engine and benchmark order are shuffled each round. The V8 suite v7 runs for 10 rounds, QuickJS-ng's `microbench.js` runs for 20 rounds using `os.now`, and startup and heap run for 5 rounds. Reported ratios are medians over rounds of per-round ratios, and geometric means weight each benchmark equally within a round.
+Each run started a fresh process pinned to CPU 0 (`taskset -c 0`). The order of engines and benchmarks was shuffled each round. The tests covered 10 rounds of the V8 suite v7, 20 rounds of QuickJS-ng's `microbench.js` using `os.now`, and 5 rounds of startup and heap measurements.
+
+Each reported ratio is the median of the per-round ratios. Within each round the geometric mean gives each benchmark equal weight.

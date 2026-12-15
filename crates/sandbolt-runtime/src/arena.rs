@@ -1,13 +1,17 @@
-//! Typed arenas that hold every heap cell, and the write barrier that guards them.
+//! Typed arenas for all heap cells and the write barrier that guards them.
 //!
-//! A store that can put a GC reference into heap data, whether a property slot, an array element,
-//! a built-in's payload, a closed-over variable, a shape's prototype or a realm's intrinsic, needs
-//! a `&mut` to the cell that holds it. Slots are private to this module, and the arena hands out
-//! mutable access only after calling `Arena::write_barrier` for the cell. [`Arena::write`] opens
-//! one cell, `for_each_live_mut` walks them all, and `insert` writes a new cell's first contents.
-//! Code elsewhere has no other way to change a cell, so the compiler keeps every store on this
-//! path. The one exception is the collector, which drops dead references while it has the heap to
-//! itself, through visitors that take a `Collecting` token only the `gc` module can make.
+//! Storing a GC reference in an existing cell requires a mutable borrow of the cell. This
+//! applies to property slots, array elements, built-in payloads, closed-over variables, shape
+//! prototypes, and realm intrinsics.
+//!
+//! Slots are private to the arena, so the compiler enforces the write barrier. [`Arena::write`]
+//! opens one cell for writing and `for_each_live_mut` visits every live cell. Both call
+//! `Arena::write_barrier` before granting `&mut` access. When `insert` creates a cell, it calls
+//! the barrier after initializing it.
+//!
+//! Only the collector can bypass the barrier to drop dead references. It has exclusive access
+//! to the heap, and its visitors require a `Collecting` token that only the `gc` module can
+//! create.
 
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -19,8 +23,8 @@ use crate::value::ArenaId;
 
 pub trait ArenaItem {
     type Id: ArenaId;
-    /// Whether the arena is a table of roots, which every collection scans whole, so that its
-    /// cells need no write barrier. Heap cells, found by tracing from roots, leave it false.
+    /// Whether this arena holds roots. The collector scans all roots on every collection, so
+    /// they need no write barrier. Arenas of heap cells traced from roots leave this false.
     const ROOTS: bool = false;
 
     /// Asserts, in builds with debug assertions, what every value of this
@@ -197,23 +201,22 @@ impl<T: ArenaItem> Arena<T> {
         id
     }
 
-    /// The write barrier. Every store into a cell passes through here before it happens.
+    /// Runs the write barrier on insertion and before each mutable borrow of an existing cell.
+    /// The barrier knows which cell is being written and whether it is new. It need not inspect
+    /// the value. A generational collector can use this information to remember whole objects.
+    /// An incremental collector can use a backward barrier to rescan the cell.
     ///
-    /// It runs for a cell before the arena hands out `&mut` access to it, so it learns which cell
-    /// is written and whether the cell is new, but not what goes in. That is what an
-    /// object-granular remembered set (generational) or a backward barrier that re-scans the cell
-    /// (incremental) needs. The collector can't run while that `&mut` lives, since it needs the
-    /// whole heap, so nothing comes between the barrier and the stores it covers. A later borrow
-    /// calls it again.
+    /// The collector needs exclusive access to the heap, so it cannot run between the barrier
+    /// and the stores made through the borrow. Each new borrow calls the barrier again.
     ///
-    /// It borrows nothing, so opening a cell takes one lookup, as reading it does. A collector
-    /// that keeps state here, such as a remembered set, gives it a field of the arena of its own,
-    /// which borrows apart from the slots.
+    /// The barrier borrows nothing, so opening a cell for writing takes a single lookup just
+    /// like reading it. If a collector needs to keep a remembered set or other state here,
+    /// store it in a separate arena field that can be borrowed independently of the slots.
     ///
-    /// An arena of roots skips it, since every collection scans roots whole. Every collection
-    /// marks the whole heap today, so the barrier does nothing outside tests and compiles to
-    /// nothing. Traced data must never sit behind interior mutability (`Cell`, `RefCell`), which
-    /// would let a store skip it.
+    /// Root tables skip the barrier because every collection scans all roots. The current
+    /// collector marks the whole heap, so the compiler eliminates the barrier outside tests.
+    /// Never use interior mutability (`Cell` or `RefCell`) for traced data. That would let a
+    /// store bypass the barrier.
     #[inline(always)]
     fn write_barrier(slot: u32, generation: u16, store: Store) {
         if T::ROOTS {

@@ -1,4 +1,4 @@
-//! Positional digits, number patterns and formatting from CLDR.
+//! Positional digits, number patterns, and formatting from CLDR.
 
 use crate::currency_names;
 use crate::decimal::{DigitOptions, MathematicalValue, Rounded};

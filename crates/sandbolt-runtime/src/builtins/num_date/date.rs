@@ -256,8 +256,8 @@ fn parse_string(ctx: &mut ExecCtx<'_, '_>, string: StrId) -> JsResult<f64> {
 
 fn construct<'s>(ctx: &mut ExecCtx<'_, 's>, args: Args<'s>) -> JsResult<Value> {
     let Some(target) = ctx.new_target() else {
-        // A host clock can be past the range of dates, which reads as an
-        // invalid date, as it does for `new Date()`.
+        // As with `new Date()`, a time outside the supported range gives an
+        // invalid date.
         let now = clip(now(ctx)?);
         return format_string(ctx, now, Format::Local, true, true);
     };

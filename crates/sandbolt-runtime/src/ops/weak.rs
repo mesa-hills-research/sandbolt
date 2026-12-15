@@ -31,7 +31,7 @@ pub fn weak_map_set<'s>(
     fast_weak_map_set(ctx, map, ctx.get(key), ctx.get(value))
 }
 
-// The caller keeps the receiver, key and value rooted across a growing insert.
+// The caller keeps the receiver, key, and value rooted across a growing insert.
 pub(crate) fn fast_weak_map_set(
     ctx: &mut ExecCtx<'_, '_>,
     map: ObjId,

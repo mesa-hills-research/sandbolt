@@ -257,12 +257,13 @@ impl Poll<'_> {
     }
 }
 
-/// Puts each run of combining marks in canonical order: a stable sort by
-/// combining class, reading each mark's class once. A run of up to 32 marks
-/// sorts on the stack. A longer run is placed by a counting sort that keeps
-/// each class in the top byte of its mark, free since code points take 21
-/// bits, and uses `scratch`, a unit a mark, so the memory
-/// [`normalize_polled`] promises holds.
+/// Sorts each run of combining marks by canonical combining class. The sort
+/// is stable and looks up each mark's class only once.
+///
+/// Runs of up to 32 marks are sorted on the stack. Longer runs use a
+/// counting sort. A code point needs only 21 bits, so the high byte of each
+/// mark is free to hold its class. The sort uses one `scratch` slot per
+/// mark to stay within the memory bound of [`normalize_polled`].
 fn sort_cc(
     buf: &mut [u32],
     scratch: &mut Vec<u32>,
@@ -424,9 +425,11 @@ fn compose(buf: &mut Vec<u32>, poll: &mut Poll<'_>) -> Result<(), Stopped> {
     Ok(())
 }
 
-/// The most code points that normalizing `src` to `form` gives: one for
-/// an ASCII point or a surrogate, and otherwise the longest decomposition,
-/// four points canonically and 18 for compatibility (U+FDFA).
+/// Returns an upper bound on the number of code points after normalizing
+/// `src` to `form`. Each ASCII code point or surrogate contributes one. For
+/// other code points the bound uses the longest possible decomposition.
+/// That's four code points for canonical decomposition and 18 for
+/// compatibility decomposition (U+FDFA).
 pub fn normalized_len_bound(src: &[u32], form: UnicodeNormalization) -> usize {
     use UnicodeNormalization::{Nfc, Nfd};
     let longest = if matches!(form, Nfc | Nfd) { 4 } else { 18 };
@@ -440,15 +443,16 @@ pub fn normalized_len_bound(src: &[u32], form: UnicodeNormalization) -> usize {
     })
 }
 
-/// Normalize code points, preserving values such as unpaired UTF-16 surrogates.
+/// Normalizes code points and preserves values such as unpaired UTF-16
+/// surrogates.
 pub fn normalize(src: &[u32], form: UnicodeNormalization) -> Result<Vec<u32>, UnicodeError> {
     Ok(normalize_polled(src, form, &mut || false)?.expect("a poll that never stops"))
 }
 
-/// Normalizes code points as [`normalize`] does, calling `poll` once for
-/// every 64 K or so steps of work, and gives `None` once `poll` returns
-/// true. The work grows as the input does. Its buffers take at most two
-/// units of 4 bytes for each unit of [`normalized_len_bound`].
+/// Normalizes code points as [`normalize`] does and calls `poll` about once
+/// per 64 K steps. Returns `None` when `poll` returns true. The work grows
+/// with the input. The buffers use at most two four-byte units per code
+/// point in [`normalized_len_bound`].
 pub fn normalize_polled(
     src: &[u32],
     form: UnicodeNormalization,

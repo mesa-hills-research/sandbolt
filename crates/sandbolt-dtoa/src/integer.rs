@@ -99,7 +99,8 @@ pub fn u32toa(buf: &mut [u8], mut n: u32) -> usize {
     digits.len()
 }
 
-/// Like [`u32toa`], with a leading minus sign for negative numbers.
+/// Formats `n` like [`u32toa`] and prefixes negative numbers with a minus
+/// sign.
 #[inline]
 pub fn i32toa(buf: &mut [u8], n: i32) -> usize {
     let sign = write_sign(buf, n < 0);
@@ -138,13 +139,15 @@ pub(crate) fn u128toa(buf: &mut [u8], n: u128) -> usize {
     len + 18
 }
 
-/// Like [`u64toa`], with a leading minus sign for negative numbers.
+/// Formats `n` like [`u64toa`] and prefixes negative numbers with a minus
+/// sign.
 pub fn i64toa(buf: &mut [u8], n: i64) -> usize {
     let sign = write_sign(buf, n < 0);
     sign + u64toa(&mut buf[sign..], n.unsigned_abs())
 }
 
-/// Like [`u64toa`], in radix 2 through 36 using lowercase letters.
+/// Formats `n` like [`u64toa`] in radix 2 through 36 using lowercase
+/// letters.
 pub fn u64toa_radix(buf: &mut [u8], n: u64, radix: u32) -> usize {
     radix_index(radix);
     match radix {
@@ -154,7 +157,8 @@ pub fn u64toa_radix(buf: &mut [u8], n: u64, radix: u32) -> usize {
     }
 }
 
-/// Like [`u64toa_radix`], with a leading minus sign for negative numbers.
+/// Formats `n` like [`u64toa_radix`] and prefixes negative numbers with a
+/// minus sign.
 pub fn i64toa_radix(buf: &mut [u8], n: i64, radix: u32) -> usize {
     let sign = write_sign(buf, n < 0);
     sign + u64toa_radix(&mut buf[sign..], n.unsigned_abs(), radix)

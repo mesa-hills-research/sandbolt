@@ -280,9 +280,9 @@ fn heap_buffer(
     Ok(next)
 }
 
-/// A larger buffer for `values`, which sit in room for `capacity`, when `additional` more don't
-/// fit. It holds at least `grow_to`, or exactly as many as needed without one, and what the heap
-/// has left when `grow_to` would pass its limit.
+/// Allocates a larger buffer if `values` and `additional` new entries won't fit in `capacity`
+/// slots. Without `grow_to`, allocates exactly enough space. Otherwise aims for at least
+/// `grow_to` slots and falls back to the remaining heap space if that exceeds the limit.
 #[inline(always)]
 fn grown_buffer(
     ledger: &HeapLedger,
@@ -354,9 +354,9 @@ impl PropSlots {
     }
 }
 
-/// How many property values an ordinary object holds in itself before they move to the heap: as
-/// many as fit in the room a special object's slots and payload take beside the tag. That is six
-/// on 64-bit targets and five on 32-bit ones.
+/// The number of property values an ordinary object stores inline before moving them to the
+/// heap. It uses the space beside the tag that a special object uses for slots and its payload.
+/// That space holds six values on 64-bit targets and five on 32-bit targets.
 pub const ORDINARY_INLINE_PROPS: usize = size_of::<Special<NativeFunctionData>>() / SLOT_BYTES;
 
 /// The room an ordinary object's first heap buffer has, the power of two past its inline values,
@@ -396,8 +396,8 @@ impl JsObject {
         }
     }
 
-    /// An ordinary object holding `values`: in the object when they fit, and otherwise in a heap
-    /// buffer with room for exactly these.
+    /// Creates an ordinary object with `values` stored inline if they fit. Otherwise allocates
+    /// a heap buffer of exactly the required size.
     #[cfg(feature = "ctor-templates")]
     #[inline]
     pub(crate) fn ordinary_with(
@@ -460,9 +460,9 @@ impl JsObject {
         }
     }
 
-    /// Gives the object a new kind and payload, keeping its property values. Values an ordinary
-    /// object held in itself move to slots of their own, which can fail to allocate, and then the
-    /// object is left as it was.
+    /// Changes the object's kind and payload but preserves its property values. Inline values
+    /// from an ordinary object move to separate slots. If allocation fails, the object stays
+    /// unchanged.
     pub(crate) fn set_kind(&mut self, ledger: &HeapLedger, kind: ObjectKind) -> AllocResult<()> {
         let props = match &mut self.data {
             ObjectData::Ordinary(slots) => {
@@ -681,8 +681,9 @@ impl Trace for Accessor {
 
 macro_rules! object_data {
     ($( $(#[$attr:meta])* $variant:ident($payload:ty) ),+ $(,)?) => {
-        /// What an object is apart from its property values: ordinary, or a special kind with
-        /// its payload. Objects are made from one, and keep it in their [`ObjectData`].
+        /// The kind of object to create. An object can be ordinary or a special kind with a
+        /// payload. It keeps this information in its [`ObjectData`] alongside its property
+        /// values.
         #[derive(Debug)]
         pub enum ObjectKind {
             Ordinary,
@@ -770,8 +771,8 @@ macro_rules! object_data {
                 Backing::Slots(props)
             }
 
-            /// Whether dropping the data can run host code: a finalizer, or
-            /// the drop of a closure's captures.
+            /// Checks whether dropping the data can run host code through a finalizer or the
+            /// destructors of a closure's captures.
             pub(crate) fn runs_host_code(&self) -> bool {
                 matches!(self, Self::Embedder(_) | Self::HostFunction(_))
             }
@@ -807,7 +808,7 @@ impl ObjectData {
         (Self::Ordinary(slots), values.len() as u8)
     }
 
-    /// Whether the object is ordinary, with no payload.
+    /// Returns whether the object is ordinary and has no payload.
     #[inline]
     pub fn is_ordinary(&self) -> bool {
         matches!(self, Self::Ordinary(_) | Self::OrdinarySpilled(_))

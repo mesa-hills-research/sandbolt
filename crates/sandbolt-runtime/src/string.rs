@@ -7,23 +7,22 @@ use std::ops::ControlFlow;
 
 pub const MAX_ROPE_DEPTH: u8 = 32;
 
-/// The two sides of a rope are never both ropes longer than this many
-/// units, since joining two such ropes flattens the shorter one first. So a
-/// rope has at most `MAX_ROPE_DEPTH + 2` times this many pieces, and code
-/// that reads a string a piece at a time costs about what reading a flat
-/// string does.
+/// When both ropes are longer than this many units, joining them flattens
+/// the shorter one first. A rope can therefore have at most
+/// `MAX_ROPE_DEPTH + 2` times this many pieces. Reading it piece by piece
+/// costs about as much as reading a flat string.
 pub(crate) const LONG_ROPE: usize = 1 << 16;
 pub(crate) const INLINE_LATIN1_CAPACITY: usize = 30;
 pub(crate) const INLINE_UTF16_CAPACITY: usize = 15;
 
-/// The most code units a string holds, 2^30 - 1 as in QuickJS. No string in
-/// the heap is longer, so a length always fits an `i32` and the sum of two
-/// lengths a `u32`. Making a longer string fails with
-/// [`AllocError::StringLength`], which scripts see as a RangeError.
+/// The maximum length of a string in code units. The limit is 2^30 - 1 as
+/// in QuickJS, so any length fits in an `i32` and the sum of two lengths
+/// fits in a `u32`. Creating a longer string fails with
+/// [`AllocError::StringLength`]. Scripts see this as a RangeError.
 pub const MAX_STRING_LEN: usize = (1 << 30) - 1;
 
-/// `len` as a string's length, or [`AllocError::StringLength`] if a string
-/// can't be that long.
+/// Returns `len` as a string length or [`AllocError::StringLength`] if it's
+/// too long.
 #[inline]
 pub(crate) fn string_len(len: usize) -> AllocResult<u32> {
     if len > MAX_STRING_LEN {
@@ -32,21 +31,23 @@ pub(crate) fn string_len(len: usize) -> AllocResult<u32> {
     Ok(len as u32)
 }
 
-/// The most code units a string holds under `ledger`'s cap: as many as the
-/// cap could hold flat, at a byte a unit or two bytes when `wide`, and at
-/// most [`MAX_STRING_LEN`]. It follows from the cap, whatever room is left,
-/// so a longer string fails as [`MAX_STRING_LEN`] does, with
-/// [`AllocError::StringLength`]. No string is longer, so code that reads
-/// every unit of one does work bounded by the cap, though ropes that share
-/// sides, as `s + s` does, stand for far more units than the heap holds.
+/// Returns the maximum length in code units of a flat string that would fit
+/// under the heap cap, up to [`MAX_STRING_LEN`]. Each unit costs one byte
+/// or two if `wide` is set. The limit depends on the cap rather than the
+/// space left. Exceeding it gives the same [`AllocError::StringLength`] as
+/// exceeding [`MAX_STRING_LEN`].
+///
+/// The limit applies to all strings, so the cap also bounds the work of
+/// reading every unit. A rope that shares its sides (as in `s + s`) can
+/// still represent far more units than the heap actually stores.
 pub(crate) fn max_string_len(ledger: &HeapLedger, wide: bool) -> usize {
     let unit = if wide { size_of::<u16>() } else { 1 };
     (ledger.limit_bytes() / unit).min(MAX_STRING_LEN)
 }
 
-/// `len` as the length of a string held at a byte a unit, or two bytes when
-/// `wide`, or [`AllocError::StringLength`] if `ledger`'s cap doesn't allow
-/// a string that long, as [`max_string_len`] says.
+/// Returns `len` as a string length or [`AllocError::StringLength`] if it
+/// exceeds [`max_string_len`] for this heap. Each unit costs one byte or
+/// two if `wide` is set.
 #[inline]
 pub(crate) fn string_len_in(ledger: &HeapLedger, len: usize, wide: bool) -> AllocResult<u32> {
     if len > max_string_len(ledger, wide) {
@@ -231,8 +232,8 @@ impl JsString {
         Ok(Self::Latin1 { data, is_ascii })
     }
 
-    /// The string's length, whether it's wide and its depth as a rope, as
-    /// [`Self::len`], [`Self::is_wide`] and [`Self::depth`] give them, read
+    /// The string's length, whether it's wide, and its depth as a rope, as
+    /// [`Self::len`], [`Self::is_wide`], and [`Self::depth`] give them, read
     /// in one match.
     #[inline]
     pub(crate) fn extent(&self) -> (u32, bool, u8) {
@@ -772,9 +773,9 @@ pub(crate) fn for_each_run(
     .map(drop)
 }
 
-/// Does as [`for_each_run`] does, counting toward the next poll from
-/// `since_poll`, the units read since the last one, which it updates. Work
-/// that spans several strings carries its count from one to the next.
+/// Works like [`for_each_run`] but starts with `since_poll` units read
+/// since the last poll and updates the count as it goes. Callers processing
+/// several strings carry the count from one to the next.
 pub(crate) fn for_each_run_counted(
     strings: &Arena<JsString>,
     interrupts: &mut Interrupts,
@@ -981,9 +982,9 @@ mod tests {
         assert!(used - baseline < 64);
     }
 
-    /// Near the cap, a buffer that can't grow by half again takes the room
-    /// left beside it, so writing a unit at a time copies it a few times
-    /// only, as far from the cap.
+    /// If the buffer can't grow by half near the heap cap, it takes the
+    /// space left alongside it. Appending one unit at a time then takes as
+    /// few copies as it does far from the cap.
     #[test]
     fn unit_buffers_take_the_room_left_near_the_cap() {
         for wide in [false, true] {

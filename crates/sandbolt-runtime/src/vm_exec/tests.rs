@@ -875,8 +875,8 @@ fn a_backward_nullish_branch_keeps_interrupt_ticks() {
         )
         .unwrap();
     FUSED_NULLISH_HITS.set(0);
-    // Only the loop's polls count, not those before it starts, such as a
-    // collection's.
+    // Count only polls inside the loop. Ignore earlier polls from a
+    // collection or other setup.
     let mut polls = 0;
     engine.set_interrupt_handler(Some(Box::new(move || {
         if FUSED_NULLISH_HITS.get() == 0 {
@@ -1424,7 +1424,7 @@ fn dispatches_property_proxy_traps_and_preserves_invariants() {
 }
 
 /// A dictionary-mode shape holds an ordinary object's index keys, but an
-/// array, typed array or String object keeps its elements elsewhere, so
+/// array, typed array, or String object keeps its elements elsewhere, so
 /// deleting an index must take their own path.
 #[test]
 fn deleting_an_index_from_an_exotic_object_in_dictionary_mode() {
@@ -1523,17 +1523,18 @@ fn function_sources_are_measured_before_they_are_copied() {
     );
 }
 
-/// eval and the Function constructor measure a source's parsed text exactly
-/// before they charge or copy anything, so a wide source that fits on its
-/// length alone, but not with its parsed text and its copy, fails first.
+/// Both `eval` and the Function constructor measure the parsed text before
+/// charging or copying the source. A wide source may fit by length alone
+/// but fail this check once the parsed text and copy count too.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn dynamic_sources_too_wide_to_fit_fail_before_they_are_copied() {
     use crate::ledger::HeapLedger;
 
-    // Five million units of three bytes each, ten million bytes of string,
-    // leave about 22 MB free under a 32 MiB cap: room for three bytes a unit
-    // but not for the five that parsing them from a copy takes.
+    // Five million code units take ten million bytes in the string and
+    // three bytes each in the parsed text. The 32 MiB cap leaves about 22
+    // MB free. That's enough for three bytes per unit but not the five
+    // needed to parse from a copy.
     let units = 5_000_000;
     for code in ["Function(source)", "eval(source)", "(0, eval)(source)"] {
         let limits = EngineLimits {
@@ -1560,16 +1561,16 @@ fn dynamic_sources_too_wide_to_fit_fail_before_they_are_copied() {
     }
 }
 
-/// eval and the Function constructor count a source's line table before
-/// they copy it, so a source of many lines that fits on its text alone,
-/// but not with four bytes a line beside it, fails first.
+/// Both `eval` and the Function constructor count the line table before
+/// copying source. A source with many lines can fail this check even if the
+/// text fits because the table needs another four bytes per line.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn dynamic_sources_of_many_lines_fail_before_they_are_copied() {
     use crate::ledger::HeapLedger;
 
-    // 4.5 million newlines leave about 27 MB free under a 32 MiB cap: room
-    // for their text and its copy, but not for the line table too.
+    // With 4.5 million newlines the 32 MiB cap leaves about 27 MB free. The
+    // text and its copy fit but the line table doesn't.
     let lines = 4_500_000;
     for code in ["Function(source)", "eval(source)", "(0, eval)(source)"] {
         let limits = EngineLimits {
@@ -1644,9 +1645,9 @@ fn dynamic_sources_are_charged_and_polled_as_they_are_copied() {
     }
 }
 
-/// Key lists of large objects fit a stack budget too small to hold a slot
-/// per key, since that budget bounds calls rather than the heap. (Stress
-/// builds collect too often to build the object in reasonable time.)
+/// The stack budget limits calls rather than heap storage. A large object's
+/// key list fits even with too little stack space for one slot per key.
+/// Stress builds collect too often to build the object in reasonable time.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn key_lists_of_large_objects_fit_a_small_stack() {
@@ -2749,8 +2750,8 @@ fn class_strictness_covers_computed_names_without_changing_the_caller() {
 
 #[test]
 fn derived_constructors_without_super_read_enclosing_bindings() {
-    // A class whose constructor captures the enclosing frame, with no other
-    // closure there, so `define_class` is the only instruction that captures.
+    // Only the class constructor captures the enclosing frame. There are no
+    // other closures, so `define_class` is the only capturing instruction.
     assert_eq!(
         run(r#"
         function fromVar() { var base = 1; class S extends Object { constructor() { return {b: base}; } } return new S().b; }
@@ -3019,9 +3020,9 @@ fn spreading_an_array_like_into_arguments_polls_for_a_stop() {
     }
 }
 
-/// An async function whose body throws returns a rejected promise, even
-/// where the stack has no room left to reject it: a rejection that fails
-/// throws from the call, and the caller handles that as any throw.
+/// If an async function throws, it normally returns a rejected promise. If
+/// there's no stack space to reject the promise, the failure propagates
+/// from the call and the caller handles it like any other exception.
 #[test]
 fn an_async_function_that_overflows_the_stack_leaves_its_caller_running() {
     let limits = EngineLimits {
@@ -3083,8 +3084,8 @@ fn a_call_entered_inline_returns_to_its_caller_when_its_callee_runs_raw() {
             EvalOptions::default(),
         )
         .unwrap();
-    // An armed failpoint keeps `late` from getting a fast program, as
-    // running out of memory while making one does, so it runs raw.
+    // An armed failpoint prevents `late` from getting a fast program just
+    // as an allocation failure would. It runs raw bytecode instead.
     engine.runtime().heap().ledger.fail_after(Some(usize::MAX));
     let result = engine.eval_to_string("caller(true)", EvalOptions::default());
     engine.runtime().heap().ledger.fail_after(None);
@@ -3222,8 +3223,8 @@ fn calls_tick_toward_interrupt_polls_and_an_interrupt_skips_finally() {
     use crate::tests::Shared;
 
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();
-    // The test counts the calls between polls, which collections at every
-    // allocation would poll among.
+    // Collecting on every allocation would add polls between the calls this
+    // test counts.
     #[cfg(feature = "gc_stress")]
     engine.runtime_mut().set_gc_stress_interval(usize::MAX);
     let options = EvalOptions::default();
@@ -3865,8 +3866,9 @@ fn global_updates_keep_reference_semantics() {
             "ReferenceError",
         ),
         ("missing1 += 1", "ReferenceError: missing1 is not defined"),
-        // A direct `eval` can add a binding to the function between the
-        // reference and the store, which goes where the reference went.
+        // A direct `eval` can add a function binding after the reference is
+        // made but before the store. The store still uses the original
+        // binding.
         (
             "(function () { eval(''); e1 = (eval('var e1 = 10'), 2); return [e1, globalThis.e1].join(); })()",
             "10,2",
@@ -3947,10 +3949,10 @@ fn atoms_resolve_after_a_collection_prunes_others() {
     );
 }
 
-/// A store to a global that isn't an own property of the global object
-/// looks the name up after its value is made, as QuickJS-ng and V8 do,
-/// where the spec's reference looks first. Only a proxy in the global
-/// object's prototype chain can tell.
+/// When a global isn't an own property of the global object, a store looks
+/// up the name after computing the value. QuickJS-ng and V8 do the same.
+/// The specification resolves the reference first. Only a proxy in the
+/// global object's prototype chain can tell the difference.
 #[test]
 fn a_global_store_looks_its_name_up_after_its_value() {
     assert_eq!(
@@ -3966,9 +3968,10 @@ fn a_global_store_looks_its_name_up_after_its_value() {
     );
 }
 
-/// A loop polls the interrupt handler once per [`crate::vm::INTERRUPT_TICKS`]
-/// backward jumps, not on each, so a handler that reads a clock costs a
-/// hot loop next to nothing. Each collection adds a poll of its own.
+/// Loops poll the interrupt handler once per [`crate::vm::INTERRUPT_TICKS`]
+/// backward jumps rather than at each jump. Even reading a clock in the
+/// handler then costs a hot loop almost nothing. Each collection adds a
+/// poll.
 #[test]
 fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     use crate::tests::Shared;
@@ -4023,9 +4026,9 @@ fn a_loop_polls_the_interrupt_handler_once_per_thousand_jumps() {
     }
 }
 
-/// Comparing and hashing strings count the units they read toward a poll
-/// for a stop, so a short loop of them on long strings polls as a long loop
-/// does, at the first tick after each 64 K units.
+/// String comparison and hashing count the units read toward the next stop
+/// check. Even a short loop over long strings polls at the first tick after
+/// each 64 K units just as a long loop does.
 #[test]
 fn string_comparisons_and_hashes_count_toward_polls() {
     use crate::tests::Shared;
@@ -4133,10 +4136,9 @@ fn strings_read_as_numbers_by_their_trimmed_text() {
     );
 }
 
-/// A long string's content hash is kept once computed, so repeated lookups
-/// of the same string in Maps, Sets and objects read its units once, and
-/// a copy of it with the same units finds the same entries. The collector
-/// keeps the hashes of live strings.
+/// Once a long string's hash is cached, repeated lookups in Maps, Sets, and
+/// objects read its units only once. A copy with the same units finds the
+/// same entries. The collector keeps hashes for live strings.
 #[test]
 fn long_string_hashes_are_computed_once() {
     use crate::heap::LONG_HASH_UNITS;
@@ -4172,9 +4174,9 @@ fn long_string_hashes_are_computed_once() {
     assert_eq!(LONG_HASH_UNITS.with(std::cell::Cell::get), units);
 }
 
-/// Where no hash can be kept, each lookup of a long key in the interpreter's
-/// inline path for Set methods hashes it again with a poll every 64 K units,
-/// so a stop ends the loop within one key's hash.
+/// Without a cached hash, the interpreter's inline path for Set methods
+/// hashes a long key on each lookup. Polling every 64 K units lets a stop
+/// end the loop within the time to hash one key.
 #[test]
 fn inline_lookups_of_long_keys_poll_when_no_hash_is_kept() {
     use crate::heap::{LONG_HASH_UNITS, REFUSE_LONG_HASHES};
@@ -4261,9 +4263,9 @@ fn long_property_keys_poll_as_they_are_hashed() {
     );
 }
 
-/// A stop set from another thread ends a running loop within a bound,
-/// whether the loop is plain, allocates, calls, iterates an array or a
-/// generator, or runs in an async function before or after an `await`.
+/// A stop from another thread must end a loop within a bounded time. This
+/// covers plain loops, allocations, calls, iteration over arrays or
+/// generators, and loops in async functions before or after `await`.
 #[test]
 fn a_stop_ends_a_loop_within_a_bound() {
     use std::sync::Arc;
@@ -4401,11 +4403,11 @@ fn collections_after_arming(
     (result, traced.load(Relaxed) - armed)
 }
 
-/// A collection ends with a poll, so a stop requested during one ends the
-/// script before another runs, whatever the script's shape. A script that
-/// catches the out-of-memory error runs a collection on each try but
-/// ticks toward a poll only a few times, or not at all in straight-line
-/// code.
+/// A poll at the end of each collection ensures that a stop requested
+/// during collection ends the script before another collection runs. This
+/// holds even when a script catches out-of-memory errors. Each attempt
+/// triggers collection but adds few ticks toward a poll, or none in
+/// straight-line code.
 #[test]
 fn a_stop_requested_during_a_collection_ends_the_script_before_the_next() {
     // Fills the heap with live objects, so every allocation after it fails.
@@ -4516,17 +4518,16 @@ fn a_stop_raised_by_a_collection_ends_a_run_that_would_finish() {
 /// How [`cut_at_each_allocation_after_arming`] ends a run early.
 #[derive(Clone, Copy, Debug)]
 enum Cut {
-    /// A stop the interrupt handler asks for during a collection, which the
-    /// poll at its end sees, as it sees a deadline.
+    /// A stop requested by the interrupt handler during collection. The
+    /// poll at the end detects it just as it detects a deadline.
     Stop,
     /// A refused charge, with running out of memory ending the call.
     OutOfMemory,
 }
 
-/// Runs `script` in a new engine once for each allocation that follows its
-/// call to `arm()`, cutting the run short there as `cut` says, until the
-/// script ends with nothing cut. Gives each run's result, the last being the
-/// one that ended by itself.
+/// Runs `script` in a fresh engine for each allocation after `arm()`. Ends
+/// the run at that allocation according to `cut`. Returns the results in
+/// order through the first run that finishes on its own.
 ///
 /// A stop comes from the collection at the first allocation once `offset`
 /// more bytes are charged, and the offset grows a byte at a time, since a
@@ -4639,8 +4640,8 @@ fn a_stop_while_an_error_is_made_ends_the_run() {
     }
 }
 
-/// The host call is what reports a stop: one raised while it ran ends it as
-/// interrupted, though the code it ran returned normally.
+/// A stop raised during a host call makes the call report an interruption
+/// even if the code it ran returned normally.
 #[test]
 fn a_host_call_that_raised_a_stop_returns_interrupted() {
     let mut engine = JsEngine::new(EngineLimits::default()).unwrap();

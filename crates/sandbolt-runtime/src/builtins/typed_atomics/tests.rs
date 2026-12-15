@@ -200,8 +200,9 @@ fn alternating_waits_and_notifies_resize_nothing() {
     assert_eq!(charged, bytes);
 }
 
-/// A wait that can't get room, as it grows, shrinks or renumbers the
-/// storage, leaves the waiters as they were, all charged.
+/// A failed allocation while starting a wait must leave existing waiters
+/// and their charges intact even if storage grows, shrinks, or gets
+/// renumbered.
 #[test]
 fn a_wait_that_cant_get_room_leaves_the_waiters_as_they_were() {
     let mut refused = 0;
@@ -213,8 +214,8 @@ fn a_wait_that_cant_get_room_leaves_the_waiters_as_they_were() {
         let mut waits: Vec<_> = (0..40)
             .map(|i| wait_at(&backing, &ledger, 4 * (i % 3)))
             .collect();
-        // Down to a quarter, so the next wait renumbers; and at new places,
-        // so it grows the table.
+        // Leave 13 of 40 waiters at one location. Starting waits at new
+        // locations then forces the queue table to grow.
         assert_eq!(backing.notify(0, usize::MAX), 14);
         assert_eq!(backing.notify(4, usize::MAX), 13);
         let mut live = 13;
@@ -248,9 +249,9 @@ fn a_wait_that_cant_get_room_leaves_the_waiters_as_they_were() {
     assert!(refused > 0);
 }
 
-/// Engines on different heaps share a buffer's waiter storage, each paying
-/// for what its waits grew, and every heap gets its bytes back once no one
-/// waits, though the engine that grew the storage left first.
+/// Engines on different heaps share a buffer's waiter storage. Each pays
+/// for the storage its waits add. All charges end when the last waiter
+/// leaves even if the engine that grew the storage stopped waiting first.
 #[test]
 fn engines_on_two_heaps_share_the_waiter_storage() {
     let first = HeapLedger::new(1 << 24, 64).unwrap();

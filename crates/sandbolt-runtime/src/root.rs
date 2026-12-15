@@ -544,12 +544,11 @@ impl<'s> ExecCtx<'_, 's> {
     pub fn throw(&mut self, value: Handle<'s>) -> Abrupt {
         self.throw_value(self.get(value), false)
     }
-    /// Throws the realm's out-of-memory error for an allocation the heap cap
-    /// or the system allocator refused, and counts it toward
-    /// [`crate::api::JsEngine::out_of_memory_count`].
-    /// Where the engine ends calls on running out of memory, this raises
-    /// that stop instead, which no script can catch, and leaves no exception
-    /// pending.
+    /// Throws the realm's out-of-memory error when the heap cap or system
+    /// allocator refuses an allocation. Counts the refusal toward
+    /// [`crate::api::JsEngine::out_of_memory_count`]. If running out of
+    /// memory ends the call, this raises an uncatchable stop instead and
+    /// leaves no exception pending.
     pub fn throw_oom(&mut self) -> Abrupt {
         self.runtime.vm.count_oom();
         if self.runtime.vm.oom_stops && self.runtime.vm.interrupts.running() {
@@ -609,16 +608,17 @@ impl<'s> ExecCtx<'_, 's> {
         }
     }
 
-    /// Throws what a failed allocation means to scripts: a RangeError for a
-    /// string longer than [`crate::string::max_string_len`] allows, and the
-    /// realm's out-of-memory error for the rest. It stays out of line, so every
-    /// inlined [`Self::allocate`] keeps a single call on its error path.
+    /// Throws a RangeError for strings longer than
+    /// [`crate::string::max_string_len`] allows and the realm's
+    /// out-of-memory error for other allocation failures. Keeping this
+    /// function out of line leaves a single call on the error path of each
+    /// inlined [`Self::allocate`].
     ///
-    /// A stop that the poll after a collection saw, or running out of memory
-    /// where that ends the call, returns [`Abrupt::Interrupted`] with no
-    /// exception pending. So does every throw that makes its error, such as
-    /// [`Self::throw_type_error`], when that happens while the error is made,
-    /// and only [`Abrupt::Thrown`] promises an exception to take.
+    /// Returns [`Abrupt::Interrupted`] without a pending exception if the
+    /// poll after collection detects a stop or if running out of memory
+    /// ends the call. The same applies if either happens while a throw
+    /// creates its error, as in [`Self::throw_type_error`]. Only
+    /// [`Abrupt::Thrown`] guarantees a pending exception.
     #[cold]
     #[inline(never)]
     pub(crate) fn throw_alloc_error(&mut self, error: AllocError) -> Abrupt {
@@ -849,19 +849,20 @@ impl<'s> ExecCtx<'_, 's> {
         if r_len == 0 {
             return Ok(a);
         }
-        // No string is longer than the heap cap could hold flat, as
-        // `max_string_len` says, and this is the only place a rope is made.
-        // It's checked before the shorter side is flattened below, so a join
-        // past the limit throws the RangeError, not out of memory.
+        // This is the only place that creates ropes. `max_string_len`
+        // limits all strings to what the heap cap could hold flat. Check
+        // before flattening the shorter side so an oversized join throws a
+        // RangeError instead of an out-of-memory error.
         let is_wide = l_wide || r_wide;
         let len = l_len + r_len;
         if len as usize > max_string_len(&self.heap().ledger, is_wide) {
             return Err(self.throw_string_length());
         }
-        // Without this, ropes that share sides, as `s + s` does, could hold
-        // a piece for every few units, and reading them would cost far more
-        // than reading the units. With it, at each level of a rope one side
-        // is flat or holds at most LONG_ROPE units, and so pieces.
+        // At each level of a rope, one side must be flat or contain at most
+        // LONG_ROPE units and therefore at most that many pieces. Otherwise
+        // a rope that shares its sides (as in `s + s`) could have one piece
+        // per few units. Traversing those pieces would cost much more than
+        // reading the units.
         let depth = if let (JsString::Rope { .. }, JsString::Rope { .. }) = (left, right)
             && l_len.min(r_len) as usize > LONG_ROPE
         {

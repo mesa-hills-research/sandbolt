@@ -41,9 +41,9 @@ impl SourceText {
         }
     }
 
-    /// The source of `units`, which it takes. Memory for its encoding and
-    /// line table is reserved fallibly, and a refusal is the parser's
-    /// out-of-memory error.
+    /// Creates source text from `units` and takes ownership of the vector.
+    /// Returns the parser's out-of-memory error if reserving memory for the
+    /// encoded text or line table fails.
     pub fn from_utf16(filename: impl Into<String>, units: Vec<u16>) -> Result<Self, ParseError> {
         let filename = filename.into();
         let out_of_memory = |filename: &str| {
@@ -90,15 +90,16 @@ impl SourceText {
         self.bytes.as_slice()
     }
 
-    /// The bytes the encoded text and its line table hold, which a parse and
-    /// a compile count against their budget.
+    /// Returns the bytes reserved for the encoded text and line table.
+    /// Parsing and compilation count these bytes against their budgets.
     pub fn budget_bytes(&self) -> usize {
         self.bytes
             .capacity()
             .saturating_add(self.line_starts.capacity().saturating_mul(size_of::<u32>()))
     }
 
-    /// Exact bytes, including line endings and encoded lone surrogates.
+    /// Returns the exact bytes in the span, including line endings and
+    /// encoded lone surrogates.
     pub fn slice(&self, span: Span) -> &[u8] {
         &self.bytes[span.start as usize..span.end as usize]
     }

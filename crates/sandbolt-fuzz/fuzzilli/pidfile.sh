@@ -1,13 +1,12 @@
-# Sourced by run.sh and stop.sh. A campaign's fuzzilli.pid holds Fuzzilli's
-# process number, its start time and the boot it started in, which together
-# name that one process, so a process that takes over the number later
-# never counts as the campaign's.
+# run.sh and stop.sh source this file. The campaign's fuzzilli.pid records
+# Fuzzilli's process ID, start time, and boot ID. Together they identify the
+# original process even if the system reuses the ID.
 
 # Prints a process's start time in clock ticks since boot.
 start_time() {
     local stat fields
     stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
-    # The fields after the command name, whose parentheses may hold spaces.
+    # Skip the parenthesized command name because it can contain spaces.
     read -r -a fields <<<"${stat##*) }"
     echo "${fields[19]}"
 }

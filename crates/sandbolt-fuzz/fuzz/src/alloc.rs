@@ -1,10 +1,10 @@
-//! A global allocator that counts the bytes Rust code holds, so a run can be
-//! checked against the heap cap it was given. The engine charges its heap
-//! ledger before it allocates, so live host memory far above the cap is
-//! memory the ledger never saw.
+//! A global allocator that counts live bytes in Rust allocations so the
+//! harness can compare memory use with the heap cap. The engine charges the
+//! heap ledger before allocating, so host memory far above the cap
+//! indicates allocations missing from the ledger.
 //!
-//! libFuzzer's own `-malloc_limit_mb` needs a sanitizer's allocator hooks,
-//! which a build without a sanitizer lacks. This counter takes its place.
+//! The counter replaces libFuzzer's `-malloc_limit_mb` because that option
+//! requires allocator hooks unavailable without a sanitizer.
 
 #![allow(unsafe_code)]
 

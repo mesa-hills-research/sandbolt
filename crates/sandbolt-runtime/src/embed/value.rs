@@ -8,7 +8,8 @@ use super::scope::{arg_value, load_persistent, range_error, type_error, utf8_los
 use super::sealed::Token;
 use super::{JsResult, Scope};
 
-/// The type of a JavaScript value, as `typeof` names it, with `null` apart.
+/// The JavaScript type reported by `typeof` except that `null` has its own
+/// type.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, ValueType};
@@ -61,10 +62,12 @@ impl ValueType {
 
 /// A Rust value that can become a JavaScript value in a [`Scope`].
 ///
-/// `()` becomes `undefined`, `None` becomes `undefined`, a [`Handle`] stays
-/// itself, and a [`Persistent`] or a reference to one becomes its value. Integers become
-/// numbers. An integer whose magnitude is over 2<sup>53</sup> can't be
-/// represented exactly, so it throws a RangeError.
+/// `()` and `None` become `undefined`. A [`Handle`] stays unchanged. A
+/// [`Persistent`] or a reference to one yields the value it holds.
+///
+/// Integers become numbers. The conversion throws a RangeError for
+/// magnitudes above 2<sup>53</sup> because not every integer above that
+/// limit has an exact representation.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, Handle, IntoJs, JsResult, Scope};
@@ -116,13 +119,15 @@ pub trait IntoJs<'s> {
 
 /// A Rust value that can be read from a JavaScript value in a [`Scope`].
 ///
-/// Reading is strict. A Rust type accepts only the JavaScript type it
-/// stands for and throws a TypeError for any other, so `f64` reads a number
-/// but not the string `"1"`. Integers accept integral numbers in their range
-/// and throw a RangeError for others. `String` replaces unpaired surrogates
-/// with U+FFFD. `Option` reads `undefined` and `null` as `None`, `()` accepts
-/// any value, a [`Handle`] reads itself, and a [`Persistent`] keeps the value
-/// rooted, so [`Engine::eval`](crate::embed::Engine::eval) can return it.
+/// Reading is strict. A Rust type accepts only the corresponding JavaScript
+/// type and throws a TypeError for any other type. For example, `f64`
+/// accepts a number but not the string `"1"`. Integer types accept integral
+/// numbers in range and throw a RangeError for other numbers.
+///
+/// `String` replaces unpaired surrogates with U+FFFD. `Option` converts
+/// `undefined` and `null` to `None`. `()` accepts any value. A [`Handle`]
+/// stays unchanged. A [`Persistent`] keeps the value rooted so
+/// [`Engine::eval`](crate::embed::Engine::eval) can return it.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine};
@@ -211,7 +216,7 @@ impl<'s> Scope<'s> {
     }
 
     /// Reads argument `index` of a host call as a Rust value. A missing
-    /// argument reads as `undefined`, as it does in JavaScript.
+    /// argument is treated as `undefined` just as in JavaScript.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};

@@ -1,4 +1,4 @@
-//! Arrays, `ArrayBuffer` contents and typed arrays.
+//! Arrays, `ArrayBuffer` contents, and typed arrays.
 
 use crate::atom::PropKey;
 use crate::builtins::family::{self, Intrinsic};
@@ -133,10 +133,11 @@ mod sealed {
 
 use sealed::Token;
 
-/// A Rust number type that typed arrays store: `i8`, `u8`, `i16`, `u16`,
-/// `i32`, `u32`, `i64`, `u64`, `f32` and `f64`. `i64` and `u64` are the
-/// elements of `BigInt64Array` and `BigUint64Array`. The trait is sealed,
-/// so a host can name it in bounds but can't call its methods:
+/// A Rust numeric type supported by typed arrays. The supported types are
+/// `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, and `f64`.
+/// `BigInt64Array` stores `i64` elements and `BigUint64Array` stores `u64`
+/// elements. This trait is sealed, so you can use it in bounds but can't
+/// call its methods:
 ///
 /// ```compile_fail
 /// use sandbolt_runtime::embed::TypedArrayElement;
@@ -217,8 +218,8 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Whether `value` is an array, as `Array.isArray` tests, looking through
-    /// proxies. A revoked proxy throws a TypeError.
+    /// Checks whether `value` is an array. Like `Array.isArray`, this looks
+    /// through proxies and throws a TypeError for a revoked proxy.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -238,9 +239,9 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| is_array(ctx, value))
     }
 
-    /// Makes an `ArrayBuffer` holding a copy of `bytes`. The copy counts
-    /// toward the heap cap. A buffer over 2<sup>31</sup> − 1 bytes throws a
-    /// RangeError, as `new ArrayBuffer` does.
+    /// Creates an `ArrayBuffer` with a copy of `bytes`. The copy counts
+    /// against the heap cap. Like `new ArrayBuffer`, this throws a
+    /// RangeError for buffers larger than 2<sup>31</sup> − 1 bytes.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -261,10 +262,13 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Borrows the bytes of an `ArrayBuffer`. A detached buffer has none.
-    /// While the borrow lasts, no JavaScript can run, so nothing can detach
-    /// or resize the buffer. A `SharedArrayBuffer`, whose bytes another
-    /// thread may write, throws a TypeError, and so does any other value.
+    /// Borrows the bytes of an `ArrayBuffer`. Detached buffers have no
+    /// bytes. JavaScript can't run during the borrow, so the buffer can't
+    /// be detached or resized.
+    ///
+    /// A `SharedArrayBuffer` throws a TypeError because another thread
+    /// might write to it. Any other value that isn't an `ArrayBuffer` also
+    /// throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -284,9 +288,9 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// Borrows the bytes of an `ArrayBuffer` to change them. An immutable
-    /// buffer throws a TypeError. End the borrow before calling into
-    /// JavaScript:
+    /// Borrows the bytes of an `ArrayBuffer` for writing. Throws a
+    /// TypeError for an immutable buffer. End the borrow before calling
+    /// into JavaScript:
     ///
     /// ```compile_fail
     /// use sandbolt_runtime::embed::{Engine};
@@ -330,13 +334,15 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// Makes a typed array of `kind` over `buffer`, as
-    /// `new Uint8Array(buffer, byteOffset, length)` does. With no length it
-    /// covers the rest of the buffer, and follows a resizable buffer's
-    /// length. The buffer must be an `ArrayBuffer` or a `SharedArrayBuffer`,
-    /// not a proxy of one, or it throws a TypeError. An offset that isn't a
-    /// multiple of the element size, or a view past the buffer's end, throws
-    /// a RangeError.
+    /// Creates a typed array of `kind` over `buffer` as in `new
+    /// Uint8Array(buffer, byteOffset, length)`. If you omit the length, the
+    /// array covers the rest of the buffer and tracks changes in length for
+    /// a resizable buffer.
+    ///
+    /// `buffer` must be an `ArrayBuffer` or `SharedArrayBuffer`. A proxy
+    /// for one of these or any other value throws a TypeError. An offset
+    /// that isn't a multiple of the element size or a view extending beyond
+    /// the buffer throws a RangeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, TypedArrayKind};
@@ -359,7 +365,7 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| new_typed_array(ctx, kind, buffer, byte_offset, length))
     }
 
-    /// Makes a typed array holding a copy of `elements`, with its own buffer.
+    /// Creates a typed array with a copy of `elements` in its own buffer.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -397,12 +403,14 @@ impl<'s> Scope<'s> {
         typed_array_kind(self.frame(), value)
     }
 
-    /// Borrows the bytes a typed array or `DataView` covers, in the engine's
-    /// little-endian element order. A view whose buffer is detached, or that
-    /// a resize left out of bounds, covers none. A view of a
-    /// `SharedArrayBuffer` throws a TypeError, since another thread may write
-    /// its bytes, as does any other value. Use [`Self::typed_array_to_vec`]
-    /// to copy one.
+    /// Borrows the bytes of a typed array or `DataView` in the engine's
+    /// little-endian element order. A detached buffer or a view left out of
+    /// bounds by a resize yields an empty slice.
+    ///
+    /// A view of a `SharedArrayBuffer` throws a TypeError because another
+    /// thread might write to the buffer. Use [`Self::typed_array_to_vec`]
+    /// to copy a shared typed array. Any value other than a typed array or
+    /// `DataView` also throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -422,8 +430,8 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// Borrows the bytes a typed array or `DataView` covers, to change them.
-    /// A view of an immutable buffer throws a TypeError.
+    /// Borrows the bytes of a typed array or `DataView` for writing. A view
+    /// of an immutable buffer throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -453,10 +461,11 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// Copies a typed array's elements. `T` must match its kind, with `u8`
-    /// reading `Uint8Array` and `Uint8ClampedArray`, or it throws a
-    /// TypeError. A typed array of a `SharedArrayBuffer` is copied in one
-    /// read under the buffer's lock.
+    /// Copies the elements of a typed array. `T` must match the element
+    /// type or the call throws a TypeError. `u8` accepts both `Uint8Array`
+    /// and `Uint8ClampedArray`. For a view of a `SharedArrayBuffer`, the
+    /// engine copies all elements in one read while holding the buffer
+    /// lock.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -530,7 +539,7 @@ fn new_typed_array<'s>(
     byte_offset: usize,
     length: Option<usize>,
 ) -> RawResult<Handle<'s>> {
-    // The constructor also takes lengths, iterables and array-likes, so
+    // The constructor also takes lengths, iterables, and array-likes, so
     // anything else is refused before it can pick another overload.
     let id = ctx.get(buffer).as_object();
     let is_buffer = id.is_some_and(|id| {
@@ -716,8 +725,9 @@ impl<'s, T: for<'a> IntoJs<'a>> IntoJs<'s> for Vec<T> {
     }
 }
 
-/// Defines `array[index]` as `value`, as an array literal does, or throws a
-/// RangeError past the last index an array can have.
+/// Sets `array[index]` to `value` with the same property attributes as an
+/// array literal. Throws a RangeError if `index` exceeds the largest array
+/// index.
 fn define_element<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     array: Handle<'s>,
@@ -737,15 +747,18 @@ fn define_element<'s>(
     define_property(ctx, array, key, element)
 }
 
-/// An array, or a proxy of one, reads as a `Vec` of its elements. It reads
-/// `length` once, converting it as `Array.from` does for an array-like, and
-/// each element with Get, so getters and proxy traps run as they would for
-/// `Array.from` with iteration left out. Holes read as `undefined`. The `Vec`
-/// counts toward the heap cap while it fills, so a sparse array with a vast
-/// length throws the out-of-memory error rather than exhaust the host. Each
-/// element converts in a scope of its own, so the elements are Rust values
-/// rather than handles. Read elements that stay JavaScript values with
-/// [`Scope::get`].
+/// Converts an array or a proxy for one to a `Vec` of Rust values. The
+/// conversion follows the same steps as `Array.from` on an array-like
+/// object without an iterator. It reads `length` once, applies ToLength,
+/// and uses Get for each element. Getters and proxy traps run normally. A
+/// missing element yields `undefined`.
+///
+/// The `Vec` counts toward the heap cap while it fills. If a sparse array
+/// is too long, the conversion throws an out-of-memory error instead of
+/// exhausting host memory.
+///
+/// Each element converts in its own scope, so the `Vec` cannot hold
+/// handles. Use [`Scope::get`] to keep elements as JavaScript values.
 impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
     fn from_js(scope: &mut Scope<'s>, value: Handle<'s>) -> JsResult<Self> {
         if <T as FromJs<'s>>::own(Token(())) {
@@ -794,9 +807,9 @@ impl<'s, T: for<'a> FromJs<'a>> FromJs<'s> for Vec<T> {
     }
 }
 
-/// The length of the array `value`, and the heap charge for that many
-/// elements of `T`, which lasts while they're read. A value that isn't an
-/// array throws a TypeError.
+/// Returns the array length and charges the heap for that many elements of
+/// `T` until the caller finishes reading them. Throws a TypeError if
+/// `value` is not an array.
 fn reserve_elements<'s, T>(
     ctx: &mut ExecCtx<'_, 's>,
     value: Handle<'s>,
@@ -811,7 +824,7 @@ fn reserve_elements<'s, T>(
     Ok((length, ctx.charge_bytes(bytes)?))
 }
 
-/// Element `index` of `array`, read with Get.
+/// Reads `array[index]` with Get.
 fn element_at<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     array: Handle<'s>,

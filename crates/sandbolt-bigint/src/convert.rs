@@ -80,7 +80,7 @@ impl BigInt {
         Self::finish(left_words(&[word], shift, &scope)?)
     }
 
-    /// Converts a number as `BigInt(number)` does, rejecting fractions.
+    /// Converts a number like `BigInt(number)` and rejects fractions.
     pub fn from_f64_exact(v: f64, host: &mut dyn BigIntHost) -> Result<Self, BigIntError> {
         if v.is_finite() && v.trunc() != v {
             return Err(BigIntError::RangeError(
@@ -90,7 +90,7 @@ impl BigInt {
         Self::from_f64_trunc(v, host)
     }
 
-    /// Rounds to the nearest binary64 value, breaking ties toward even.
+    /// Rounds to the nearest binary64 value with ties to even.
     pub fn to_f64(&self) -> f64 {
         if let Some(v) = self.to_i64_exact() {
             return v as f64;

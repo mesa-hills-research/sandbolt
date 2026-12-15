@@ -13,11 +13,11 @@ mod sealed {
     pub(super) use crate::embed::sealed::Token;
 
     pub trait Args<'s> {
-        /// The handles, with a host's conversions.
+        /// Converts arguments to handles using host conversions.
         fn handles(self, scope: &mut Scope<'s>, token: Token) -> JsResult<Vec<Handle<'s>>>;
 
-        /// Whether every argument converts with one of Sandbolt's own
-        /// conversions, which the engine runs as its own code.
+        /// Returns whether every argument uses a built-in conversion. The
+        /// engine runs those conversions as engine code.
         fn own(_: Token) -> bool
         where
             Self: Sized,
@@ -25,8 +25,8 @@ mod sealed {
             true
         }
 
-        /// The handles, converted as the engine's own code. Only a pack
-        /// whose arguments are all Sandbolt's runs this.
+        /// Converts the arguments to handles as engine code. Used only when
+        /// all arguments have built-in conversions.
         fn raw_handles(self, ctx: &mut ExecCtx<'_, 's>, token: Token) -> RawResult<Vec<Handle<'s>>>
         where
             Self: Sized;
@@ -121,8 +121,9 @@ mod sealed {
     );
 }
 
-/// The arguments of a call from Rust: `()` for none, a tuple of up to eight
-/// values that convert with [`IntoJs`], or a slice or `Vec` of handles.
+/// Arguments for a call from Rust. Use `()` for no arguments, a tuple of up
+/// to eight values that implement [`IntoJs`], or a slice or `Vec` of
+/// handles.
 ///
 /// ```
 /// use sandbolt_runtime::embed::Engine;
@@ -133,15 +134,15 @@ mod sealed {
 /// assert_eq!(text, "order #7");
 /// ```
 ///
-/// A tuple of one value needs its trailing comma, as in `(value,)`. The
-/// trait is sealed.
+/// A one-element tuple needs a trailing comma as in `(value,)`. The trait
+/// is sealed.
 pub trait IntoArgs<'s>: sealed::Args<'s> {}
 
 impl<'s, A: sealed::Args<'s>> IntoArgs<'s> for A {}
 
 impl<'s> Scope<'s> {
-    /// Calls a function with a receiver and arguments, and reads its result
-    /// as a Rust type. Pass `()` as the receiver for `undefined`.
+    /// Calls a function with a receiver and arguments and reads the result
+    /// as a Rust type. Pass `()` for an `undefined` receiver.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -211,10 +212,10 @@ impl<'s, A: IntoArgs<'s>> Pack<'s, A> {
 }
 
 impl Engine {
-    /// Calls the global function `name` with Rust arguments and reads its
-    /// result as a Rust type, once the jobs the call left have run. The
-    /// function gets `undefined` as `this`, as a call by name in a script
-    /// does. A global that isn't a function throws a TypeError.
+    /// Calls the global function `name` with Rust arguments. Reads the
+    /// result as a Rust type after the jobs queued by the call have run. As
+    /// in a script that calls a function by name, `this` is `undefined`. A
+    /// global that isn't a function throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;

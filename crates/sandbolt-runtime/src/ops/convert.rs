@@ -341,9 +341,9 @@ pub fn to_length<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<u
     Ok(to_integer_or_infinity(ctx, value)?.clamp(0.0, 9_007_199_254_740_991.0) as u64)
 }
 
-/// ToLength as a `usize`. A length the target can't address becomes
-/// `usize::MAX`, which every bound refuses as too long, where a cast would
-/// wrap it to a short one on a 32-bit target.
+/// Returns ToLength as a `usize`. An unaddressable length becomes
+/// `usize::MAX` so every bounds check rejects it. A cast on a 32-bit target
+/// could wrap it to a small value.
 pub(crate) fn to_length_usize<'s>(ctx: &mut ExecCtx<'_, 's>, value: Handle<'s>) -> JsResult<usize> {
     Ok(saturating_usize(to_length(ctx, value)?))
 }

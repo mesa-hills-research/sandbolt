@@ -1,4 +1,4 @@
-//! Unicode properties, case conversion and normalization for Sandbolt.
+//! Unicode properties, case conversion, and normalization for Sandbolt.
 
 #![deny(unsafe_code)]
 

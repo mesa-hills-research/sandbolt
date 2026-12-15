@@ -1,27 +1,28 @@
-//! Checkpoints, where the engine runs the jobs a host call left until none
-//! is left, as a browser runs microtasks when a task ends, and then reports
-//! a rejected promise that nothing handled.
+//! At a checkpoint the engine runs all jobs left by a host call until the
+//! queue is empty, just as a browser runs microtasks when a task ends. It
+//! then reports any unhandled promise rejection.
 //!
-//! Every host call goes through the gate, and every one whose outcome is a
-//! `Result` ends at a checkpoint in [`Outcome::end_call`], after any Rust
-//! reader it ran, so jobs a reader queued run too. A call that hands a
-//! result to a Rust reader passes one more before the reader sees it, in
-//! [`read_settled`], so the reader sees what the jobs left. Awaiting a
-//! promise runs the jobs as it polls, whatever `auto_jobs` says, and ends
-//! at a checkpoint once its reader has run. Builders and setters don't run
-//! JavaScript and aren't checkpoints.
+//! Every host call goes through the gate. A call that returns a `Result`
+//! ends at a checkpoint in [`Outcome::end_call`]. This happens after any
+//! Rust reader has run so the engine can run jobs queued by the reader too.
+//!
+//! A call that passes its result to a Rust reader has an extra checkpoint
+//! in [`read_settled`]. That way the reader sees the effects of the jobs.
+//! Awaiting a promise runs jobs on each poll regardless of `auto_jobs` and
+//! ends at a checkpoint after the reader runs. Builders and setters don't
+//! run JavaScript and aren't checkpoints.
 
 use super::*;
 
 impl JsEngine {
-    /// Sets whether each host call ends by running the jobs it left, as
-    /// `run_jobs` would.
+    /// Sets whether each host call runs its queued jobs before returning,
+    /// as `run_jobs` would.
     pub fn set_auto_jobs(&mut self, auto: bool) {
         self.runtime.enter(|runtime| runtime.auto_jobs = auto);
     }
 
-    /// Sets whether the jobs running dry report a rejected promise that
-    /// nothing handled, as the error of the call that ran them.
+    /// Sets whether the call reports an unhandled promise rejection as an
+    /// error once the job queue is empty.
     pub fn set_report_unhandled_rejections(&mut self, report: bool) {
         self.runtime.enter(|runtime| {
             if report {
@@ -35,11 +36,14 @@ impl JsEngine {
 }
 
 impl Runtime {
-    /// Ends a host call at a checkpoint, when the engine runs jobs itself.
-    /// A call that threw runs them too, as a browser runs microtasks after
-    /// a script that threw, and keeps its own error unless the jobs hit a
-    /// limit. A call that a limit or a stop ended leaves them for the next
-    /// call, and its unhandled rejections go with its error.
+    /// Ends a host call at a checkpoint if automatic job execution is
+    /// enabled. Even a call that threw runs its jobs, just as a browser
+    /// runs microtasks after a script throws. The call keeps its own error
+    /// unless the jobs hit a limit.
+    ///
+    /// If a limit or a stop ended the call, the engine leaves its jobs for
+    /// the next call. It returns the error and discards any unhandled
+    /// rejections from the failed call.
     pub(super) fn end_call<T>(&mut self, result: Result<T, EvalFailure>) -> Result<T, EvalFailure> {
         if !self.auto_jobs {
             return result;
@@ -63,15 +67,15 @@ impl Runtime {
         }
     }
 
-    /// Runs jobs until none is left, then reports a rejection nothing
-    /// handled. See [`drain`].
+    /// Runs jobs until the queue is empty and reports an unhandled
+    /// rejection. See [`drain`].
     pub(super) fn drive_jobs(&mut self) -> Result<(), EvalFailure> {
         let realm = self.default_realm();
         self.with_scope(realm, drain)
             .map_err(|error| failure(self, error, EvalPhase::Runtime))
     }
 
-    /// Whether anything is left for [`drain`] to do.
+    /// Checks whether [`drain`] has any work to do.
     fn has_jobs(&self) -> bool {
         let runtime = self;
         !runtime.job_queue.is_empty()
@@ -92,12 +96,15 @@ impl Runtime {
     }
 }
 
-/// Applies queued promise settlements and runs jobs until neither is left,
-/// checks the modules the jobs evaluated, and then throws the first
-/// rejected promise that nothing handled, once. Every tracked rejection
-/// goes either way, as consequences of the first error, so a later call
-/// never reports one an earlier call left. The promise a host is awaiting
-/// stays out of it until the host reads it.
+/// Applies queued promise settlements and runs jobs until both queues are
+/// empty, then checks the modules evaluated by the jobs. If rejection
+/// reporting is enabled, throws the reason for the first unhandled
+/// rejection once. A promise the host is awaiting is excluded until the
+/// host reads it.
+///
+/// The engine treats other tracked rejections as consequences of the first
+/// error. It clears the list whether draining failed or it reported a
+/// rejection, so later calls don't report earlier rejections.
 pub(crate) fn drain(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     let drained = run_dry(ctx);
     if !ctx.runtime.report_rejections {
@@ -140,11 +147,11 @@ fn run_dry(ctx: &mut ExecCtx<'_, '_>) -> JsResult<()> {
     exec::modules::check_host_modules(ctx)
 }
 
-/// Passes a call's result to a Rust reader once the jobs have run, when the
-/// engine runs them itself, so the reader sees what they left. A throw the
-/// reader dropped ends with it when it returns normally. The reader comes
-/// from its slot and its result goes to `out`, both in the host's frame, so
-/// the engine never drops either.
+/// Passes a call's result to a Rust reader. With automatic job execution
+/// enabled, the jobs run first so the reader sees their effects. A normal
+/// return clears any throw the reader didn't propagate. The host's frame
+/// holds both the reader's slot and its output slot `out` so the engine
+/// never drops either the reader or its result.
 pub(crate) fn read_settled<R, F>(
     ctx: &mut ExecCtx<'_, '_>,
     value: Value,
@@ -174,7 +181,7 @@ where
     })
 }
 
-/// Forgets the tracked rejections, when the engine reports them.
+/// Clears tracked rejections if unhandled rejection reporting is enabled.
 fn forget_rejections(runtime: &mut Runtime) {
     if runtime.report_rejections
         && let Some(pending) = &mut runtime.unhandled_rejections

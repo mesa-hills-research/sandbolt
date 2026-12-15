@@ -1,8 +1,8 @@
 use std::time::{Duration, SystemTime};
 
-/// Where an engine reads the time. Give one to
-/// [`EngineBuilder::clock`](super::EngineBuilder::clock) to fix the time for
-/// repeatable runs, or to supply it on a target without a system clock.
+/// The engine's source of wall time and monotonic time. Pass a clock to
+/// [`EngineBuilder::clock`](super::EngineBuilder::clock) for repeatable
+/// runs or to supply the time on a target without a system clock.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 ///
 /// use sandbolt_runtime::embed::{Clock, Engine};
 ///
-/// /// Counts the milliseconds the host adds, from a fixed instant.
+/// /// Counts milliseconds added by the host since a fixed instant.
 /// #[derive(Clone, Default)]
 /// struct Steps(Arc<AtomicU64>);
 ///
@@ -31,19 +31,20 @@ use std::time::{Duration, SystemTime};
 /// assert_eq!(read.unwrap(), "1700000001500,1500");
 /// ```
 pub trait Clock: Send + 'static {
-    /// The current wall time, for `Date`, `Temporal.Now`, the default date
-    /// of `Intl.DateTimeFormat` and `performance.timeOrigin`.
+    /// Returns the current wall time for `Date`, `Temporal.Now`, the
+    /// default date of `Intl.DateTimeFormat`, and `performance.timeOrigin`.
     fn system_time(&mut self) -> SystemTime;
 
-    /// The time since an origin of the clock's choosing, for
-    /// `performance.now`, the timeouts of `Atomics.wait` and
-    /// `Atomics.waitAsync`, and the engine's deadline. The engine never lets
-    /// its own time go back, even if this does.
+    /// Returns the elapsed time since an origin chosen by the clock. The
+    /// engine uses this for `performance.now`, timeouts in `Atomics.wait`
+    /// and `Atomics.waitAsync`, and the engine's deadline. The engine keeps
+    /// its own time monotonic even if this clock moves backwards.
     fn monotonic(&mut self) -> Duration;
 }
 
-/// The system's clocks, which an engine reads unless given another. The
-/// target wasm32-unknown-unknown has none, so this type isn't there.
+/// The engine's default clock. It uses the system clocks. This type is
+/// unavailable on wasm32-unknown-unknown because the target lacks system
+/// clocks.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;

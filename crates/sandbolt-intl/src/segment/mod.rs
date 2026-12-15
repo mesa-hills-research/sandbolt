@@ -280,7 +280,7 @@ fn word<E>(
         let point = WordPoint::of(cp, tailored);
         let (raw_left, right) = (previous.kind, point.kind);
         // WB3–WB4 use adjacent code points. WB5 onward ignore Extend,
-        // Format and Zwj except at the start of a segment.
+        // Format, and Zwj except at the start of a segment.
         let join = if (raw_left, right) == (Cr, Lf) {
             true
         } else if raw_left.newline() || right.newline() {

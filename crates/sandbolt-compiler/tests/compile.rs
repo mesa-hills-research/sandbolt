@@ -645,9 +645,9 @@ fn short_forms_encode_and_verify() {
     }
 }
 
-/// The calls a function makes in tail position: `tail_call` and
-/// `tail_call_method`, and in strict code the spread and `eval` forms
-/// followed at once by `return`.
+/// Counts `tail_call` and `tail_call_method` instructions in a function. In
+/// strict code, also counts spread and `eval` calls immediately followed by
+/// `return`.
 fn tail_calls(image: &ProgramImage, function: usize) -> usize {
     let strict = image.functions[function].strict;
     let insns = instructions(image, function);
@@ -843,8 +843,9 @@ fn postfix_updates_of_locals_keep_a_temp_each() {
 
 #[test]
 fn bigint_literals_keep_their_radix_in_constants() {
-    // Converting a hexadecimal literal to decimal at compile time costs the
-    // square of its length, so a long one keeps its digits.
+    // Converting a hexadecimal literal to decimal at compile time takes
+    // quadratic time in its length. Keep the original digits for long
+    // literals.
     let digits = "f".repeat(1000);
     let image = script(&format!(
         "x = [0x{digits}n, 0X1_0000_0000n, 0o0_777_777_777_777n, 0b1{}n, 12345678901n,
@@ -943,9 +944,9 @@ fn module_requests_are_shared_by_specifier_and_attributes() {
 
 #[test]
 fn module_requests_compile_in_linear_time() {
-    // Each request and each export of an import is found by a lookup, so 16
-    // times the imports take about 16 times as long, where a scan of the
-    // ones before took 256 times as long.
+    // The compiler looks up each module request and each re-export of an
+    // imported binding instead of scanning earlier entries. With 16 times
+    // as many imports, compile time grows by a factor of about 16, not 256.
     let time = |n: usize| {
         let text: String = (0..n)
             .map(|i| {

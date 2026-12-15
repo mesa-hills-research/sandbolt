@@ -15,7 +15,7 @@
 //! lets a call end without error with a rejection no handler took, as
 //! `EngineBuilder::report_unhandled_rejections(false)` does.
 //!
-//! The exit code is 0 when every run ended cleanly, 2 for a missed deadline
+//! The exit code is 0 when every run ended cleanly, 2 for a missed deadline,
 //! and 101 for a panic in the engine, whether a call returned it as
 //! `EngineError::Internal` or it unwound. A native stack overflow kills the
 //! process with SIGSEGV or SIGABRT.

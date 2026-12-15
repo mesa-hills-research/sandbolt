@@ -834,12 +834,14 @@ impl Emitter<'_> {
         }
     }
 
-    /// Compiles a call, or with `constructor` a `new` expression. A call in
-    /// `tail` position becomes `tail_call` or `tail_call_method`, which
-    /// replace the function's frame. The spread and `eval` forms have no tail
-    /// opcodes, so a `return` follows them at once, which marks them for the
-    /// VM. (It skips closing the bindings of enclosing blocks, which a
-    /// returning frame closes anyway.)
+    /// Compiles a call. If `constructor` is set, compiles a `new`
+    /// expression instead. In tail position, `tail_call` and
+    /// `tail_call_method` replace the current frame.
+    ///
+    /// Spread calls and direct `eval` have no tail opcodes. The compiler
+    /// marks these tail calls for the VM by emitting `return` immediately
+    /// after the call. It can skip closing the bindings of enclosing blocks
+    /// because the frame closes them on return.
     fn call(
         &mut self,
         callee: ExprId,
@@ -960,15 +962,17 @@ impl Emitter<'_> {
         if init || (self.local_binding(binding) && !shadowed()) {
             return Ok(Reference::Binding(binding));
         }
-        // Loading and storing a global by name gives what a reference gives,
-        // unless strict code stores to a name it hasn't read and this script
-        // doesn't declare, which must still exist after its value is made.
-        // One difference stays, as in QuickJS-ng and V8. A store looks the
-        // name up after its value is made, where the reference looked first,
-        // which only a proxy in the global object's prototype chain can see
-        // (its `has` trap runs after the value). Keeping the reference for
-        // every global that isn't lexical would make loops over top-level
-        // `var` bindings about half again as slow.
+        // A global load or store by name usually works like a reference. In
+        // strict code, a store to an undeclared name that hasn't been read
+        // needs a reference. The name must still exist after the value is
+        // computed.
+        //
+        // As in QuickJS-ng and V8, a store by name looks up the name after
+        // computing the value rather than before. Only a proxy in the
+        // global object's prototype chain can observe the difference. Its
+        // `has` trap runs after the computation. Keeping references for all
+        // nonlexical globals would slow down loops over top-level `var`
+        // bindings by about 50%.
         if let Some(declared) = self.static_global(binding)
             && (declared || reads_first || !self.strict_in(binding.scope))
         {
@@ -1224,7 +1228,7 @@ impl Emitter<'_> {
             self.store_reference(reference, false, true);
         } else {
             self.plain(Swap);
-            // The fast tiers turn `x++` on a local, argument or closure binding into one
+            // The fast tiers turn `x++` on a local, argument, or closure binding into one
             // instruction when its temp is written and read once in the whole function,
             // so only the other references share temps.
             let fused = matches!(reference, Reference::Binding(b) if self.local_binding(b));
@@ -1360,8 +1364,8 @@ pub(crate) fn method_flags(kind: MethodKind) -> u8 {
 }
 
 /// The text of a BigInt literal's constant, in the literal's radix without
-/// separators or leading zeros. A hexadecimal, octal or binary literal keeps
-/// its `0x`, `0o` or `0b` prefix, so the engine reads it in linear time
+/// separators or leading zeros. A hexadecimal, octal, or binary literal keeps
+/// its `0x`, `0o`, or `0b` prefix, so the engine reads it in linear time
 /// as it loads the code, where it can be stopped.
 fn bigint_constant(digits: &str, radix: u8) -> String {
     let prefix = match radix {

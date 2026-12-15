@@ -629,10 +629,12 @@ impl Emitter<'_> {
                             .filter_map(|(&(s, _), &v)| (s == scope).then_some(v))
                             .collect();
                         resources.sort_unstable_by_key(|&(slot, _)| std::cmp::Reverse(slot));
-                        // DisposeResources awaits once for the `await using` bindings that
-                        // held null or undefined, before the next synchronous disposal or at
-                        // the end, unless an async disposal has already awaited. Until the
-                        // first `await using` binding, nothing can need an await.
+                        // For `await using` bindings that held null or
+                        // undefined, DisposeResources awaits once before
+                        // the next synchronous disposal or at the end. It
+                        // skips this step if an async disposal already
+                        // awaited. Nothing needs an await before the first
+                        // `await using` binding.
                         let flags = self.f().scopes[scope as usize].await_flags;
                         let get = |slot| resolved(GetLoc, Operands::Local(slot));
                         let set =

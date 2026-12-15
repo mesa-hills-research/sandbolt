@@ -10,29 +10,33 @@ use crate::LocaleError;
 use crate::api::{InterruptHandle, TimeZoneError};
 use crate::embed::ModuleLoader;
 
-/// An embedded JavaScript engine. Move it between threads between calls,
-/// and use its [`InterruptHandle`] to stop it from another thread.
+/// An embedded JavaScript engine. You can move an engine to another thread
+/// between calls. Use its [`InterruptHandle`] to stop it from another
+/// thread.
 ///
-/// A panic inside the engine is a bug in Sandbolt, and it poisons the
-/// engine. The call returns [`EngineError::Internal`] with the panic's
-/// message, and so does every later call, without running anything. A
-/// [`Scope`] method that runs into it returns the interrupted error to the
-/// host code that called it. The setters do nothing on a poisoned engine,
-/// so it keeps the state, clock and callbacks it had, and the only promise
-/// left is that it can be dropped. A panic in host code still resumes in
-/// the host with its own payload, and the engine stays usable unless it
-/// panicked in the same call too.
+/// A panic inside the engine is a bug in Sandbolt. It poisons the engine
+/// and the call returns [`EngineError::Internal`] with the panic message.
+/// If a fallible [`Scope`] method encounters the panic, it returns an
+/// interrupted error to the calling host code.
+///
+/// All later calls return the same internal error without running anything.
+/// Setters have no effect, so the engine retains its state, clock, and
+/// callbacks. The only remaining guarantee is that you can drop it.
+///
+/// A panic in host code resumes in the host with its original payload. The
+/// engine stays usable unless it also panicked during the same call.
 pub struct Engine(pub(crate) api::JsEngine);
 
 impl Engine {
-    /// Starts an engine with a 64 MiB heap, a 1 MiB stack budget and the
-    /// system's clock. Use [`Self::builder`] for other settings, and for a
-    /// clock on wasm32-unknown-unknown, where this fails for want of one.
+    /// Starts an engine with a 64 MiB heap, a 1 MiB stack budget, and the
+    /// system clock. Use [`Self::builder`] for other settings. On
+    /// wasm32-unknown-unknown this call fails because there is no system
+    /// clock. Supply a clock through the builder instead.
     pub fn new() -> Result<Self, EngineError> {
         Self::builder().build()
     }
 
-    /// Starts the settings for an engine, with the defaults of [`Self::new`].
+    /// Returns a builder with the defaults of [`Self::new`].
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -51,20 +55,23 @@ impl Engine {
         EngineBuilder::default()
     }
 
-    /// Applies the settlements that [`PromiseResolver`]s made from other
-    /// threads, delivers `Atomics.waitAsync` results, and runs the jobs
-    /// they and earlier calls left, until none is left. Each call into the
-    /// engine already ends by running the jobs it left, unless
-    /// [`EngineBuilder::auto_jobs`] turned that off, so a host calls this
-    /// to deliver work that finished between calls.
+    /// Applies promise settlements from [`PromiseResolver`]s on other
+    /// threads and delivers `Atomics.waitAsync` results. Runs jobs until
+    /// the queue is empty, including jobs from earlier calls and any new
+    /// jobs queued in the process.
+    ///
+    /// Unless you disable [`EngineBuilder::auto_jobs`], each call already
+    /// runs the jobs it queues. Use this method to deliver work that
+    /// finished between calls.
     ///
     /// [`PromiseResolver`]: crate::embed::PromiseResolver
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.0.run_jobs()
     }
 
-    /// Whether an `Atomics.waitAsync` result is still waiting to be queued.
-    /// Keep polling [`Self::run_jobs`] to deliver notifications and timeouts.
+    /// Returns whether any `Atomics.waitAsync` results still need to be
+    /// queued. Keep polling [`Self::run_jobs`] to deliver notifications and
+    /// timeouts.
     pub fn has_pending_async_waits(&self) -> bool {
         self.0.runtime().has_pending_async_waits()
     }
@@ -77,27 +84,29 @@ impl Engine {
         self.0.scope_public(run)
     }
 
-    /// Makes a handle any thread can use to stop this engine.
+    /// Returns a handle that can stop this engine from any thread.
     pub fn interrupt_handle(&mut self) -> InterruptHandle {
         self.0.interrupt_handle()
     }
 
-    /// Clears a standing stop request and disarms all older handles.
+    /// Clears a pending stop request and disarms all older handles.
     pub fn clear_interrupt(&mut self) {
         self.0.clear_interrupt();
     }
 
-    /// Stops calls once `after` has passed from now on the engine's clock.
-    /// A script past the deadline stops as an interrupt stops it, with no
-    /// `catch` or `finally`, and the call returns
-    /// [`EngineError::DeadlineExceeded`]. The deadline stands for later calls,
-    /// which also return that error, until the host sets another or calls
-    /// [`Self::clear_deadline`]. The engine judges it at the polls an
-    /// interrupt uses, so it needs no thread, and a call that blocks on a
-    /// promise, such as a module's top-level await, polls for it as it
-    /// waits. A zero deadline has passed by the next call. Under a clock
-    /// that stands still, such as [`FixedClock`](super::FixedClock), a
-    /// positive one never comes.
+    /// Sets a deadline relative to the current time on the engine's clock.
+    /// Once `after` elapses, the script stops without running `catch` or
+    /// `finally`, just as it would on an interrupt. The call returns
+    /// [`EngineError::DeadlineExceeded`]. Later calls return the same error
+    /// until you set another deadline or call [`Self::clear_deadline`].
+    ///
+    /// The engine checks the deadline when it polls for interrupts, so it
+    /// needs no extra thread. Calls that block on a promise also poll while
+    /// waiting. This includes a module's top-level await.
+    ///
+    /// A zero deadline expires before the next call. A positive deadline
+    /// never expires if the clock stands still, as
+    /// [`FixedClock`](super::FixedClock) does.
     ///
     /// ```
     /// use std::time::Duration;
@@ -115,19 +124,21 @@ impl Engine {
         self.0.set_deadline(after);
     }
 
-    /// Removes the deadline, so calls run without one.
+    /// Removes the deadline for subsequent calls.
     pub fn clear_deadline(&mut self) {
         self.0.clear_deadline();
     }
 
-    /// Sets the function polled while code runs, in place of any set before.
-    /// Returning `true` stops execution. The engine polls it every thousand
-    /// backward jumps or calls, after each garbage collection, within long
-    /// built-ins, and every 10 ms while the engine waits in `Atomics.wait` or
-    /// synchronously on a promise, as on a module's top-level await. A host
-    /// function that blocks isn't polled until it returns. It runs on the thread running
-    /// JavaScript, and a panic in it stops the script and resumes in the
-    /// host.
+    /// Sets the interrupt handler and replaces any previous handler.
+    /// Returning `true` stops execution. The engine polls the handler every
+    /// thousand backward jumps or calls, after each garbage collection, and
+    /// during long built-ins. It also polls every 10 ms during
+    /// `Atomics.wait` or a synchronous wait for a promise, including a
+    /// module's top-level await.
+    ///
+    /// The handler runs on the JavaScript thread. If a host function
+    /// blocks, polling resumes only when it returns. A panic in the handler
+    /// stops the script and resumes in the host.
     ///
     /// ```
     /// use std::time::{Duration, Instant};
@@ -145,22 +156,22 @@ impl Engine {
         self.0.set_interrupt_handler(Some(Box::new(handler)));
     }
 
-    /// Removes the function [`Self::set_interrupt_handler`] set.
+    /// Removes the handler set by [`Self::set_interrupt_handler`].
     pub fn clear_interrupt_handler(&mut self) {
         self.0.set_interrupt_handler(None);
     }
 
-    /// Replaces the loader that [`EngineBuilder::module_loader`] set. The
-    /// modules the engine already holds stay as they are. The new loader
-    /// names each import from then on, and loads only names the engine
-    /// doesn't hold.
+    /// Replaces the loader set by [`EngineBuilder::module_loader`] without
+    /// affecting modules already in the engine. The new loader resolves
+    /// each subsequent import but loads only modules the engine doesn't
+    /// already have.
     pub fn set_module_loader(&mut self, loader: impl ModuleLoader) {
         self.0.set_module_loader(Arc::new(loader));
     }
 
-    /// Sets whether JavaScript may block this thread with `Atomics.wait`. On
-    /// wasm32-unknown-unknown without threads nothing could wake it, so it
-    /// stays off there.
+    /// Sets whether JavaScript can block this thread with `Atomics.wait`.
+    /// On wasm32-unknown-unknown without threads this stays disabled
+    /// because no other thread can wake it.
     pub fn set_can_block(&mut self, can_block: bool) {
         self.0.set_can_block(can_block);
     }
@@ -170,21 +181,21 @@ impl Engine {
         self.0.can_block()
     }
 
-    /// The bytes the engine's heap holds now.
+    /// Returns current heap usage in bytes.
     pub fn heap_used(&self) -> usize {
         self.0.heap_bytes() as usize
     }
 
-    /// The most bytes the engine's heap may hold.
+    /// Returns the heap cap in bytes.
     pub fn heap_limit(&self) -> usize {
         self.0.runtime().vm.limits.heap_bytes
     }
 
-    /// The seed of the engine's hashing, which [`EngineBuilder::hash_seed`]
-    /// set or the engine drew as it started. A host can log it and give it
-    /// to that method again to replay a run with the same table layouts.
-    /// Keep it secret from scripts, as a `Math.random` seed is, since a
-    /// script that knows it can choose keys that collide.
+    /// Returns the hash seed set by [`EngineBuilder::hash_seed`] or chosen
+    /// at startup. To replay a run with the same table layouts, record the
+    /// seed and pass it back to that method. Keep it secret like a
+    /// `Math.random` seed because a script that knows the hash seed can
+    /// choose keys that collide.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -198,13 +209,14 @@ impl Engine {
         self.0.hash_seed()
     }
 
-    /// Counts the times the engine ran out of memory since it started. Each
-    /// allocation, large request or compile that the heap cap or the system
-    /// allocator refused, and that ended in the "out of memory" error or
-    /// [`EngineError::OutOfMemory`], counts once, whether a script caught
-    /// the error or not. Throwing the same error again doesn't count.
-    /// Compare the count before and after a call to learn whether the call
-    /// ran out of memory.
+    /// Counts out-of-memory errors since engine startup. Compare the count
+    /// before and after a call to see if the call ran out of memory.
+    ///
+    /// Each allocation, large request, or compilation refused by the heap
+    /// cap or system allocator counts once if it results in an "out of
+    /// memory" error or [`EngineError::OutOfMemory`]. Catching the error
+    /// doesn't prevent it from counting. Rethrowing it doesn't increment
+    /// the count.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -219,10 +231,10 @@ impl Engine {
         self.0.out_of_memory_count()
     }
 
-    /// Collects objects that are no longer reachable and runs their Rust
-    /// finalizers. The `FinalizationRegistry` callbacks it queues run as
-    /// jobs, before it returns unless [`EngineBuilder::auto_jobs`] turned
-    /// that off, and an error one of them throws is the call's error.
+    /// Collects unreachable objects and runs their Rust finalizers. The
+    /// engine queues `FinalizationRegistry` callbacks as jobs and runs them
+    /// before returning unless you disable [`EngineBuilder::auto_jobs`]. An
+    /// exception from a callback becomes the call's error.
     pub fn collect_garbage(&mut self) -> Result<(), EngineError> {
         self.0.collect_garbage_public()
     }
@@ -239,16 +251,17 @@ impl Engine {
         self.0.clear_time_zone();
     }
 
-    /// Replaces the clock the engine reads, which [`EngineBuilder::clock`]
-    /// set or which is the system's. The engine's own monotonic time, which
-    /// `performance.now` and timeouts read, goes on from the last time the
-    /// engine read it, without asking the old clock, which may be broken.
-    /// Time the old clock counted since that reading doesn't count, so a
-    /// pending `Atomics.waitAsync` timeout waits that much longer. The time
-    /// zone comes from
-    /// [`Self::set_time_zone`]. The clock is called on the thread running
-    /// JavaScript, as often as scripts ask for the time, and a panic in it
-    /// stops the script and resumes in the host.
+    /// Replaces the system clock or the clock set by
+    /// [`EngineBuilder::clock`]. The engine uses monotonic time for
+    /// `performance.now` and timeouts. This time continues from the last
+    /// reading without consulting the old clock because that clock may be
+    /// broken. Time elapsed on the old clock since that reading doesn't
+    /// count, so pending `Atomics.waitAsync` timeouts wait that much
+    /// longer.
+    ///
+    /// Use [`Self::set_time_zone`] to set the time zone. The engine reads
+    /// the clock on the JavaScript thread as often as scripts request the
+    /// time. A panic in the clock stops the script and resumes in the host.
     ///
     /// ```
     /// use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -275,10 +288,10 @@ impl Engine {
         self.0.set_clock(Some(Box::new(clock)));
     }
 
-    /// Seeds the engine's own `Math.random` stream, as
-    /// [`EngineBuilder::random_seed`] does, in place of the generator or
-    /// seed it had. Reseeding before each run of a reused engine makes the
-    /// runs repeat.
+    /// Seeds the engine's `Math.random` generator as
+    /// [`EngineBuilder::random_seed`] does. This replaces the previous
+    /// generator or seed. To repeat the sequence when reusing an engine,
+    /// reseed it before each run.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -295,8 +308,8 @@ impl Engine {
         self.0.seed_random(seed);
     }
 
-    /// Sets where `Math.random` draws from, as [`EngineBuilder::random`]
-    /// does, in place of the generator or seed it had.
+    /// Sets the generator for `Math.random` as [`EngineBuilder::random`]
+    /// does. This replaces the previous generator or seed.
     pub fn set_random(&mut self, source: impl FnMut() -> u64 + Send + 'static) {
         self.0.set_random_source(Some(Box::new(source)));
     }
@@ -313,15 +326,15 @@ impl Engine {
         self.0.clear_locale();
     }
 
-    /// Sets the engine's Rust state, replacing any state it held.
+    /// Replaces the engine's Rust state.
     pub fn set_state<T: HostData>(&mut self, state: T) {
         self.0.set_state(state);
     }
 }
 
-/// The settings an [`Engine`] starts with, from [`Engine::builder`]. A
-/// setting the engine reads as it starts, such as the clock, can only be
-/// given here.
+/// The initial settings for an [`Engine`]. Use [`Engine::builder`] to
+/// configure them. Settings the engine reads at startup, such as the
+/// initial clock, can only be set here.
 #[must_use]
 #[derive(Default)]
 pub struct EngineBuilder {
@@ -358,107 +371,123 @@ impl std::fmt::Debug for EngineBuilder {
 }
 
 impl EngineBuilder {
-    /// Caps the bytes the heap may hold, 64 MiB unless set. Strings, objects,
-    /// compiled code and buffers all count, and so do host charges. A call
-    /// that runs out ends with [`EngineError::OutOfMemory`], with no `catch`
-    /// or `finally` run, unless [`Self::catchable_out_of_memory`] says so.
+    /// Caps heap usage in bytes. The default is 64 MiB. Strings, objects,
+    /// compiled code, buffers, and host charges all count. Unless you enable
+    /// [`Self::catchable_out_of_memory`], running out of memory ends the
+    /// call with [`EngineError::OutOfMemory`] without running `catch` or
+    /// `finally`.
     pub fn heap_limit(mut self, bytes: usize) -> Self {
         self.limits.heap_bytes = bytes;
         self
     }
 
-    /// Caps the stack that calls and RegExp backtracking use, 1 MiB unless
-    /// set. A script that runs past it gets a RangeError.
+    /// Caps the stack used by calls and RegExp backtracking. The default is
+    /// 1 MiB. A script that exceeds the limit gets a RangeError.
     pub fn stack_limit(mut self, bytes: usize) -> Self {
         self.limits.stack_bytes = bytes;
         self
     }
 
-    /// Lets scripts catch the error for running out of memory, as
-    /// `InternalError: out of memory`, rather than ending the call with
-    /// [`EngineError::OutOfMemory`]. A script can then recover, and
-    /// [`Engine::out_of_memory_count`] still tells the host it happened.
+    /// Lets scripts catch `InternalError: out of memory` instead of ending
+    /// the call with [`EngineError::OutOfMemory`]. Scripts can then
+    /// recover. The host can still detect the error through
+    /// [`Engine::out_of_memory_count`].
     pub fn catchable_out_of_memory(mut self, catchable: bool) -> Self {
         self.catchable_out_of_memory = catchable;
         self
     }
 
-    /// Caps the native stack the engine's own recursion may use below the
-    /// host's call into it: built-ins calling back into script, such as a
-    /// getter or an array callback, and the parsing and compiling of nested
-    /// source. Callbacks past it get a RangeError instead of overflowing the
-    /// thread. Source that nests deeper than it allows is parsed again on a
-    /// helper thread with its own stack, up to the depth limit, except on
-    /// wasm, where there is no helper-thread fallback and the source gets the
-    /// RangeError. The default is 768 KiB, or 576 KiB on wasm with debug
-    /// assertions on.
+    /// Caps how much native stack the engine's recursive calls can use
+    /// below the host's call. The default is 768 KiB (576 KiB on wasm with
+    /// debug assertions enabled).
     ///
-    /// Size it to the stack that is left where the host calls the engine,
-    /// with room for the host's own frames. The default suits a call near the
-    /// top of a 1 MiB stack, such as wasm32's default, or of a 2 MiB thread.
-    /// Lower it when less is left, and raise it when more is, for deeper
-    /// nesting. A level takes more stack in an unoptimized build, so callbacks
-    /// and nested source stop sooner there. One x86-64 debug build stopped a
-    /// recursion through `Array.prototype.map` 35 deep at the default, where
-    /// an optimized build reaches the limit of 64. [`Self::stack_limit`] is a
-    /// different budget, of the engine's own stacks for script calls, and
-    /// doesn't measure the native stack.
+    /// Built-ins use the native stack to call back into JavaScript.
+    /// Examples include getters and array callbacks. A callback that
+    /// exceeds the limit throws a RangeError instead of overflowing the
+    /// thread's stack.
+    ///
+    /// The engine also uses the native stack to parse and compile nested
+    /// source. If the source exceeds the native stack limit, the engine
+    /// retries parsing on a helper thread with its own stack. The depth
+    /// limit still applies. On wasm there's no helper thread, so the engine
+    /// throws a RangeError instead.
+    ///
+    /// Set the cap to fit the stack available where the host calls the
+    /// engine. Leave room for the host's own frames. The default works well
+    /// for calls near the top of a 1 MiB stack (the wasm32 default) or a 2
+    /// MiB thread stack. Lower the cap if less stack is available. If you
+    /// have more room, raise it to allow deeper nesting.
+    ///
+    /// Unoptimized builds use more stack per level, so callbacks and nested
+    /// source reach the cap sooner. With the default cap, one x86-64 debug
+    /// build stopped recursive `Array.prototype.map` calls at a depth of
+    /// 35. An optimized build reaches the limit of 64.
+    ///
+    /// [`Self::stack_limit`] sets a separate budget for the engine's own
+    /// script call stacks. It doesn't measure native stack use.
     pub fn native_stack_limit(mut self, bytes: usize) -> Self {
         self.native_stack = Some(bytes);
         self
     }
 
-    /// Sets the clock the engine reads instead of the system's. The engine
-    /// reads it as it starts, for its realm's `performance.timeOrigin`. On
-    /// wasm32-unknown-unknown, which has no system clock, an engine starts
-    /// only with one, such as a clock that asks the page for `Date.now()`
-    /// and `performance.now()`.
+    /// Sets the clock to use instead of the system clock. The engine reads
+    /// it at startup to set `performance.timeOrigin` for its realm. On
+    /// wasm32-unknown-unknown you must provide a clock because the target
+    /// has no system clock. For example, your clock can read `Date.now()`
+    /// and `performance.now()` from the page.
     pub fn clock(mut self, clock: impl Clock) -> Self {
         self.clock = Some(Box::new(clock));
         self
     }
 
-    /// Seeds the engine's own `Math.random` stream, so scripts draw the same
-    /// numbers on every run. Without a seed or [`Self::random`], each engine
-    /// seeds its stream from the standard library's hash keys. This seed
-    /// never seeds the engine's hash tables, since tests often fix it and
-    /// `Math.random`'s numbers reveal it. [`Self::hash_seed`] does that.
+    /// Seeds the engine's `Math.random` generator so scripts get the same
+    /// sequence on each run. Without a seed or [`Self::random`], each
+    /// engine uses the standard library's hash keys to seed the generator.
+    ///
+    /// The engine doesn't use this seed for hash tables because tests often
+    /// fix it and the output of `Math.random` reveals it. Use
+    /// [`Self::hash_seed`] for those tables.
     pub fn random_seed(mut self, seed: u64) -> Self {
         self.random = Some(Random::Seed(seed));
         self
     }
 
-    /// Sets where `Math.random` draws from. Each call takes 64 bits and keeps
-    /// the top 53. The source is called on the thread running JavaScript,
-    /// and a panic in it stops the script and resumes in the host. On
-    /// wasm32-unknown-unknown, [`Self::build`] also calls it once for the
-    /// hash seed, unless [`Self::hash_seed`] sets one.
+    /// Sets the generator for `Math.random`. Each call takes 64 bits and
+    /// keeps the top 53. The generator runs on the JavaScript thread. A
+    /// panic in the generator stops the script and resumes in the host.
+    ///
+    /// On wasm32-unknown-unknown, [`Self::build`] also calls the generator
+    /// once for the hash seed unless you set [`Self::hash_seed`].
     pub fn random(mut self, source: impl FnMut() -> u64 + Send + 'static) -> Self {
         self.random = Some(Random::Source(Box::new(source)));
         self
     }
 
-    /// Seeds the hashing of the engine's tables of keys, such as an object's
-    /// properties, Map, Set and WeakMap, the strings it keeps as property
-    /// names, and the names in the source and RegExp patterns it compiles. A
-    /// script that can't learn the seed can't choose keys that all collide,
-    /// which would make each new key search all the others. The same seed
-    /// gives the same table layouts, for a host that replays a run. The
-    /// order in which properties and entries iterate doesn't depend on it.
+    /// Sets the seed for the engine's hash tables. The engine uses these
+    /// tables for object properties and for entries in Map, Set, WeakMap,
+    /// and WeakSet. It also uses them for strings stored as property names
+    /// and for names in compiled source and RegExp patterns.
     ///
-    /// Unless this sets one, native targets draw a seed from the operating
-    /// system. wasm32-unknown-unknown has no randomness of its own, so there
-    /// [`Self::build`] draws the seed once from the source [`Self::random`]
-    /// gives, before any script runs. With neither set it uses a fixed seed,
-    /// and a script can then predict the hashes and pick keys that collide.
-    /// [`Self::random_seed`] never seeds hashing.
+    /// A script that doesn't know the seed can't choose keys that all
+    /// collide. If it could, each insertion would have to check every
+    /// earlier key. To replay a run with the same table layouts, use the
+    /// same seed. The seed doesn't affect the iteration order of properties
+    /// or entries.
+    ///
+    /// On native targets the default seed comes from the operating system.
+    /// The wasm32-unknown-unknown target has no randomness of its own.
+    /// Unless you set the seed here, [`Self::build`] on that target draws
+    /// it once from the generator supplied to [`Self::random`] before any
+    /// script runs. With neither option set, the seed is fixed and scripts
+    /// can predict hashes and choose keys that collide.
+    /// [`Self::random_seed`] doesn't affect hashing.
     pub fn hash_seed(mut self, seed: u64) -> Self {
         self.hash_seed = Some(seed);
         self
     }
 
-    /// Sets the time zone for Date and Temporal, an IANA identifier or a
-    /// signed `±HH:MM` offset, in place of the host's.
+    /// Overrides the host's time zone for Date and Temporal. Accepts an
+    /// IANA identifier or a signed `±HH:MM` offset.
     pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
         self.time_zone = Some(zone.into());
         self
@@ -471,13 +500,14 @@ impl EngineBuilder {
         self
     }
 
-    /// Gives scripts a `console` whose `log`, `info`, `warn`, `error` and
-    /// `debug` send each line to `sink`. A line is the call's arguments
-    /// converted as `String(value)` converts them, joined by spaces, so
-    /// `console.log(Symbol('tag'))` writes `Symbol(tag)`. Without a sink,
-    /// scripts have no `console`. The sink is called on the thread running
-    /// JavaScript, and a panic in it stops the script and resumes in the
-    /// host.
+    /// Gives scripts a `console`. Each call to `log`, `info`, `warn`,
+    /// `error`, or `debug` sends one line to `sink`. The engine converts
+    /// each argument as `String(value)` would and joins the results with
+    /// spaces. For example, `console.log(Symbol('tag'))` writes
+    /// `Symbol(tag)`. Without a sink, scripts have no `console`.
+    ///
+    /// The sink runs on the JavaScript thread. A panic in the sink stops
+    /// the script and resumes in the host.
     ///
     /// ```
     /// use std::sync::{Arc, Mutex};
@@ -500,19 +530,21 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets the loader that names and supplies the modules scripts import.
-    /// Without one, an import of a module the engine doesn't hold throws a
-    /// ReferenceError.
+    /// Sets the loader that resolves imports and supplies modules. Without
+    /// a loader, importing a module the engine doesn't already have throws
+    /// a ReferenceError.
     pub fn module_loader(mut self, loader: impl ModuleLoader) -> Self {
         self.module_loader = Some(Arc::new(loader));
         self
     }
 
-    /// Sets whether each call into the engine ends by running the jobs it
-    /// left, such as promise reactions, as a browser runs them when a task
-    /// ends. It's on unless set. Turned off, jobs run only in
-    /// [`Engine::run_jobs`], for a host that orders its own queue against
-    /// them or attaches handlers over several calls before they run.
+    /// Sets whether the engine runs queued jobs such as promise reactions
+    /// at the end of each call. By default it runs them just as a browser
+    /// runs microtasks at the end of a task.
+    ///
+    /// Disable automatic processing and use [`Engine::run_jobs`] to control
+    /// when jobs run relative to the host's own queue or to attach handlers
+    /// over several calls before running the jobs.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -528,15 +560,19 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets whether a rejected promise that nothing handled is an error.
-    /// It's on unless set. When the jobs run dry, as a call ends or in
-    /// [`Engine::run_jobs`], the first such rejection fails that call as
-    /// [`EngineError::Thrown`], even when the call had computed a value, as
-    /// a throw late in a script replaces it. Later ones in the same call
-    /// are dropped, and so are all of them when the call fails for another
-    /// reason, so none fails a later call. A handler attached before the
-    /// jobs run dry handles a rejection, and so does reading it from a
-    /// promise the host awaits. Turned off, such rejections pass silently.
+    /// Sets whether unhandled promise rejections count as errors. This is
+    /// enabled by default. When the job queue empties at the end of a call
+    /// or during [`Engine::run_jobs`], the first unhandled rejection fails
+    /// that call with [`EngineError::Thrown`]. This replaces any computed
+    /// value just as a throw at the end of a script would.
+    ///
+    /// The engine discards later unhandled rejections from the same call.
+    /// If the call fails for another reason, it discards them all. None can
+    /// fail a later call.
+    ///
+    /// A rejection counts as handled if you attach a handler before the
+    /// queue empties or read the rejection from a promise the host awaits.
+    /// Disable this setting to ignore unhandled rejections.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, EngineError};
@@ -554,10 +590,11 @@ impl EngineBuilder {
         self
     }
 
-    /// Starts the engine. A heap limit too small for the built-ins, or for
-    /// the time zone's or locale's data, gives [`EngineError::OutOfMemory`],
-    /// and an unknown time zone or locale gives [`EngineError::Failed`]. A
-    /// panic in the engine as it starts gives [`EngineError::Internal`].
+    /// Starts the engine. Returns [`EngineError::OutOfMemory`] if the
+    /// built-ins, time-zone data, or locale data won't fit under the heap
+    /// cap. An unknown time zone or locale returns [`EngineError::Failed`].
+    /// A panic in the engine during startup returns
+    /// [`EngineError::Internal`].
     pub fn build(mut self) -> Result<Engine, EngineError> {
         #[cfg(all(target_family = "wasm", target_os = "unknown"))]
         if self.clock.is_none() {

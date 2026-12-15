@@ -1,5 +1,5 @@
-//! The REPRL loop, the engine thread and the oracles. The crate docs in
-//! `main.rs` say what each part promises.
+//! The REPRL loop, the engine thread, and the checks for host failures.
+//! See `main.rs` for how the shim runs programs and reports crashes.
 
 use std::backtrace::Backtrace;
 use std::fmt::Display;
@@ -20,14 +20,14 @@ use crate::coverage;
 /// How often the watchdog looks at a run that hasn't returned yet.
 const POLL: Duration = Duration::from_millis(20);
 
-/// Fuzzilli's descriptors, as its `libreprl` numbers them.
+/// File descriptors assigned by Fuzzilli's `libreprl`.
 const CONTROL_IN: i32 = 100;
 const CONTROL_OUT: i32 = 101;
 const DATA_IN: i32 = 102;
 const DATA_OUT: i32 = 103;
 
-/// Where `fuzzilli('FUZZILLI_PRINT', text)` writes, when Fuzzilli gave a
-/// descriptor for it. Without one the text goes to stdout.
+/// Output for `fuzzilli('FUZZILLI_PRINT', text)`. If Fuzzilli provides no
+/// descriptor, the text goes to stdout.
 static FUZZOUT: OnceLock<Mutex<File>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug)]
@@ -105,7 +105,7 @@ fn usage(problem: &str) -> ! {
     std::process::exit(64)
 }
 
-/// Prints the class line and aborts, so Fuzzilli files the run as a crash.
+/// Prints the failure class and aborts so Fuzzilli records a crash.
 fn die(class: &str, detail: impl Display) -> ! {
     let _ = io::stdout().flush();
     let line = format!("sandbolt-reprl: {class} {detail}").replace('\n', "\\n");
@@ -146,9 +146,10 @@ struct Runner {
     counts: Counts,
 }
 
-/// How many runs ended with each status since the last report, and the
-/// milliseconds they took, appended as one line of twelve numbers to
-/// `SANDBOLT_REPRL_STATS` every 20 runs.
+/// Counts and elapsed milliseconds for each status. Every 20 runs the shim
+/// appends one line of twelve numbers to the file named by
+/// `SANDBOLT_REPRL_STATS`. On normal exit it writes any remaining counts
+/// and times.
 struct Counts {
     file: Option<File>,
     statuses: [u64; 6],
@@ -237,8 +238,8 @@ impl Runner {
         }
     }
 
-    /// Runs one script and returns how it ended, or aborts if it broke the
-    /// engine's promise to its host.
+    /// Runs a script and returns its status and outcome. Aborts if the
+    /// engine violates a guarantee to the host.
     fn execute(&mut self, source: String) -> (u8, Outcome) {
         reset_peak_memory();
         let started = Instant::now();
@@ -292,8 +293,8 @@ impl Runner {
     }
 }
 
-/// Prepares each new engine with the `fuzzilli` builtin. The script's
-/// `print` and `console` lines go to stdout.
+/// Installs the `fuzzilli` built-in in each new engine. The script's
+/// `print` and `console` output goes to stdout.
 fn setup(engine: &mut Engine, config: Config) -> Result<(), EngineError> {
     engine.scope(|scope| {
         let fuzzilli = scope.new_raw_function("fuzzilli", 2, move |scope, call| {
@@ -321,7 +322,8 @@ fn setup(engine: &mut Engine, config: Config) -> Result<(), EngineError> {
     })
 }
 
-/// Breaks the host on purpose, in the ways the table in `main.rs` lists.
+/// Triggers a host failure for a Fuzzilli startup test. See the
+/// `FUZZILLI_CRASH` table in `crates/sandbolt-fuzz/fuzzilli/README.md`.
 fn crash(kind: f64, config: Config) {
     match kind as i64 {
         0 => panic!("FUZZILLI_CRASH 0 asked for a panic"),

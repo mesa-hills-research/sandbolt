@@ -10,9 +10,10 @@ use super::sealed::Token;
 use super::value::{FromJs, IntoJs};
 use super::{Engine, EngineError, JsError, JsResult, Scope};
 
-/// What a host function made from a closure may return: any value that
-/// converts with [`IntoJs`], or a `Result` of one. An `Err` throws an
-/// `Error` whose message is the error's `Display` text.
+/// The return type of a host function defined by a closure. The closure can
+/// return any value that implements [`IntoJs`] or a `Result` containing
+/// such a value. An `Err` throws an `Error` with the error's `Display` text
+/// as its message.
 ///
 /// ```
 /// use sandbolt_runtime::embed::Engine;
@@ -44,13 +45,13 @@ pub trait HostReturn: returned::Parts {
 pub(crate) mod returned {
     use super::*;
 
-    /// What a closure returned, as the value to convert or the text of the
-    /// error to throw. Making the text runs the host's `Display`, so the
-    /// host call that runs the closure makes it too.
+    /// A closure's result. This is either the value to convert or the error
+    /// message to throw. Formatting the message uses the host's `Display`
+    /// implementation, so it runs in the same host call as the closure.
     pub trait Parts {
         type Value: for<'s> IntoJs<'s>;
-        /// What the host call hands back: the value, or for a `Result` the
-        /// value or the error's text.
+        /// The return value of the host call. For a `Result`, this is the
+        /// value or the error message.
         type Ran;
 
         /// Makes what the host call hands back, under that host call.
@@ -113,9 +114,10 @@ impl<T: for<'s> IntoJs<'s>, E: Display> HostReturn for Result<T, E> {
     }
 }
 
-/// Converts what a host's closure returned, which `ran` holds once the host
-/// call that ran it and made any error's text returns: the value with one
-/// of Sandbolt's own conversions, as engine code, or the error thrown.
+/// Converts the result of a host closure. The host call runs the closure
+/// and formats any error message before returning `ran`. Engine code then
+/// converts the value with one of Sandbolt's own conversions or throws the
+/// error.
 pub(crate) fn returned<'s, R: HostReturn>(
     scope: &mut Scope<'s>,
     ran: std::thread::Result<<R as returned::Parts>::Ran>,
@@ -127,28 +129,31 @@ pub(crate) fn returned<'s, R: HostReturn>(
     }
 }
 
-/// Throws an `Error` with `message` from an engine function, such as the
-/// text of an error a host's closure returned.
+/// Throws an `Error` with `message` from an engine function. The message
+/// can be the text of an error returned by a host closure.
 pub(crate) fn throw_message(scope: &mut Scope<'_>, message: &str) -> JsError {
     let ctx = scope.engine_frame();
     ctx.discard_exception();
     JsError(ctx.throw_error(ErrorKind::Error, message))
 }
 
-/// A Rust closure that a script can call: `Fn(A, B, ..) -> R` with up to
-/// eight arguments, which is `Send + Sync + 'static`.
+/// A Rust closure that a script can call. It must be
+/// `Send + Sync + 'static` and have the signature `Fn(A, B, ..) -> R` with
+/// up to eight arguments.
 ///
-/// Each argument is an owned type that implements [`FromJs`], read as
-/// [`Scope::arg`] reads it, so a missing argument reads as `undefined` and
-/// an `Option` makes it optional. The return is a [`HostReturn`]. The
-/// function's `length` is the closure's number of arguments. Arguments past
-/// those are ignored, and so is `this`.
+/// Each argument must be an owned type that implements [`FromJs`].
+/// Arguments follow the rules of [`Scope::arg`]. A missing argument is
+/// treated as `undefined`. Use `Option` for optional arguments. The return
+/// type must implement [`HostReturn`].
 ///
-/// A function that needs handles, `this`, `new.target` or any number of
-/// arguments takes a [`Scope`] instead, through
-/// [`Scope::new_raw_function`]. Shared mutable state goes in
-/// [`Scope::state_mut`], in host data or in an atomic, since a host function
-/// can call itself through JavaScript and so can't be `FnMut`.
+/// The function's `length` is the number of arguments the closure takes. It
+/// ignores extra arguments and `this`.
+///
+/// If you need handles, `this`, `new.target`, or a variable number of
+/// arguments, use [`Scope::new_raw_function`] to pass a [`Scope`] instead.
+/// A host function can call itself through JavaScript, so it can't be
+/// `FnMut`. Keep shared mutable state in [`Scope::state_mut`], in host data,
+/// or in an atomic.
 ///
 /// ```
 /// use sandbolt_runtime::embed::Engine;
@@ -192,17 +197,17 @@ pub trait HostFunction<Args>: Send + Sync + 'static {
         token: Token,
     ) -> JsResult<Handle<'s>>;
 
-    /// Whether every argument and the result convert with Sandbolt's own
-    /// conversions, so the function is the engine's with one host call, the
-    /// closure.
+    /// Returns whether the arguments and result all use built-in
+    /// conversions. If so, the function runs as engine code and makes one
+    /// host call for the closure.
     #[doc(hidden)]
     fn own(_: Token) -> bool
     where
         Self: Sized;
 
-    /// The call as the engine's own function: the arguments and the result
-    /// convert as engine code, and only the closure, with any error's text,
-    /// runs as a host call.
+    /// Runs the function as engine code. The engine converts the arguments
+    /// and result. Only the closure and any error formatting run in the
+    /// host call.
     #[doc(hidden)]
     fn call_engine<'s>(
         &self,
@@ -269,8 +274,8 @@ arities!(
 );
 
 impl<'s> Scope<'s> {
-    /// Makes a function from a Rust closure of plain Rust values. See
-    /// [`HostFunction`] for what the closure may take and return.
+    /// Creates a function from a closure that takes plain Rust values. See
+    /// [`HostFunction`] for supported argument and return types.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -314,9 +319,9 @@ fn length_of<Args, F: HostFunction<Args>>(_: &F) -> u32 {
 }
 
 impl Engine {
-    /// Defines a global function that runs a Rust closure of plain Rust
-    /// values. See [`HostFunction`] for what the closure may take and
-    /// return.
+    /// Defines a global function from a closure that takes plain Rust
+    /// values. See [`HostFunction`] for supported argument and return
+    /// types.
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -349,9 +354,9 @@ impl Engine {
     }
 }
 
-/// Defines a global function `name` that runs `callback`, the engine's own
-/// with `engine`. The callback stays in this frame until nothing can fail,
-/// so a failed registration leaves it with the host.
+/// Defines a global function `name` that runs `callback` as engine code if
+/// `own` is set. The callback stays in this frame until all fallible steps
+/// succeed, so the host keeps it if registration fails.
 fn define_callback(
     engine: &mut Engine,
     name: &str,

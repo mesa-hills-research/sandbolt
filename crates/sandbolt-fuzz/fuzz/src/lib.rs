@@ -1,14 +1,15 @@
-//! Shared code for Sandbolt's libFuzzer targets: the limits each run gets,
-//! the checks that turn a run into a crash, and the program generator.
+//! Run limits, failure checks, and a program generator shared by Sandbolt's
+//! libFuzzer targets.
 //!
-//! Each script runs in a new engine on a thread with 1 MiB of native stack,
-//! as on wasm32, under a 16 MiB heap cap, a 256 KiB stack budget and a
-//! 200 ms deadline, unless the environment sets them (see [`script_limits`]).
-//! A run fails when the engine panics, whether the panic reaches the
-//! harness's hook or a call returns it as `EngineError::Internal`, returns
-//! more than a second after its deadline, or holds far more host memory
-//! than its heap cap. A run that never returns is left to libFuzzer's
-//! `-timeout`.
+//! Each script runs in a new engine on a thread with 1 MiB of native stack
+//! (the wasm32 default). The engine defaults to a 16 MiB heap cap, a 256
+//! KiB stack budget, and a 200 ms deadline. See [`script_limits`] for
+//! environment overrides.
+//!
+//! An engine panic counts as a crash whether it reaches the harness's panic
+//! hook or a call returns `EngineError::Internal`. A run also fails if it
+//! returns more than a second after its deadline or uses far more host
+//! memory than its heap cap. libFuzzer's `-timeout` handles hangs.
 
 #![deny(unsafe_code)]
 
@@ -26,12 +27,13 @@ pub use sandbolt_fuzz::{Limits, Outcome};
 #[global_allocator]
 static ALLOCATOR: alloc::Counting = alloc::Counting;
 
-/// The limits a fuzzed script runs under. With `catchable_out_of_memory`
-/// the script may catch running out of memory and go on at the heap's brim.
-/// The environment may set the others, read once: `SANDBOLT_FUZZ_HEAP` and
-/// `SANDBOLT_FUZZ_STACK` in bytes, `SANDBOLT_FUZZ_DEADLINE_MS` and
-/// `SANDBOLT_FUZZ_GRACE_MS`, and the script thread's native stack with
-/// `SANDBOLT_FUZZ_THREAD_STACK`.
+/// Returns the limits for a script. With `catchable_out_of_memory` enabled,
+/// scripts can catch out-of-memory errors and keep running at the heap cap.
+///
+/// The targets read environment overrides once. `SANDBOLT_FUZZ_HEAP` and
+/// `SANDBOLT_FUZZ_STACK` set byte limits. `SANDBOLT_FUZZ_DEADLINE_MS` and
+/// `SANDBOLT_FUZZ_GRACE_MS` set the deadline and grace period.
+/// `SANDBOLT_FUZZ_THREAD_STACK` sets the script thread's native stack size.
 pub fn script_limits(catchable_out_of_memory: bool) -> Limits {
     static LIMITS: OnceLock<Limits> = OnceLock::new();
     let limits = LIMITS.get_or_init(|| Limits {
@@ -56,8 +58,9 @@ pub(crate) fn from_env<T: std::str::FromStr>(name: &str, default: T) -> T {
     }
 }
 
-/// Whether an input runs with catchable out-of-memory errors, which an
-/// input of odd length does. Its length leaves the program the same.
+/// Returns whether out-of-memory errors are catchable. Odd-length inputs
+/// enable this option. The input length doesn't affect the generated
+/// program.
 pub fn catchable_out_of_memory(data: &[u8]) -> bool {
     data.len() % 2 == 1
 }
@@ -79,9 +82,10 @@ pub fn run_script(source: &str, limits: Limits) -> (Outcome, alloc::Usage) {
     })
 }
 
-/// Runs `source` and panics if the run broke a promise to the host, which
-/// libFuzzer records as a crash. With `SANDBOLT_FUZZ_VERBOSE` set, each
-/// run's outcome and memory go to stderr.
+/// Runs `source` and panics if the engine violates its guarantees to the
+/// host. libFuzzer records the panic as a crash. With
+/// `SANDBOLT_FUZZ_VERBOSE` set, the harness prints each run's outcome and
+/// memory use to stderr.
 pub fn check_script(source: &str, limits: Limits) {
     let (outcome, usage) = run_script(source, limits);
     if verbose() {
@@ -129,12 +133,12 @@ pub fn verbose() -> bool {
     *VERBOSE.get_or_init(|| std::env::var_os("SANDBOLT_FUZZ_VERBOSE").is_some())
 }
 
-/// Failures planted for checking that each oracle fires. A build with
-/// `--cfg sandbolt_fuzz_planted` gives scripts the globals below.
+/// Deliberate failures for testing the harness's checks. Building with
+/// `--cfg sandbolt_fuzz_planted` exposes the globals below to scripts.
 pub mod planted {
     use sandbolt::{Engine, EngineError};
 
-    /// The planted globals, each calling one way of failing.
+    /// Global functions that each trigger a different failure.
     pub const GLOBALS: [&str; 5] = [
         "__planted_panic",
         "__planted_late",

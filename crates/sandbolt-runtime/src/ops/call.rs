@@ -327,7 +327,7 @@ pub(crate) fn enter_forwarded_arguments(
     let needed = FrameLayout::new(base, count, Some(function)).needed();
     let peak = original_peak.max(callee_top + needed);
     let vm = &mut ctx.runtime.vm;
-    // Allow room for the original apply frame, argument window and roots.
+    // Allow room for the original apply frame, argument window, and roots.
     // The shortcut also needs enough room to enter the target without growth.
     if vm.stack.len() != base
         || vm.frames.len() == vm.frames.capacity()
@@ -734,11 +734,11 @@ fn drive_frames(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<()> {
     Ok(())
 }
 
-/// Ends the call of `frame`, the frame on top at `index`, which returned
-/// `value`. A frame step returns a value only for the frame it was asked to
-/// step, and this finishes that frame alone: it checks what a constructor
-/// returned, settles a coroutine, pops the frame and leaves the call's result
-/// where its callee was.
+/// Finishes the call in the top frame `frame` at `index` after it returned
+/// `value`. A step can only return a value for the frame it was asked to
+/// step, so this finishes just that frame. It checks constructor returns,
+/// settles coroutines, pops the frame, and puts the result in the callee's
+/// slot.
 pub(crate) fn complete_return(
     ctx: &mut ExecCtx<'_, '_>,
     frame: CallFrame,
@@ -985,10 +985,10 @@ pub(crate) fn unwind(ctx: &mut ExecCtx<'_, '_>, depth: usize) -> JsResult<bool> 
                 return Ok(true);
             }
         }
-        // An async function rejects its promise with what it threw. Where
-        // that fails, as without room to call the reject function, the
-        // failure is thrown from the call instead, and the frames below
-        // handle it.
+        // An async function rejects its promise with the exception it
+        // threw. If rejection fails (for example because there's no room to
+        // call the reject function), the call throws that failure instead.
+        // The frames below handle it.
         let handled = match exec::coroutines::reject_if_async(ctx, frame) {
             Err(Abrupt::Thrown) => None,
             result => result?,
@@ -1058,7 +1058,7 @@ mod tests {
     }
 
     // Runs `build`, then returns what `call` gives, how many times the interrupt handler was asked
-    // while it ran and how long it took.
+    // while it ran, and how long it took.
     fn polls_during(limits: EngineLimits, build: &str, call: &str) -> (String, u32, Duration) {
         let mut engine = JsEngine::new(limits).unwrap();
         // Collecting at each allocation would make these long builds and timings measure the

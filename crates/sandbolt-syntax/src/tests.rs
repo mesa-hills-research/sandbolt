@@ -859,7 +859,8 @@ fn bytes_budget() {
     }
     let source = SourceText::from_utf8("sample.js", "let a = 1;");
     assert!(parse(&source, options).is_ok());
-    // The line table counts as well: 400 lines take 1,600 bytes of it.
+    // The line table counts too. With 400 newlines it takes 401 entries of
+    // 4 bytes each.
     let source = SourceText::from_utf8("sample.js", &"\n".repeat(400));
     assert_eq!(source.budget_bytes(), 400 + 401 * 4);
     assert_eq!(
@@ -913,9 +914,9 @@ fn regexp_literals_report_early_errors_with_u_and_v() {
 
 #[test]
 fn regexp_literals_are_checked_without_building_their_sets() {
-    // The engine builds a literal's sets when it loads the code. A parse
-    // reads the pattern once, so it fits a budget far smaller than the
-    // 3,700 strings of RGI_Emoji.
+    // The engine builds a literal's sets when it loads the code. Parsing
+    // scans the pattern once and needs much less memory than the 3,700
+    // strings in RGI_Emoji.
     let text = r"/[\p{RGI_Emoji}--\p{RGI_Emoji}][\p{L}--\p{Lu}]\p{RGI_Emoji}/vi";
     let options = ParseOptions {
         max_bytes: 64 * 1024,
@@ -1003,7 +1004,7 @@ fn ident_char(c: u8) -> bool {
 }
 
 /// The calls a function's text makes to `known` functions, through `self`,
-/// `Self` or a one-letter closure parameter, each with whether it sits
+/// `Self`, or a one-letter closure parameter, each with whether it sits
 /// inside a call of `counter`.
 fn calls(text: &str, counter: &str, known: &HashSet<&str>) -> Vec<(String, bool)> {
     let bytes = text.as_bytes();

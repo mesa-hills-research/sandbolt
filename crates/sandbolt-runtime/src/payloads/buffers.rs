@@ -106,32 +106,32 @@ pub struct SharedBufferBacking {
     changed: Condvar,
 }
 
-// The waiter bookkeeping, here for each buffer and in each engine for its
-// own waits (`realm::AsyncWaits`), holds these at all times.
+// Both the buffer and each engine (`realm::AsyncWaits`) keep these
+// guarantees:
 //
-// 1. Starting a wait, waking one, timing one out and cancelling one each
-//    take constant time, amortized, and an engine's deadline heap O(log n).
-// 2. An engine's pass over its ready waits takes time in proportion to the
-//    waits it delivers.
-// 3. Every byte of capacity is charged to a heap before it's allocated, and
-//    its charge goes when it's freed. While new storage replaces old, both
-//    are charged.
-// 4. A notify never allocates.
-// 5. Storage doubles when it's full and halves only once a quarter of it or
-//    less is used. The location table, which probes, grows past half full
-//    and halves below an eighth. So no run of alternating operations makes
-//    any of it resize again and again.
-// 6. A failure or a stop partway leaves every structure consistent.
+// 1. Starting, waking, timing out, or canceling a wait takes amortized
+//    constant time apart from the engine's O(log n) deadline heap
+//    operations.
+// 2. Processing ready waits takes time proportional to the number
+//    delivered.
+// 3. Each heap pays for every byte of capacity from before allocation until
+//    it's freed. Both old and new storage count during replacement.
+// 4. Notification never allocates.
+// 5. Storage doubles when full and shrinks only below a quarter full. The
+//    open-addressed location table grows past half full and shrinks below
+//    one eighth full. The gap between thresholds prevents repeated resizing
+//    on alternating operations.
+// 6. A failure or stop partway through leaves all structures consistent.
 //
-// A buffer keeps its waiters in slots, linked into a queue for each
-// location with the oldest first, with a table from location to queue and a
-// free list that has room for every slot. Only starting a wait grows,
-// shrinks or renumbers them, in the waiting engine's scope, charging that
-// engine's heap for exactly what it allocates. A notify, a timeout or a
-// cancellation only unlinks a waiter, and once no one waits everything is
-// freed. An engine keeps its waits in slots, its deadlines in a heap and
-// its woken slots in a queue, all in tracked buffers that it grows before a
-// wait starts.
+// A buffer stores waiters in slots. Each location maps to a queue of linked
+// slots in order from oldest to newest. The free list has room for every
+// slot. Only starting a wait can grow, shrink, or renumber the slots. The
+// waiting engine does this in its own scope and charges its heap for
+// exactly what it allocates. A notification, timeout, or cancellation only
+// unlinks the waiter. All storage is freed when the last waiter leaves.
+//
+// Each engine stores its waits in slots, deadlines in a heap, and woken
+// slots in a queue. It grows these tracked buffers before starting a wait.
 
 /// Numbers every wait on every buffer in the order the waits began.
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(0);
@@ -175,9 +175,9 @@ struct Ticket {
     state: AtomicU8,
     /// The waiter's slot while it waits, changed under the buffer's lock.
     slot: AtomicU32,
-    /// For an `Atomics.waitAsync` an engine holds, where a notify reports
-    /// it: the engine's wakes and the wait's slot in that engine. Read and
-    /// changed under the buffer's lock, which is taken before this one.
+    /// The engine's wake queue and slot for reporting a notification to a
+    /// pending `Atomics.waitAsync`. Take the buffer lock before this lock
+    /// for both reads and writes.
     reports: Mutex<Option<(Arc<Wakes>, u32)>>,
 }
 
@@ -187,10 +187,11 @@ impl Ticket {
     }
 }
 
-/// The slots of one engine's `Atomics.waitAsync` calls that notifies woke,
-/// in the order they woke, until the engine queues their results. The
-/// engine keeps room for a slot of every wait it holds, so a notify never
-/// allocates. Its lock is taken after a buffer's and a ticket's.
+/// Slots of this engine's `Atomics.waitAsync` calls in the order
+/// notifications woke them. Each slot stays here until the engine queues
+/// its result. The engine reserves room for every pending wait so
+/// notification never allocates. Take this lock after the buffer and ticket
+/// locks.
 #[derive(Debug, Default)]
 pub(crate) struct Wakes(Mutex<TrackedDeque<u32>>);
 
@@ -327,8 +328,9 @@ impl SharedState {
         Ok((id, ticket))
     }
 
-    /// Shrinks what has room for four times what it holds, and grows what
-    /// a new waiter at `offset` would find full.
+    /// Resizes storage for a new waiter at `offset`. Compacts the waiter
+    /// slots below a quarter full and shrinks the queue table below an
+    /// eighth full.
     fn make_room(&mut self, ledger: &HeapLedger, offset: usize) -> AllocResult<()> {
         if self.waiting * 4 < self.slots.len() {
             self.renumber(ledger)?;
@@ -453,7 +455,7 @@ impl SharedState {
     }
 }
 
-/// A location's queue: its first and last waiters' slots.
+/// A queue for one location identified by its first and last waiter slots.
 #[derive(Clone, Copy, Debug)]
 struct Queue {
     offset: usize,
@@ -461,9 +463,10 @@ struct Queue {
     last: u32,
 }
 
-/// The queues by location, in a table of a power-of-two size with open
-/// addressing. Starting a wait doubles it past half full and halves it below
-/// an eighth, so it holds a quarter to a half after either.
+/// An open-addressed table of queues indexed by location. Starting a wait
+/// doubles the table if a new queue would make it more than half full.
+/// Below one eighth full, it shrinks to four times the queue count rounded
+/// up to a power of two, with a minimum of four slots.
 #[derive(Debug)]
 struct Queues {
     table: Charged<Option<Queue>>,
@@ -567,10 +570,10 @@ impl Queues {
     }
 }
 
-/// Storage for a fixed number of items, charged to the heap that allocated
-/// it, before it's allocated, until it's freed. New storage from another
-/// engine is charged to that engine's heap, and the old storage's charge
-/// goes with it.
+/// Storage for a fixed number of items. The allocating heap pays for the
+/// storage from before allocation until it's freed. If another engine
+/// replaces the storage, its heap pays for the new allocation and the old
+/// charge ends when the old storage is freed.
 #[derive(Debug)]
 struct Charged<T> {
     // Fields drop in order, so the storage is freed before its charge goes.
@@ -628,8 +631,8 @@ impl<T> std::ops::DerefMut for Charged<T> {
     }
 }
 
-/// What a waiter's own charge pays for: its ticket. The rest of its storage
-/// is charged to whichever heap grew it.
+/// The charge for a waiter's ticket. The heap that grew the rest of the
+/// waiter's storage pays for it.
 const WAITER_BYTES: usize = size_of::<Ticket>() + 2 * size_of::<usize>();
 
 fn charge_waiter(ledger: &HeapLedger) -> AllocResult<BackingCharge> {
@@ -795,11 +798,11 @@ impl SharedBufferBacking {
         }))
     }
 
-    /// Blocks until a notify, the timeout or a stop. `poll` checks for a
-    /// stop, giving `None` to end the wait, and otherwise gives the engine's
-    /// time when asked for it, as it is whenever there's a timeout. It runs
-    /// outside the lock, between real sleeps of at most 10 ms, so a clock
-    /// that runs slow or stands still stretches the timeout to match.
+    /// Blocks until a notification, timeout, or stop. `poll` returns `None`
+    /// to stop the wait. Otherwise it supplies engine time when requested
+    /// for a timed wait. It runs outside the lock between sleeps of at most
+    /// 10 ms of real time. A slow or frozen clock stretches the timeout
+    /// accordingly.
     pub(crate) fn wait(
         &self,
         ledger: &HeapLedger,

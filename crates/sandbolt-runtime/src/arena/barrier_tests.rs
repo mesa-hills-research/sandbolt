@@ -1,11 +1,12 @@
 //! Each kind of store the collector traces through reaches the write barrier.
 //!
-//! A test runs its setup, records the barrier's calls while one more script runs, and checks that
-//! the cell that now holds the stored reference was among them. The cell is looked up after the
-//! store, so a store that replaces a cell (a new shape, a new accessor) checks the new one. The
-//! barrier tells a new cell's first contents from a later store, and each check names the one it
-//! expects. A cell the script makes and then writes into needs both, since its insertion alone
-//! would hide a later store that skipped the barrier.
+//! Each test runs its setup, records barrier calls while another script runs, and checks for
+//! the cell that now holds the reference. Looking up the cell after the store ensures we check
+//! its replacement when a store creates a new shape or accessor.
+//!
+//! The barrier distinguishes a new cell's initial contents from subsequent writes. Each check
+//! specifies which event to expect. When a script creates a cell and then writes to it, the
+//! test requires both events so insertion can't hide a later write that missed the barrier.
 
 use crate::EngineLimits;
 use crate::api::{EvalOptions, JsEngine};
@@ -133,13 +134,13 @@ fn saw<T: ArenaItem>(writes: &Writes, expected: &[Store], id: T::Id, script: &st
     }
 }
 
-/// Stores whose reference lands in a global object's own cell: property slots, array elements
-/// and built-in payloads. Each runs once at the top level and again in a warm loop, where the
-/// fast program, its inline caches and its inline natives take the store.
+/// Checks stores into property slots, array elements, and built-in payloads in a global
+/// object's own cell. Each runs at the top level and again in a warm loop to exercise the fast
+/// program, its inline caches, and its inline natives.
 #[test]
 fn stores_into_objects_reach_the_barrier() {
     let cases = [
-        // Property slots, added, overwritten, defined, by name and through private names.
+        // Add, overwrite, and define slots using ordinary and private names.
         ("o = {}", "o.added = {}", "o", WRITTEN),
         ("o = {a: 1}", "o.a = {}", "o", WRITTEN),
         ("o = {a: 1}", "o['a' + ''] = {}", "o", WRITTEN),
@@ -176,7 +177,7 @@ fn stores_into_objects_reach_the_barrier() {
         // Global variables live in the global object's slots.
         ("var g = 0", "g = {}", "globalThis", WRITTEN),
         ("", "globalThis.newGlobal = {}", "globalThis", WRITTEN),
-        // Dense array elements, written, appended, filled and moved.
+        // Write, append, fill, and move dense array elements.
         ("a = [1, 2, 3]", "a[1] = {}", "a", WRITTEN),
         ("a = [1, 2, 3]", "a[a.length] = {}", "a", WRITTEN),
         ("a = [1, 2, 3]", "a.push({})", "a", WRITTEN),
@@ -241,7 +242,7 @@ fn stores_into_objects_reach_the_barrier() {
             "fr",
             WRITTEN,
         ),
-        // Promises, their results and their reactions.
+        // Promises, their results, and their reactions.
         (
             "p = new Promise(r => { settle = r })",
             "p.then(() => {})",
@@ -344,7 +345,7 @@ fn stores_into_objects_reach_the_barrier() {
             "ads",
             WRITTEN,
         ),
-        // Errors, their messages and their captured stacks.
+        // Errors, their messages, and their captured stacks.
         ("", "e = new Error('m')", "e", MADE_AND_WRITTEN),
         ("e = {}", "Error.captureStackTrace(e)", "e", WRITTEN),
         (
@@ -353,7 +354,7 @@ fn stores_into_objects_reach_the_barrier() {
             "e",
             WRITTEN,
         ),
-        // Wrappers, regexps and dates.
+        // Wrappers, regexps, and dates.
         ("", "w = Object('text')", "w", MADE),
         ("", "w = Object(Symbol('w'))", "w", MADE),
         ("re = /a/g", "re.lastIndex = {}", "re", WRITTEN),
@@ -363,12 +364,12 @@ fn stores_into_objects_reach_the_barrier() {
             "re",
             MADE_AND_WRITTEN,
         ),
-        // Functions, their home objects and their properties.
+        // Functions, their home objects, and their properties.
         ("", "f = function () {}", "f", MADE_AND_WRITTEN),
         ("function f() {}", "f.prop = {}", "f", WRITTEN),
         ("", "o = { m() { return super.x } }", "o", MADE_AND_WRITTEN),
-        // Built-ins made on first use replace what held their place: a method in its
-        // prototype's slot, and a family's object in the global's slot.
+        // On first use a built-in method replaces the placeholder in its prototype's slot. A
+        // family's object replaces the placeholder in the global slot.
         ("proto = Array.prototype", "proto.flatMap", "proto", WRITTEN),
         ("", "Math", "globalThis", WRITTEN),
     ];

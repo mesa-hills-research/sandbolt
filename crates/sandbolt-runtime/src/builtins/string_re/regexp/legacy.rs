@@ -5,7 +5,7 @@ use super::*;
 const LAST_PAREN: usize = 10;
 type Span = (u32, u32);
 
-/// Annex B exposes the whole match, captures 1 to 9 and the final capture.
+/// Annex B exposes the whole match, captures 1 to 9, and the final capture.
 /// The input setter changes what `input` returns without moving these spans.
 #[derive(Debug)]
 pub(crate) struct LegacyRegExpState {

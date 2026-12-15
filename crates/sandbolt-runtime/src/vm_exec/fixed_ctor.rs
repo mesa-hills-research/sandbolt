@@ -1,13 +1,14 @@
-//! Fixed-layout construction: constructors whose whole effect is to store
-//! fields on `this`, recognized in their verified bytecode, so a `new` site
-//! can build the finished object in one step (`templates`).
+//! Recognizes constructors in verified bytecode that only store fields on
+//! `this`. A `new` site can then build the finished object in one step (see
+//! `templates`).
 //!
-//! A recognized body is `if (!arg) arg = n;` statements for distinct
-//! arguments, then a run of `this.key = rhs` stores with distinct named keys,
-//! then `return undefined`. A right-hand side is an argument, `arg ? arg : n`,
-//! an integer, or at most once `new A.B.C(args)` with such arguments, where
-//! `A` is a global name. Only that `new` can call anything, and the template
-//! builds it only where it would itself be built from a template.
+//! A recognized body starts with `if (!arg) arg = n;` statements for
+//! distinct arguments. It then stores `this.key = rhs` for distinct named
+//! keys and ends with `return undefined`. Each right-hand side can be an
+//! argument, `arg ? arg : n`, or an integer. At most one can be
+//! `new A.B.C(args)` with arguments of these forms and a global name `A`.
+//! Only this nested `new` can make a call. The template handles it only if
+//! the nested call can also use a template.
 
 // Builds without the templates use only the test counters.
 #![cfg_attr(not(feature = "ctor-templates"), allow(dead_code))]
@@ -55,20 +56,21 @@ pub(crate) const MAX_CALLEE_READS: usize = 2;
 /// The longest body the recognizer reads.
 const MAX_BODY: usize = 128;
 
-/// Where a field's value comes from. Arguments past the actual count read as
-/// `undefined`, as the frame's padded formals do.
+/// The source of a field value. Missing arguments default to `undefined`
+/// just like the padded parameters in a call frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Source {
     Arg(u16),
-    /// `arg ? arg : n`, by the engine's ToBoolean, which calls nothing.
+    /// The result of `arg ? arg : n` using the engine's ToBoolean without a
+    /// call.
     TruthyOr(u16, i32),
     Int(i32),
     /// The object the body's nested `new` builds.
     Nested,
 }
 
-/// A nested `new A.B.C(args)`: the global name, the property reads after it,
-/// and the arguments.
+/// The global name, subsequent property reads, and arguments of a nested
+/// `new A.B.C(args)`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NestedNew {
     pub global: UnitAtom,
@@ -78,7 +80,7 @@ pub(crate) struct NestedNew {
     pub argc: u8,
 }
 
-/// A recognized body: its fields in order, and its nested `new`, if any.
+/// The ordered fields and optional nested `new` of a recognized body.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Body {
     pub keys: [UnitAtom; MAX_FIELDS],
@@ -165,8 +167,9 @@ fn atom_operand(inst: Instruction, opcode: Opcode) -> Option<UnitAtom> {
     }
 }
 
-/// The local that holds `this`: the body starts `push_this; put_loc n`, and
-/// nothing else references that local except plain reads.
+/// Finds the local holding `this` if the body starts with
+/// `push_this; put_loc n` and only plain reads refer to that local
+/// afterward.
 fn this_local(raw: &[(u32, Instruction)]) -> Option<u16> {
     if raw.first()?.1.opcode != Opcode::PushThis {
         return None;
@@ -184,7 +187,7 @@ fn this_local(raw: &[(u32, Instruction)]) -> Option<u16> {
     (!other_use).then_some(local)
 }
 
-/// A plain argument source at `raw[i]`: an argument or an integer.
+/// Returns the argument or integer at `raw[i]` if present.
 fn plain_source(raw: &[(u32, Instruction)], i: usize) -> Option<Source> {
     let inst = raw.get(i)?.1;
     get_arg(inst)

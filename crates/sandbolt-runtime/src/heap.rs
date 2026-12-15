@@ -222,8 +222,9 @@ impl HeapBudget {
     }
 
     pub(crate) fn after_collection(&self, slack: usize) {
-        // A shared account's byte count includes other heaps. Pace this heap
-        // from its arena churn; a failed charge still requests collection.
+        // A shared account counts bytes from other heaps too. Use this
+        // heap's arena activity to pace collection. A failed charge still
+        // requests a collection.
         let (used, min_growth) = if self.dedicated {
             // A small live heap still needs enough work to amortize a full trace.
             (self.ledger.used_bytes(), Self::DEDICATED_GROWTH)
@@ -284,11 +285,11 @@ pub struct Heap {
 }
 
 impl Drop for Heap {
-    /// Runs the finalizers of the host objects still alive and drops the
-    /// host's state, each under its own catch, then resumes the first panic
-    /// unless the thread is already unwinding, when it's forgotten. An
-    /// engine's runtime has none left by now (see `Gated`), so this is for a
-    /// bare runtime.
+    /// Runs the remaining host object finalizers and drops the host's
+    /// state. Each runs under a separate panic handler. The first panic
+    /// resumes afterward unless the thread is already unwinding. In that
+    /// case the payload is forgotten. This handles a bare runtime. An
+    /// engine has already released these values (see `Gated`).
     fn drop(&mut self) {
         let mut first = None;
         self.release_host_values(&mut first);
@@ -444,8 +445,9 @@ impl Heap {
         }
     }
 
-    /// The kind of a realm's own out-of-memory or stack-overflow error, if
-    /// `value` is one: [`ErrorKind::Internal`] or [`ErrorKind::Range`].
+    /// Returns the error kind if `value` is a realm's own out-of-memory or
+    /// stack-overflow error ([`ErrorKind::Internal`] or
+    /// [`ErrorKind::Range`]).
     pub(crate) fn emergency_kind(&self, value: Value) -> Option<crate::object::ErrorKind> {
         let object = self.objects.get_weak(value.as_object()?)?;
         if !object.flags.contains(ObjectFlags::EMERGENCY) {
@@ -498,11 +500,11 @@ impl Heap {
     pub fn realm(&self, id: RealmId) -> &Realm {
         self.realms.get(id).expect("missing realm")
     }
-    /// The atom table's content hash of string `id`, which is longer than
-    /// [`crate::string::POLL_UNITS`] units. Once computed it is kept, so
-    /// every later hash of the same string is a lookup. Computing it here
-    /// reads the string with no poll, so code that can poll computes it first
-    /// with `ExecCtx::long_string_hash`.
+    /// Returns the atom table's content hash for a string longer than
+    /// [`crate::string::POLL_UNITS`] units. Later requests for the same
+    /// string use the cached hash if it's still available. This method
+    /// doesn't poll while hashing, so callers that can poll compute the
+    /// hash first with `ExecCtx::long_string_hash`.
     pub(crate) fn long_string_hash(&self, id: StrId) -> u64 {
         if let Some(hash) = self.long_hashes.borrow().get(id) {
             return hash;
@@ -515,10 +517,10 @@ impl Heap {
         hash
     }
 
-    /// Long string `id`'s content hash, as [`Self::long_string_hash`] gives
-    /// it, read a run at a time with a poll of `interrupts` every 64 K units
-    /// when it isn't kept, so every read of the string polls in proportion
-    /// to its work, whether the table keeps the hash or not.
+    /// Returns the same content hash as [`Self::long_string_hash`]. On a
+    /// cache miss, reads the string one run at a time and polls
+    /// `interrupts` every 64 K units. The number of polls stays
+    /// proportional to the work even if the table can't keep the hash.
     #[cold]
     #[inline(never)]
     pub(crate) fn long_string_hash_polled(
@@ -559,8 +561,8 @@ impl Heap {
         self.read_units.get() >= 64
     }
 
-    /// The units read since the last call, as ticks toward a poll: one for
-    /// each 64, so a poll comes about every 64 K units.
+    /// Counts one tick per 64 units read since the last call. This gives
+    /// roughly one poll per 64 K units.
     pub(crate) fn take_read_ticks(&self) -> u32 {
         u32::try_from(self.read_units.take() / 64).unwrap_or(u32::MAX)
     }
@@ -738,9 +740,10 @@ impl LongHashes {
         self.index.reserve(ledger)
     }
 
-    /// Keeps `hash` for `id`. Where the heap has no room for another, it
-    /// takes the place of the hash in the row `id` picks, so a string
-    /// looked up again and again stays kept even then.
+    /// Caches `hash` for `id`. If the heap has no room for another hash and
+    /// the cache has at least one entry, `id` selects the row to replace.
+    /// That way a frequently requested hash can stay cached even when space
+    /// is tight.
     fn insert_or_replace(&mut self, ledger: &HeapLedger, id: StrId, hash: u64) {
         #[cfg(test)]
         if REFUSE_LONG_HASHES.with(Cell::get) {

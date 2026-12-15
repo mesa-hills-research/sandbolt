@@ -54,13 +54,15 @@ pub(crate) fn compile_indirect(
     Ok((source, image, charge))
 }
 
-/// Fails with the out-of-memory error, before any of it is copied, a source
-/// made of the strings `parts` and `ascii` more ASCII units that doesn't fit
-/// the parse budget, as a host's source text past its budget fails. Its
-/// parsed text takes 1 to 3 bytes a unit, its UTF-16 copy 2 more, its line
-/// table 4 a line, and `other` bytes go beside them. Most sources too long
-/// fail on their length alone, unread. A collection runs before either
-/// check fails.
+/// Checks `parts` plus `ascii` additional ASCII units against the parse
+/// budget before copying any source. The parsed text takes 1 to 3 bytes per
+/// unit, the UTF-16 copy takes 2 more, and the line table takes 4 bytes per
+/// line. The budget also includes `other` bytes.
+///
+/// Most oversized sources fail the length check without a read. The rest
+/// undergo a size check. As with host source over budget, failure means an
+/// out-of-memory error before any source is copied. Here either check runs
+/// a collection before reporting the error.
 pub(crate) fn check_source_size(
     ctx: &mut ExecCtx<'_, '_>,
     parts: &[StrId],

@@ -21,11 +21,11 @@ pub(crate) enum Outcome {
     Complete,
     /// The test threw.
     Exception(Exception),
-    /// The engine stopped the test at its heap cap. This is the engine's answer to the test, as
-    /// an exception is, so a list of expected failures can hold it.
+    /// The engine stopped the test at its heap cap. Like an exception, this is a result from
+    /// the engine, so it can appear in the expected-failures list.
     OutOfMemory,
-    /// The test has no answer: it ran past its deadline, the runner panicked, or the runner
-    /// couldn't set it up. A list of expected failures never holds one.
+    /// The test produced no result because it timed out, the runner panicked, or setup failed.
+    /// The expected-failures list can't cover a test without a result.
     HostFailure(String),
 }
 
@@ -39,8 +39,8 @@ pub(crate) struct Execution {
 }
 
 impl Execution {
-    /// Whether the engine gave the test an answer, rather than a timeout, a panic or a host
-    /// failure cutting it short.
+    /// Checks whether the engine returned a result before a timeout, panic, or host failure
+    /// could interrupt the test.
     pub(crate) fn finished(&self) -> bool {
         !matches!(self.outcome, Outcome::HostFailure(_))
     }

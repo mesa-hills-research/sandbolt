@@ -43,7 +43,7 @@ def unpack(data, dest):
                 continue
             member.name = parts[1]
             members.append(member)
-        # The data filter refuses absolute paths, links out of dest and
+        # The data filter refuses absolute paths, links out of dest, and
         # device files.
         archive.extractall(dest, members=members, filter="data")
 

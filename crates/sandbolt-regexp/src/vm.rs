@@ -21,8 +21,9 @@ const INLINE_UNDO: usize = 16;
 const SLOTS_PER_POLL: u32 = 512;
 const REFS_PER_POLL: usize = 256;
 
-// The matching state counts against the host's stack as libregexp's layout
-// would take it: a slot is a word, a choice point five and an undo entry two.
+// Charge the host's stack for matching state using libregexp's layout. A
+// slot costs one word, a choice point costs five, and an undo entry costs
+// two.
 const SLOT_COST: usize = size_of::<usize>();
 const FRAME_COST: usize = 5 * size_of::<usize>();
 const UNDO_COST: usize = 2 * size_of::<usize>();
@@ -36,7 +37,8 @@ enum Kind {
     /// Resume at `pc`. Keep a choice one character back until `aux`, the
     /// run's first position.
     Run,
-    /// A `LazyStar` at `pc`: match one more character, then resume at `pc + 1`.
+    /// A `LazyStar` at `pc` that matches one more character before resuming
+    /// at `pc + 1`.
     Lazy,
     Positive,
     Negative,
@@ -390,11 +392,13 @@ fn run<R>(
 /// The subject, read one character at a time.
 trait Text: Copy {
     fn len(self) -> usize;
-    /// The unit at `at`, which is below the length.
+    /// Returns the unit at `at`. The index must be below the length.
     fn unit(self, at: usize) -> u32;
-    /// The character at `at` and the position after it, reading no further than `end`.
+    /// Returns the character at `at` and the next position without reading
+    /// past `end`.
     fn next_in(self, at: usize, end: usize) -> Option<(u32, usize)>;
-    /// The character before `at` and its position, reading no further back than `start`.
+    /// Returns the character before `at` and its position without reading
+    /// before `start`.
     fn prev(self, at: usize, start: usize) -> Option<(u32, usize)>;
     /// Whether the units at `at` are `literal`.
     fn starts_with(self, at: usize, literal: &[u16]) -> bool;
@@ -588,8 +592,8 @@ struct Vm<'p, 'h> {
     undo: SmallBuf<Undo, INLINE_UNDO>,
     budget: Budget<'h>,
     remaining: u32,
-    /// Below every frame lies the choice point of the bytecode's start-position
-    /// loop, which the VM runs itself: writes are logged as if it were there.
+    /// The VM runs the bytecode's loop over starting positions itself. It
+    /// logs writes as if the loop's choice point were below every frame.
     base: bool,
     /// The depth the host has already allowed.
     stack_ok: usize,
@@ -605,8 +609,8 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
-    /// Counts the ticks of comparing `units` units of a literal, one per 64,
-    /// as a long literal costs as much as many instructions.
+    /// Charges one tick per 64 units of a literal comparison so long
+    /// literals cost as much as many instructions.
     #[inline]
     fn compared(&mut self, units: usize) -> Result<()> {
         let ticks = u32::try_from(units / 64).unwrap_or(u32::MAX);

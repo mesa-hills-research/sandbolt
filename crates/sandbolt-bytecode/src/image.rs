@@ -24,7 +24,7 @@ pub enum ConstEntry {
     Float(f64),
     String(ConstString),
     /// Decimal digits with an optional leading minus sign, or hexadecimal,
-    /// octal or binary digits after a `0x`, `0o` or `0b` prefix.
+    /// octal, or binary digits after a `0x`, `0o`, or `0b` prefix.
     BigInt(String),
     RegExp {
         pattern: ConstString,
@@ -69,7 +69,7 @@ pub enum FunctionKind {
     AsyncGenerator,
 }
 
-/// Function properties used by closure creation, direct eval and backtraces.
+/// Function properties used by closure creation, direct eval, and backtraces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FunctionFlags {
     pub has_prototype: bool,
@@ -146,7 +146,7 @@ pub enum ClosureKind {
 pub struct ClosureVarDef {
     pub name: UnitAtom,
     pub kind: ClosureKind,
-    /// A slot in the enclosing frame for local, argument and ref captures.
+    /// A slot in the enclosing frame for local, argument, and ref captures.
     pub index: u16,
     pub var_kind: VarKind,
     pub is_const: bool,

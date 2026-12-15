@@ -186,7 +186,7 @@ pub(crate) enum InlineCache {
         prop_key: PropKey,
         key: Value,
     },
-    /// A global `let`, `const` or `class` binding, with the name a
+    /// A global `let`, `const`, or `class` binding, with the name a
     /// reference to it carries.
     GlobalLexical {
         realm: RealmId,
@@ -204,9 +204,10 @@ pub(crate) enum InlineCache {
         shape: ShapeId,
         slot: u32,
     },
-    /// A `Proto1` entry for a key an exotic object can answer itself, which
-    /// answers only for an ordinary receiver, as `OwnExoticKey` does. The fill
-    /// checked the holder for the key, and the holder can't change kind.
+    /// A `Proto1` entry for a key an exotic object can handle directly.
+    /// Like `OwnExoticKey`, it applies only to ordinary receivers. The
+    /// holder was checked for the key when the cache was filled and can't
+    /// change kind.
     Proto1ExoticKey {
         shape: ShapeId,
         holder: ObjId,
@@ -214,10 +215,10 @@ pub(crate) enum InlineCache {
         slot: u32,
     },
     // Last, so the other entries keep their tags.
-    /// An add whose key is missing from the receiver's prototype `middle`.
-    /// The next prototype, `middle_shape`'s, ends the chain or holds the key
-    /// as writable data. Its identity follows from `middle_shape`, which is
-    /// immutable, so only its shape is kept.
+    /// An addition of a key absent from the receiver's prototype `middle`.
+    /// The next prototype either ends the chain or holds the key as
+    /// writable data. Only its shape is stored because the immutable
+    /// `middle_shape` already identifies that prototype.
     #[cfg(feature = "inherited-adds")]
     TransitionChain {
         from_shape: ShapeId,
@@ -350,10 +351,10 @@ impl Trace for CallFrame {
     }
 }
 
-/// A call in tail position whose caller's frame is gone. The callee, `this`
-/// and the arguments wait on the stack at `base`, where the caller's frame
-/// started, and the callee is entered in `realm`, the caller's, which errors
-/// thrown on entry belong to.
+/// A tail call after removal of the caller's frame. The callee, `this`, and
+/// the arguments start at `base` on the stack where the frame began. The
+/// callee is entered in the caller's `realm`, so errors on entry belong to
+/// that realm.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TailCall {
     pub base: usize,
@@ -619,10 +620,10 @@ impl Trace for Job {
     }
 }
 
-/// Backward jumps and calls between two polls of the interrupt handler. As
-/// in QuickJS-ng, a hot loop polls it every so often rather than at every
-/// iteration, which would cost more than the iteration. Each full collection
-/// also ends with a poll.
+/// The number of backward jumps and calls between interrupt handler polls.
+/// As in QuickJS-ng, a hot loop polls periodically because polling on each
+/// iteration would cost more than the iteration itself. Each full
+/// collection also ends with a poll.
 pub(crate) const INTERRUPT_TICKS: u32 = 1000;
 
 /// What a promise job or a resumed generator or async function counts
@@ -632,7 +633,7 @@ pub(crate) const HEAVY_TICKS: u32 = 50;
 /// Why a running script stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
-    /// The interrupt handler, an interrupt handle or a host panic.
+    /// The interrupt handler, an interrupt handle, or a host panic.
     Interrupt,
     /// The engine's deadline passed.
     Deadline,
@@ -642,7 +643,7 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    /// What the host call that stopped returns, with where the script was.
+    /// Returns the error for a stopped host call with the script's frames.
     pub(crate) fn error(self, frames: Vec<crate::Frame>) -> crate::EngineError {
         match self {
             Self::Interrupt => crate::EngineError::Interrupted { frames },
@@ -652,28 +653,27 @@ impl Stop {
     }
 }
 
-/// What stops a running script: the host's interrupt handler, a request
-/// through an [`crate::api::InterruptHandle`], the engine's deadline, and a
-/// host panic waiting to be resumed. Once one of them stops the script,
-/// every poll reports it until the next entry point, so the stop passes
-/// through host code that would swallow it. The engine's clock lives here
-/// too, since the deadline is judged on it at each poll.
+/// Tracks stops from the host's interrupt handler, a request through
+/// [`crate::api::InterruptHandle`], the engine's deadline, or a host panic
+/// waiting to resume. Once the script stops, every poll reports the stop
+/// until the next entry point. Host code can't suppress it. The engine
+/// keeps its clock here to check the deadline at each poll.
 pub(crate) struct Interrupts {
     handler: Option<crate::api::InterruptHandler>,
     /// The handles' generation shifted left by one, with the low bit set
     /// while a request stands.
     requests: Option<Arc<AtomicU64>>,
-    /// The first host panic of the call, kept for the gate to resume. It's
-    /// a cell, so code that holds only a shared borrow, such as a tracer,
-    /// stores a panic here the moment it catches it.
+    /// The first host panic of the call. The gate resumes it later. A cell
+    /// lets code with only a shared borrow (such as a tracer) save the
+    /// panic as soon as it catches it.
     panic: Cell<Option<Box<dyn Any + Send>>>,
-    /// The message of a panic in the engine's own code during this call,
-    /// which poisons the engine as the call ends.
+    /// The message from a panic in engine code during this call. The panic
+    /// poisons the engine when the call ends.
     fault: Option<String>,
     raised: Option<Stop>,
-    /// When calls stop, in the engine's time, until the host clears it.
+    /// The deadline in engine time. It stays set until the host clears it.
     deadline: Option<Duration>,
-    /// The host's clock, when it gave one, else the standard library's.
+    /// The host's clock or the standard library's if none was supplied.
     clock: Option<Box<dyn crate::embed::Clock>>,
     /// The engine's own monotonic time, measured from the clock's.
     timeline: Timeline,
@@ -681,9 +681,9 @@ pub(crate) struct Interrupts {
     active: bool,
     /// Ticks left before [`Interrupts::tick`] polls.
     ticks: u32,
-    /// Whether a host call is running code, which a stop can end. A
-    /// collection polls only then. The call's entry point clears it
-    /// however the call ends, unwinding included.
+    /// Whether a host call is running code that a stop can interrupt. A
+    /// collection polls only then. The call's entry point clears this flag
+    /// even if the call unwinds.
     running: bool,
 }
 
@@ -835,18 +835,18 @@ impl Interrupts {
         }
     }
 
-    /// Keeps a host panic, untouched, for the gate to resume, and stops the
-    /// script. The first panic is the one that resumes. A later one is
-    /// forgotten, since dropping it would run the host's code.
+    /// Saves the first host panic unchanged for the gate to resume and
+    /// stops the script. Later payloads are forgotten because dropping them
+    /// would run host code.
     pub(crate) fn keep_panic(&mut self, payload: Box<dyn Any + Send>) {
         crate::panics::keep_first(self.panic.get_mut(), payload);
         self.raise();
     }
 
-    /// What host code that ran under [`crate::panics::host`] returned: its
-    /// value, or the interrupted error with its panic kept. Host code that
-    /// went on after an engine fault ends the call here, however it
-    /// returned, and what it returned drops as host code.
+    /// Returns the result from host code run under [`crate::panics::host`].
+    /// A panic is saved and produces the interrupted error. If the host
+    /// continued after an engine fault, the call ends here regardless of
+    /// its outcome. Dropping any returned value counts as host code.
     pub(crate) fn keep<R>(&mut self, result: std::thread::Result<R>) -> JsResult<R> {
         match result {
             Err(payload) => {
@@ -913,9 +913,10 @@ impl Interrupts {
         Ok(result)
     }
 
-    /// Whether the script must stop as host code returns. A request or an
-    /// earlier stop counts at once, and the handler is ticked as for a call,
-    /// so a costly handler isn't asked after every short host call.
+    /// Checks whether the script must stop as host code returns. A request
+    /// or a previous stop takes effect immediately. Ticking the handler as
+    /// for a call avoids invoking an expensive handler after every short
+    /// host call.
     pub(crate) fn after_host(&mut self) -> bool {
         if self.raised.is_some() || self.requested() {
             self.raise();
@@ -1023,10 +1024,10 @@ impl Interrupts {
         self.refresh();
     }
 
-    /// Reads the clock, or the standard library's without one. The clock is
-    /// host code, so a panic in it is kept for the gate to resume and stops
-    /// the script, and while code runs a stop requested meanwhile stops it
-    /// as the clock returns.
+    /// Reads the host's clock or the standard library's if none was
+    /// supplied. The clock runs as host code. A panic stops the script and
+    /// is saved for the gate to resume. During execution a stop requested
+    /// while reading the clock takes effect as soon as the read returns.
     pub(crate) fn read_clock<R>(
         &mut self,
         read: impl FnOnce(&mut dyn crate::embed::Clock) -> R,
@@ -1049,9 +1050,9 @@ impl Interrupts {
         self.clock.is_none()
     }
 
-    /// The engine's monotonic time: the clock's, counted from where it
-    /// stood when the engine started or took the clock, and never going
-    /// back, even if the clock does.
+    /// Returns the engine's monotonic time relative to the clock reading at
+    /// startup or when the clock was installed. Time never goes backward
+    /// even if the clock does.
     pub(crate) fn engine_time(&mut self) -> JsResult<Duration> {
         let reading = self.read_clock(|clock| clock.monotonic())?;
         Ok(self.timeline.at(reading))
@@ -1083,19 +1084,20 @@ impl Interrupts {
         (self.clock.take(), self.handler.take())
     }
 
-    /// Takes the clock the engine started with, whose readings it already
-    /// has, without reading it again. The slot gets back the clock it
-    /// replaces, so the host's clock drops in the host's frame.
+    /// Installs the clock used at startup without taking another reading.
+    /// The slot receives the old clock so the host can drop it in its own
+    /// frame.
     pub(crate) fn install_clock(&mut self, clock: &mut Option<Box<dyn crate::embed::Clock>>) {
         std::mem::swap(&mut self.clock, clock);
     }
 
-    /// Replaces the clock, or returns to the standard library's with `None`.
-    /// The engine's time goes on from the last time it read, without asking
-    /// the old clock, which may be why the host replaces it. The new clock is
-    /// read before it's in place, so a panic in it leaves the old one. The
-    /// slot gets back the clock it replaces, so the host's clock drops in
-    /// the host's frame.
+    /// Replaces the clock or switches to the standard library's clock with
+    /// `None`. Engine time continues from the last reading. The old clock
+    /// may be faulty, so the engine doesn't read it again.
+    ///
+    /// The engine reads the new clock before installing it so a panic
+    /// leaves the old clock in place. The slot receives the old clock so
+    /// the host can drop it in its own frame.
     pub(crate) fn set_clock(&mut self, clock: &mut Option<Box<dyn crate::embed::Clock>>) {
         let base = crate::panics::host(|| match clock.as_mut() {
             Some(clock) => clock.monotonic(),
@@ -1133,8 +1135,8 @@ impl Interrupts {
     }
 }
 
-/// How the engine's monotonic time follows the clock's: `offset` plus what
-/// the clock has counted since `base`, and never less than `last`.
+/// The engine's monotonic time is `offset` plus the elapsed time since
+/// `base`, with a lower bound of `last`.
 #[derive(Clone, Copy, Debug, Default)]
 struct Timeline {
     base: Duration,
@@ -1153,10 +1155,10 @@ impl Timeline {
     }
 }
 
-/// Where pending exceptions were thrown, each record innermost frame first.
-/// Code that runs script while an exception waits, such as closing an
-/// iterator, sets the waiting record aside and keeps its own above it, so
-/// the collector sees both.
+/// The frames of each pending exception in order from innermost to
+/// outermost. If script runs while an exception is pending (for example to
+/// close an iterator), it keeps its own record above the pending one so the
+/// collector sees both.
 #[derive(Debug, Default)]
 pub(crate) struct ThrownFrames {
     frames: Vec<crate::object::ErrorFrame>,
@@ -1203,11 +1205,11 @@ impl Trace for ThrownFrames {
 pub struct VmState {
     pub(crate) stack: TrackedVec<Value>,
     pub(crate) frames: TrackedVec<CallFrame>,
-    /// The values behind the dynamic property keys in lists that native code
-    /// holds, so a collection keeps those keys. A list can be as long as an
-    /// object has properties, so these roots count against the heap, where
-    /// the stack's would count against its budget for calls. A
-    /// [`crate::root::RootScope`] drops the ones made inside it.
+    /// Roots for dynamic property keys in lists held by native code. These
+    /// keep the keys alive during collection. A list can contain every key
+    /// in an object, so the roots count against the heap rather than the
+    /// stack budget for calls. A [`crate::root::RootScope`] drops any roots
+    /// added within it.
     pub(crate) key_roots: TrackedVec<Value>,
     /// A call in tail position that has replaced the frame that made it, for
     /// [`crate::ops::call::drive`] to enter.
@@ -1219,9 +1221,9 @@ pub struct VmState {
     /// The native stack address where the outermost call from the host
     /// into the engine began, while one runs.
     pub(crate) native_base: Option<usize>,
-    /// The bytes of native stack the engine's own recursion may use below
-    /// that call: callbacks from built-ins into script, and parsing and
-    /// compiling nested source.
+    /// The native stack budget in bytes below that call. Both callbacks
+    /// from built-ins into JavaScript and parsing and compiling nested
+    /// source count against this limit.
     pub(crate) native_stack: usize,
     pub(crate) exception: Option<Value>,
     pub(crate) oom_thrown: bool,
@@ -1291,9 +1293,9 @@ impl VmState {
         self.interrupts.engine_time()
     }
 
-    /// Counts a refused allocation or compile that ends in the out-of-memory
-    /// error. Once the running code is stopping, the stop replaces the
-    /// error, which then doesn't count.
+    /// Counts a failed allocation or compilation if it produces the
+    /// out-of-memory error. A stop takes precedence over that error and
+    /// prevents it from counting.
     pub(crate) fn count_oom(&mut self) {
         if !self.interrupts.raised() {
             self.oom_count += 1;

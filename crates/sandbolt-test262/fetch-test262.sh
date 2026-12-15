@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fetches Test262 at the revision test262.conf pins, into DIR or else into test262/ beside this
-# script, where test262.conf looks for it. Run it again after the pin moves.
+# Fetches Test262 into DIR at the revision pinned in test262.conf. By default it uses test262/
+# beside this script as specified in test262.conf. Run again after the pin changes.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

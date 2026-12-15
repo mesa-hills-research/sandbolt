@@ -699,9 +699,9 @@ impl From<PropertyDescriptor> for OwnAttributes {
     }
 }
 
-/// `object`'s own property `key` when the object's own storage answers for
-/// it, with no trap or getter to run: `Some(None)` when it is absent, and
-/// `None` when `[[GetOwnProperty]]` has to run.
+/// Reads the attributes of the object's own property `key` directly from
+/// storage without running traps or getters. Returns `Some(None)` if the
+/// property is absent or `None` if `[[GetOwnProperty]]` must run.
 fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnAttributes>> {
     let object = heap.object(id);
     match &object.data {
@@ -727,12 +727,12 @@ fn stored_attributes(heap: &Heap, id: ObjId, key: PropKey) -> Option<Option<OwnA
     }
 }
 
-/// Whether `object` has the own property `key` and its attributes, as
-/// `[[GetOwnProperty]]` reports them, for callers that don't need its value.
-/// The value stays as it is stored, so a method or built-in made on first use
-/// is not made by a check of its attributes. A proxy's
-/// `getOwnPropertyDescriptor` trap and the other exotic objects run as
-/// `[[GetOwnProperty]]` does.
+/// Checks for an own property `key` and returns its attributes as
+/// `[[GetOwnProperty]]` would. This leaves the stored value alone, so
+/// checking attributes doesn't create a method or built-in that's
+/// initialized on first use. Proxies still run the
+/// `getOwnPropertyDescriptor` trap and other exotic objects follow their
+/// usual `[[GetOwnProperty]]` rules.
 pub(crate) fn get_own_property_attributes<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     object: Handle<'s>,

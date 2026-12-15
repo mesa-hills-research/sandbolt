@@ -1,4 +1,4 @@
-//! Instruction, operand and control-flow checks for compiled code.
+//! Instruction, operand, and control-flow checks for compiled code.
 
 use crate::{
     ClosureKind, ConstEntry, ExportEntry, FOR_OF_STEP, FunctionBytecode, ImportPhase, Instruction,

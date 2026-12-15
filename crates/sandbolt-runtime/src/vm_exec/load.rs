@@ -206,9 +206,9 @@ fn execution_metadata(code: &[u8]) -> (bool, bool) {
             needs_arguments = true;
             needs_captures = true;
         }
-        // Every instruction that can capture a slot of the frame: closures,
-        // class constructors (built from a constant by `define_class`),
-        // references for `with` and direct eval, and closing a captured slot.
+        // A frame slot can be captured by closures, class constructors
+        // built from constants by `define_class`, references for `with` and
+        // direct eval, or an instruction that closes a captured slot.
         needs_captures |= matches!(
             op,
             Fclosure

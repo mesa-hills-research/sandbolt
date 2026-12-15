@@ -1,7 +1,7 @@
 //! Versioned Rust image format. The payload uses QuickJS-ng v0.17.0 opcode
 //! bytes with Sandbolt extensions. The container is separate from `JS_WriteObject`.
 //!
-//! The magic and version precede the entry function, atom table, functions
+//! The magic and version precede the entry function, atom table, functions,
 //! and modules in that order. Counts and indices use unsigned LEB128. Signed
 //! integers and source-offset deltas use zigzag LEB128. Floats and UTF-16
 //! code units use little-endian bytes. Tables retain their input order.
@@ -717,10 +717,11 @@ fn write_module(w: &mut Writer, module: &ModuleRecord) -> Result<()> {
     })
 }
 
-/// Version 4 gave the bytes of `import_source` and `import_defer` to
-/// `phased_import` and `get_ref`, and made `eval` and `apply_eval` read the
-/// call's `this` below the callee. Every other instruction reads as before,
-/// so an older image without these runs unchanged.
+/// Checks older images for instructions that changed in version 4. The
+/// opcode bytes for `import_source` and `import_defer` now mean
+/// `phased_import` and `get_ref`. Both `eval` and `apply_eval` now read the
+/// call's `this` below the callee. Older images that use none of these
+/// instructions run unchanged.
 fn check_unchanged_instructions(
     image: &ProgramImage,
     version: u32,

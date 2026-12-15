@@ -1165,9 +1165,9 @@ fn a_stop_ends_a_wait_on_a_resolver() {
     drop(resolver);
 }
 
-/// A deadline or an interrupt handler ends a wait on a promise that a
-/// resolver could still settle, as they end a script that runs, whether
-/// the host waits on the promise or a module's top-level await does.
+/// A deadline or an interrupt handler can end a wait on a promise even if a
+/// resolver could still settle it. This works just as for a running script
+/// and applies to both host waits and top-level await in a module.
 #[test]
 #[cfg(not(all(
     target_family = "wasm",
@@ -1177,10 +1177,10 @@ fn a_stop_ends_a_wait_on_a_resolver() {
 fn a_deadline_or_a_handler_ends_a_wait_on_a_resolver() {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
-    /// Runs `wait` on an engine whose global `pending` is a promise that a
-    /// resolver holds, and returns what it gave. Another thread holds the
-    /// resolver until the wait ends, or for ten seconds at most, so a wait
-    /// that misses its stop fails the test rather than hanging it.
+    /// Runs `wait` and returns its result. The engine's global `pending`
+    /// holds a promise. Another thread keeps its resolver until the wait
+    /// ends or ten seconds pass. A missed stop then fails the test instead
+    /// of hanging it.
     fn on_pending(
         wait: impl FnOnce(&mut Engine, Persistent) -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
@@ -2042,12 +2042,14 @@ fn drop_a_throw(scope: &mut Scope<'_>) -> JsResult<()> {
 const FAIL: &str = "globalThis.fail = function fail() { \
                     const item = {}; globalThis.weak = new WeakRef(item); throw item; }";
 
-/// Whether the engine holds nothing of a throw host code dropped: the
-/// exception's value is free to collect and no saved frames are left.
+/// Checks that the engine retained nothing after the host discarded a
+/// throw. The collector can reclaim the exception value and no saved frames
+/// remain.
 fn nothing_left_of_a_throw(engine: &mut Engine) -> bool {
     let runtime = engine.0.runtime();
     let clean = runtime.pending_exception().is_none() && runtime.vm.thrown_frames.is_empty();
-    // A call ends the job that made the WeakRef, which kept its target.
+    // End the job that created the WeakRef so it no longer keeps the target
+    // alive.
     engine.run("0").unwrap();
     engine.collect_garbage().unwrap();
     clean && engine.eval::<bool>("weak.deref() === undefined") == Ok(true)
@@ -2196,10 +2198,10 @@ fn a_panic_in_the_console_sink_resumes_in_the_host() {
     );
 }
 
-/// A console line counts toward the heap cap until the sink returns, so a
-/// string logged many times runs out of memory instead of growing the
-/// process past the cap. The call ends there, unless the host lets scripts
-/// catch the error.
+/// A console line counts against the heap cap until the sink returns.
+/// Logging the same string many times therefore gives an out-of-memory
+/// error rather than growing the process past the cap. The call ends unless
+/// the host lets scripts catch that error.
 #[cfg(not(feature = "gc_stress"))]
 #[test]
 fn a_console_line_counts_toward_the_heap_cap() {
@@ -2317,8 +2319,8 @@ fn a_console_line_of_many_short_arguments_polls() {
             false
         }
     });
-    // The first argument logs an empty line as it converts, which marks
-    // where the line's other 20,000 arguments start.
+    // Converting the first argument logs an empty line to mark the start of
+    // the other 20,000 arguments.
     engine
         .run(
             "var mark = { toString() { console.log(); return '' } };
@@ -3143,8 +3145,8 @@ fn the_heap_cap_ends_the_call_unless_out_of_memory_is_catchable() {
         assert_eq!(engine.out_of_memory_count(), before + 1);
     }
     assert_eq!(engine.eval_to_string("ran.join()"), Ok(String::new()));
-    // A promise job that runs out ends the call that ran it, which is the
-    // call that queued it.
+    // If a promise job runs out of memory, it ends the call that queued and
+    // ran it.
     let queued = engine.run("Promise.resolve().then(() => new ArrayBuffer(1e9));");
     assert!(matches!(queued, Err(EngineError::OutOfMemory { .. })));
     // A host scope sees the stop as an error it can't catch, and the call

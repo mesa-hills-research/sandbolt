@@ -38,8 +38,9 @@ impl Mode {
 
 #[derive(Debug, Default)]
 pub(crate) struct Config {
-    /// The directory that test names, module names and the suite's paths are relative to: the
-    /// Test262 checkout when the config names one, and the config's own directory otherwise.
+    /// The base directory for test names, module names, and suite paths.
+    /// This is the Test262 checkout if specified in the config or the
+    /// config file's own directory otherwise.
     pub root: PathBuf,
     /// The Test262 checkout, from `test262dir` or `--test262`.
     pub test262: Option<PathBuf>,

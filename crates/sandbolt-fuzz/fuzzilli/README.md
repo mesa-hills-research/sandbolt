@@ -1,20 +1,22 @@
 # Fuzzilli
 
-[Fuzzilli](https://github.com/googleprojectzero/fuzzilli) generates JavaScript from its own intermediate language, guided by coverage, and runs each program in the engine over REPRL, a protocol that keeps one engine process for many programs. `sandbolt-reprl` makes Sandbolt a Fuzzilli target, and the files here add a Sandbolt profile to a pinned Fuzzilli and run campaigns with it.
+[Fuzzilli](https://github.com/googleprojectzero/fuzzilli) uses coverage to guide JavaScript generation from its intermediate language. It runs each program over REPRL. This protocol lets one engine process run many programs.
+
+`sandbolt-reprl` lets Fuzzilli run programs in Sandbolt. The scripts here add a Sandbolt profile to a pinned version of Fuzzilli and run campaigns with that profile.
 
 | File | What it does |
 |---|---|
-| `setup.sh DIR` | Installs Swift 6.4.3 and Fuzzilli at commit `f677082` under DIR, checks every hash and the toolchain's signature, adds the profile and builds Fuzzilli |
+| `setup.sh DIR` | Installs Swift 6.4.3 and Fuzzilli at commit `f677082` under DIR. Checks every hash, adds the profile, and builds Fuzzilli |
 | `run.sh` | Builds `sandbolt-reprl` with coverage and runs a campaign |
 | `stop.sh CAMPAIGN` | Stops a campaign started with `run.sh --detach` |
 | `triage.sh` | Runs each crash again and prints one line per distinct failure |
 | `seeds.py` | Compiles Test262 tests into programs Fuzzilli imports |
 | `SandboltProfile.swift` | The profile |
 | `fuzzilli.patch` | Registers the profile and moves swift-protobuf to 1.42.1 |
-| `Package.resolved` | Fuzzilli's Swift packages, pinned by commit |
-| `parser/` | The packages of Fuzzilli's JavaScript parser, pinned by hash, and `fetch.py`, which installs them |
+| `Package.resolved` | Pins Fuzzilli's Swift packages by commit |
+| `parser/` | Contains the hash-pinned packages for Fuzzilli's JavaScript parser and the installer `fetch.py` |
 
-They need x86-64 Ubuntu 26.04 with curl, git, python3, Rust and the libraries swift.org lists for the toolchain, and gpg to check its signature.
+The scripts require x86-64 Ubuntu 26.04 with curl, git, python3, Rust, and the libraries listed on swift.org for the toolchain. If gpg is installed, `setup.sh` also verifies the toolchain signature. Otherwise it checks only the toolchain's SHA-256.
 
 ## A campaign
 
@@ -24,73 +26,91 @@ crates/sandbolt-fuzz/fuzzilli/run.sh --setup ~/fuzzilli --time 10m --jobs 6 ~/ca
 crates/sandbolt-fuzz/fuzzilli/triage.sh ~/campaigns/first
 ```
 
-`setup.sh` takes about 3 minutes on 16 threads after the 1.1 GB download, and needs 5.5 GB. `run.sh` options:
+`setup.sh` needs 5.5 GB of space. After the 1.1 GB download, setup takes about 3 minutes on 16 threads. `run.sh` accepts the following options:
 
 | Option | Default | What it sets |
 |---|---|---|
-| `--time T` | until stopped | How long to fuzz, such as `30s`, `15m` or `6h` |
-| `--jobs N` | 6 | Fuzzilli jobs, one shim process each |
+| `--time T` | until stopped | How long to fuzz, such as `30s`, `15m`, or `6h` |
+| `--jobs N` | 6 | Number of Fuzzilli jobs (one shim process per job) |
 | `--setup DIR` | `~/.cache/sandbolt-fuzzilli` | Where `setup.sh` installed Fuzzilli |
-| `--shim PATH` | builds one | A `sandbolt-reprl` to run instead |
+| `--shim PATH` | builds one | Path to an existing `sandbolt-reprl` |
 | `--gc-stress` | off | Builds the engine with `gc_stress` |
-| `--resume` | off | Goes on from the campaign's corpus |
+| `--resume` | off | Resumes from the campaign's corpus |
 | `--stats-every M` | 1 | Minutes between Fuzzilli's statistics exports |
 | `--detach` | off | Starts in the background and returns |
 | `-- ARGS` | | More Fuzzilli options, such as `--workerDelay=5` |
 
-Fuzzilli starts its workers after a random delay of 1 to 10 minutes. A short trial passes `-- --workerDelay=5` so all jobs work from the start.
+Fuzzilli starts workers after a random delay of 1 to 10 minutes. For short trials, pass `-- --workerDelay=5` so all jobs start working right away.
 
-The campaign folder holds the shim it ran (`sandbolt-reprl`), Fuzzilli's storage (`fuzzilli/`, with `crashes/`, `corpus/` and `stats/`), its log (`fuzzilli.log`) and the shim's counts (`reprl-stats`). Fuzzilli exports its statistics as JSON to `fuzzilli/stats/` every minute, with the execution rate, coverage and correctness rate over all jobs. Its log is written in blocks, so the JSON is the place to watch a running campaign. Each line of `reprl-stats` covers 20 runs of one shim process. Its first six numbers count the runs that completed, threw, hit the heap cap, the stack budget or the deadline, or ended with another engine error, and the next six give the milliseconds those runs took. Summing the columns gives the whole campaign, short of the last runs of each shim process Fuzzilli killed:
+The campaign directory contains the shim (`sandbolt-reprl`), its counts (`reprl-stats`), the Fuzzilli log (`fuzzilli.log`), and a `fuzzilli/` directory with `crashes/`, `corpus/`, and `stats/`.
+
+Fuzzilli writes its log in blocks, so use the JSON files in `fuzzilli/stats/` to monitor a running campaign. By default Fuzzilli exports the execution rate, coverage, and correctness rate across all jobs once per minute.
+
+Each shim process writes one line to `reprl-stats` every 20 runs. On normal exit it writes a final line for any remaining runs. The first six columns count runs by outcome. The column order is normal completion, exception, heap cap, stack budget, deadline, and other engine error. The next six give the time in milliseconds for each outcome in the same order.
+
+Sum the columns for campaign totals. If Fuzzilli kills a shim process, the totals exclude its runs since the last report:
 
 ```sh
 awk '{ for (i = 1; i <= 12; i++) s[i] += $i } END { for (i = 1; i <= 12; i++) printf "%d ", s[i]; print "" }' ~/campaigns/first/reprl-stats
 ```
 
-A long campaign runs with `--detach` and ends with `stop.sh`, and `--resume` picks it up again from its corpus.
+For a long campaign, start with `--detach` and stop with `stop.sh`. Use `--resume` to continue from the saved corpus.
 
 ## The target
 
-`sandbolt-reprl --reprl` speaks REPRL on file descriptors 100 to 103. Each program runs in a new engine on a thread with a 1 MiB native stack, the size wasm32 gives, under the limits below. The build is optimized, with debug assertions, overflow checks and LLVM's trace-pc-guard coverage, which instruments about 170,000 edges in the engine, the fuzz crate and the shim. The precompiled standard library isn't.
+`sandbolt-reprl --reprl` uses file descriptors 100 to 103 for REPRL. Each program runs in a new engine with the limits below. By default the engine thread has 1 MiB of native stack to match wasm32.
+
+The optimized build enables debug assertions, overflow checks, and LLVM's trace-pc-guard coverage. LLVM instruments about 170,000 edges across the engine, fuzz crate, and shim. The precompiled standard library isn't instrumented.
 
 | Variable | Default | What it sets |
 |---|---|---|
 | `SANDBOLT_REPRL_HEAP` | 33554432 (32 MiB) | The heap cap |
 | `SANDBOLT_REPRL_STACK` | 262144 (256 KiB) | The stack budget |
-| `SANDBOLT_REPRL_DEADLINE_MS` | 500 | The deadline the engine gets for each script |
-| `SANDBOLT_REPRL_GRACE_MS` | 2000 | How long past the deadline the engine has to return |
-| `SANDBOLT_REPRL_CATCHABLE_OOM` | 0 | Set to 1 to let scripts catch the out-of-memory error and go on at the heap cap |
-| `SANDBOLT_REPRL_QUIET_REJECTIONS` | 0 | Set to 1 to end a call without error when a rejection found no handler |
-| `SANDBOLT_REPRL_MARGIN_MS` | 1000 | How much longer before a run counts as hung |
+| `SANDBOLT_REPRL_DEADLINE_MS` | 500 | Time limit per script |
+| `SANDBOLT_REPRL_GRACE_MS` | 2000 | Time allowed for the engine to return after the deadline |
+| `SANDBOLT_REPRL_CATCHABLE_OOM` | 0 | Set to 1 to let scripts catch out-of-memory errors and continue at the heap cap |
+| `SANDBOLT_REPRL_QUIET_REJECTIONS` | 0 | Set to 1 to prevent unhandled rejections from failing a call |
+| `SANDBOLT_REPRL_MARGIN_MS` | 1000 | Extra time after the grace period before the shim reports a hang |
 | `SANDBOLT_REPRL_THREAD_STACK` | 1048576 (1 MiB) | The engine thread's native stack |
-| `SANDBOLT_REPRL_MEMORY` | 4 × heap + 96 MiB | The most resident memory the process may hold |
+| `SANDBOLT_REPRL_MEMORY` | 4 × heap + 96 MiB | Maximum resident memory for the process |
 | `SANDBOLT_REPRL_BACKTRACE` | unset | Set to 1 to print a backtrace after a panic |
-| `SANDBOLT_REPRL_STATS` | set by `run.sh` | A file that gets a line of counts and times per 20 runs |
+| `SANDBOLT_REPRL_STATS` | set by `run.sh` | File for counts and times |
 
-Variables set for `run.sh` reach the shim, and the profile sets Fuzzilli's own timeout to deadline + grace + margin + 1.5 s, so every slow run reaches the shim's checks first.
+`run.sh` passes these environment variables to the shim. The profile sets Fuzzilli's timeout to deadline + grace + margin + 1.5 s so the shim can detect slow runs before Fuzzilli times out.
 
-A run that breaks the engine's promise to its host prints one line on stderr, `sandbolt-reprl: CLASS detail`, and aborts, so Fuzzilli keeps it as a crash.
+If a run violates the engine's guarantees to the host, the shim prints `sandbolt-reprl: CLASS detail` on one line to stderr and aborts. Fuzzilli saves the input as a crash.
 
 | Class | Meaning |
 |---|---|
-| `PANIC` | A Rust panic, with its location. The hook stops the shim at the panic itself, before the engine's own catch makes it `EngineError::Internal`, which the shim counts the same way |
-| `LATE` | The engine returned later than the grace after its deadline |
-| `HANG` | It hadn't returned by deadline + grace + margin |
-| `MEMORY` | Resident memory went over the limit during a run, at its peak, or stayed over it after the run |
+| `PANIC` | A Rust panic and its location. The panic hook stops the shim before the engine can catch the panic and return `EngineError::Internal`. The shim also counts that error as a panic |
+| `LATE` | The engine returned after the grace period expired |
+| `HANG` | The engine hadn't returned by deadline + grace + margin |
+| `MEMORY` | Resident memory exceeded the limit during the run, at peak usage, or after the run |
 
-A native stack overflow kills the process with a signal. A thrown exception or a limit that ended the script cleanly is an ordinary run, which ends with a status of 1 for an exception or a rejection no handler took, 2 for the heap cap, 3 for the stack budget, 4 for the deadline and 5 for another engine error, so Fuzzilli counts it as a failed run rather than a crash.
+A native stack overflow kills the process with a signal. If a script ends cleanly with an exception or a limit error, Fuzzilli counts the run as a failure rather than a crash. The status identifies the cause:
 
-`fuzzilli('FUZZILLI_CRASH', n)` breaks the host on purpose, and Fuzzilli's startup tests check that each failure is caught:
+| Status | Cause |
+|---|---|
+| 1 | Exception or unhandled rejection |
+| 2 | Heap cap |
+| 3 | Stack budget |
+| 4 | Deadline |
+| 5 | Other engine error |
+
+`fuzzilli('FUZZILLI_CRASH', n)` deliberately triggers a host failure. Fuzzilli's startup tests check that each failure is detected:
 
 | n | Failure | Ends with |
 |---|---|---|
 | 0 | A Rust panic in a host function | `PANIC` |
 | 1 | An abort | SIGABRT |
 | 2 | A native stack overflow in Rust | SIGABRT |
-| 3 | Host work that returns after the grace | `LATE` |
+| 3 | Host work that returns after the grace period | `LATE` |
 | 4 | Host work that never returns | `HANG` |
 | 5 | Host memory over the limit | `MEMORY` |
 
-`fuzzilli('FUZZILLI_PRINT', text)` sends a line to Fuzzilli. Given files instead of `--reprl`, the shim runs each one the same way and says how it ended, which is how `triage.sh` uses it. The tests in `../tests/reprl.rs` run the shim as Fuzzilli would and set off each check:
+`fuzzilli('FUZZILLI_PRINT', text)` sends a line to Fuzzilli. Pass files instead of `--reprl` to run each file under the same conditions and print the result. `triage.sh` uses this mode.
+
+The tests in `../tests/reprl.rs` run the shim as Fuzzilli would and trigger each check:
 
 ```sh
 cargo test -p sandbolt-fuzz --test reprl
@@ -102,15 +122,23 @@ cargo test -p sandbolt-fuzz --test reprl
 crates/sandbolt-fuzz/fuzzilli/triage.sh ~/campaigns/first
 ```
 
-It runs every file in the campaign's `crashes/`, `crashes/duplicates/` and `timeouts/` in the campaign's own shim, groups them by class and panic location (or signal), and runs the smallest file of each group again in `sandbolt-run` under the same limits. Each line gives the class, the location or signal, the number of files, the smallest file and how `sandbolt-run` ended on it. A file that calls `fuzzilli(...)` throws a `ReferenceError` in `sandbolt-run`, which has no such builtin.
+`triage.sh` reruns every file in the campaign's `crashes/`, `crashes/duplicates/`, and `timeouts/` directories using the campaign's shim. It groups failures by class and panic location or signal. For each group it runs the smallest file again in `sandbolt-run` under the same limits.
+
+Each output line gives the class, location or signal, file count, smallest file, and `sandbolt-run` result. Files that call `fuzzilli(...)` throw a `ReferenceError` in `sandbolt-run` because it lacks that built-in.
 
 ## The profile
 
-The profile turns off nothing, since Fuzzilli's Wasm generators only run with `--wasm`. It adds `print` and `ShadowRealm` to Fuzzilli's model of the global object, with a generator that evaluates code in a new `ShadowRealm`. Fuzzilli's model already covers Intl and Temporal. Sandbolt has no `WebAssembly`, which Fuzzilli's model still names, so a program that touches it throws.
+The profile adds `print` and `ShadowRealm` to Fuzzilli's model of the global object. It also adds a generator that evaluates code in a new `ShadowRealm`. The model already covers Intl and Temporal.
+
+The profile doesn't disable anything because Fuzzilli runs Wasm generators only with `--wasm`. The model still includes `WebAssembly`. Sandbolt doesn't provide it, so a program that accesses it throws.
 
 ## Seeds
 
-Fuzzilli imports a corpus of its own programs, and its compiler turns JavaScript into them with a babel-based parser that runs in node. `setup.sh --compiler` installs the parser's packages, pinned with their hashes in `parser/package-lock.json`, through `parser/fetch.py` (npm isn't needed), and builds `FuzzILTool`. `seeds.py` then prepends each Test262 test's harness, with assertions emptied so a failed one doesn't end the program, and compiles the tests:
+Fuzzilli imports programs in its own format. Its compiler uses a Babel-based parser running in Node.js to translate JavaScript into this format.
+
+`setup.sh --compiler` builds `FuzzILTool` and uses `parser/fetch.py` to install the parser packages without npm. `parser/package-lock.json` pins the packages by hash.
+
+`seeds.py` prepends the test harness to each Test262 test before compiling it. The script empties the assertion bodies so failed assertions don't end the program. To build and import a corpus:
 
 ```sh
 crates/sandbolt-fuzz/fuzzilli/setup.sh --compiler ~/fuzzilli
@@ -121,8 +149,12 @@ crates/sandbolt-fuzz/fuzzilli/run.sh --setup ~/fuzzilli --time 6h --jobs 12 ~/ca
     --importCorpus="$HOME/seeds/test262" --corpusImportMode=unminimized --parallelImport
 ```
 
-Modules, raw, negative and agent tests are left out. The compiler takes about 0.6 s a test on one thread and accepts about 82% of the rest. Imported with Fuzzilli's default mode, each program is minimized, which took about 10 minutes for 40 programs on one job, so `unminimized` keeps every program that adds coverage as it is.
+`seeds.py` skips module, raw, negative, and agent tests. The compiler takes about 0.6 s per test on one thread and accepts about 82% of the remaining tests.
+
+By default Fuzzilli minimizes each imported program. That took about 10 minutes for 40 programs with one job. Use `unminimized` to keep each program that adds coverage without minimizing it.
 
 ## gc_stress
 
-`--gc-stress` builds the engine with its `gc_stress` feature, which collects garbage at every allocation point to find values a collection frees while something still uses them. An empty script takes 3 ms instead of under 1 ms, and building and parsing a 2,000-property JSON object takes 4.1 s instead of 22 ms. Most programs then reach a 500 ms deadline, so a gc_stress campaign raises `SANDBOLT_REPRL_DEADLINE_MS`.
+`--gc-stress` enables the engine's `gc_stress` feature. The engine collects garbage at every allocation point to detect uses of values freed by a collection. An empty script takes 3 ms instead of less than 1 ms. Building and parsing a JSON object with 2,000 properties takes 4.1 s instead of 22 ms.
+
+Most programs reach the 500 ms deadline in this mode, so raise `SANDBOLT_REPRL_DEADLINE_MS` for a `gc_stress` campaign.

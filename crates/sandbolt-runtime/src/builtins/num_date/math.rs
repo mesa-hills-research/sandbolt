@@ -308,9 +308,9 @@ fn f16round(x: f64) -> f64 {
     (x / step).round_ties_even() * step
 }
 
-/// The state behind `Math.random`, one stream per engine, so engines on one
-/// thread don't draw from each other's and an engine keeps its stream when
-/// it moves to another thread. xoshiro256** seeded through SplitMix64.
+/// The state of `Math.random` uses xoshiro256** seeded through SplitMix64.
+/// Each engine has its own stream even if several run on one thread. The
+/// stream moves with the engine between threads.
 pub(crate) struct RandomStream([u64; 4]);
 
 impl RandomStream {

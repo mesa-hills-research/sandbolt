@@ -1,19 +1,27 @@
-//! One line for each failure, appended to the file `SANDBOLT_FUZZ_FAILURES`
-//! names, so the reason survives libFuzzer's fork mode, which drops a
-//! worker's output. A line reads
+//! Appends one line per failure to the file named by
+//! `SANDBOLT_FUZZ_FAILURES`. In fork mode libFuzzer discards worker output,
+//! so the log preserves the reason for each failure. Each line looks like
+//! this:
 //!
 //! ```text
 //! <target> <SHA-1 of the input> <length> <class> wall=<ms>ms <detail> <message>
 //! ```
 //!
-//! The SHA-1 is the one libFuzzer names the input's artifact after. The
-//! class is `panic` (with the location), `late` (with how late, past the
-//! deadline) or `memory` (with what the run held), and the wall time is
-//! how long the input had run, so a late return on a loaded machine shows
-//! as slow work. Each line goes out in one `write`, so workers appending to
-//! the same file don't interleave. A native stack overflow is left to the
-//! signal, since the handler on the alternate stack can't safely do more,
-//! and a hang to libFuzzer's timeout, whose artifact says so.
+//! A single `write` per line keeps workers from interleaving their output
+//! in a shared file. libFuzzer uses the same SHA-1 to name the input
+//! artifact.
+//!
+//! Wall time is the elapsed time since the input started running. It
+//! includes delays on a busy machine, so a late return shows up as a slow
+//! run.
+//!
+//! Depending on the failure class, the detail is the panic location
+//! (`panic`), the time past the deadline (`late`), or the amount of host
+//! memory held at failure (`memory`).
+//!
+//! Only the signal reports a native stack overflow because the handler on
+//! the alternate stack can't safely log it. If an input hangs, libFuzzer
+//! times out and marks the artifact as a timeout.
 
 use std::fmt::{self, Write as _};
 use std::fs::{File, OpenOptions};

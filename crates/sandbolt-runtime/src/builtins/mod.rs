@@ -1,9 +1,10 @@
-//! Builtin ECMAScript object installers and native function dispatchers.
+//! Installs ECMAScript built-ins and dispatches native functions.
 //!
-//! The embedder's `Runtime::set_native_dispatch` table has the ids below
-//! `0x1000` ([`crate::realm::HOST_NATIVE_LIMIT`]). Each builtin family owns a
-//! disjoint 512-ID block in `NativeFnId(u16)` (`0x1000..=0x1FFF`) so families
-//! develop and merge without conflicts:
+//! The embedder's `Runtime::set_native_dispatch` table uses IDs below
+//! `0x1000` ([`crate::realm::HOST_NATIVE_LIMIT`]). In `NativeFnId(u16)` the
+//! range `0x1000..=0x1FFF` is split into blocks of 512 IDs so built-in
+//! families can add functions without conflicts:
+//!
 //! - `0x1000..=0x11FF`: `core` (Object, Function, Error/*Error, Reflect, Proxy)
 //! - `0x1200..=0x13FF`: `array_iter` (Array, Iterator + helpers + zip, Array.fromAsync, DisposableStack, AsyncDisposableStack)
 //! - `0x1400..=0x15FF`: `string_re` (String, RegExp, URI + escape/unescape)
@@ -385,9 +386,10 @@ pub fn install_method<'s>(
     )
 }
 
-/// Installs an accessor property (getter and optional setter) on `target`,
-/// using lazy `AutoNative` storage when `target` is a fresh property on a normal
-/// object and the getter/setter names match `"get "` / `"set "` + `key`.
+/// Installs an accessor property on `target` with a getter and optional
+/// setter. Uses lazy `AutoNative` storage for a new property on a normal
+/// object if the accessor names match `key` prefixed by `"get "` or
+/// `"set "` as appropriate.
 pub fn install_accessor<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     target: Handle<'s>,

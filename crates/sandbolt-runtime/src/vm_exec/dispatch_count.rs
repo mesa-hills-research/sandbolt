@@ -45,8 +45,9 @@ pub(crate) fn slot_exit(missed: bool) {
     bump(if missed { SLOT_MISS } else { SLOT_EDGE });
 }
 
-/// This thread's counts of fast ops, raw instructions, slot instructions,
-/// region runs, runs that ended in a miss and runs that left by an edge.
+/// Returns this thread's counts of fast operations, raw instructions, slot
+/// instructions, region runs, runs that ended in a miss, and runs that
+/// exited along an edge.
 pub fn counts() -> [u64; 6] {
     COUNTS.with(|counts| counts.each_ref().map(Cell::get))
 }

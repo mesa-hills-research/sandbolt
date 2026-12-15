@@ -1,4 +1,4 @@
-//! Host data types described once, with the methods their objects share.
+//! A host data type defines methods once for all its instances.
 
 use std::any::TypeId;
 use std::fmt::Display;
@@ -15,8 +15,8 @@ use super::sealed::Token;
 use super::value::FromJs;
 use super::{JsError, JsResult, PropertyDescriptor, Scope};
 
-/// A raw host function, as the realm makes it once per class, which owns
-/// the bytes it's charged for.
+/// A raw host function created once per class in the realm. It owns the
+/// memory charged to it.
 type Raw = BoxedFn;
 
 /// A property a class puts on its prototype. Its closures wait in their
@@ -26,9 +26,9 @@ enum Member {
     Accessor { get: Option<Raw>, set: Option<Raw> },
 }
 
-/// Describes a [`HostData`] type to scripts, in [`HostData::class`]: its
-/// name, the methods and accessors its objects share, and how `new` makes
-/// one.
+/// A JavaScript class definition for a [`HostData`] type. Use
+/// [`HostData::class`] to specify its name, shared methods and accessors,
+/// and how `new` creates an instance.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{ClassBuilder, Engine, HostData};
@@ -58,11 +58,13 @@ enum Member {
 /// assert_eq!(engine.eval::<bool>("counter instanceof Counter"), Ok(true));
 /// ```
 ///
-/// A method or accessor borrows the object's data for the call, after its
-/// arguments convert, so it can't reach JavaScript while it holds it. Called
-/// on an object without data of the type, it throws a TypeError. The name
-/// `constructor` is the class's own, so a member by that name makes the
-/// class fail to build with a TypeError.
+/// A method or accessor borrows the object's data only after converting the
+/// arguments, so it can't call JavaScript while it holds the borrow.
+/// Calling it on an object without data of the right type throws a
+/// TypeError.
+///
+/// The class reserves the name `constructor`, so defining a member with
+/// that name causes class construction to fail with a TypeError.
 pub struct ClassBuilder<T> {
     name: String,
     /// The constructor's `length`.
@@ -83,18 +85,17 @@ impl<T: HostData> ClassBuilder<T> {
         }
     }
 
-    /// Names the class, which is its constructor's name and the name its
-    /// errors give. Without one, the name is the type's own, such as
-    /// `Counter`.
+    /// Sets the class name used by the constructor and in error messages.
+    /// This defaults to the Rust type name (for example, `Counter`).
     pub fn name(&mut self, name: &str) -> &mut Self {
         self.name = name.to_owned();
         self
     }
 
-    /// Lets scripts make an object with `new`, from a closure of plain Rust
-    /// values that returns the data, or a `Result` whose `Err` throws an
-    /// `Error`. Its arguments convert as a host function's do. Without a
-    /// constructor, `new` throws a TypeError.
+    /// Lets scripts create an object with `new`. The closure takes plain
+    /// Rust values converted just like host function arguments. It returns
+    /// the object's data or a `Result`. An `Err` throws an `Error`. Without
+    /// a constructor, `new` throws a TypeError.
     pub fn constructor<Args>(&mut self, constructor: impl HostConstructor<T, Args>) -> &mut Self {
         let length = constructor_length(&constructor);
         let run = if constructor_own(&constructor) {
@@ -118,9 +119,9 @@ impl<T: HostData> ClassBuilder<T> {
         self
     }
 
-    /// Adds a method, a closure whose first argument is the object's data,
-    /// as `&mut T` or `&T`, and whose others are plain Rust values. It
-    /// returns as a host function does.
+    /// Adds a method. The closure takes the object's data as `&mut T` or
+    /// `&T` followed by plain Rust values. It returns a result in the same
+    /// way as a host function.
     pub fn method<Args>(&mut self, name: &str, method: impl HostMethod<T, Args>) -> &mut Self {
         let length = method_length(&method);
         let run = if method_own(&method) {
@@ -141,8 +142,8 @@ impl<T: HostData> ClassBuilder<T> {
         self
     }
 
-    /// Adds a read-only accessor, or the read half of one with a setter of
-    /// the same name.
+    /// Adds a getter. The property is read-only unless you also add a
+    /// setter with the same name.
     pub fn getter<R: HostReturn>(
         &mut self,
         name: &str,
@@ -173,8 +174,8 @@ impl<T: HostData> ClassBuilder<T> {
         self
     }
 
-    /// Adds the write half of an accessor. Its value converts as an
-    /// argument does, and an `Err` it returns throws an `Error`.
+    /// Adds a setter. The engine converts the value like a function
+    /// argument. Returning `Err` throws an `Error`.
     pub fn setter<A: for<'a> FromJs<'a>, R: HostReturn>(
         &mut self,
         name: &str,
@@ -240,9 +241,9 @@ impl<T: HostData> ClassBuilder<T> {
     }
 }
 
-/// Wraps the closure in `slot` with a check that its receiver holds a
-/// `T`, which throws a TypeError naming the class and the member otherwise.
-/// The message is made first, so the closure stays in its slot if that
+/// Wraps the closure in `slot` to check that the receiver holds a `T`.
+/// Otherwise the wrapper throws a TypeError naming the class and member.
+/// Building the message first leaves the closure in its slot if formatting
 /// fails.
 fn on_receiver<T: HostData>(class: &str, member: &str, slot: &mut Option<Raw>) {
     #[cfg(any(test, feature = "internal"))]
@@ -315,9 +316,9 @@ fn method_own<T, Args, M: HostMethod<T, Args>>(_: &M) -> bool {
 }
 
 impl<'s> Scope<'s> {
-    /// Makes an object that carries `data`. Its prototype is the class
-    /// [`HostData::class`] describes, which the realm builds the first
-    /// time it meets the type, so every object of the type shares it.
+    /// Creates an object containing `data` with the prototype defined by
+    /// [`HostData::class`]. The realm builds the prototype the first time
+    /// it encounters the type, so all objects of that type share it.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, HostData};
@@ -347,8 +348,8 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Makes an object that carries `data`, with `prototype`, an object or
-    /// `null`, in place of its class's.
+    /// Creates an object containing `data` and uses `prototype` instead of
+    /// the class prototype. Pass an object or `null`.
     pub fn new_host_object_with_prototype<T: HostData>(
         &mut self,
         prototype: Handle<'s>,
@@ -366,18 +367,17 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// The constructor of the class [`HostData::class`] describes, for
-    /// scripts to call with `new` and to test with `instanceof`.
+    /// Returns the constructor defined by [`HostData::class`] for use with
+    /// `new` and `instanceof`.
     pub fn class<T: HostData>(&mut self) -> JsResult<Handle<'s>> {
         let class = self.host_class::<T>()?;
         self.engine(|ctx| ctx.root(Value::object(class.constructor)))
     }
 
-    /// The realm's class for `T`, built the first time it's asked for. The
-    /// host describes it with [`HostData::class`] outside the gate. Its
-    /// closures wait in the builder, in this frame, and each moves into the
-    /// engine only as its function is made, so any that don't drop here,
-    /// the host's frame.
+    /// Returns the realm's class for `T` and builds it on first use. The
+    /// host defines it with [`HostData::class`] outside the gate. The
+    /// builder holds each closure in this frame until the engine creates
+    /// its function. Any remaining closures drop here in the host's frame.
     fn host_class<T: HostData>(&mut self) -> JsResult<HostClass> {
         let type_id = TypeId::of::<T>();
         let found = self.engine(|ctx| {
@@ -394,9 +394,9 @@ impl<'s> Scope<'s> {
     }
 }
 
-/// Makes the class `builder` describes, its prototype and its constructor,
-/// with each closure wrapped and then taken from its slot only as its
-/// function is made, and records the class in the realm.
+/// Creates the class defined by `builder` along with its prototype and
+/// constructor, then registers it in the realm. Each closure is wrapped and
+/// taken from its slot only when the engine creates its function.
 fn register<'s, T: HostData>(
     ctx: &mut ExecCtx<'_, 's>,
     type_id: TypeId,
@@ -465,10 +465,10 @@ fn register<'s, T: HostData>(
     Ok(class)
 }
 
-/// A closure that makes a host data type's object for `new`:
-/// `Fn(A, B, ..) -> T` or `-> Result<T, E>` with up to eight arguments of
-/// plain Rust values. An `Err` throws an `Error` with its `Display` text.
-/// The trait is sealed.
+/// A Rust closure that constructs a host object for `new`. It takes up to
+/// eight plain Rust values as arguments and has the signature
+/// `Fn(A, B, ..) -> T` or `Fn(A, B, ..) -> Result<T, E>`. An `Err` throws
+/// an `Error` with the error's `Display` text. The trait is sealed.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't construct `{T}`",
     label = "not a constructor for `{T}`",
@@ -483,16 +483,17 @@ pub trait HostConstructor<T, Args>: Send + Sync + 'static {
     fn construct<'s>(&self, scope: &mut Scope<'s>, call: HostCall<'s>, token: Token)
     -> JsResult<T>;
 
-    /// Whether every argument converts with Sandbolt's own conversions, so
-    /// the constructor is the engine's with one host call, the closure.
+    /// Returns whether all arguments use built-in conversions. If so, the
+    /// constructor runs as engine code and makes one host call for the
+    /// closure.
     #[doc(hidden)]
     fn own(_: Token) -> bool
     where
         Self: Sized;
 
-    /// The constructor as the engine's own function: the arguments convert
-    /// as engine code, only the closure and any error's text run as a host
-    /// call, and the data goes into the instance last.
+    /// Runs the constructor as engine code. The engine converts the
+    /// arguments and makes a host call only for the closure and any error
+    /// formatting. It stores the data in the instance last.
     #[doc(hidden)]
     fn construct_engine<'s>(
         &self,
@@ -502,13 +503,14 @@ pub trait HostConstructor<T, Args>: Send + Sync + 'static {
     ) -> JsResult<Handle<'s>>;
 }
 
-/// What a constructor may return: the data, or a `Result` of it.
+/// A constructor result. This can be the data itself or a `Result`
+/// containing it.
 pub trait Constructed<T> {
     #[doc(hidden)]
     fn data(self, scope: &mut Scope<'_>, token: Token) -> JsResult<T>;
 
-    /// The data, or the text of the error to throw. Making the text runs
-    /// the host's `Display`.
+    /// Returns the data or the error message to throw. Formatting the
+    /// message calls the host's `Display` implementation.
     #[doc(hidden)]
     fn split(self, token: Token) -> Result<T, String>;
 }
@@ -533,10 +535,11 @@ impl<T: HostData, E: Display> Constructed<T> for Result<T, E> {
     }
 }
 
-/// A closure that is a method of a host data type: `Fn(&mut T, A, B, ..)
-/// -> R` or `Fn(&T, A, B, ..) -> R` with up to eight more arguments of
-/// plain Rust values, returning as a [`HostFunction`](super::HostFunction)
-/// does.
+/// A Rust closure that implements a method on a host data type. It takes a
+/// receiver and up to eight more arguments as plain Rust values. The
+/// signature is `Fn(&mut T, A, B, ..) -> R` or `Fn(&T, A, B, ..) -> R`. The
+/// return type follows the same rules as for
+/// [`HostFunction`](super::HostFunction).
 ///
 /// A closure whose receiver isn't the class's type is a compile error:
 ///
@@ -573,16 +576,16 @@ pub trait HostMethod<T, Args>: Send + Sync + 'static {
         token: Token,
     ) -> JsResult<Handle<'s>>;
 
-    /// Whether every argument and the result convert with Sandbolt's own
-    /// conversions, so the method is the engine's with one host call, the
-    /// closure.
+    /// Returns whether the arguments and result all use built-in
+    /// conversions. If so, the method runs as engine code and makes one
+    /// host call for the closure.
     #[doc(hidden)]
     fn own(_: Token) -> bool
     where
         Self: Sized;
 
-    /// The method as the engine's own function, with only the closure and
-    /// any error's text as a host call.
+    /// Runs the method as engine code. Only the closure and any error
+    /// formatting run in the host call.
     #[doc(hidden)]
     fn call_engine<'s>(
         &self,

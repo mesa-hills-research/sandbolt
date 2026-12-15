@@ -459,9 +459,9 @@ fn analysis_words(instructions: usize, bindings: usize) -> Option<usize> {
         .filter(|&words| words <= MAX_ANALYSIS_WORDS)
 }
 
-/// What compiling `instructions` instructions over `vars` locals keeps
-/// besides the analysis, at most: the decoded code, the marks, the
-/// normalized code and the fast program as it grows.
+/// Bounds memory use when compiling `instructions` instructions over `vars`
+/// locals. In addition to the analysis, compilation holds the decoded code,
+/// marks, normalized code, and the growing fast program.
 fn work_bytes(instructions: usize, vars: usize) -> AllocResult<usize> {
     let per_instruction = size_of::<(u32, Instruction)>()
         + 4 * size_of::<bool>()
@@ -489,14 +489,14 @@ fn filled<T: Clone>(len: usize, value: T) -> AllocResult<Vec<T>> {
     Ok(items)
 }
 
-/// Marks the checked loads and stores of lexical bindings that can't find
-/// their binding uninitialized, following each binding's state along every
-/// path through the code. Dropping those checks lets loops over `let`
-/// bindings fuse as loops over `var` bindings do. Only slots the code sets
-/// uninitialized are followed, and nothing is assumed where control enters
-/// from elsewhere (the start, an exception handler, the end of a `finally`).
-/// The analysis's own storage is added to `charge`, and it polls
-/// `interrupts` as it goes.
+/// Tracks each lexical binding along every path and marks checked loads and
+/// stores that always find it initialized. Removing those checks lets loops
+/// over `let` bindings fuse just like loops over `var` bindings.
+///
+/// Only slots set to uninitialized by this code need tracking. The analysis
+/// assumes nothing at external entry points (the start, exception handlers,
+/// and the end of a `finally`). It adds its own storage to `charge` and
+/// polls `interrupts` as it goes.
 fn initialized_checks(
     function: &CompiledFunc,
     raw: &[(u32, Instruction)],
@@ -691,11 +691,12 @@ fn initialized_checks(
     Ok(unchecked)
 }
 
-/// Whether every copy of the key that `to_propkey2` at raw instruction `at`
-/// leaves on the stack is read only as the key of `get_array_el`,
-/// `get_array_el2` or `put_array_el`, or dropped. Those take an index and
-/// its decimal string alike, so the key can keep its number. The search
-/// follows both ways of a branch and gives up after 256 instructions.
+/// Checks whether each copy of the key left by `to_propkey2` at raw
+/// instruction `at` is dropped or used only as an index by `get_array_el`,
+/// `get_array_el2`, or `put_array_el`. These instructions treat a numeric
+/// index and its decimal string alike, so the key can stay numeric. The
+/// search follows both paths at each branch and stops after 256
+/// instructions.
 pub(super) fn key_only_indexes(raw: &[(u32, Instruction)], at: usize) -> bool {
     use Opcode::*;
     let index_of = |pc: i64| {

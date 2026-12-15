@@ -123,17 +123,18 @@ pub(crate) fn wake(settlements: &Mutex<Settlements>) {
     }
 }
 
-/// Settles one promise made by [`Scope::new_promise`]. Settling consumes
-/// it, so a promise settles once.
+/// A resolver for a promise created by [`Scope::new_promise`]. Settling the
+/// promise consumes the resolver, so it can settle only once.
 ///
-/// Settle in a scope with [`Scope::resolve`] and [`Scope::reject`], or
-/// from anywhere, without the engine, with [`PromiseResolver::resolve`] and
-/// the others, which take effect when the engine next runs jobs, as its
-/// next call ends or in [`Engine::run_jobs`]. A resolver can move to
-/// another thread, which
-/// makes it the way back from work a host does asynchronously. A dropped
-/// resolver leaves its promise pending, as a JavaScript promise that is
-/// never resolved stays.
+/// Use [`Scope::resolve`] or [`Scope::reject`] to settle the promise in a
+/// scope. The resolver can move to another thread, so you can also return
+/// the result of asynchronous host work from anywhere without access to the
+/// engine.
+///
+/// [`PromiseResolver::resolve`] and the other resolver methods take effect
+/// when the engine next runs jobs at the end of a call or in
+/// [`Engine::run_jobs`]. Dropping the resolver leaves the promise pending
+/// just like a JavaScript promise that is never resolved.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine};
@@ -169,9 +170,9 @@ impl std::fmt::Debug for PromiseResolver {
 }
 
 impl PromiseResolver {
-    /// Resolves the promise with `value` when the engine next runs jobs. A
-    /// thenable is adopted, as JavaScript's `resolve` does. If the engine is
-    /// gone, nothing happens.
+    /// Resolves the promise with `value` when the engine next runs jobs.
+    /// This adopts thenables just like JavaScript's `resolve`. If the
+    /// engine is gone, the method has no effect.
     pub fn resolve<T: for<'s> IntoJs<'s> + Send + 'static>(self, value: T) {
         self.resolve_with(move |scope| value.into_js(scope));
     }
@@ -181,10 +182,10 @@ impl PromiseResolver {
         self.reject_with(move |scope| reason.into_js(scope));
     }
 
-    /// Resolves the promise with the value `make` returns, run in the
-    /// engine's scope when it next runs jobs. A throw from `make` rejects
-    /// the promise instead, so a value that needs JavaScript objects can be
-    /// made where they live.
+    /// Resolves the promise with the result of `make`. The engine calls
+    /// `make` in a scope when it next runs jobs, so you can create
+    /// JavaScript objects there. If `make` throws, the exception rejects
+    /// the promise instead.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -211,8 +212,8 @@ impl PromiseResolver {
         self.queue(false, Box::new(make));
     }
 
-    /// Rejects the promise with the value `make` returns, as
-    /// [`Self::resolve_with`] resolves.
+    /// Rejects the promise with the result of `make`. Runs `make` in the
+    /// same way as [`Self::resolve_with`].
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -288,7 +289,7 @@ impl Drop for PromiseResolver {
 }
 
 impl<'s> Scope<'s> {
-    /// Makes a pending promise and the resolver that settles it.
+    /// Creates a pending promise and its resolver.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -324,14 +325,14 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Resolves a promise now, as JavaScript's `resolve` would. A thenable
-    /// is adopted through a job, and a promise resolved with itself rejects.
-    /// A resolver from another engine throws a TypeError.
+    /// Resolves the promise immediately as JavaScript's `resolve` would. A
+    /// job adopts a thenable. Resolving a promise with itself rejects it. A
+    /// resolver from another engine throws a TypeError.
     pub fn resolve(&mut self, resolver: PromiseResolver, value: impl IntoJs<'s>) -> JsResult<()> {
         self.settle(resolver, value, false)
     }
 
-    /// Rejects a promise now with `reason`.
+    /// Rejects the promise immediately with `reason`.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -373,8 +374,9 @@ impl<'s> Scope<'s> {
         self.call::<()>(function, (), (value,))
     }
 
-    /// The state of a promise, and its value or reason once it has settled.
-    /// A value that isn't a promise throws a TypeError.
+    /// Returns the state of the promise. For a settled promise the result
+    /// includes the value or rejection reason. Throws a TypeError for a
+    /// non-promise.
     pub fn promise_state(&mut self, promise: Handle<'s>) -> JsResult<PromiseState<'s>> {
         self.engine(|ctx| {
             let id = ctx.get(promise).as_object();
@@ -390,9 +392,9 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Makes an `Error` with `message` through the realm's own `Error`
-    /// constructor, as `new Error(message)` does, with its stack, without
-    /// throwing it.
+    /// Creates an `Error` with `message` and a stack using the realm's own
+    /// `Error` constructor, just like `new Error(message)`. This doesn't
+    /// throw the error.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -493,25 +495,29 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
     scope.call::<()>(function, (), &[value])
 }
 
-/// Waits for a promise to settle, driving its engine, and reads its value.
-/// [`Engine::await_promise`] and [`Engine::await_promise_with`] make one.
-/// Call `wait()` to block the thread until the promise settles, on targets
-/// with threads, or `.await` it in async Rust on any executor.
+/// A future that drives the engine until a promise settles and reads its
+/// value. Create one with [`Engine::await_promise`] or
+/// [`Engine::await_promise_with`]. On targets with threads, call `wait()`
+/// to block until the promise settles. In async Rust, use `.await` with any
+/// executor.
 ///
-/// Each poll applies queued settlements and runs pending jobs, as
-/// [`Engine::run_jobs`] does, until the promise settles or nothing is
-/// left to run. Then it waits for a [`PromiseResolver`] to settle something
-/// or a stop to be requested, and either wakes it. While `Atomics.waitAsync`
-/// waits are pending it asks to be polled again at once, since those settle
-/// only by polling. A promise that nothing can settle any more, with no job,
-/// live resolver or wait left, ends the future with
-/// [`EngineError::Failed`]. Dropping the future leaves the engine usable.
+/// Each poll applies queued settlements and runs pending jobs as
+/// [`Engine::run_jobs`] does. It stops when the promise settles or there's
+/// nothing left to run. In the latter case a settlement by a
+/// [`PromiseResolver`] or a stop request wakes the future. Pending
+/// `Atomics.waitAsync` calls settle only through polling, so the future
+/// requests another poll immediately while any are pending.
 ///
-/// A poll also judges the deadline and asks the interrupt handler, and
-/// neither wakes a future that waits. `wait()` polls for them every 10 ms.
-/// Under `.await` they end the future at its next poll, so bound the wait
-/// with the executor's timer, or stop it with an
-/// [`InterruptHandle`](super::InterruptHandle), whose request wakes it.
+/// If nothing can settle the promise because no jobs, live resolvers, or
+/// waits remain, the future returns [`EngineError::Failed`]. Dropping the
+/// future leaves the engine usable.
+///
+/// Each poll checks the deadline and calls the interrupt handler. Neither
+/// wakes a waiting future. `wait()` checks both every 10 ms. With `.await`
+/// they can end the future only on its next poll, so use the executor's
+/// timer to bound the wait. You can also stop the future with an
+/// [`InterruptHandle`](super::InterruptHandle). Its request wakes the
+/// future.
 ///
 /// The future holds the engine until it's dropped:
 ///
@@ -525,8 +531,9 @@ fn apply(scope: &mut Scope<'_>, settlement: Settlement) -> JsResult<()> {
 /// drop(future);
 /// ```
 ///
-/// `T` is the type the value is read as. `F` is the reader that
-/// [`Engine::await_promise_with`] took, and the future is `Send` when it is.
+/// `T` is the type of the result. `F` is the reader passed to
+/// [`Engine::await_promise_with`]. The future is `Send` when the reader is
+/// `Send`.
 #[must_use = "a future does nothing unless polled or waited on"]
 pub struct PromiseFuture<'e, T, F = for<'s> fn(&mut Scope<'s>, Handle<'s>) -> JsResult<T>> {
     engine: &'e mut Engine,
@@ -597,13 +604,15 @@ impl<T, F> PromiseFuture<'_, T, F>
 where
     F: for<'s> FnOnce(&mut Scope<'s>, Handle<'s>) -> JsResult<T>,
 {
-    /// Blocks the thread until the promise settles, and returns its value
-    /// or its rejection. While nothing is left to run it parks the thread
-    /// until a [`PromiseResolver`] on another thread settles something or
-    /// a stop is requested. While the engine has a deadline or an interrupt
-    /// handler, it also polls every 10 ms, so either ends the wait as it
-    /// ends a script. It isn't there on WebAssembly without threads, where
-    /// no other thread could settle the promise.
+    /// Blocks the thread until the promise settles and returns its value or
+    /// rejection. When there's nothing left to run, the thread parks until
+    /// a [`PromiseResolver`] on another thread settles a promise or a stop
+    /// is requested.
+    ///
+    /// If the engine has a deadline or an interrupt handler, `wait()` also
+    /// polls every 10 ms so either can end the wait just as it would stop a
+    /// script. This method is unavailable on WebAssembly without threads
+    /// because no other thread can settle the promise.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -722,11 +731,13 @@ impl Wake for Signal {
 
 impl Engine {
     /// Returns a future that drives the engine until `promise` settles and
-    /// reads its value as `T`. `PromiseFuture::wait` blocks for it, and
-    /// `.await` waits in async Rust. A rejection becomes
-    /// [`EngineError::Thrown`] with the reason's message and frames. A value
-    /// that isn't a promise is resolved into one first, as `await` does, so
-    /// a thenable is adopted and any other value is the result.
+    /// reads its value as `T`. Use `PromiseFuture::wait` to block or
+    /// `.await` in async Rust. A rejection returns [`EngineError::Thrown`]
+    /// with the message and stack frames of the rejection reason.
+    ///
+    /// Like `await`, this method first resolves non-promise values into
+    /// promises. It adopts thenables and returns any other value as the
+    /// result.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -750,9 +761,10 @@ impl Engine {
         }
     }
 
-    /// Returns a future that drives the engine until `promise` settles and
-    /// passes its value to `read` in a scope, as [`Self::await_promise`]
-    /// reads it as a Rust type.
+    /// Returns a future that drives the engine until `promise` settles.
+    /// Instead of reading the result as a Rust type like
+    /// [`Self::await_promise`], the future passes the value to `read` in a
+    /// scope.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};

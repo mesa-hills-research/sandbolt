@@ -1,4 +1,4 @@
-//! Reading, writing, defining and listing properties.
+//! Reading, writing, defining, and listing properties.
 
 use crate::atom::{KeyKind, PropKey};
 use crate::ops::property::{self, PropertyDescriptor as Descriptor};
@@ -61,14 +61,18 @@ pub(super) fn raw_key<'s>(ctx: &mut ExecCtx<'_, 's>, key: impl IntoKey<'s>) -> R
     key.key(ctx, sealed::Token(())).map(|key| key.0)
 }
 
-/// A property key: a string, an array index or a [`Handle`].
+/// A property key supplied as a string, an array index, or a [`Handle`].
 ///
-/// `&str`, `String` and `u32` name a key directly. A `u32` up to
-/// 2<sup>32</sup> − 2 is an array index, and a larger one is its decimal
-/// string, as in JavaScript. A handle converts with ToPropertyKey, so a
-/// symbol is itself, a number is its string, and an object's `toString` or
-/// `Symbol.toPrimitive` may run. The trait is sealed, so a host can take
-/// keys generically but can't implement it or convert a key itself:
+/// `&str`, `String`, and `u32` specify keys directly. As in JavaScript, a
+/// `u32` up to 2<sup>32</sup> − 2 is an array index. Larger values become
+/// decimal strings.
+///
+/// The engine converts a handle with ToPropertyKey. Symbols remain symbols
+/// and numbers become strings. For objects, conversion may call `toString`
+/// or `Symbol.toPrimitive`.
+///
+/// This trait is sealed, so you can accept keys generically but can't
+/// implement the trait or convert a key yourself:
 ///
 /// ```compile_fail
 /// use sandbolt_runtime::embed::{IntoKey, Scope};
@@ -97,14 +101,14 @@ pub trait IntoKey<'s>: sealed::Key<'s> {}
 
 impl<'s, K: sealed::Key<'s>> IntoKey<'s> for K {}
 
-/// The attributes of a property, each optional as in JavaScript's
+/// The optional attributes of a property as in JavaScript's
 /// `Object.defineProperty`.
 ///
-/// A descriptor with a value or `writable` describes a data property, one
-/// with `get` or `set` an accessor. When defining a new property, an
-/// attribute left out is `false`, and when changing one, it keeps its
-/// current setting. A descriptor read from an object has every attribute of
-/// its kind.
+/// A descriptor with a value or `writable` describes a data property. A
+/// descriptor with `get` or `set` describes an accessor. An omitted
+/// attribute defaults to `false` for new properties and keeps its current
+/// setting for existing properties. Reading a descriptor from an object
+/// returns every attribute for that kind of property.
 ///
 /// ```
 /// use sandbolt_runtime::embed::{Engine, PropertyDescriptor};
@@ -218,10 +222,10 @@ impl<'s> PropertyDescriptor<'s> {
 }
 
 impl<'s> Scope<'s> {
-    /// Reads `object[key]` as a Rust value, running a getter or a proxy trap
-    /// if there is one. Primitives read through their prototype, so a
-    /// string's `length` reads. `null` and `undefined` throw a TypeError
-    /// before the key converts.
+    /// Reads `object[key]` as a Rust value and runs any applicable getter
+    /// or proxy trap. Primitive values use their prototypes, so you can
+    /// read a string's `length`. `null` and `undefined` throw a TypeError
+    /// before key conversion.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, Handle};
@@ -239,10 +243,11 @@ impl<'s> Scope<'s> {
         self.engine_read(|ctx| get_value(ctx, object, key))
     }
 
-    /// Assigns `object[key] = value`, running a setter or a proxy trap if
-    /// there is one. An assignment strict-mode code couldn't make, such as to
-    /// a read-only property or a new property of a primitive, throws a
-    /// TypeError. `null` and `undefined` throw before the key converts.
+    /// Assigns `object[key] = value` and runs any applicable setter or
+    /// proxy trap. Assignments forbidden in strict mode throw a TypeError.
+    /// Examples include writing to a read-only property and adding a
+    /// property to a primitive. `null` and `undefined` throw before key
+    /// conversion.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -287,9 +292,9 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| set(ctx, target, value))
     }
 
-    /// Whether `object` has the property `key`, its own or inherited, as
-    /// JavaScript's `in` tests. A value that isn't an object throws a
-    /// TypeError, as `in` does, before the key converts.
+    /// Checks whether `object` has an own or inherited property named
+    /// `key`. Like JavaScript's `in`, this throws a TypeError before key
+    /// conversion if the value isn't an object.
     pub fn has(&mut self, object: Handle<'s>, key: impl IntoKey<'s>) -> JsResult<bool> {
         self.engine(|ctx| {
             ctx.object_id(object)?;
@@ -298,9 +303,10 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Whether `object` has its own property `key`, as `Object.hasOwn` tests.
-    /// A primitive converts to its wrapper object first, so a string has its
-    /// indices, and `null` and `undefined` throw a TypeError.
+    /// Checks whether `object` has its own property named `key` as
+    /// `Object.hasOwn` does. Primitives convert to wrapper objects first,
+    /// so strings have index properties. `null` and `undefined` throw a
+    /// TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -324,10 +330,10 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Deletes `object[key]`. Deleting a property that isn't there succeeds,
-    /// and a property that can't be deleted throws a TypeError, as in
-    /// strict-mode code. A primitive converts to its wrapper object first, as
-    /// for `delete`, and `null` and `undefined` throw a TypeError.
+    /// Deletes `object[key]` as in strict mode. Deleting a missing property
+    /// succeeds. Trying to delete a property that can't be removed throws a
+    /// TypeError. As with `delete`, primitives convert to wrapper objects
+    /// first. `null` and `undefined` throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -356,11 +362,11 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Defines or changes `object`'s own property `key`, as
-    /// `Object.defineProperty` does. A value that isn't an object, a
-    /// descriptor that mixes data and accessor attributes, a getter or setter
-    /// that isn't a function or `undefined`, and a change the property doesn't
-    /// allow throw a TypeError.
+    /// Defines or changes an own property of `object` named `key` as
+    /// `Object.defineProperty` does. Throws a TypeError if the value isn't
+    /// an object, the descriptor mixes data and accessor attributes, or the
+    /// property disallows the change. A getter or setter other than a
+    /// function or `undefined` also throws a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, PropertyDescriptor};
@@ -388,9 +394,10 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// `object`'s own property `key` with all its attributes, or `None`, as
-    /// `Object.getOwnPropertyDescriptor` reads it. A primitive converts to
-    /// its wrapper object first, and `null` and `undefined` throw a TypeError.
+    /// Returns the descriptor for the own property `key` of `object` or
+    /// `None` if absent. The descriptor includes all attributes as in
+    /// `Object.getOwnPropertyDescriptor`. Primitives convert to wrapper
+    /// objects first. `null` and `undefined` throw a TypeError.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};
@@ -434,10 +441,10 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Every own property key of `object`, strings and symbols, in
-    /// property order, as `Reflect.ownKeys` lists them. Array indices come
-    /// as strings. A primitive converts to its wrapper object first, as for
-    /// `Object.getOwnPropertyNames`, and `null` and `undefined` throw a
+    /// Returns all own property keys of `object` in the order used by
+    /// `Reflect.ownKeys`. This includes strings and symbols. Array indices
+    /// are strings. As with `Object.getOwnPropertyNames`, primitives
+    /// convert to wrapper objects first. `null` and `undefined` throw a
     /// TypeError.
     ///
     /// ```
@@ -476,9 +483,9 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// `object`'s own enumerable string keys, in property order, as
-    /// `Object.keys` lists them, with a primitive converted to its wrapper
-    /// object first.
+    /// Returns the enumerable string keys of `object`'s own properties in
+    /// the order used by `Object.keys`. Primitives convert to wrapper
+    /// objects first.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine};

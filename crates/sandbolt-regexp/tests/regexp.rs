@@ -163,8 +163,8 @@ fn render(alternatives: &[Vec<Node>], out: &mut String) {
     }
 }
 
-/// Each named group's name and path: the disjunction (by its order in the
-/// pattern) and alternative at each level.
+/// Records each named group's name and path. Each level gives the
+/// disjunction's position in pattern order and the alternative taken.
 fn named_paths(
     alternatives: &[Vec<Node>],
     path: &mut Vec<(usize, usize)>,
@@ -332,8 +332,8 @@ fn backreferences_and_group_names() {
     let pattern = r"(?<=\k<c>(?<a>(b))(?<c>x))y";
     assert_eq!(ascii(pattern, "xbxy").unwrap()[0], Some((3, 4)));
     assert_eq!(ascii(pattern, "bbxy"), None);
-    // A reference also reads the groups with its name after it, which a
-    // lookbehind sets first.
+    // A lookbehind can set later groups first. A reference must also read
+    // those groups if they have the same name.
     for groups in [String::new(), groups(1024)] {
         let pattern = format!(r"{groups}(?<x>a)|(?<=\k<x>(?<x>c))b");
         assert_eq!(ascii(&pattern, "cb"), None);
@@ -723,8 +723,8 @@ fn captures_past_254_save_reset_and_refer_back() {
 
 #[test]
 fn long_capture_resets_and_reference_lists_poll_the_host() {
-    // One instruction each: a reset of 65,534 slots, and a reference to
-    // 32,767 groups that are all unset.
+    // Each operation takes one instruction. The first resets 65,534 slots
+    // and the second references 32,767 unset groups.
     let reset = format!("(?:{}){{0}}", groups(32_767));
     let refs = format!(r"(?:{}(?<x>b)){{0}}\k<x>", "(?<x>a)|".repeat(32_766));
     for pattern in [reset, refs] {
@@ -1018,9 +1018,10 @@ fn long_character_repeats_with_assertions_use_bounded_backtracking_space() {
 
 #[test]
 fn start_loops_and_scans_poll_the_host() {
-    // Each of these runs long without backtracking: a scan for a first
-    // character, a run of one character, a lazy run, a start loop and a scan
-    // for a string every match contains.
+    // Each pattern runs for a long time without backtracking. They exercise
+    // a first-character scan, a run of one character, a lazy run, a loop
+    // over starting positions, and a scan for a string required in every
+    // match.
     let subject = "a".repeat(100_000);
     let input = RegExpInput::Latin1(subject.as_bytes());
     for pattern in [
@@ -1285,8 +1286,9 @@ fn rejects_malformed_bytecode() {
         CompiledRegExp::from_bytecode(damaged.clone(), &mut UnlimitedRegExpHost),
         Err(RegExpError::InvalidBytecode)
     );
-    // A lookahead's end without its start passes the structural checks and
-    // fails when exec reaches it: `LookMatch` and four `Any` in place of `Look`.
+    // Replace `Look` with `LookMatch` and four `Any` instructions. The
+    // unmatched end of a lookahead passes structural checks but fails when
+    // `exec` reaches it.
     damaged[11..15].fill(6);
     check_bytecode(&damaged).unwrap();
     let damaged = CompiledRegExp::from_bytecode(damaged, &mut UnlimitedRegExpHost).unwrap();
@@ -1393,10 +1395,10 @@ fn unicode_set_operations_and_strings() {
 
 #[test]
 fn set_operations_and_moved_code_poll_the_host_by_their_work() {
-    // Each of these is short for the work it asks for. An operand of
-    // RGI_Emoji holds about 3,700 strings, a class of distinct characters
-    // copies its ranges for each one, and each alternative or term of a
-    // lookbehind moves the code built before it.
+    // These short patterns require a lot of work. Each RGI_Emoji operand
+    // contains about 3,700 strings. A class of distinct characters copies
+    // its ranges for each character. Each alternative or term in a
+    // lookbehind moves all preceding code.
     let distinct: String = (0..4000u32)
         .map(|i| char::from_u32(0x4e00 + 2 * i).unwrap())
         .collect();
@@ -1573,8 +1575,8 @@ fn a_check_refuses_what_compiling_refuses_on_random_patterns() {
 
 #[test]
 fn a_check_works_in_proportion_to_the_pattern() {
-    // These compile in time far past their length, and a check reads each
-    // token once, so it polls once per 1024 tokens at most.
+    // Compiling these patterns takes disproportionate time. A check reads
+    // each token once, so it polls at most once per 1024 tokens.
     let distinct: String = (0..4000u32)
         .map(|i| char::from_u32(0x4e00 + 2 * i).unwrap())
         .collect();

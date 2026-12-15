@@ -91,8 +91,8 @@ pub(super) fn dispatch<'s>(
     numeric::bigint_radix_text(ctx, value, radix)
 }
 
-/// ToBigInt, which typed arrays, `DataView` and `Atomics` apply to the
-/// values they store as BigInt elements. The result is rooted.
+/// Applies ToBigInt and roots the result. Typed arrays, `DataView`, and
+/// `Atomics` use this conversion to store BigInt elements.
 pub(crate) fn to_bigint<'s>(ctx: &mut ExecCtx<'_, 's>, arg: Handle<'s>) -> JsResult<Value> {
     let value = convert(ctx, arg, false)?;
     ctx.root(value)?;

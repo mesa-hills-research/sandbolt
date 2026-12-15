@@ -1,19 +1,21 @@
-//! A tier for numeric loops, with three-operand instructions over the
-//! frame's slots and one dispatch per JavaScript operation.
+//! Numeric loops use three-operand instructions on frame slots with one
+//! dispatch per JavaScript operation.
 //!
-//! A loop that calls nothing and whose every instruction the lowerer knows
-//! becomes a region of a [`SlotProgram`]. The fast program's op at the loop
-//! head turns into [`FastOp::EnterSlot`], and the original op is kept to undo
-//! the patch. A region is entered only at its head, with an empty operand
-//! stack and no surplus arguments, so the fixed slot offsets hold.
+//! A loop becomes a region of a [`SlotProgram`] if it makes no calls and
+//! the lowerer recognizes every instruction. The fast program replaces the
+//! loop's first instruction with [`FastOp::EnterSlot`] and saves the
+//! original so it can undo the change. Entry is allowed only at the head
+//! with an empty operand stack and no extra arguments. This keeps the fixed
+//! slot offsets valid.
 //!
-//! Inside a region, arguments and locals are read where they live. The
-//! operand stack is a list of sources known at translation time, and results
-//! go to temporaries in the frame's operand area. A local is written at the
-//! operation that writes it, after any copy of its old value still on the
-//! virtual stack has been saved to a temporary. A join takes the canonical
-//! stack (the value at depth `k` in operand slot `k`), moved there in
-//! parallel on the edge.
+//! Within a region, instructions read arguments and locals directly. The
+//! operand stack is a list of sources known at translation time. Results go
+//! to temporaries in the frame's operand area. Before writing a local in
+//! place, the instruction saves any copy of its old value still on the
+//! virtual stack to a temporary.
+//!
+//! At a join the value at depth `k` must be in operand slot `k`. Parallel
+//! moves on the incoming edge put the values there.
 //!
 //! A guard that fails rebuilds the operand stack its raw instruction expects
 //! from the recipe kept for that slot instruction, and the raw machine runs
@@ -58,12 +60,12 @@ const MAX_REFUSALS: u32 = 16;
 pub(crate) enum Src {
     /// A slot of the frame, counted from its callee slot.
     Slot(u8),
-    /// An entry of the literal table, a number, boolean, `undefined` or `null`.
+    /// An entry of the literal table, a number, boolean, `undefined`, or `null`.
     Lit(u16),
 }
 
 /// One slot instruction. `d` is the destination slot, `a`, `b`, `o`
-/// (object), `k` (key) and `v` (value) are source slots, `k` in the `K`
+/// (object), `k` (key), and `v` (value) are source slots, `k` in the `K`
 /// forms is a literal, and `t` is the target slot instruction.
 #[derive(Clone, Copy, Debug)]
 #[rustfmt::skip]
@@ -877,13 +879,11 @@ pub(super) fn run(
     }
     r[floor..floor + depth].copy_from_slice(&buf[..depth]);
 
-    // A region that rarely goes round its loop, as when it misses early,
-    // costs more to enter than it saves.
-    // A run that ends before going round the loop costs more to enter and
-    // leave than it saves. A streak of them that miss, as on a type the
-    // loop never handles, or half of a window, gives the entry back. Runs
-    // that leave by an edge, as at a call or a short loop's end, count only
-    // in the window.
+    // If a run ends before completing a loop, entering and leaving the
+    // region costs more than it saves. Restore the original entry after a
+    // streak of short misses (for example on an unsupported type) or if
+    // more than half the runs in a window are short. Exits along an edge at
+    // a call or the end of a short loop count only toward the window.
     let short = loops == 0;
     let streak = if short && missed {
         reg.streak.get() + 1
@@ -1261,7 +1261,8 @@ struct Lowering<'a> {
     /// The read caches of the fast program, by the raw instruction they
     /// serve.
     sites: Vec<(u32, u16)>,
-    /// Entries after calls: slot instruction, raw instruction and depth.
+    /// The slot instruction, raw instruction, and depth for each entry
+    /// after a call.
     resumes: Vec<(u16, u32, u8)>,
     /// The depth after a call just lowered, when the next instruction starts
     /// an entry.
@@ -1627,10 +1628,10 @@ impl<'a> Lowering<'a> {
         if self.calls > 0 && self.ops.len() - usize::from(entry) < OPS_PER_CALL * self.calls {
             return None;
         }
-        // An edge continues in the fast program at its target, and so does a
-        // miss, which runs the missed instruction there. The fast ops at the
-        // entries become EnterSlot, so a miss at one runs the raw instruction
-        // instead, and an edge there would come straight back.
+        // An edge resumes the fast program at its target. A miss resumes at
+        // the missed instruction. At an entry point the fast instruction is
+        // now EnterSlot, so a miss runs the raw instruction instead. An
+        // edge to an entry point would jump straight back into the region.
         let head_pc = self.raw[head].0;
         let entry_pc = |pc: u32| pc == head_pc || self.resumes.iter().any(|&(_, at, _)| at == pc);
         for rec in &mut self.exits[first_exit..] {
@@ -2054,7 +2055,7 @@ impl<'a> Lowering<'a> {
                 let o = self.materialize(top)?;
                 let k = self.materialize(top + 1)?;
                 if self.next_is(i, &[Dup2]) && self.next_is(i + 1, &[GetArrayEl]) {
-                    // `to_propkey2`, `dup2` and `get_array_el` become one read,
+                    // `to_propkey2`, `dup2`, and `get_array_el` become one read,
                     // which misses before the conversion. The stack keeps the object and
                     // key under the element.
                     let d = self.temp(self.vs.len())?;

@@ -1,6 +1,6 @@
-// Writes the digests in products.txt: `node products.mjs > products.txt`.
-// tests/node.rs makes the same operands from the same seed and checks that
-// Sandbolt's products have these digests.
+// Run `node products.mjs > products.txt` to write the digests. The test in
+// tests/node.rs generates the same operands from the same seed and compares
+// the digests of Sandbolt's products with these.
 
 const MASK = (1n << 64n) - 1n;
 const COUNT = 3000;

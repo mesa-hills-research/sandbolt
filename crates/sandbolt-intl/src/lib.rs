@@ -149,7 +149,8 @@ impl ListLocale {
     }
 }
 
-/// Looks for a base locale, dropping the least significant subtags in order.
+/// Looks for a base locale by removing the least significant subtags one at
+/// a time.
 pub fn loop_lookup<T>(mut key: &str, mut find: impl FnMut(&str) -> Option<T>) -> Option<T> {
     loop {
         if let Some(found) = find(key) {
@@ -201,7 +202,7 @@ pub enum ListPart {
     End,
 }
 
-/// Literals before, between and after the two arguments. The last field says
+/// Literals before, between, and after the two arguments. The last field says
 /// whether the second argument comes first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ListPattern(

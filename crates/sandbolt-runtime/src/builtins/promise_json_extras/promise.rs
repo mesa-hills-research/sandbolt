@@ -125,10 +125,11 @@ pub(crate) fn new_promise_capability<'s>(
     if !is_constructor(ctx, ctx.get(constructor)) {
         return Err(ctx.throw_type_error("expected a Promise constructor"));
     }
-    // Intrinsic Promise has a non-writable, non-configurable prototype, so we
-    // can allocate it directly without routing through CAPABILITY_EXECUTOR
-    // (which would let an engine OOM during call setup be converted into a
-    // rejected promise and then misreported as a missing-resolver TypeError).
+    // The intrinsic Promise constructor's `prototype` property is neither
+    // writable nor configurable, so we can allocate directly. With
+    // CAPABILITY_EXECUTOR, an out-of-memory error during call setup could
+    // turn into a rejected promise and then be misreported as a TypeError
+    // for a missing resolver.
     if let Some(ctor_id) = ctx.get(constructor).as_object()
         && let Some(ctor_realm) = function_realm(ctx.heap(), ctor_id)
         && ctx.heap().realm(ctor_realm).created(family::PROMISE_CTOR) == Some(ctor_id)

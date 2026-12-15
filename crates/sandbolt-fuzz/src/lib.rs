@@ -1,6 +1,6 @@
-//! Runs scripts the way a careful host would, under a heap cap, a stack
-//! budget and a deadline, and classifies how each run ended. The fuzzing
-//! harnesses and the `sandbolt-run` reproducer tool share it.
+//! Runs scripts and classifies each outcome. The host sets a heap cap, a
+//! stack budget, and a deadline. The fuzzing harnesses and the
+//! `sandbolt-run` reproducer share this code.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sandbolt::{Engine, EngineError, Source};
 
-/// The limits one run gets.
+/// Limits for a single run.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The heap cap in bytes.
@@ -17,16 +17,16 @@ pub struct Limits {
     pub stack: usize,
     /// How long the script may run before the engine's deadline stops it.
     pub deadline: Duration,
-    /// How long after the deadline the engine has to return. A run that
-    /// takes longer ignored its deadline.
+    /// Time the engine has to return after the deadline. A later return
+    /// counts as a missed deadline.
     pub grace: Duration,
     /// Whether the source is a module.
     pub module: bool,
-    /// Whether the script can catch the out-of-memory error and go on at
-    /// the heap's brim, where a host that turns this on runs it.
+    /// Whether to simulate a host that lets scripts catch out-of-memory
+    /// errors and keep running at the heap cap.
     pub catchable_out_of_memory: bool,
-    /// Whether a rejection no handler took by the end of the call is the
-    /// call's error, as it is by default.
+    /// Whether unhandled promise rejections at the end of a call fail that
+    /// call. Enabled by default.
     pub report_unhandled_rejections: bool,
 }
 
@@ -51,16 +51,16 @@ pub enum Outcome {
     Completed,
     /// The script threw, or a limit ended it cleanly.
     Stopped(EngineError),
-    /// The engine panicked, which is a bug in Sandbolt. A call returns it
-    /// as [`EngineError::Internal`], and a panic that unwinds into the host
-    /// counts too.
+    /// A panic in the engine indicates a bug in Sandbolt. This includes
+    /// both [`EngineError::Internal`] and a panic that unwinds into the
+    /// host.
     Panicked(String),
     /// The engine returned, but only this long after its deadline.
     Late(Duration),
 }
 
 impl Outcome {
-    /// Whether the run broke the engine's promise to its host.
+    /// Returns whether the engine panicked or exceeded the grace period.
     pub fn is_failure(&self) -> bool {
         matches!(self, Self::Panicked(_) | Self::Late(_))
     }
@@ -86,16 +86,16 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Runs `source` in a new engine under `limits`. `print` receives each
-/// line the script logs through `console` or `print`. A run that never
-/// returns is left to the caller's own timeout, since nothing in the
-/// process can end it.
+/// Runs `source` in a new engine under `limits`. The `print` callback
+/// receives each line the script logs through `console` or `print`. If the
+/// run hangs, nothing in the process can stop it. The caller must enforce a
+/// separate timeout.
 pub fn run(source: &str, limits: Limits, print: impl FnMut(&str) + Send + 'static) -> Outcome {
     run_with(source, limits, print, |_| Ok(()))
 }
 
-/// Runs `source` like [`run`], in an engine that `setup` prepares first,
-/// for a harness that installs its own globals.
+/// Runs `source` like [`run`] but first calls `setup` so the harness can
+/// install its own globals.
 pub fn run_with(
     source: &str,
     limits: Limits,
@@ -140,12 +140,12 @@ pub fn run_with(
         Ok(Err(error)) => Outcome::Stopped(error),
     };
     if matches!(outcome, Outcome::Panicked(_)) {
-        // A panic leaves the engine in no promised state. A host drops it.
+        // After a panic the host can no longer rely on the engine's state.
         drop(engine);
         return outcome;
     }
-    // However the run ended, the host may go on using the engine. The
-    // script's pending jobs may never end, so the deadline stays short.
+    // After any other outcome the host can still use the engine. Keep the
+    // deadline short in case pending jobs never finish.
     let aftermath = catch_unwind(AssertUnwindSafe(|| {
         engine.clear_interrupt();
         engine.set_deadline(Duration::from_millis(50));
@@ -191,7 +191,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// The most memory this process has held, in bytes, where the system says.
+/// Returns the process's peak resident memory in bytes if the system
+/// reports it.
 pub fn peak_rss() -> Option<usize> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;

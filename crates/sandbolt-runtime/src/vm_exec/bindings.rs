@@ -366,7 +366,8 @@ impl ResolvedBinding {
         Self { with: true, ..self }
     }
 
-    /// WithBaseObject: the `this` value of a call through the binding.
+    /// Returns the `this` value for a call through the binding
+    /// (WithBaseObject).
     fn this_value(&self) -> Value {
         if self.with {
             self.value

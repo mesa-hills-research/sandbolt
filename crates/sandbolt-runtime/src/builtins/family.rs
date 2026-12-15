@@ -1,36 +1,39 @@
-//! Built-in families, created in a realm the first time anything reaches them.
+//! A realm creates a family of built-ins on first use.
 //!
-//! A family is the set of objects one built-in brings: its constructors,
-//! prototypes and namespace objects. A realm starts with one entry per global
-//! name of the family in `globalThis`, holding a sentinel, and nothing else.
-//! The family is created on the first global read, descriptor read or
-//! intrinsic lookup, as one step that either completes or leaves the realm as
-//! it was, so a failed creation (out of memory, an interrupt) can be retried.
+//! A family contains the constructors, prototypes, and namespace objects
+//! for one built-in. At first the realm stores only a sentinel in
+//! `globalThis` for each global name in the family.
+//!
+//! The first global read, descriptor read, or intrinsic lookup creates the
+//! entire family in one step. An interrupt or allocation failure leaves the
+//! realm unchanged so creation can be retried.
 //!
 //! To add a family:
 //!
-//! 1. List it in `families!` below with a `create` function and one name for
-//!    each object it creates. Each name becomes an [`Intrinsic`] constant.
-//! 2. In `create`, make each of those objects once with [`new_prototype`],
-//!    [`new_constructor`] or [`new_namespace`], and give them methods with
-//!    [`install_natives`] from a static [`Native`] table listed with the family,
-//!    or with [`super::install_method`] for a `NativeFnId` of an existing block.
-//!    An object made another way is recorded with [`set_intrinsic`] as soon as
-//!    it exists, before anything is added to it. `create` adds properties only
-//!    to its own objects and reads other objects only through
-//!    [`ExecCtx::intrinsic`] or a realm field, since user code may have
-//!    changed them. %TypedArray%.prototype.toString, for example, comes from
-//!    `Realm::array_to_string` rather than from `Array.prototype`.
-//! 3. Define its globals where `install_all` builds `globalThis`, with
-//!    [`define_lazy_global`]. A name among the built-in atoms (`atom.rs`) costs
-//!    no string, so a family adds 16 bytes per global name to a new engine.
-//! 4. Everywhere else, reach its objects with `ctx.intrinsic(NAME)?`, which
-//!    creates the family when it doesn't exist yet.
+//! 1. List the family in `families!` with a `create` function and one name
+//!    per object. Each name becomes an [`Intrinsic`] constant.
+//! 2. In `create`, make each object once with [`new_prototype`],
+//!    [`new_constructor`], or [`new_namespace`]. If you use another method,
+//!    call [`set_intrinsic`] as soon as the object exists and before adding
+//!    anything to it.
+//! 3. Install methods with [`install_natives`] from a static [`Native`]
+//!    table listed with the family. For a `NativeFnId` in an existing
+//!    block, use [`super::install_method`].
+//! 4. Add properties only to the family's own objects in `create`. User
+//!    code may have changed other objects, so read them only through
+//!    [`ExecCtx::intrinsic`] or a realm field. For example, get
+//!    %TypedArray%.prototype.toString from `Realm::array_to_string` rather
+//!    than `Array.prototype`.
+//! 5. Use [`define_lazy_global`] to define globals where `install_all`
+//!    builds `globalThis`. A name in the built-in atoms (`atom.rs`) needs
+//!    no string, so the cost to a new engine is 16 bytes per global name.
+//! 6. Elsewhere use `ctx.intrinsic(NAME)?` to access these objects. It
+//!    creates the family if needed.
 //!
-//! A family's global reads as a data property holding its object, so code
-//! that only asks whether a property exists or how it is configured uses
-//! [`get_own_property_attributes`], which leaves the family uncreated, rather
-//! than a full descriptor.
+//! Each global is exposed as a data property holding the corresponding
+//! object. To check only for the property's presence or attributes, use
+//! [`get_own_property_attributes`] instead of requesting a full descriptor.
+//! This avoids creating the family.
 //!
 //! [`get_own_property_attributes`]: crate::ops::property::get_own_property_attributes
 
@@ -130,8 +133,9 @@ impl Family {
     }
 }
 
-/// Declares the families, each as `Name: create => [INTRINSIC, ...]`, with an
-/// optional `natives [TABLE, ...]`. Families, slots and tables may have `#[cfg(...)]`.
+/// Declares each family as `Name: create => [INTRINSIC, ...]` with an
+/// optional `natives [TABLE, ...]`. Families, slots, and tables can use
+/// `#[cfg(...)]`.
 macro_rules! families {
     ($(
         $(#[cfg($cfg:meta)])?
@@ -493,7 +497,7 @@ pub(crate) fn new_namespace<'s>(
 }
 
 /// Makes the constructor `which` calling `function`, with `prototype`,
-/// `length` and `name` in that order, and points `prototype.constructor` back.
+/// `length`, and `name` in that order, and points `prototype.constructor` back.
 pub(crate) fn new_constructor<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     which: Intrinsic,
@@ -618,9 +622,9 @@ pub(crate) fn install_natives<'s>(
 
 /// Defines the global `name` for `which`, created when first read.
 ///
-/// On a global that already has `name` or takes no new properties, such as a
-/// realm whose built-ins are installed again, the family is created and
-/// defined through the ordinary checks, so a non-configurable value stays.
+/// If the global object already has `name` or isn't extensible, the engine
+/// creates the family and applies the usual checks when defining it. This
+/// preserves non-configurable values even when reinstalling built-ins.
 pub(crate) fn define_lazy_global(
     ctx: &mut ExecCtx<'_, '_>,
     name: &str,

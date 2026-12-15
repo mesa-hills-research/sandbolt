@@ -81,8 +81,8 @@ pub(crate) fn capture_on_object<'s>(
         .map_or(1, |index| index + 1);
     if let Some(stack) = build_stack(ctx, ctx.get(target), skip, None, None)? {
         let stack = ctx.root(stack)?;
-        // DefinePropertyOrThrow: a non-extensible object without the property, or a
-        // non-configurable `stack`, rejects it.
+        // DefinePropertyOrThrow fails if `stack` is non-configurable or if
+        // it's missing and the object isn't extensible.
         let desc = property::PropertyDescriptor {
             value: Some(stack),
             writable: Some(true),

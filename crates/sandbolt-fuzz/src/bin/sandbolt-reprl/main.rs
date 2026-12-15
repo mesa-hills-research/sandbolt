@@ -5,13 +5,15 @@
 //! sandbolt-reprl FILE...     # runs each file the same way and says how it ended
 //! ```
 //!
-//! Each execution runs in a new engine through [`sandbolt_fuzz::run_with`],
-//! on one long-lived thread with a small native stack, and gets a
-//! `fuzzilli(op, arg)` builtin, as in Fuzzilli's other targets. A run that
-//! broke the engine's promise to its host prints one line on stderr,
-//! `sandbolt-reprl: CLASS detail`, and aborts, so Fuzzilli files it as a
-//! crash. `crates/sandbolt-fuzz/fuzzilli/README.md` lists the classes, the
-//! statuses of other runs and the variables that set the limits.
+//! One long-lived thread with a small native stack runs every program. Each
+//! run uses [`sandbolt_fuzz::run_with`] to create a new engine with a
+//! `fuzzilli(op, arg)` built-in as in other Fuzzilli targets.
+//!
+//! If the engine violates a guarantee to the host, the shim prints
+//! `sandbolt-reprl: CLASS detail` on one line to stderr and aborts.
+//! Fuzzilli records the run as a crash. See
+//! `crates/sandbolt-fuzz/fuzzilli/README.md` for the failure classes, other
+//! exit statuses, and environment variables that set the limits.
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod coverage;

@@ -251,7 +251,7 @@ impl Dedicated {
 
     /// Runs `run` with the account active on the thread. A guard records
     /// how far entry got and undoes that much however `run` ends, so a
-    /// fault in entry, in `run` or in leaving leaves the thread's cells as
+    /// fault in entry, in `run`, or in leaving leaves the thread's cells as
     /// they were before.
     fn enter<R>(&self, owner: &HeapLedger, run: impl FnOnce() -> R) -> R {
         if owner.while_active(|_| ()).is_some() {
@@ -675,10 +675,11 @@ impl HeapLedger {
     }
 }
 
-/// Bytes charged against a heap's cap, released when the charge is dropped.
+/// A charge against the heap cap. Dropping the charge releases it.
 ///
-/// Host data that owns memory outside the engine, such as a `Vec`'s buffer,
-/// holds one so that memory counts toward the cap for as long as it lives.
+/// Keep a charge in host data for any memory it owns outside the engine.
+/// For example, holding a charge for a `Vec` buffer counts the buffer
+/// against the cap for its lifetime.
 #[derive(Debug)]
 pub struct HeapCharge {
     ledger: HeapLedger,
@@ -686,7 +687,7 @@ pub struct HeapCharge {
 }
 
 impl HeapCharge {
-    /// Charges `bytes`, without collecting first. `ExecCtx::charge_bytes`
+    /// Charges `bytes` without collecting first. `ExecCtx::charge_bytes`
     /// collects and retries once when the cap is reached.
     pub fn new(ledger: &HeapLedger, bytes: usize) -> AllocResult<Self> {
         ledger.charge_host(bytes)?;
@@ -700,11 +701,14 @@ impl HeapCharge {
         self.bytes
     }
 
-    /// Grows or shrinks the charge to `bytes`. Growth past the cap fails and
-    /// leaves the charge as it was. It doesn't collect, so growth that should
-    /// collect first takes a charge from `ExecCtx::charge_bytes` and merges it.
-    /// A dedicated charge can grow only in its engine's scope. It can shrink
-    /// or drop anywhere. A charge from a shared ledger can also grow anywhere.
+    /// Resizes the charge to `bytes`. If the increase exceeds the cap, the
+    /// operation fails without changing the charge. This method doesn't
+    /// collect garbage. To collect before growing, charge the increase
+    /// with `ExecCtx::charge_bytes` and merge the two charges.
+    ///
+    /// A dedicated charge can grow only in its engine's scope but can
+    /// shrink or drop anywhere. A charge from a shared ledger can also grow
+    /// anywhere.
     pub fn resize(&mut self, bytes: usize) -> AllocResult<()> {
         if bytes > self.bytes {
             self.ledger.charge_host(bytes - self.bytes)?;

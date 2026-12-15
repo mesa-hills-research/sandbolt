@@ -435,7 +435,7 @@ class Tailoring:
                     if active == 0 and isinstance(bound, int) and bound >= HAN_REF:
                         bound = implicit(bound - HAN_REF, self.root.unified)
                     if not bound and before is None:
-                        # Completely ignorable CEs precede tertiary, secondary or
+                        # Completely ignorable CEs precede tertiary, secondary, or
                         # primary weights respectively.
                         if level == 1 and not ce[0]:
                             bound = self.root.positions['first primary ignorable'][1] - 1

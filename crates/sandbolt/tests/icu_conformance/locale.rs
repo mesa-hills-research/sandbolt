@@ -320,7 +320,8 @@ fn iana_ids(group: &mut Group) {
             } else {
                 String::from_utf16(&quoted(id)[0]).unwrap()
             };
-            // ECMA-402 preserves link IDs here; ICU's ucal_getIanaTimeZoneID follows them.
+            // ECMA-402 preserves link IDs here. ICU's
+            // ucal_getIanaTimeZoneID follows them.
             let want = if expected == "UNKNOWN" {
                 "RangeError"
             } else {

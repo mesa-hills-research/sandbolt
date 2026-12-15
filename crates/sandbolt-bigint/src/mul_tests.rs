@@ -33,7 +33,7 @@ impl Rng {
             .map(|i| match shape {
                 0 | 1 => self.next(),
                 2 => u64::MAX,
-                // Sparse, with runs of zero limbs.
+                // Sparse values have runs of zero limbs.
                 3 => {
                     if self.below(4) == 0 {
                         1 << self.below(64)
@@ -41,7 +41,7 @@ impl Rng {
                         0
                     }
                 }
-                // Limbs near a carry: all ones or zero, and a low limb.
+                // Use limbs near zero or all ones to exercise carries.
                 _ => [u64::MAX, 0, u64::MAX - 1, 1][(i + self.below(2)) % 4],
             })
             .collect();
@@ -218,7 +218,7 @@ fn unbalanced_products_charge_scratch_for_the_shorter_operand() {
     let mut host = tests::TestHost::default();
     let result = a.mul(&b, &mut host).unwrap();
     assert_eq!(result, product(&a, &b, SCHOOLBOOK));
-    // The result, the magnitudes and scratch for 40-limb chunks.
+    // The result, the magnitudes, and scratch for 40-limb chunks.
     assert!(
         host.peak < 3 * result.byte_size(),
         "{} bytes at the peak",

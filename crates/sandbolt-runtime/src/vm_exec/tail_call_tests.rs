@@ -653,9 +653,9 @@ fn run_image(image: &sandbolt_bytecode::ProgramImage) -> Result<String, EngineEr
     engine.eval_to_string("result", EvalOptions::default())
 }
 
-/// A tail call that an image places where a handler of the frame would
-/// catch its exception keeps the frame, so the handler runs: a `catch`
-/// on the operand stack, or an entry of the image's handler table.
+/// A tail call in an image must keep its frame if the frame has a handler
+/// for an exception from the call. The handler can be a `catch` on the
+/// operand stack or an entry in the image's handler table.
 #[test]
 fn tail_calls_under_a_handler_keep_the_frame() {
     use sandbolt_bytecode::{ExceptionHandler, Opcode};

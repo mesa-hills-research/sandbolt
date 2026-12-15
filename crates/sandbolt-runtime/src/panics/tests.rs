@@ -1904,7 +1904,7 @@ fn only_the_gates_and_host_calls_catch_panics() {
     assert_eq!(found, expected);
 }
 
-/// A host's type whose conversions meet a fault, swallow the error and
+/// A host's type whose conversions meet a fault, swallow the error, and
 /// return normally.
 struct Swallows;
 

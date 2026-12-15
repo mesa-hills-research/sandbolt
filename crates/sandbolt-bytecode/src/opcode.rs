@@ -1,17 +1,21 @@
 //! Final VM instructions and their little-endian operand layouts.
 //!
-//! Several language features share instructions. `special_object` loads
-//! `import.meta` with selector 6. Unlike QuickJS-ng's, `eval` and
-//! `apply_eval` read the call reference's `this` below the callee, which a
-//! function other than %eval% receives. `import` performs dynamic import, and
-//! `phased_import` does so in the source (1) or defer (2) phase. `get_ref`
-//! reads a name that direct eval code resolves at run time as a call
-//! reference, pushing the `with` object that holds it, or `undefined`, and
-//! the value. `apply`
-//! and `apply_eval` consume argument arrays, including spread calls. Class
-//! field initializers and static blocks are closures created by ordinary
-//! function and class instructions. Temporary scope and label operations
-//! are represented by [`crate::IrOp`] instead of opcode bytes.
+//! Several language features share instructions. For modules,
+//! `special_object` with selector 6 loads `import.meta`. The `import`
+//! instruction performs a dynamic import. Use `phased_import` for the
+//! source (1) or defer (2) phase.
+//!
+//! In direct eval code, `get_ref` resolves a name at run time for a call.
+//! It pushes the `with` object that holds the binding or `undefined` if
+//! there is none, then pushes the value. Unlike their QuickJS-ng
+//! counterparts, `eval` and `apply_eval` read `this` from below the callee
+//! on the stack. If the callee is not %eval%, it receives that `this`
+//! value. Both `apply` and `apply_eval` take an array of arguments and
+//! support spread calls.
+//!
+//! Ordinary function and class instructions create closures for class field
+//! initializers and static blocks. Temporary scope and label operations use
+//! [`crate::IrOp`] rather than opcode bytes.
 
 use crate::UnitAtom;
 use std::fmt;

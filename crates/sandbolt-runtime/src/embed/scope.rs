@@ -101,8 +101,9 @@ mod sealed {
 
 use sealed::Token;
 
-/// A value kept outside a scope, which [`Scope::load`] roots in one: a
-/// [`Persistent`], a reference to one, or a [`Stored`]. The trait is sealed.
+/// A value stored outside a scope. [`Scope::load`] roots it in a scope.
+/// This sealed trait accepts a [`Persistent`], a reference to one, or a
+/// [`Stored`].
 pub trait Kept: sealed::Kept {}
 
 impl<K: sealed::Kept> Kept for K {}
@@ -116,14 +117,15 @@ pub struct Scope<'s>(ExecCtx<'s, 's>);
 
 /// A value on its way into the engine's gate.
 pub(crate) enum Input<'s, T> {
-    /// One of Sandbolt's own, which converts inside the gate.
+    /// A value that Sandbolt converts inside the gate.
     Own(T),
-    /// A host's, which converted before it.
+    /// A value the host converted before entering the gate.
     Made(Handle<'s>),
 }
 
 impl<'s, T: IntoJs<'s>> Input<'s, T> {
-    /// The value's handle, converted now if it's one of Sandbolt's own.
+    /// Returns a handle to the value. Sandbolt performs its own conversions
+    /// here.
     pub(crate) fn handle(self, ctx: &mut ExecCtx<'_, 's>) -> RawResult<Handle<'s>> {
         match self {
             Self::Own(value) => IntoJs::raw(value, ctx, Token(())),
@@ -133,16 +135,15 @@ impl<'s, T: IntoJs<'s>> Input<'s, T> {
 }
 
 impl<'s> Scope<'s> {
-    /// A scope over `ctx`.
     pub(crate) fn new(ctx: ExecCtx<'s, 's>) -> Self {
         Self(ctx)
     }
 
-    /// Runs the engine work of a method that host code called, the gate
-    /// between host code and the engine. A panic here is the engine's. It's
-    /// recorded as a fault, which stops the call and poisons the engine as
-    /// the call returns, and the host code gets the interrupted error. Once
-    /// a fault stands, this runs nothing.
+    /// Runs the engine part of a method called by the host. This is the
+    /// gate between host and engine code. A panic here counts as an engine
+    /// fault. It stops the call and returns the interrupted error to the
+    /// host. The engine runs nothing more here and becomes poisoned when
+    /// the call returns.
     pub(crate) fn engine<R>(
         &mut self,
         run: impl FnOnce(&mut ExecCtx<'s, 's>) -> RawResult<R>,
@@ -163,9 +164,9 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// The interrupted error once an engine fault stands, so host code that
-    /// goes on after one does nothing more with the engine, its own
-    /// conversions included.
+    /// Returns the interrupted error after an engine fault. Even if the
+    /// host continues after the fault, it can no longer use the engine or
+    /// run its own conversions here.
     pub(crate) fn preflight(&self) -> JsResult<()> {
         if self.0.runtime.vm.interrupts.faulted() {
             return Err(JsError(Abrupt::Interrupted));
@@ -205,8 +206,8 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Runs `run` in the gate and reads the value it returns as `T`, with
-    /// one of Sandbolt's own conversions inside the gate and a host's after
+    /// Runs `run` inside the gate and reads its result as `T`. Sandbolt's
+    /// conversions run inside the gate. Host conversions run after leaving
     /// it.
     pub(crate) fn engine_read<T: FromJs<'s>>(
         &mut self,
@@ -222,9 +223,10 @@ impl<'s> Scope<'s> {
         T::from_js(self, value)
     }
 
-    /// The engine's frame under this scope, for engine code that holds the
-    /// scope, such as a host function's call or a reader's frame. It passes
-    /// no gate, so the methods that host code calls use [`Self::engine`].
+    /// Returns the underlying engine frame for engine code that holds this
+    /// scope, for example while calling a host function or reader. This
+    /// bypasses the gate, so methods called by the host use
+    /// [`Self::engine`] instead.
     pub(crate) fn engine_frame(&mut self) -> &mut ExecCtx<'s, 's> {
         &mut self.0
     }
@@ -236,9 +238,9 @@ impl<'s> Scope<'s> {
 
     /// Runs in a temporary scope with access to the given outer handles.
     ///
-    /// It can't fail, so it runs `run` even after a bug in Sandbolt stopped
-    /// the call. Every method in `run` that can fail then returns the
-    /// interrupted error.
+    /// This method is infallible, so it executes `run` even after a bug in
+    /// Sandbolt has stopped the call. Every fallible scope method called by
+    /// `run` then returns the interrupted error.
     pub fn with_scope<const N: usize, R>(
         &mut self,
         imports: [Handle<'s>; N],
@@ -328,7 +330,8 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| ctx.new_string(text))
     }
 
-    /// Makes a JavaScript string from UTF-16, preserving unpaired surrogates.
+    /// Creates a JavaScript string from UTF-16 and preserves unpaired
+    /// surrogates.
     pub fn new_utf16(&mut self, units: &[u16]) -> JsResult<Handle<'s>> {
         self.engine(|ctx| ctx.new_utf16(units))
     }
@@ -341,7 +344,8 @@ impl<'s> Scope<'s> {
         Some(self.0.heap().string_units(id).collect())
     }
 
-    /// Copies a string as UTF-8 without coercion, replacing unpaired surrogates.
+    /// Copies a string as UTF-8 without coercion and replaces unpaired
+    /// surrogates.
     pub fn as_utf8_lossy(&self, value: Handle<'s>) -> Option<String> {
         utf8_lossy(&self.0, value)
     }
@@ -368,9 +372,9 @@ impl<'s> Scope<'s> {
         })
     }
 
-    /// Defines a writable, configurable, non-enumerable property, as a
-    /// class's methods are. The value converts with [`IntoJs`], as
-    /// [`Scope::set`]'s does.
+    /// Defines a writable, configurable, non-enumerable property like a
+    /// class method. The value converts through [`IntoJs`] as in
+    /// [`Scope::set`].
     pub fn define_method(
         &mut self,
         object: Handle<'s>,
@@ -381,7 +385,7 @@ impl<'s> Scope<'s> {
     }
 
     /// Defines a writable, configurable, non-enumerable global property.
-    /// The value converts with [`IntoJs`], as [`Scope::set`]'s does.
+    /// The value converts through [`IntoJs`] as in [`Scope::set`].
     ///
     /// ```
     /// use sandbolt_runtime::embed::Engine;
@@ -462,10 +466,11 @@ impl<'s> Scope<'s> {
         self.engine_error(|ctx| range_error(ctx, message))
     }
 
-    /// Hands back the value that `result` threw, as a JavaScript `catch`
-    /// would, so Rust can read or ignore it. A value is `Ok(value)`, and a
-    /// throw is `Err(thrown)`. A stop, such as an interrupt, isn't a throw
-    /// and stays an error, so the scope's caller still ends.
+    /// Catches a JavaScript exception from `result` so Rust can read or
+    /// ignore the thrown value. A normal return gives `Ok(value)` and an
+    /// exception gives `Err(thrown)`. Stops such as interrupts aren't
+    /// exceptions, so they still propagate as errors and end the call that
+    /// entered the scope.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, Handle};
@@ -481,9 +486,10 @@ impl<'s> Scope<'s> {
     /// assert_eq!(code, Ok(Some(7)));
     /// ```
     ///
-    /// Catch a throw right after the call that failed. A throw the host
-    /// drops without catching ends with it, as one a `catch` block ignores
-    /// does, and leaves nothing for a later throw or call.
+    /// Catch exceptions immediately after the failed call. If the host
+    /// drops an exception without catching it, the effect is the same as
+    /// ignoring it in a `catch` block. Nothing remains for a later
+    /// exception or call.
     pub fn catch<T>(&mut self, result: JsResult<T>) -> JsResult<Result<T, Handle<'s>>> {
         self.preflight()?;
         let error = match result {
@@ -523,9 +529,9 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| ctx.persist(value))
     }
 
-    /// Roots a value kept outside a scope, a [`Persistent`] or a
-    /// [`Stored`], in this one. A value from another engine, or a stored
-    /// value that has been collected, throws a TypeError.
+    /// Roots a [`Persistent`] or a [`Stored`] in this scope. Throws a
+    /// TypeError for a value from another engine or a stored value that has
+    /// been collected.
     ///
     /// ```
     /// use sandbolt_runtime::embed::{Engine, Persistent};
@@ -542,8 +548,9 @@ impl<'s> Scope<'s> {
         self.engine(|ctx| sealed::Kept::root(value, ctx, Token(())))
     }
 
-    /// Makes an instance in a host constructor. It uses `new.target.prototype`
-    /// when that is an object, or the constructor's original prototype.
+    /// Creates an instance in a host constructor. Uses
+    /// `new.target.prototype` if it's an object and the constructor's
+    /// original prototype otherwise.
     pub fn new_instance<T: HostData>(
         &mut self,
         call: &HostCall<'s>,
@@ -589,22 +596,23 @@ impl<'s> Scope<'s> {
         self.0.store(value)
     }
 
-    /// Runs host code that engine code calls with this scope, such as a
-    /// conversion of the host's arguments. A panic in it is kept for the
-    /// gate to resume, and the call stops.
+    /// Runs host code in this scope on behalf of the engine, for example to
+    /// convert the host's arguments. A panic stops the call and is saved
+    /// for the gate to resume.
     pub(crate) fn host_call<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> JsResult<R> {
         let ran = crate::panics::host(|| run(self));
         self.keep(ran)
     }
 
-    /// What host code that ran under [`crate::panics::host`] returned: its
-    /// value, or the interrupted error with its panic kept for the gate.
+    /// Returns the value produced by host code under
+    /// [`crate::panics::host`]. If the host panicked, saves the panic for
+    /// the gate and returns the interrupted error.
     pub(crate) fn keep<R>(&mut self, ran: std::thread::Result<R>) -> JsResult<R> {
         self.0.runtime.vm.interrupts.keep(ran).map_err(JsError)
     }
 
-    /// Reads `value` as `T` for engine code: with one of Sandbolt's own
-    /// conversions as engine code, and with a host's in one host call.
+    /// Reads `value` as `T` for the engine. Sandbolt's conversions run as
+    /// engine code. A host conversion runs in a single host call.
     pub(crate) fn dispatch_from_js<T: FromJs<'s>>(&mut self, value: Handle<'s>) -> JsResult<T> {
         if T::own(Token(())) {
             T::raw(&mut self.0, value, Token(())).map_err(JsError)
@@ -613,7 +621,7 @@ impl<'s> Scope<'s> {
         }
     }
 
-    /// Argument `index` of a host call, read with one of Sandbolt's own
+    /// Reads argument `index` of a host call using one of Sandbolt's own
     /// conversions as engine code.
     pub(crate) fn arg_raw<T: FromJs<'s>>(&mut self, args: Args<'s>, index: usize) -> JsResult<T> {
         let ctx = &mut self.0;
@@ -627,8 +635,8 @@ impl<'s> Scope<'s> {
     }
 }
 
-/// Argument `index` of `args`, or `undefined` past the last one, as
-/// JavaScript reads a missing argument.
+/// Returns argument `index` from `args` or `undefined` for a missing
+/// argument, as in JavaScript.
 pub(crate) fn arg_value<'s>(
     ctx: &mut ExecCtx<'_, 's>,
     args: Args<'s>,
@@ -640,8 +648,8 @@ pub(crate) fn arg_value<'s>(
     }
 }
 
-/// A string's text, with unpaired surrogates replaced, or `None` for any
-/// other value.
+/// Returns the text of a string after replacing unpaired surrogates.
+/// Returns `None` for any other value.
 pub(crate) fn utf8_lossy<'s>(ctx: &ExecCtx<'_, 's>, value: Handle<'s>) -> Option<String> {
     let ValueKind::String(id) = ctx.get(value).decode() else {
         return None;

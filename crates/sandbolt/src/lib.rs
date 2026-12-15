@@ -4,7 +4,7 @@
 //! Use [`Engine::builder`] to cap the heap and stack of an [`Engine`]. Its
 //! heap ledger charges owned capacity before allocation. Use a [`Scope`] to create
 //! values and install Rust functions and objects. Scripts have no filesystem,
-//! network or OS globals by default.
+//! network, or OS globals by default.
 //!
 //! ```
 //! use sandbolt::{ClassBuilder, Engine, EngineError, HostData, Source};
@@ -47,23 +47,29 @@
 //! }
 //! ```
 //!
-//! A stop cannot be caught in JavaScript. Each call into the engine ends by
-//! running the jobs it left, such as promise reactions, and a rejected
-//! promise that nothing handled becomes the call's error.
-//! [`Engine::run_jobs`] delivers work that finished between calls. An engine
-//! can move between threads between calls, but cannot be used by two threads
-//! at once. Share its [`InterruptHandle`] to stop a script from another
-//! thread.
+//! JavaScript can't catch a stop. Share the engine's [`InterruptHandle`] to
+//! stop a script from another thread. You can move the engine to a
+//! different thread between calls, but only one thread can use it at a
+//! time.
+//!
+//! At the end of each call the engine runs the jobs queued by that call,
+//! including promise reactions. An unhandled promise rejection becomes the
+//! call's error. Use [`Engine::run_jobs`] to deliver work that finished
+//! between calls.
 //!
 //! # Values and scopes
 //!
 //! A [`Handle`] is a rooted JavaScript value. To return a value to Rust, read
 //! it in the scope or keep it in a [`Persistent`] until you need it again.
-//! [`Scope::to_js`] and [`Scope::from_js`] convert Rust values through
-//! [`IntoJs`] and [`FromJs`], which hosts can implement for their own types.
-//! Reading is strict, so a number never reads as a string or the reverse.
-//! Property methods such as [`Scope::get`], [`Scope::set`] and
-//! [`Scope::define_property`] take a string, an index or a handle as the key:
+//!
+//! [`Scope::to_js`] and [`Scope::from_js`] convert values through
+//! [`IntoJs`] and [`FromJs`]. You can implement these traits for your own
+//! types. Reading values is strict, so a number can't be read as a string
+//! or vice versa.
+//!
+//! Property methods such as [`Scope::get`], [`Scope::set`], and
+//! [`Scope::define_property`] take a string, an index, or a handle as the
+//! key:
 //!
 //! ```
 //! use sandbolt::{Engine};
@@ -115,9 +121,9 @@
 //! }).unwrap();
 //! ```
 //!
-//! Keep edges to JavaScript values in host data as [`Stored`], not as
-//! persistent roots, and mark them during [`HostData::trace`]. End a borrow
-//! of host data before calling into JavaScript:
+//! Use [`Stored`] rather than persistent roots for references to JavaScript
+//! values in host data. Mark these references during [`HostData::trace`].
+//! End any borrow of host data before calling into JavaScript:
 //!
 //! ```compile_fail
 //! use sandbolt::{Engine, HostData};
@@ -154,8 +160,8 @@
 //! | Expose a Rust function to scripts | [`Engine::define_function`], [`Scope::new_function`], or [`Scope::new_raw_function`] for handles and `this` |
 //! | Expose a Rust type with methods | [`HostData::class`] with a [`ClassBuilder`], [`Scope::new_host_object`], [`Scope::class`] |
 //! | Handle a script's throw in Rust | [`Scope::catch`], [`Scope::throw_error`] |
-//! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`] and [`IntoArgs`] |
-//! | Read, write, define, delete and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
+//! | Call a script's function from Rust | [`Engine::call`], [`Scope::call`], and [`IntoArgs`] |
+//! | Read, write, define, delete, and list properties | [`Scope::get`], [`Scope::set`], [`Scope::define_property`], [`Scope::delete`], [`Scope::own_keys`], [`Scope::keys`] |
 //! | Pass arrays and binary data | `Vec<T>`, [`Scope::array_buffer_bytes`], [`Scope::view_bytes`], [`Scope::new_typed_array_from`] |
 //! | Return work done elsewhere as a promise | [`Scope::new_promise`] and a [`PromiseResolver`] that any thread can settle |
 //! | Await a script's promise in Rust | [`Engine::await_promise`], then `wait()` or `.await` on the [`PromiseFuture`] |
@@ -165,8 +171,8 @@
 //! | Make runs repeat | [`EngineBuilder::clock`], [`EngineBuilder::random_seed`], [`EngineBuilder::time_zone`] |
 //! | Show what scripts log | [`EngineBuilder::console`] and [`ConsoleLevel`] |
 //!
-//! This host function returns a promise that a worker thread settles, and the
-//! host waits for the script's result:
+//! This host function returns a promise. A worker thread settles it, and
+//! the host waits for the script's result:
 //!
 //! ```
 //! use sandbolt::Engine;
@@ -191,13 +197,13 @@
 //! # Intl features
 //!
 //! `intl` is on by default and includes every service below. Each service also
-//! includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat` and
+//! includes `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.ListFormat`, and
 //! `Intl.supportedValuesOf`. Use `Engine::set_locale` to set the default locale.
 //!
 //! | Feature | Service | All locales (MiB) | Example subset (MiB) |
 //! |---|---|---:|---:|
 //! | None | ISO-only Temporal and locale methods without Intl | 4.88 | 4.88 |
-//! | `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, and Number and BigInt locale methods | 8.76 | 6.12 |
+//! | `intl-number` | NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat, and locale methods for Number and BigInt | 8.76 | 6.12 |
 //! | `intl-datetime` | DateTimeFormat and locale methods on Date and Temporal date and time types | 9.62 | 6.24 |
 //! | `intl-collator` | Collator and locale-aware `localeCompare` | 6.71 | 6.31 |
 //! | `intl-displaynames` | DisplayNames | 8.37 | 5.81 |
@@ -205,19 +211,21 @@
 //! | `intl-calendars` | Non-ISO calendars in Temporal | 5.85 | 5.73 |
 //! | `intl` | All six services | 18.01 | 10.20 |
 //!
-//! Sizes are for the `sandbolt-runtime` release `bench` example on Linux x86-64
-//! with Rust 1.97.1, its default linker and `strip --strip-all`. Each build uses
-//! `internal`, turns off default features and adds only the listed Intl feature,
-//! if any. The
+//! The sizes are for release builds of the `bench` example in
+//! `sandbolt-runtime` on Linux x86-64. The builds used Rust 1.97.1 with the
+//! default linker and `strip --strip-all`. Each build disables default
+//! features and enables `internal` plus the listed Intl feature, if any.
+//! The
 //! [example locale subset](https://github.com/mesa-hills-research/sandbolt/blob/main/crates/sandbolt-intl/README.md#locale-subsets)
-//! exposes `en-US`, `fr-CA`, `gl` and `zh-TW`. Sizes aren't additive because
+//! exposes `en-US`, `fr-CA`, `gl`, and `zh-TW`. Sizes aren't additive because
 //! services share data.
 //!
-//! For a small sandbox engine, use `cargo add sandbolt --no-default-features`.
-//! Add `--features intl-collator`, for example, to enable just collation and the
-//! shared services. Omitted constructors are absent, and locale methods use
-//! their non-Intl behavior when their service isn't built. DateTimeFormat uses
-//! digits and calendars even without `intl-number` or `intl-calendars`.
+//! For a smaller sandbox engine, use `cargo add sandbolt
+//! --no-default-features`. For example, add `--features intl-collator` to
+//! enable only collation and the shared services. When you omit a service,
+//! its constructors are absent and its locale methods use their non-Intl
+//! behavior. DateTimeFormat uses digits and calendars even without
+//! `intl-number` or `intl-calendars`.
 //!
 //! # License
 //!

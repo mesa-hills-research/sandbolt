@@ -951,10 +951,11 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Whether a call whose value is returned here can be in tail position
-    /// (ECMA-262 15.10): in the strict body of an ordinary function or arrow,
-    /// outside `try` blocks, `for`-`of` loops and the scopes of `using`
-    /// declarations already reached in the statement list.
+    /// Checks whether a call returning its value here can be in tail
+    /// position (ECMA-262 15.10). It must be in the strict body of an
+    /// ordinary function or arrow and outside `try` blocks and `for`-`of`
+    /// loops. It must also be outside the scopes of `using` declarations
+    /// already reached in the statement list.
     pub(crate) fn in_tail_position(&self) -> bool {
         let f = self.f();
         f.bytecode.strict
